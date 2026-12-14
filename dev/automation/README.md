@@ -223,7 +223,7 @@ summary), as well as in the step summary on GitHub.
    release `vX.Y.Z` is published with the 6 packages and `SHA256SUMS.txt`. Its text is the
    `## vX.Y.Z` section of `CHANGELOG.md` and nothing else; without that section, or with an empty
    one, the publication stops before touching the release.
-5. If the same version already exists, as agreed for the current phase, the old release is
+5. If the same version already exists, the old release is
    deleted, a new draft is created, the tag is moved to the verified commit, the assets are
    uploaded and the release is published only after they are verified. A release of the same
    version left on a rewritten history (an amended release commit) is replaced as well, so it never

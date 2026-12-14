@@ -514,15 +514,24 @@ where
     im.write_data(data).map_err(tiff_err)
 }
 
+/// A PNG that cannot be read: the decoder describes a damaged file by its internal chunk
+/// structures, the user is told the file is damaged or is not a PNG image.
+fn png_read_error(e: png::DecodingError) -> Error {
+    match e {
+        png::DecodingError::IoError(e) => Error::format("PNG", e.to_string()),
+        png::DecodingError::Format(_) => Error::format("PNG", "the file is damaged or is not a PNG image"),
+        other => Error::format("PNG", other.to_string()),
+    }
+}
 fn read_png(path: &Path) -> Result<Image> {
     let f = File::open(path).map_err(|e| Error::io(path, e))?;
     let mut dec = png::Decoder::new(BufReader::new(f));
     dec.set_transformations(png::Transformations::EXPAND);
-    let mut reader = dec.read_info().map_err(|e| Error::format("PNG", e.to_string()))?;
+    let mut reader = dec.read_info().map_err(png_read_error)?;
     // The `iCCP` chunk: the profile of the picture, kept with the samples.
     let icc = reader.info().icc_profile.as_ref().map(|p| p.to_vec()).filter(|p| p.len() >= 128);
     let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).map_err(|e| Error::format("PNG", e.to_string()))?;
+    let info = reader.next_frame(&mut buf).map_err(png_read_error)?;
     let spp = info.color_type.samples();
     let (w, h) = (info.width as usize, info.height as usize);
     let (vals, fmt): (Vec<f32>, SampleFormat) = match info.bit_depth {
@@ -557,9 +566,9 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
         let f = File::open(path).map_err(|e| Error::io(path, e))?;
         let mut dec = png::Decoder::new(BufReader::new(f));
         dec.set_transformations(png::Transformations::EXPAND);
-        let mut reader = dec.read_info().map_err(|e| Error::format("PNG", e.to_string()))?;
+        let mut reader = dec.read_info().map_err(png_read_error)?;
         let mut buf = vec![0u8; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut buf).map_err(|e| Error::format("PNG", e.to_string()))?;
+        let info = reader.next_frame(&mut buf).map_err(png_read_error)?;
         let (w, h) = (info.width as usize, info.height as usize);
         let spp = info.color_type.samples();
         let scale = if info.bit_depth == png::BitDepth::Sixteen { 65535.0 } else { 255.0 };
@@ -650,6 +659,18 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A file that only starts like a PNG is told damaged, not described by its chunks.
+    #[test]
+    fn a_damaged_png_is_named_so() {
+        let dir = std::env::temp_dir().join(format!("astrot_png_damaged_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fake.png");
+        std::fs::write(&path, [&b"\x89PNG\r\n\x1a\n"[..], &[0u8; 20]].concat()).unwrap();
+        let err = load(&path).unwrap_err().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(err, "malformed PNG data: the file is damaged or is not a PNG image");
+    }
 
     /// A PNG keeps the profile of the frame in its `iCCP` chunk and gives it back.
     #[test]

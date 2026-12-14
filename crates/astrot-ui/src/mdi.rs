@@ -409,6 +409,7 @@ pub(crate) fn previewable(command: &str) -> bool {
                 | "recombine_luminance"
                 | "astrospike"
                 | "soft_proof"
+                | "fx"
         )
 }
 
@@ -417,7 +418,7 @@ pub(crate) fn previewable(command: &str) -> bool {
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
     // Soft proof previews the print over the frame and writes it only on Apply.
-    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "soft_proof")
+    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "soft_proof" | "fx")
         || command.starts_with("veralux_")
         || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
@@ -766,7 +767,10 @@ impl AstroTApp {
         let tp = ui.painter_at(title_clip);
 
         // A native question-mark button on tool windows. Hover opens a rich egui tooltip; clicking
-        // pins the same content in an in-app popup, and Escape or another click closes it.
+        // pins the same content in a popup, and Escape or another click closes it. The pinned popup
+        // belongs to its window: it is drawn last with the window, in the same layer, so a window
+        // brought above covers it like the rest of the window.
+        let mut pinned: Option<(Pos2, String)> = None;
         if let (Some(rect), Some(help)) = (help_rect, help_text.as_ref()) {
             let help_id = wid.with("window-help-open");
             let mut help_open = ui.ctx().data(|data| data.get_temp::<bool>(help_id).unwrap_or(false));
@@ -798,24 +802,7 @@ impl AstroTApp {
                 ui.ctx().data_mut(|data| data.insert_temp(help_id, help_open));
             }
             if help_open {
-                let popup_id = wid.with("window-help-popup");
-                egui::Area::new(popup_id)
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(rect.left_bottom() + Vec2::new(0.0, 4.0))
-                    .constrain(true)
-                    .show(ui.ctx(), |ui| {
-                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.set_min_width(280.0);
-                            ui.set_max_width(440.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt(("window.help.pinned", id))
-                                .max_height(420.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    crate::tooltips::render_markdown(ui, help);
-                                });
-                        });
-                    });
+                pinned = Some((rect.left_bottom() + Vec2::new(0.0, 4.0), help.clone()));
             }
         }
 
@@ -863,6 +850,9 @@ impl AstroTApp {
             self.request_close_window(id);
         }
         if w.shaded {
+            if let Some((at, help)) = pinned {
+                self.pinned_help(ui, mdi, id, at, &help);
+            }
             return;
         }
         let content = Rect::from_min_max(Pos2::new(inner.min.x, title.max.y), inner.max);
@@ -993,6 +983,45 @@ impl AstroTApp {
                 );
             }
         }
+        if let Some((at, help)) = pinned {
+            self.pinned_help(ui, mdi, id, at, &help);
+        }
+    }
+
+    /// The pinned help of window `id` below its question mark, in the layer of the windows and
+    /// inside the workspace.
+    fn pinned_help(&mut self, ui: &mut egui::Ui, mdi: Rect, id: u64, at: Pos2, help: &str) {
+        const WIDTH: f32 = 440.0;
+        let x = at.x.min(mdi.max.x - WIDTH - 4.0).max(mdi.min.x);
+        let area = Rect::from_min_max(Pos2::new(x, at.y), Pos2::new(x + WIDTH, mdi.max.y));
+        let wid = egui::Id::unique(("subwin", id));
+        // Registered before the content, at the place of the last frame: the widgets of the popup
+        // stay on top of it in the hit test, the window below does not see the click.
+        let key = wid.with("window-help-popup-rect");
+        if let Some(last) = ui.data(|d| d.get_temp::<Rect>(key)) {
+            let _ = ui.interact(last, wid.with("window-help-popup-bg"), Sense::click_and_drag());
+        }
+        let shown = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(area).id_salt(("window.help.pinned.ui", id)), |ui| {
+                ui.set_clip_rect(mdi);
+                egui::Frame::popup(ui.style())
+                    .show(ui, |ui| {
+                        ui.set_min_width(280.0);
+                        ui.set_max_width(WIDTH - 16.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("window.help.pinned", id))
+                            .max_height(420.0_f32.min((mdi.max.y - at.y - 24.0).max(80.0)))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                crate::tooltips::render_markdown(ui, help);
+                            });
+                    })
+                    .response
+                    .rect
+            })
+            .inner;
+        ui.data_mut(|d| d.insert_temp(key, shown));
+        self.note_rect(&format!("window.{id}.help.pinned"), shown);
     }
 
     /// Qt `QWidget::adjustSize` for the dialog windows: a window whose content needs more room
@@ -1542,7 +1571,7 @@ impl AstroTApp {
         let found = SpikeDetection::default();
         let (image, out) = (d.image.clone(), found.clone());
         std::thread::spawn(move || {
-            let _ = out.set(astrot_ops::spikes::detect_stars(&image));
+            let _ = out.set(astrot_engine::astrospike_stars(&image));
         });
         self.spike_stars.insert(doc, (revision, found.clone()));
         Some(found)
@@ -1558,7 +1587,7 @@ impl AstroTApp {
         values: &serde_json::Value,
         key: String,
     ) -> (Option<(String, std::sync::Arc<astrot_core::Image>)>, bool) {
-        use astrot_ops::spikes::{SpikeConfig, edit_stars, filter_stars, render_spikes_scaled};
+        use astrot_ops::spikes::{DEFAULT_PLACED_STAR, SpikeConfig, edit_stars, filter_stars, render_spikes_scaled};
         let Some(found) = self.spike_detection(doc) else { return (None, false) };
         let Some(all) = found.get() else { return (self.preview_cache.get(&tool_id).cloned(), true) };
         let Some(source) = self.session.doc(doc) else { return (None, false) };
@@ -1582,7 +1611,7 @@ impl AstroTApp {
                 .map(|l| l.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))).collect())
                 .unwrap_or_default()
         };
-        let star_size = number("star_size", 4.0);
+        let star_size = number("star_size", f64::from(DEFAULT_PLACED_STAR));
         let add: Vec<(f32, f32, f32)> = points("add_stars").into_iter().map(|(x, y)| (x, y, star_size)).collect();
         let Ok(cfg) = serde_json::from_value::<SpikeConfig>(values.clone()) else { return (None, false) };
         let stars = edit_stars(&source.image, filter_stars(all, cfg.threshold), &add, &points("erase_stars"), number("erase_radius", 20.0));
@@ -1639,10 +1668,10 @@ impl AstroTApp {
         if command == "astrospike" {
             return self.spike_preview(tool_id, doc, values, key);
         }
-        // The stretch windows render their preview when the slider is released (the reference connects
-        // `sliderReleased` to `updatePreview`): while it is dragged the last preview stays.
+        // The stretch windows and FX render their preview when the slider is released: while it
+        // is dragged the last preview stays.
         if self.slider_drag
-            && matches!(command, "asinh" | "mtf" | "ghs" | "curves")
+            && matches!(command, "asinh" | "mtf" | "ghs" | "curves" | "fx")
             && let Some(cached) = self.preview_cache.get(&tool_id)
         {
             return (Some(cached.clone()), true);
@@ -2158,8 +2187,12 @@ impl AstroTApp {
         });
         if let Some((tool, exclude)) = &lasso_tool {
             let to_screen = |q: Pos2| to_view(q.x, q.y);
+            // Filled at 30 alpha in the yellow of the outline, as the crop box.
             let outline = |p: &egui::Painter, pts: &[Pos2], close: bool| {
                 let mut line: Vec<Pos2> = crate::parx::map_collect(pts, |q| to_screen(*q));
+                if line.len() > 2 {
+                    crate::viewzoom::fill_polygon(p, &line, Color32::from_rgba_unmultiplied(255, 255, 0, 30));
+                }
                 if close && let Some(first) = line.first().copied() {
                     line.push(first);
                 }

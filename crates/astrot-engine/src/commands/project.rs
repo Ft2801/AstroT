@@ -207,7 +207,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![s(
         "open_project",
         "open_project <dir>",
-        "AstroT StackingProject load: open an existing stacking project and activate its directory",
+        "Open an existing stacking project and activate its directory",
         parse_open_project,
         exec_open_project,
     )]

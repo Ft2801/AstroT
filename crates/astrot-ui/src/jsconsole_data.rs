@@ -960,7 +960,7 @@ sl.onValueChanged = function(v) { Console.log(v); };",
         methods: &[],
         example: r"var sp = new SpinBox();
 sp.min = 0.0; sp.max = 5.0; sp.step = 0.05;
-sp.suffix = ' ÃÆ';",
+sp.suffix = ' σ';",
     },
     ApiEntry {
         name: r"CheckBox",

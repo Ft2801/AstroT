@@ -218,7 +218,9 @@ impl PanelCache {
     ///
     /// The ghost is the histogram of the frame as it was when the dialog first saw it: after an
     /// Apply the live histogram is the stretched one and the ghost is the frame it came from.
-    pub fn refresh(&mut self, doc: u64, revision: u64, image: &Image, values: &Value) -> &PanelData {
+    /// With `settled` false (a slider or a marker is being dragged) only the curve follows the
+    /// values: the clipping counts of the whole frame wait for the release.
+    pub fn refresh(&mut self, doc: u64, revision: u64, image: &Image, values: &Value, settled: bool) -> &PanelData {
         let signature = Self::signature(values);
         let same_frame = self.doc == Some(doc) && self.revision == revision;
         if self.doc != Some(doc) {
@@ -236,8 +238,11 @@ impl PanelCache {
         }
         if self.signature != signature {
             let params = params_from_values(values);
-            let (below, above, total) = clip_counts(image, &params);
             self.data.curve = curve_lut(&params, BINS);
+            if !settled {
+                return &self.data;
+            }
+            let (below, above, total) = clip_counts(image, &params);
             self.data.below = below;
             self.data.above = above;
             self.data.total = total;

@@ -205,7 +205,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 [-vignette_amount=] [-vignette_midpoint=] [-vignette_roundness=] [-vignette_feather=] \
                 [-grain_amount=] [-grain_size=] [-grain_roughness=] \
                 [-luma_curve=x,y,...] [-red_curve=x,y,...] [-green_curve=x,y,...] [-blue_curve=x,y,...]",
-        summary: "AstroT RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain",
+        summary: "RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

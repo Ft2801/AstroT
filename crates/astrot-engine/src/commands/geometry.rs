@@ -138,7 +138,10 @@ pub(super) fn crop_image(img: &astrot_core::Image, c: [usize; 4], plan_frame: bo
         return Err(Error::param("crop", "crop: invalid area (exceeds the image)"));
     }
     let row = if plan_frame { engine_to_tstar(img, y, h)? } else { y };
-    Ok((astrot_ops::crop(img, Rect::new(x, row, w, h))?, a))
+    let mut out = astrot_ops::crop(img, Rect::new(x, row, w, h))?;
+    // The world coordinates follow the first row and column kept, in the rows as stored.
+    astrot_core::wcs::remap_pixels(&mut out.meta, [1.0, 0.0, 0.0, 1.0], [-(x as f64), -(row as f64)]);
+    Ok((out, a))
 }
 
 /// The engine `process_crop`: a selection (`boxselect`) takes precedence over the coordinates.
@@ -151,13 +154,6 @@ fn exec_crop(e: &mut Engine, p: &Value) -> Result<Outcome> {
         None => [c.x, c.y, c.w, c.h],
     };
     let (out, [x, y, w, h]) = crop_image(e.image()?, area, plan_frame)?;
-    // WCS propagation (AST-001): adjust CRPIX for the crop offset.
-    let mut out = out;
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&out.meta) {
-        let new_crpix = [wcs.crpix[0] - x as f64, wcs.crpix[1] - y as f64];
-        out.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (cropped)");
-        out.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (cropped)");
-    }
     e.image = Some(out);
     Ok(Outcome::msg(format!("Crop (x={x}, y={y}, w={w}, h={h})")))
 }
@@ -201,23 +197,14 @@ fn free_aspect() -> String {
 /// float cosine and sine of the pixels: the reference pixel turned about the centre of the
 /// rectangle, `CD = CD R(theta)`.
 fn crop_rotated_wcs(img: &mut Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle: f64) {
-    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else { return };
     let theta = angle as f32 * std::f32::consts::PI / 180.0;
     let (ct, st) = (f64::from(theta.cos()), f64::from(theta.sin()));
     let (half_w, half_h) = (f64::from(crop_w as f32 / 2.0), f64::from(crop_h as f32 / 2.0));
     let (cx, cy) = (f64::from(cx as f32), f64::from(cy as f32));
-    let u = wcs.crpix[0] - 1.0 - cx;
-    let v = wcs.crpix[1] - 1.0 - cy;
-    let new_u = u * ct + v * st;
-    let new_v = -u * st + v * ct;
-    let cd = wcs.cd;
-    let set = |img: &mut Image, key: &str, value: f64| img.meta.set(key, astrot_core::CardValue::Real(value), "");
-    set(img, "CRPIX1", new_u + half_w + 1.0);
-    set(img, "CRPIX2", new_v + half_h + 1.0);
-    set(img, "CD1_1", cd[0] * ct + cd[1] * st);
-    set(img, "CD1_2", cd[0] * (-st) + cd[1] * ct);
-    set(img, "CD2_1", cd[2] * ct + cd[3] * st);
-    set(img, "CD2_2", cd[2] * (-st) + cd[3] * ct);
+    // A pixel `p` (one based) lands at `R (p - 1 - c) + half + 1`, `R` the turn of the frame.
+    let m = [ct, st, -st, ct];
+    let t = [half_w + 1.0 - (ct * (cx + 1.0) + st * (cy + 1.0)), half_h + 1.0 - (-st * (cx + 1.0) + ct * (cy + 1.0))];
+    astrot_core::wcs::remap_pixels(&mut img.meta, m, t);
 }
 
 /// `CropRotate` (`JSCropRotateProcess`): every parameter is optional.
@@ -314,7 +301,29 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         Ok(out)
     };
-    let out = transform(img)?;
+    let mut out = transform(img)?;
+    // The world coordinates follow the crop (its corner, kept inside the frame) and the turn
+    // about the centres of the two frames, in the steps of the rotation itself.
+    let (mut cw, mut ch) = (sw, sh);
+    if c.width > 0 && c.height > 0 {
+        let (x, y) = (c.left.max(0), c.top.max(0));
+        let rw = (c.width + c.left.min(0)).min(sw as i64 - x);
+        let rh = (c.height + c.top.min(0)).min(sh as i64 - y);
+        if rw > 0 && rh > 0 {
+            astrot_core::wcs::remap_pixels(&mut out.meta, [1.0, 0.0, 0.0, 1.0], [-(x as f64), -(y as f64)]);
+            (cw, ch) = (rw as usize, rh as usize);
+        }
+    }
+    if c.angle.abs() > 0.001 && (c.angle as f32).abs() >= 0.1 {
+        let theta = -(c.angle as f32) * std::f32::consts::PI / 180.0_f32;
+        let (cos_i, sin_i) = (f64::from((-theta).cos()), f64::from((-theta).sin()));
+        let (cx, cy) = (f64::from(cw as f32 / 2.0), f64::from(ch as f32 / 2.0));
+        let (nx, ny) = (f64::from(out.width() as f32 / 2.0), f64::from(out.height() as f32 / 2.0));
+        // source = Ri (dest - n) + c, so dest = R (source - c) + n with R the inverse of Ri.
+        let m = [cos_i, sin_i, -sin_i, cos_i];
+        let t = [1.0 + nx - (m[0] * (1.0 + cx) + m[1] * (1.0 + cy)), 1.0 + ny - (m[2] * (1.0 + cx) + m[3] * (1.0 + cy))];
+        astrot_core::wcs::remap_pixels(&mut out.meta, m, t);
+    }
     let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
         Some(m) => Some(transform(&Image::from_planar(sw, sh, 1, m)?)?.data().to_vec()),
         None => None,
@@ -369,29 +378,18 @@ fn exec_mirrorx_axis(e: &mut Engine, bottomup: bool) -> Result<Outcome> {
     if bottomup && is_bottom_up {
         return Ok(Outcome::msg("Image data is already bottom-up"));
     }
-    // WCS propagation (AST-001): horizontal flip negates cd[0] and cd[1], and adjusts CRPIX1.
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) {
-        let w = img.width() as f64;
-        let new_crpix1 = w + 1.0 - wcs.crpix[0];
-        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix1), "reference pixel X (mirrored)");
-        img.meta.set("CD1_1", astrot_core::CardValue::Real(-wcs.cd[0]), "CD matrix (mirrored X)");
-        img.meta.set("CD1_2", astrot_core::CardValue::Real(-wcs.cd[1]), "CD matrix (mirrored X)");
-    }
+    // The rows swap top and bottom: a pixel (x, y) lands at (x, h + 1 - y).
+    let h = img.height() as f64;
+    astrot_core::wcs::remap_pixels(&mut img.meta, [1.0, 0.0, 0.0, -1.0], [0.0, h + 1.0]);
     astrot_ops::mirror_x(img);
     let next = if is_bottom_up { "TOP-DOWN" } else { "BOTTOM-UP" };
     img.meta.set("ROWORDER", astrot_core::CardValue::Str(next.into()), "Order of the rows in image array");
     Ok(if bottomup { Outcome::msg("Mirroring image to convert to bottom-up data") } else { Outcome::default() })
 }
 fn exec_mirrory(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    // WCS propagation (AST-001): vertical flip negates cd[2] and cd[3], and adjusts CRPIX2.
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
-        let h = e.image()?.height() as f64;
-        let new_crpix2 = h + 1.0 - wcs.crpix[1];
-        let img = e.image_mut()?;
-        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix2), "reference pixel Y (mirrored)");
-        img.meta.set("CD2_1", astrot_core::CardValue::Real(-wcs.cd[2]), "CD matrix (mirrored Y)");
-        img.meta.set("CD2_2", astrot_core::CardValue::Real(-wcs.cd[3]), "CD matrix (mirrored Y)");
-    }
+    // The columns swap left and right: a pixel (x, y) lands at (w + 1 - x, y).
+    let w = e.image()?.width() as f64;
+    astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [-1.0, 0.0, 0.0, 1.0], [w + 1.0, 0.0]);
     astrot_ops::mirror_y(e.image_mut()?);
     Ok(Outcome::default())
 }
@@ -507,30 +505,12 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         out.concat()
     };
     let img = e.image_mut()?;
-    // Propagate the WCS (AST-001) before replacing the pixel data.
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) {
-        let rad = c.degrees.to_radians();
-        let (cos_a, sin_a) = (rad.cos(), rad.sin());
-        // Rotate the CD matrix: new_CD = R(θ) · old_CD.
-        let new_cd = [
-            cos_a * wcs.cd[0] - sin_a * wcs.cd[2],
-            cos_a * wcs.cd[1] - sin_a * wcs.cd[3],
-            sin_a * wcs.cd[0] + cos_a * wcs.cd[2],
-            sin_a * wcs.cd[1] + cos_a * wcs.cd[3],
-        ];
-        // Rotate the CRPIX around the centre of the source area, then shift to the new origin.
-        let cx = ax as f64 + aw as f64 / 2.0;
-        let cy = ay as f64 + ah as f64 / 2.0;
-        let dx = wcs.crpix[0] - cx;
-        let dy = wcs.crpix[1] - cy;
-        let new_crpix = [cos_a * dx - sin_a * dy + tw as f64 / 2.0, sin_a * dx + cos_a * dy + th as f64 / 2.0];
-        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated)");
-        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated)");
-        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated)");
-        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated)");
-        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated)");
-        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated)");
-    }
+    // The world coordinates move as the pixels do: the matrix the warp applies takes a source
+    // pixel (zero based, rows as stored) to its place in the result.
+    let k = astrot_register::global::prepare_h(&homography, 1.0, h, th);
+    let m = [k[0], k[1], k[3], k[4]];
+    let t = [k[2] + 1.0 - k[0] - k[1], k[5] + 1.0 - k[3] - k[4]];
+    astrot_core::wcs::remap_pixels(&mut img.meta, m, t);
     let new = img.with_data(tw, th, channels, data)?;
     *img = new;
     // The engine resets the selection to the new image.
@@ -550,57 +530,24 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn exec_rotatepi(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let (w, h) = {
         let img = e.image()?;
-        (img.width(), img.height())
+        (img.width() as f64, img.height() as f64)
     };
-    // WCS propagation (AST-001): 180° rotation inverts both axes.
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
-        let new_crpix = [w as f64 + 1.0 - wcs.crpix[0], h as f64 + 1.0 - wcs.crpix[1]];
-        let new_cd = [-wcs.cd[0], -wcs.cd[1], -wcs.cd[2], -wcs.cd[3]];
-        let img = e.image_mut()?;
-        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 180)");
-        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 180)");
-        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 180)");
-        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 180)");
-        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 180)");
-        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 180)");
-    }
+    astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [-1.0, 0.0, 0.0, -1.0], [w + 1.0, h + 1.0]);
     astrot_ops::rotate180(e.image_mut()?);
     Ok(Outcome::default())
 }
 fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    // WCS propagation (AST-001): 90° CW swaps axes, CRPIX transforms as (h+1-crpix2, crpix1).
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
-        let h = e.image()?.height() as f64;
-        let new_crpix = [h + 1.0 - wcs.crpix[1], wcs.crpix[0]];
-        // CD rotated by -90°: [[cd0,cd1],[cd2,cd3]] → [[cd2,cd3],[-cd0,-cd1]]
-        let new_cd = [wcs.cd[2], wcs.cd[3], -wcs.cd[0], -wcs.cd[1]];
-        let img = e.image_mut()?;
-        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 90 CW)");
-        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 90 CW)");
-        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 90 CW)");
-        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 90 CW)");
-        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 90 CW)");
-        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 90 CW)");
-    }
+    // A pixel (x, y) of the rows as stored lands at (h + 1 - y, x).
+    let h = e.image()?.height() as f64;
+    astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [0.0, -1.0, 1.0, 0.0], [h + 1.0, 0.0]);
     let img = e.image_mut()?;
     *img = astrot_ops::rotate90_cw(img)?;
     Ok(Outcome::default())
 }
 fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    // WCS propagation (AST-001): 90° CCW swaps axes, CRPIX transforms as (crpix2, w+1-crpix1).
-    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
-        let w = e.image()?.width() as f64;
-        let new_crpix = [wcs.crpix[1], w + 1.0 - wcs.crpix[0]];
-        // CD rotated by +90°: [[cd0,cd1],[cd2,cd3]] → [[-cd2,-cd3],[cd0,cd1]]
-        let new_cd = [-wcs.cd[2], -wcs.cd[3], wcs.cd[0], wcs.cd[1]];
-        let img = e.image_mut()?;
-        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 90 CCW)");
-        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 90 CCW)");
-        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 90 CCW)");
-        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 90 CCW)");
-        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 90 CCW)");
-        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 90 CCW)");
-    }
+    // A pixel (x, y) of the rows as stored lands at (y, w + 1 - x).
+    let w = e.image()?.width() as f64;
+    astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [0.0, 1.0, -1.0, 0.0], [0.0, w + 1.0]);
     let img = e.image_mut()?;
     *img = astrot_ops::rotate90_ccw(img)?;
     Ok(Outcome::default())
@@ -633,10 +580,19 @@ fn parse_binning(args: &[String]) -> Result<Value> {
     Ok(json!({ "factor": factor }))
 }
 
+/// The world coordinates of a frame scaled from `from` to `to` pixels: a pixel `p` (one based)
+/// lands at `s p + (1 - s) / 2`, the edges of the frame staying on the edges.
+pub(super) fn scale_wcs(meta: &mut astrot_core::Metadata, from: (usize, usize), to: (usize, usize)) {
+    let (sx, sy) = (to.0 as f64 / from.0 as f64, to.1 as f64 / from.1 as f64);
+    astrot_core::wcs::remap_pixels(meta, [sx, 0.0, 0.0, sy], [(1.0 - sx) / 2.0, (1.0 - sy) / 2.0]);
+}
+
 fn exec_binning(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let img = e.image_mut()?;
     *img = astrot_ops::bin_block(img, factor)?;
+    // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
+    scale_wcs(&mut img.meta, (factor, factor), (1, 1));
     let (w, h) = (img.width(), img.height());
     Ok(Outcome::msg(format!("Binning x{factor}: {w}x{h}")))
 }
@@ -646,6 +602,8 @@ fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let sum = p.get("sum").and_then(Value::as_bool).unwrap_or(false);
     let img = e.image_mut()?;
     *img = if super::plan_ushort(img) { astrot_ops::bin_u16(img, factor, sum)? } else { astrot_ops::bin(img, factor, sum)? };
+    // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
+    scale_wcs(&mut img.meta, (factor, factor), (1, 1));
     // `fits_binning`: the binning keywords are multiplied by the factor, or set to it when they
     // are 0 or 1. A missing keyword holds the engine's default (INT_MAX, `set_to_default_not_used`)
     // and is multiplied as a `guint`, wrapping around; a value read as 0 or less is 1
@@ -741,6 +699,7 @@ fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         astrot_ops::resample(img, nw, nh, c.interp, c.clamp)?
     };
+    scale_wcs(&mut img.meta, (w as usize, h as usize), (nw, nh));
     Ok(Outcome::msg(format!("Resample to {nw}x{nh}")))
 }
 
@@ -866,7 +825,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "crop",
             &[],
             "crop x y width height [-frame=bottomup|topdown]",
-            "Crop (Pipeline frame: y from the top of Pipeline's bottom-up display)",
+            "Crop (y counted from the bottom of the image)",
             &[Engine, Application, Toolkit],
             parse_crop,
             exec_crop,
@@ -905,7 +864,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "crop_rotate",
             &[],
             "crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=]",
-            "Crop and rotate (AstroT CropRotate)",
+            "Crop and rotate",
             &[Application],
             parse_crop_rotate,
             exec_crop_rotate,
@@ -1045,6 +1004,58 @@ mod tests {
         img
     }
 
+    /// Every geometric command keeps a star where the sky has it: the solution of the result,
+    /// its distortion included, puts the moved star at the coordinates it had before.
+    #[test]
+    fn the_geometric_commands_keep_the_sky() {
+        let (w, h) = (100usize, 80usize);
+        let mut base = wcs_image(w, h);
+        base.meta.set("CD1_2", CardValue::Real(-0.4 / 3600.0), "");
+        for (k, v) in [("A_2_0", 2e-4), ("A_1_1", -1e-4), ("A_0_2", 5e-5), ("B_2_0", -6e-5), ("B_1_1", 1.5e-4), ("B_0_2", -1e-4)] {
+            base.meta.set(k, CardValue::Real(v), "");
+        }
+        base.meta.set("A_ORDER", CardValue::Int(2), "");
+        base.meta.set("B_ORDER", CardValue::Int(2), "");
+        let (sx, sy) = (30usize, 20usize);
+        assert!(base.set(sx, sy, 0, 1.0));
+        let sky_of = |img: &Image, p: [f64; 2]| astrot_core::wcs::Wcs::from_meta(&img.meta).unwrap().pixel_to_world(p).unwrap();
+        let before = sky_of(&base, [sx as f64 + 1.0, sy as f64 + 1.0]);
+        for line in [
+            "rotatepi",
+            "rot90cw",
+            "rot90ccw",
+            "mirrorx",
+            "mirrory",
+            "crop 10 15 60 50",
+            "rotate 30",
+            "rotate -angle=343 -nocrop",
+            "rotate 123.5 -nocrop -interp=area",
+        ] {
+            let mut e = Engine::new();
+            e.image = Some(base.clone());
+            e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+            let out = e.image().unwrap();
+            let (ow, oh) = (out.width(), out.height());
+            let plane = out.plane(0).unwrap();
+            // The star: the weighted centre of the bright pixels.
+            let peak = plane.iter().copied().fold(0.0f32, f32::max);
+            let (mut mx, mut my, mut n) = (0.0f64, 0.0f64, 0.0f64);
+            for y in 0..oh {
+                for x in 0..ow {
+                    let v = f64::from(plane[y * ow + x]);
+                    if v > f64::from(peak) * 0.2 {
+                        mx += x as f64 * v;
+                        my += y as f64 * v;
+                        n += v;
+                    }
+                }
+            }
+            let after = sky_of(out, [mx / n + 1.0, my / n + 1.0]);
+            let arcsec = ((after[0] - before[0]) * before[1].to_radians().cos()).hypot(after[1] - before[1]) * 3600.0;
+            assert!(arcsec < 0.6, "{line}: the star moved {arcsec:.2} arcsec on the sky");
+        }
+    }
+
     #[test]
     fn rotate180_propagates_the_wcs() {
         let mut engine = Engine::new();
@@ -1101,30 +1112,5 @@ mod tests {
         let centre = wcs.pixel_to_world([wcs.crpix[0], wcs.crpix[1]]).unwrap();
         assert!((centre[0] - 180.0).abs() < 0.01, "ra={}", centre[0]);
         assert!((centre[1] - 45.0).abs() < 0.01, "dec={}", centre[1]);
-    }
-
-    #[test]
-    fn mirrorx_propagates_the_wcs() {
-        use astrot_core::CardValue;
-        let mut engine = Engine::new();
-        let mut img = Image::new(100, 80, 1).expect("a frame");
-        let s = 1.0 / 3600.0;
-        img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
-        img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
-        img.meta.set("CRPIX1", CardValue::Real(50.0), "");
-        img.meta.set("CRPIX2", CardValue::Real(40.0), "");
-        img.meta.set("CRVAL1", CardValue::Real(180.0), "");
-        img.meta.set("CRVAL2", CardValue::Real(45.0), "");
-        img.meta.set("CD1_1", CardValue::Real(-s), "");
-        img.meta.set("CD1_2", CardValue::Real(0.0), "");
-        img.meta.set("CD2_1", CardValue::Real(0.0), "");
-        img.meta.set("CD2_2", CardValue::Real(s), "");
-        engine.image = Some(img);
-        engine.exec_line("mirrorx").unwrap();
-        let wcs = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
-        // After horizontal mirror of width 100: new CRPIX1 = 101 - 50 = 51
-        assert!((wcs.crpix[0] - 51.0).abs() < 0.01, "crpix1={}", wcs.crpix[0]);
-        // CD should be negated: original -s becomes +s.
-        assert!((wcs.cd[0] - s).abs() < 1e-12, "cd[0]={}", wcs.cd[0]);
     }
 }

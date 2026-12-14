@@ -295,7 +295,6 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Effects/RawEditor (Light and Color)", Tool("raw_editor")),
     m("Process/Effects/FX (Orton, Bloom, Vignette)", Tool("fx")),
     m("Process/Effects/AstroSpike (Diffraction Spikes)", Tool("astrospike")),
-    m("Process/Effects/Diffraction Spikes (Telescope Pupil)", Tool("star_spikes")),
     m("Process/Effects/Signature Insert...", Tool("signature_insert")),
     // --- Stacking: the reference entries in the reference order, then the other tools ---
     m("Stacking/New Project...", Ui(UiAction::StackingNew)),

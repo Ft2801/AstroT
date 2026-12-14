@@ -5,6 +5,15 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.0.4
+
+- New images created by a tool ask to be saved before closing
+- Wider panel for the previews of minimized images
+- The installer follows the language of the system
+- Stretch tools stay open after Apply
+- New star detection logic in AstroSpike
+- Other minor fixes
+
 ## v1.0.3
 
 - Updates install in place: a progress bar only, no wizard, AstroT starts again by itself, with a log of the installation

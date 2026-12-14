@@ -29,7 +29,10 @@ const LUMA_R: f32 = 0.2126;
 const LUMA_G: f32 = 0.7152;
 const LUMA_B: f32 = 0.0722;
 
-/// One detected star (the engine `AstroSpike::Star`).
+/// The brush a star is placed with on the canvas until the user changes it, in image pixels.
+pub const DEFAULT_PLACED_STAR: f32 = 20.0;
+
+/// One detected star.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SpikeStar {
     pub x: f32,
@@ -37,6 +40,12 @@ pub struct SpikeStar {
     pub brightness: f32,
     pub radius: f32,
     pub color: [u8; 3],
+    /// Pixels of the core above each level of the Threshold slider (140, 150, ... 240).
+    #[serde(default)]
+    pub areas: [u32; 11],
+    /// A star placed by hand on the canvas.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 /// Complete rendering configuration (the engine `AstroSpike::Config`).
@@ -76,7 +85,7 @@ pub struct SpikeConfig {
 impl Default for SpikeConfig {
     fn default() -> Self {
         Self {
-            threshold: 80.0,
+            threshold: 100.0,
             star_amount: 100.0,
             min_star_size: 0.0,
             max_star_size: 100.0,
@@ -108,332 +117,452 @@ impl Default for SpikeConfig {
     }
 }
 
-/// Eight-bit RGB of the image, as the engine builds it from `getDisplayImage(Display_Linear)`.
-fn to_rgb8(img: &Image) -> (Vec<u8>, usize, usize) {
-    let (w, h) = (img.width(), img.height());
-    let ch = img.channels();
-    let mut out = vec![0u8; w * h * 3];
-    // The engine reads the linear display LUT, which maps v to round(v * 255).
-    let q = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 };
-    let plane = w * h;
-    let data = img.data();
-    crate::parx::chunks_exact_mut_enum(&mut out[..], 3, |i, o| {
-        let (r, g, b) = if ch >= 3 { (data[i], data[plane + i], data[2 * plane + i]) } else { (data[i], data[i], data[i]) };
-        o[0] = q(r);
-        o[1] = q(g);
-        o[2] = q(b);
-    });
-    (out, w, h)
-}
-
-/// Rec. 709 grey of the eight-bit image, as the engine computes `grayRow[x]`.
-fn to_gray8(rgb: &[u8]) -> Vec<u8> {
-    crate::parx::collect_range(rgb.len() / 3, |i| {
-        let p = &rgb[i * 3..i * 3 + 3];
-        (LUMA_R * p[0] as f32 + LUMA_G * p[1] as f32 + LUMA_B * p[2] as f32) as u8
-    })
-}
-
-/// Separable Gaussian blur with `cv::BORDER_REFLECT_101`, matching
-/// `cv::GaussianBlur(gray, blurred, Size(0, 0), 1.5)` closely enough for detection.
-fn gaussian_blur_8u(src: &[u8], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    // OpenCV's automatic size: ksize = round(sigma * 3) * 2 + 1 (round half to even).
-    let ksize = ((sigma * 3.0).round_ties_even() as usize) * 2 + 1;
-    let k = ksize as isize;
-    let r = (ksize - 1) as isize / 2;
-    let mut kernel = vec![0.0f32; ksize];
-    let mut sum = 0.0f32;
-    for (i, kv) in kernel.iter_mut().enumerate() {
-        let d = i as f32 - r as f32;
-        *kv = (-(d * d) / (2.0 * sigma * sigma)).exp();
-        sum += *kv;
-    }
-    crate::parx::each_mut(&mut (kernel)[..], |kv| {
-        *kv /= sum;
-    });
-    let reflect = |v: isize, n: isize| -> isize {
-        if n == 1 {
-            return 0;
-        }
-        let mut v = v;
-        while v < 0 || v >= n {
-            v = if v < 0 { -v } else { 2 * (n - 1) - v };
-        }
-        v
-    };
-    let mut tmp = vec![0.0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row_out| {
-        for (x, out) in row_out.iter_mut().enumerate() {
-            let mut acc = 0.0f32;
-            for (i, kv) in kernel.iter().enumerate() {
-                let sx = reflect(x as isize + i as isize - r, w as isize) as usize;
-                acc += src[y * w + sx] as f32 * kv;
-            }
-            *out = acc;
-        }
-    });
-    let mut out = vec![0.0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w as isize {
-            let mut acc = 0.0f32;
-            for (i, kv) in kernel.iter().enumerate() {
-                let sy = reflect(y as isize + i as isize - r, h as isize) as usize;
-                acc += tmp[sy * w + x as usize] * kv;
-            }
-            row_out[x as usize] = acc;
-        }
-    });
-    let _ = k;
-    out
-}
-
 /// Smoothstep as in the engine sources.
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Detect stars with the engine algorithm. Returns stars sorted by brightness, largest first.
-pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
-    let (rgb, w, h) = to_rgb8(img);
-    let gray = to_gray8(&rgb);
-    let blurred = gaussian_blur_8u(&gray, w, h, 1.5);
-    let bl = |x: usize, y: usize| -> f32 { blurred[y * w + x] };
-    let gr = |x: usize, y: usize| -> f32 { gray[y * w + x] as f32 };
+/// The peak a star must reach for the Threshold slider, on the eight-bit scale of the image as it
+/// is: from 140 (1) to 240 (100). A linear frame has no star this bright and gives none.
+fn level_of(threshold: f32) -> f32 {
+    140.0 + (threshold.clamp(1.0, 100.0) - 1.0) * 100.0 / 99.0
+}
 
-    // Background: histogram median of the blurred image.
-    let mut hist = [0u32; 256];
-    for (slot, count) in
-        hist.iter_mut().zip(crate::parx::histogram(&blurred[..], 256, |v| Some((v.round().clamp(0.0, 255.0) as usize).min(255))))
-    {
-        *slot = count as u32;
+/// The lowest light a star core is looked for at, on the eight-bit scale.
+const FLOOR: f32 = 140.0;
+/// How far a star core must rise above the sky around it, on the eight-bit scale.
+const CONTRAST: f32 = 30.0;
+
+/// The levels of the Threshold slider the area of each star is counted at: 140, 150, ... 240.
+const LEVELS: usize = 11;
+
+/// The eight-bit luminance of an image as it is and the sky around each pixel, for growing the
+/// core of a star.
+struct Field {
+    lum: Vec<f32>,
+    w: usize,
+    h: usize,
+    blocks: Vec<f32>,
+    bw: usize,
+    bh: usize,
+}
+
+/// The side of the blocks the sky is measured on.
+const BLOCK: usize = 96;
+
+impl Field {
+    fn new(img: &Image) -> Option<Self> {
+        let (w, h, ch) = (img.width(), img.height(), img.channels());
+        if w < 3 || h < 3 || ch == 0 {
+            return None;
+        }
+        let data = img.data();
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
+        let lum: Vec<f32> = crate::parx::collect_range(w * h, |i| {
+            let at = |c: usize| q(data[c.min(ch - 1) * w * h + i]);
+            LUMA_R * at(0) + LUMA_G * at(1) + LUMA_B * at(2)
+        });
+        // The sky: the median light of each block (every third pixel).
+        let (bw, bh) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
+        let blocks: Vec<f32> = crate::parx::collect_range(bw * bh, |b| {
+            let (x0, y0) = ((b % bw) * BLOCK, (b / bw) * BLOCK);
+            let mut v: Vec<f32> = (y0..(y0 + BLOCK).min(h))
+                .step_by(3)
+                .flat_map(|y| (x0..(x0 + BLOCK).min(w)).step_by(3).map(move |x| (x, y)))
+                .map(|(x, y)| lum[y * w + x])
+                .collect();
+            let mid = v.len() / 2;
+            v.select_nth_unstable_by(mid, f32::total_cmp);
+            v[mid]
+        });
+        Some(Self { lum, w, h, blocks, bw, bh })
     }
-    let total = (w * h) as u32;
-    let mut cumulative = 0u32;
-    let mut bg_int = 0usize;
-    for (v, count) in hist.iter().enumerate() {
-        cumulative += count;
-        if cumulative * 2 >= total {
-            bg_int = v;
-            break;
+
+    /// The sky around pixel `i`: the median of the 3 x 3 blocks around it.
+    fn sky_at(&self, i: usize) -> f32 {
+        let (bx, by) = ((i % self.w) / BLOCK, (i / self.w) / BLOCK);
+        let mut v: Vec<f32> = Vec::with_capacity(9);
+        for y in by.saturating_sub(1)..=(by + 1).min(self.bh - 1) {
+            for x in bx.saturating_sub(1)..=(bx + 1).min(self.bw - 1) {
+                v.push(self.blocks[y * self.bw + x]);
+            }
+        }
+        let mid = v.len() / 2;
+        v.select_nth_unstable_by(mid, f32::total_cmp);
+        v[mid]
+    }
+
+    /// The light around the star whose peak is `peak`, at its own scale: the median of a ring
+    /// one and a half to three times the distance where its light stops falling (followed out
+    /// along eight directions, past a burnt flat top), or the sky of the blocks when that is
+    /// brighter. A small star inside a cloud sees the cloud, a large burnt star sees the sky
+    /// past its glow.
+    fn local_sky(&self, peak: usize) -> f32 {
+        let (w, h, lum) = (self.w, self.h, &self.lum);
+        let sky = self.sky_at(peak);
+        let top = lum[peak];
+        let (px, py) = ((peak % w) as f32, (peak / w) as f32);
+        let at = |x: f32, y: f32| -> Option<f32> {
+            let (xi, yi) = (x.round(), y.round());
+            (xi >= 0.0 && yi >= 0.0 && xi < w as f32 && yi < h as f32).then(|| lum[yi as usize * w + xi as usize])
+        };
+        let mut reach: Vec<f32> = (0..8)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let (dx, dy) = (a.cos(), a.sin());
+                let v = |d: f32| at(px + dx * d, py + dy * d);
+                (1..400)
+                    .map(|d| d as f32)
+                    .find(|&d| match (v(d), v(d + 2.0)) {
+                        (Some(here), Some(on)) => here <= sky || (here < top - 2.0 && here - on < (0.02 * (top - here)).max(1.0)),
+                        _ => true,
+                    })
+                    .unwrap_or(400.0)
+            })
+            .collect();
+        reach.sort_by(f32::total_cmp);
+        let edge = reach[4].max(1.0);
+        let mut ring: Vec<f32> = Vec::with_capacity(96);
+        for k in 0..32 {
+            let a = k as f32 * std::f32::consts::TAU / 32.0;
+            for m in [1.5f32, 2.25, 3.0] {
+                if let Some(v) = at(px + a.cos() * edge * m, py + a.sin() * edge * m) {
+                    ring.push(v);
+                }
+            }
+        }
+        if ring.is_empty() {
+            return sky;
+        }
+        let mid = ring.len() / 2;
+        ring.select_nth_unstable_by(mid, f32::total_cmp);
+        sky.max(ring[mid].min(top))
+    }
+
+    /// The brightest pixel reached climbing from `start`.
+    fn climb(&self, start: usize) -> usize {
+        let (w, h) = (self.w, self.h);
+        let mut at = start;
+        loop {
+            let (x, y) = (at % w, at / w);
+            let mut best = at;
+            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let n = ny * w + nx;
+                    if self.lum[n] > self.lum[best] {
+                        best = n;
+                    }
+                }
+            }
+            if best == at {
+                return at;
+            }
+            at = best;
         }
     }
-    let bg = bg_int as f64;
-    let half = bg_int.min(30);
-    let (mut sum_n, mut sum_sq, mut count_n) = (0.0f64, 0.0f64, 0u32);
-    for (v, count) in hist.iter().enumerate().take(bg_int + 1).skip(bg_int.saturating_sub(half)) {
-        sum_n += v as f64 * f64::from(*count);
-        sum_sq += (v * v) as f64 * f64::from(*count);
-        count_n += *count;
-    }
-    let mean_n = if count_n > 0 { sum_n / count_n as f64 } else { bg };
-    let var_n = if count_n > 1 { (sum_sq / count_n as f64 - mean_n * mean_n).max(1.0) } else { 1.0 };
-    let bg_noise = var_n.sqrt();
-    let threshold = (bg + 5.0 * bg_noise).max(bg + 3.0).min(250.0) as f32;
 
-    let local_r: isize = 3;
-    // Each row is scanned on its own (the skips of the scan never leave the row); the rows are
-    // joined in order, so the list is the one of the scan in order.
-    let row_stars = |y: usize| -> Vec<SpikeStar> {
-        let mut found: Vec<SpikeStar> = Vec::new();
-        let mut x = local_r as usize;
-        while x < w - local_r as usize {
-            let pixel = bl(x, y);
-            if pixel <= threshold {
-                x += 1;
+    /// Grow the core of the star whose peak is `peak` into `region`, brightest pixels first,
+    /// while the light keeps going down (a neighbour clearly brighter than the darkest point
+    /// reached is the slope of another star) and stays above the floor: the higher of the
+    /// slider floor, a fifth of the peak, and 40 % of the way from the light around the star
+    /// ([`Field::local_sky`]) to the peak, so a star inside a bright cloud ends where it rises
+    /// above the cloud.
+    fn grow(
+        &self,
+        peak: usize,
+        taken: &mut [bool],
+        queue: &mut std::collections::BinaryHeap<(u32, std::cmp::Reverse<usize>)>,
+        region: &mut Vec<usize>,
+    ) {
+        let (w, h, lum) = (self.w, self.h, &self.lum);
+        let top = lum[peak];
+        let sky = self.local_sky(peak);
+        let floor = FLOOR.max(top * 0.2).max(sky + 0.4 * (top - sky));
+        let cap = 1000 + (top / 255.0 * 50_000.0) as usize;
+        let mut lowest = top;
+        queue.clear();
+        region.clear();
+        // A non-negative f32 orders as its bits.
+        queue.push((top.max(0.0).to_bits(), std::cmp::Reverse(peak)));
+        while let Some((_, std::cmp::Reverse(i))) = queue.pop() {
+            if taken[i] || lum[i] <= floor || region.len() >= cap {
                 continue;
             }
-            let mut is_max = true;
-            'scan: for dy in -local_r..=local_r {
-                for dx in -local_r..=local_r {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = (x as isize + dx) as usize;
-                    let ny = (y as isize + dy) as usize;
-                    let neighbor = bl(nx, ny);
-                    if neighbor > pixel {
-                        is_max = false;
-                        break 'scan;
-                    }
-                    if neighbor == pixel && (dx < 0 || (dx == 0 && dy < 0)) {
-                        is_max = false;
-                        break 'scan;
-                    }
+            taken[i] = true;
+            region.push(i);
+            lowest = lowest.min(lum[i]);
+            let (x, y) = (i % w, i / w);
+            let climb_limit = lowest + (lowest * 0.15).max(10.0);
+            let next = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+            for n in next.into_iter().flatten() {
+                if !taken[n] && lum[n] <= climb_limit {
+                    queue.push((lum[n].max(0.0).to_bits(), std::cmp::Reverse(n)));
                 }
             }
-            if !is_max {
-                x += 1;
-                continue;
-            }
-
-            let peak_x = x;
-            let peak_y = y;
-            x += local_r as usize;
-
-            // Saturated plateau: re-centre on its midpoint.
-            let mut min_neighbor8 = 255.0f32;
-            for dy in -1i32..=1 {
-                for dx in -1i32..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = (peak_x as i32 + dx) as usize;
-                    let ny = (peak_y as i32 + dy) as usize;
-                    min_neighbor8 = min_neighbor8.min(bl(nx, ny));
-                }
-            }
-            let has_saturated = pixel >= 240.0 && (pixel - min_neighbor8) <= 10.0;
-            let mut p_cx = peak_x;
-            let mut p_cy = peak_y;
-            let mut plateau_ext_r = 0usize;
-            let mut plateau_ext_d = 0usize;
-            if has_saturated {
-                let sat_floor = pixel - 10.0;
-                while p_cx + plateau_ext_r + 1 < w && bl(p_cx + plateau_ext_r + 1, p_cy) >= sat_floor {
-                    plateau_ext_r += 1;
-                }
-                while p_cy + plateau_ext_d + 1 < h && bl(p_cx, p_cy + plateau_ext_d + 1) >= sat_floor {
-                    plateau_ext_d += 1;
-                }
-                p_cx = (peak_x + plateau_ext_r / 2).min(w - 1);
-                p_cy = (peak_y + plateau_ext_d / 2).min(h - 1);
-                if plateau_ext_r > local_r as usize {
-                    x += plateau_ext_r - local_r as usize;
-                }
-            }
-
-            // Squared-intensity centroid over +-3 pixels.
-            let refine_r: isize = 3;
-            let py0 = (p_cy as isize - refine_r).max(0) as usize;
-            let py1 = ((p_cy as isize + refine_r) as usize).min(h - 1);
-            let px0 = (p_cx as isize - refine_r).max(0) as usize;
-            let px1 = ((p_cx as isize + refine_r) as usize).min(w - 1);
-            let (mut rc_x, mut rc_y, mut total_w, mut peak_val) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for py in py0..=py1 {
-                for px in px0..=px1 {
-                    let val = gr(px, py);
-                    let weight = val * val;
-                    rc_x += px as f32 * weight;
-                    rc_y += py as f32 * weight;
-                    total_w += weight;
-                    if val > peak_val {
-                        peak_val = val;
-                    }
-                }
-            }
-            let cx = if total_w > 0.0 { rc_x / total_w } else { p_cx as f32 };
-            let cy = if total_w > 0.0 { rc_y / total_w } else { p_cy as f32 };
-            let icx = (cx.round() as isize).clamp(0, w as isize - 1) as usize;
-            let icy = (cy.round() as isize).clamp(0, h as isize - 1) as usize;
-
-            // Local background from eight compass probes.
-            let probe_r = (plateau_ext_r.max(plateau_ext_d) + 8).max(10);
-            let pdx: [isize; 8] =
-                [probe_r as isize, probe_r as isize, 0, -(probe_r as isize), -(probe_r as isize), -(probe_r as isize), 0, probe_r as isize];
-            let pdy: [isize; 8] =
-                [0, probe_r as isize, probe_r as isize, probe_r as isize, 0, -(probe_r as isize), -(probe_r as isize), -(probe_r as isize)];
-            let mut probes = [0.0f32; 8];
-            for p in 0..8 {
-                let spx = (icx as isize + pdx[p]).clamp(0, w as isize - 1) as usize;
-                let spy = (icy as isize + pdy[p]).clamp(0, h as isize - 1) as usize;
-                probes[p] = bl(spx, spy);
-            }
-            probes.sort_by(|a, b| crate::parx::cmp_nan_last(*a, *b));
-            let local_bg = (probes[3] + probes[4]) * 0.5;
-
-            // Half-maximum scan on four axes, with sub-pixel interpolation.
-            let half_max = local_bg + (peak_val - local_bg) * 0.5;
-            let scan = |dx: isize, dy: isize| -> f32 {
-                for step in 1..=40isize {
-                    let spx = icx as isize + dx * step;
-                    let spy = icy as isize + dy * step;
-                    if spx < 0 || spx >= w as isize || spy < 0 || spy >= h as isize {
-                        return step as f32;
-                    }
-                    let val = gr(spx as usize, spy as usize);
-                    if val < half_max {
-                        let prev = gr((spx - dx) as usize, (spy - dy) as usize);
-                        let denom = prev - val;
-                        return (step - 1) as f32 + if denom > 0.0 { (prev - half_max) / denom } else { 0.5 };
-                    }
-                }
-                40.0
-            };
-            let hw_r = scan(1, 0);
-            let hw_l = scan(-1, 0);
-            let hw_d = scan(0, 1);
-            let hw_u = scan(0, -1);
-            let radius = ((hw_r + hw_l + hw_d + hw_u) * 0.25).max(0.5);
-
-            // Core colour, weighted by squared luminance.
-            let color_r = (radius.ceil() as usize).max(1);
-            let cy0 = icy.saturating_sub(color_r);
-            let cy1 = (icy + color_r).min(h - 1);
-            let cx0 = icx.saturating_sub(color_r);
-            let cx1 = (icx + color_r).min(w - 1);
-            let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for py in cy0..=cy1 {
-                for px in cx0..=cx1 {
-                    let lum = gr(px, py);
-                    if lum < peak_val * 0.5 {
-                        continue;
-                    }
-                    let weight = lum * lum;
-                    let o = (py * w + px) * 3;
-                    sr += rgb[o] as f32 * weight;
-                    sg += rgb[o + 1] as f32 * weight;
-                    sb += rgb[o + 2] as f32 * weight;
-                    sw += weight;
-                }
-            }
-            let avg_r = if sw > 0.0 { sr / sw } else { 255.0 };
-            let avg_g = if sw > 0.0 { sg / sw } else { 255.0 };
-            let avg_b = if sw > 0.0 { sb / sw } else { 255.0 };
-
-            let local_range = 255.0 - local_bg;
-            let brightness = if local_range > 0.0 { ((peak_val - local_bg) / local_range).clamp(0.0, 1.0) } else { 1.0 };
-
-            found.push(SpikeStar {
-                x: cx,
-                y: cy,
-                brightness,
-                radius,
-                color: [avg_r.min(255.0) as u8, avg_g.min(255.0) as u8, avg_b.min(255.0) as u8],
-            });
         }
-        found
-    };
-    let mut found: Vec<SpikeStar> = {
-        use rayon::prelude::*;
-        let rows: Vec<Vec<SpikeStar>> = (local_r as usize..h.saturating_sub(local_r as usize)).into_par_iter().map(row_stars).collect();
-        rows.into_iter().flatten().collect()
-    };
+    }
+}
 
-    // Brightest first, then collapse detections closer than 0.9 of the radius sum.
-    crate::parx::sort_stable(&mut found[..], |a, b| crate::parx::cmp_nan_last(b.brightness, a.brightness));
+/// Count the area of each star at every level of the Threshold slider: the core grown from the
+/// brightest pixel at its centre, the brightest stars first so the glow they share goes to the
+/// brighter one. The size of a star is the area of its core above the level of the slider, so a
+/// large burnt star is large and a small sharp one stays small whatever its peak. Stars placed
+/// by hand keep their size.
+pub fn measure_areas(img: &Image, stars: &mut [SpikeStar]) {
+    let Some(field) = Field::new(img) else {
+        return;
+    };
+    let (w, h) = (field.w, field.h);
+    let mut order: Vec<usize> = (0..stars.len()).filter(|&i| !stars[i].manual).collect();
+    order.sort_by(|&a, &b| crate::parx::cmp_nan_last(stars[b].brightness, stars[a].brightness).then(a.cmp(&b)));
+    let mut taken = vec![false; w * h];
+    let mut queue = std::collections::BinaryHeap::new();
+    let mut region: Vec<usize> = Vec::new();
+    for i in order {
+        let s = &mut stars[i];
+        s.areas = [0; LEVELS];
+        let (x, y) = (s.x.round(), s.y.round());
+        if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
+            continue;
+        }
+        let peak = field.climb(y as usize * w + x as usize);
+        if taken[peak] {
+            continue;
+        }
+        field.grow(peak, &mut taken, &mut queue, &mut region);
+        // The peak the Threshold reads, on the same eight-bit light the areas are counted on.
+        s.brightness = field.lum[peak] / 255.0;
+        for &p in &region {
+            let l = field.lum[p];
+            for (k, a) in s.areas.iter_mut().enumerate() {
+                if l > FLOOR + 10.0 * k as f32 {
+                    *a += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The stars of the image as it is found from their cores (no stretch: a linear frame has no
+/// core bright enough and gives none). Every core brighter than [`FLOOR`] is grown from its peak,
+/// brightest pixels first, while the light keeps going down, so two stars touching each other
+/// stay apart; it ends where it rises above the sky around it, so a star inside a bright cloud
+/// stays small. Humps of clouds (little rise above the light around them), long or ragged
+/// shapes and broad glows around a small top are left out. The radius is the one of the area of
+/// the core; the colour is left white.
+pub fn core_stars(img: &Image) -> Vec<SpikeStar> {
+    let Some(field) = Field::new(img) else {
+        return Vec::new();
+    };
+    let (w, h, lum) = (field.w, field.h, &field.lum[..]);
+
+    // Peaks: every other pixel above the floor, climbed up to the brightest pixel near it.
+    let seeds: Vec<usize> = (0..h).step_by(2).flat_map(|y| (0..w).step_by(2).map(move |x| y * w + x)).collect();
+    let mut peaks: Vec<usize> =
+        crate::parx::map_collect(&seeds[..], |&i| (lum[i] > FLOOR).then(|| field.climb(i))).into_iter().flatten().collect();
+    peaks.sort_unstable();
+    peaks.dedup();
+    peaks.sort_by(|a, b| lum[*b].total_cmp(&lum[*a]).then(a.cmp(b)));
+
+    let mut taken = vec![false; w * h];
+    let mut found: Vec<SpikeStar> = Vec::new();
+    // The core grows from its brightest pixels down (a non-negative f32 orders as its bits).
+    let mut queue: std::collections::BinaryHeap<(u32, std::cmp::Reverse<usize>)> = std::collections::BinaryHeap::new();
+    let mut region: Vec<usize> = Vec::new();
+    for peak in peaks {
+        if taken[peak] {
+            continue;
+        }
+        let top = lum[peak];
+        let sky = field.sky_at(peak);
+        // A star stands clearly above the sky around it; a hump of a bright cloud does not.
+        if top - sky < CONTRAST {
+            continue;
+        }
+        field.grow(peak, &mut taken, &mut queue, &mut region);
+        // A core of fewer than 4 pixels is a hot pixel or noise, not a star.
+        if region.len() < 4 {
+            continue;
+        }
+        let n = region.len() as f32;
+        let (mut sx, mut sy, mut sl) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0usize, h, 0usize);
+        for &i in &region {
+            let (x, y, l) = (i % w, i / w, lum[i]);
+            sx += x as f64 * l as f64;
+            sy += y as f64 * l as f64;
+            sl += l as f64;
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+        }
+        // Shape: an elongated or ragged region is not a star (below 25 pixels the grid and a
+        // close neighbour decide the shape more than the star does). An arc or a ring of the
+        // glow around a brighter star has its centre outside itself, in the star it wraps.
+        if region.len() >= 25 {
+            let centre = (sy / sl).round() as usize * w + (sx / sl).round() as usize;
+            if !region.contains(&centre) {
+                continue;
+            }
+            let (mx, my) = (region.iter().map(|i| (i % w) as f32).sum::<f32>() / n, region.iter().map(|i| (i / w) as f32).sum::<f32>() / n);
+            let (mut a, mut b, mut c) = (0.0f32, 0.0f32, 0.0f32);
+            for &i in &region {
+                let (dx, dy) = ((i % w) as f32 - mx, (i / w) as f32 - my);
+                a += dx * dx;
+                b += dy * dy;
+                c += dx * dy;
+            }
+            let (a, b, c) = (a / n, b / n, c / n);
+            let spread = ((a - b) * (a - b) + 4.0 * c * c).sqrt();
+            let (major, minor) = ((a + b + spread) * 0.5, (a + b - spread) * 0.5);
+            if minor > 0.0 && (major / minor).sqrt() > 1.5 {
+                continue;
+            }
+        }
+        // The light just outside the core, at the scale of the star: a star stands well above
+        // it, a hump of a bright cloud barely does. Between the two only a star with a burnt core
+        // as large as itself stays (a broad glow around a small top is a cloud).
+        let r = (n / std::f32::consts::PI).sqrt();
+        let (cx, cy) = ((sx / sl) as f32, (sy / sl) as f32);
+        let (inner, outer) = (r + 2.0, 2.0 * r + 4.0);
+        let reach = outer.ceil() as isize;
+        let step = ((reach / 24).max(1)) as usize;
+        let mut ring: Vec<f32> = Vec::new();
+        for dy in (-reach..=reach).step_by(step) {
+            for dx in (-reach..=reach).step_by(step) {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                let (px, py) = (cx.round() as isize + dx, cy.round() as isize + dy);
+                if d >= inner && d <= outer && px >= 0 && py >= 0 && px < w as isize && py < h as isize {
+                    ring.push(lum[py as usize * w + px as usize]);
+                }
+            }
+        }
+        if !ring.is_empty() {
+            let mid = ring.len() / 2;
+            ring.select_nth_unstable_by(mid, f32::total_cmp);
+            let rise = top - ring[mid];
+            if rise < CONTRAST * 0.8 {
+                continue;
+            }
+            if rise < CONTRAST * 2.0 {
+                let core = region.iter().filter(|&&i| lum[i] >= top - 8.0).count() as f32;
+                if r > 4.0 * (core / std::f32::consts::PI).sqrt() + 4.0 {
+                    continue;
+                }
+            }
+        }
+        let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+        if bw.max(bh) / bw.min(bh) > 5.0 || (region.len() > 50 && n / (bw * bh) < 0.1) {
+            continue;
+        }
+        found.push(SpikeStar {
+            x: (sx / sl) as f32,
+            y: (sy / sl) as f32,
+            brightness: top / 255.0,
+            radius: r.max(0.5),
+            color: [255; 3],
+            areas: [0; LEVELS],
+            manual: false,
+        });
+    }
+
+    // A small or much fainter detection against a larger star is a piece of that star.
+    crate::parx::sort_stable(&mut found[..], |a, b| crate::parx::cmp_nan_last(b.radius, a.radius));
     let mut merged: Vec<SpikeStar> = Vec::with_capacity(found.len());
     for s in found {
-        let duplicate = merged.iter().any(|e| {
-            let dx = s.x - e.x;
-            let dy = s.y - e.y;
-            let merge_r = (e.radius + s.radius) * 0.9;
-            dx * dx + dy * dy < merge_r * merge_r
+        let part = merged.iter().any(|e| {
+            let d = ((s.x - e.x).powi(2) + (s.y - e.y).powi(2)).sqrt();
+            let minor = s.radius < 5.0 || s.brightness < 0.4 * e.brightness;
+            d < (e.radius + s.radius) * if minor { 1.2 } else { 0.25 }
         });
-        if !duplicate {
+        if !part {
             merged.push(s);
         }
     }
+    crate::parx::sort_stable(&mut merged[..], |a, b| crate::parx::cmp_nan_last(b.brightness * b.radius, a.brightness * a.radius));
     merged
 }
 
-/// The engine `filterStarsByThreshold`: the slider maps [1..100] to a brightness cutoff [0..0.92].
+/// The colour of each star: the light of its glow, the ring between 1.5 and 3 radii where a
+/// burnt star still shows it, less the light of the sky beyond it (the median of the ring
+/// between 4 and 6 radii). A star in a red cloud keeps its own colour and not the cloud's; the
+/// colour keeps the brightness of the glow. Where the glow barely rises above the sky the ring
+/// itself is the colour.
+pub fn colour_stars(img: &Image, stars: &mut [SpikeStar]) {
+    let (w, h, ch) = (img.width(), img.height(), img.channels());
+    if w == 0 || h == 0 || ch == 0 {
+        return;
+    }
+    let data = img.data();
+    let plane = w * h;
+    let px = |c: usize, i: usize| data[c.min(ch - 1) * plane + i].clamp(0.0, 1.0) * 255.0;
+    crate::parx::each_mut(stars, |s| {
+        let r = s.radius.max(2.0);
+        let reach = (r * 6.0).ceil() as isize;
+        let step = ((reach / 24).max(1)) as usize;
+        let (mut glow, mut count) = ([0.0f32; 3], 0.0f32);
+        let mut sky: [Vec<f32>; 3] = Default::default();
+        for dy in (-reach..=reach).step_by(step) {
+            for dx in (-reach..=reach).step_by(step) {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                let (x, y) = (s.x.round() as isize + dx, s.y.round() as isize + dy);
+                if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
+                    continue;
+                }
+                let i = y as usize * w + x as usize;
+                if d >= r * 1.5 && d <= r * 3.0 {
+                    for (c, a) in glow.iter_mut().enumerate() {
+                        *a += px(c, i);
+                    }
+                    count += 1.0;
+                } else if d >= r * 4.0 && d <= r * 6.0 {
+                    for (c, v) in sky.iter_mut().enumerate() {
+                        v.push(px(c, i));
+                    }
+                }
+            }
+        }
+        if count == 0.0 {
+            s.color = [255; 3];
+            return;
+        }
+        let glow = glow.map(|v| v / count);
+        let median = |v: &mut Vec<f32>| -> f32 {
+            if v.is_empty() {
+                return 0.0;
+            }
+            let mid = v.len() / 2;
+            v.select_nth_unstable_by(mid, f32::total_cmp);
+            v[mid]
+        };
+        let sky = [median(&mut sky[0]), median(&mut sky[1]), median(&mut sky[2])];
+        let excess = [0, 1, 2].map(|c| (glow[c] - sky[c]).max(0.0));
+        let top = excess.iter().copied().fold(0.0f32, f32::max);
+        let bright = glow.iter().copied().fold(0.0f32, f32::max);
+        let colour = if top >= 6.0 { excess.map(|v| v / top * bright) } else { glow };
+        s.color = colour.map(|v| v.round().clamp(0.0, 255.0) as u8);
+    });
+}
+
+/// How large the stars are drawn at a Threshold: their measured size at the default 100, larger
+/// as the slider goes down (a more sensitive slider takes more stars and more of each).
+pub fn threshold_scale(threshold: f32) -> f32 {
+    1.0 + 0.75 * (100.0 - threshold.clamp(1.0, 100.0)) / 100.0
+}
+
+/// The stars of the Threshold slider: those whose peak is brighter than its level, largest light
+/// first. Lowering the slider takes more stars and draws them all larger ([`threshold_scale`]). Stars placed by hand always stay, at their own size.
 pub fn filter_stars(stars: &[SpikeStar], threshold: f32) -> Vec<SpikeStar> {
-    let cutoff = ((threshold - 1.0) / 99.0 * 0.92).max(0.0);
-    stars.iter().copied().filter(|s| s.brightness >= cutoff).collect()
+    let level = level_of(threshold);
+    let k = threshold_scale(threshold);
+    let mut out: Vec<SpikeStar> = stars
+        .iter()
+        .filter(|s| s.manual || s.brightness * 255.0 > level)
+        .map(|s| if s.manual { *s } else { SpikeStar { radius: s.radius * k, ..*s } })
+        .collect();
+    crate::parx::sort_stable(&mut out[..], |a, b| {
+        a.manual.cmp(&b.manual).then(crate::parx::cmp_nan_last(b.brightness * b.radius, a.brightness * a.radius))
+    });
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -516,9 +645,43 @@ fn star_color(star: &SpikeStar, hue_shift: f32, sat: f32, alpha: f32) -> ([f32; 
 /// through the same source-over steps as in a single pass.
 #[derive(Clone, Debug)]
 enum Prim {
-    Radial { cx: f32, cy: f32, radius: f32, rgb: [f32; 3], stops: Vec<(f32, f32)>, opacity: f32 },
-    Ray { start: (f32, f32), end: (f32, f32), half_width: f32, rgb: [f32; 3], alpha0: f32, stop_at: f32, rainbow: Option<(f32, f32)> },
-    Ring { cx: f32, cy: f32, inner: f32, mid: f32, draw_outer: f32, rgb: [f32; 3], alpha: f32 },
+    Radial {
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        rgb: [f32; 3],
+        stops: Vec<(f32, f32)>,
+        opacity: f32,
+    },
+    Ray {
+        start: (f32, f32),
+        end: (f32, f32),
+        half_width: f32,
+        rgb: [f32; 3],
+        alpha0: f32,
+        stop_at: f32,
+        rainbow: Option<(f32, f32)>,
+        soft: f32,
+    },
+    Ring {
+        cx: f32,
+        cy: f32,
+        inner: f32,
+        mid: f32,
+        draw_outer: f32,
+        rgb: [f32; 3],
+        alpha: f32,
+    },
+}
+
+/// The Gaussian blur of the rays, in pixels: soft rays and not flat bars.
+const RAY_BLUR: f32 = 1.5;
+
+/// The width of the Gaussian cross-section of a ray of half width `half_width` blurred by a
+/// Gaussian of `blur` pixels.
+fn ray_sigma(half_width: f32, blur: f32) -> f32 {
+    let sharp = (half_width * 0.58).max(0.45);
+    (sharp * sharp + blur.max(0.0) * blur.max(0.0)).sqrt()
 }
 
 impl Prim {
@@ -529,8 +692,8 @@ impl Prim {
             Prim::Radial { cx, cy, radius, rgb, stops, opacity } => {
                 Prim::Radial { cx: cx * k, cy: cy * k, radius: radius * k, rgb, stops, opacity }
             }
-            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow } => {
-                Prim::Ray { start: pt(start), end: pt(end), half_width: half_width * k, rgb, alpha0, stop_at, rainbow }
+            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow, soft } => {
+                Prim::Ray { start: pt(start), end: pt(end), half_width: half_width * k, rgb, alpha0, stop_at, rainbow, soft: soft * k }
             }
             Prim::Ring { cx, cy, inner, mid, draw_outer, rgb, alpha } => {
                 Prim::Ring { cx: cx * k, cy: cy * k, inner: inner * k, mid: mid * k, draw_outer: draw_outer * k, rgb, alpha }
@@ -542,7 +705,10 @@ impl Prim {
     fn rows(&self) -> (f32, f32) {
         let (a, b) = match self {
             Prim::Radial { cy, radius, .. } => (cy - radius, cy + radius),
-            Prim::Ray { start, end, half_width, .. } => (start.1.min(end.1) - half_width - 1.0, start.1.max(end.1) + half_width + 1.0),
+            Prim::Ray { start, end, half_width, soft, .. } => {
+                let pad = 3.0 * ray_sigma(*half_width, *soft) + 1.0;
+                (start.1.min(end.1) - pad, start.1.max(end.1) + pad)
+            }
             Prim::Ring { cy, draw_outer, .. } => (cy - draw_outer, cy + draw_outer),
         };
         (a - 1.0, b + 1.0)
@@ -562,8 +728,8 @@ impl Layer<'_> {
     fn draw(&mut self, prim: &Prim) {
         match prim {
             Prim::Radial { cx, cy, radius, rgb, stops, opacity } => self.radial(*cx, *cy, *radius, *rgb, stops, *opacity),
-            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow } => {
-                self.ray(*start, *end, *half_width, *rgb, *alpha0, *stop_at, *rainbow)
+            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow, soft } => {
+                self.ray(*start, *end, *half_width, *rgb, *alpha0, *stop_at, *rainbow, *soft)
             }
             Prim::Ring { cx, cy, inner, mid, draw_outer, rgb, alpha } => self.ring(*cx, *cy, *inner, *mid, *draw_outer, *rgb, *alpha),
         }
@@ -634,6 +800,7 @@ impl Layer<'_> {
         alpha0: f32,
         stop_at: f32,
         rainbow: Option<(f32, f32)>,
+        soft: f32,
     ) {
         let (x0, y0) = start;
         let (x1, y1) = end;
@@ -642,7 +809,14 @@ impl Layer<'_> {
         if len2 <= 1e-9 {
             return;
         }
-        let pad = half_width + 1.0;
+        // A Gaussian cross-section narrowing to 60 % of its width at the tip, blurred by `soft`
+        // pixels: the blur spreads the same light wider, so the ray gets dimmer as it widens.
+        let sigma_at = |t: f32| ray_sigma(half_width * (1.0 - 0.4 * t), soft);
+        let gain_at = |t: f32| {
+            let hw = half_width * (1.0 - 0.4 * t);
+            ray_sigma(hw, 0.0) / ray_sigma(hw, soft)
+        };
+        let pad = 3.0 * sigma_at(0.0) + 1.0;
         let bx0 = ((x0.min(x1) - pad).floor().max(0.0)) as usize;
         let bx1 = ((x0.max(x1) + pad).ceil() as isize).clamp(0, self.w as isize) as usize;
         let by0 = ((y0.min(y1) - pad).floor().max(0.0)) as usize;
@@ -654,9 +828,13 @@ impl Layer<'_> {
                 let t = (((px - x0) * vx + (py - y0) * vy) / len2).clamp(0.0, 1.0);
                 let cx = x0 + vx * t;
                 let cy = y0 + vy * t;
-                let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
-                let cover = smoothstep(half_width + 0.5, (half_width - 0.5).max(0.0), d);
-                if cover <= 0.0 {
+                let d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+                let sigma = sigma_at(t);
+                if d2 > 9.0 * sigma * sigma {
+                    continue;
+                }
+                let cover = gain_at(t) * (-d2 / (2.0 * sigma * sigma)).exp();
+                if cover <= 1.0 / 1024.0 {
                     continue;
                 }
                 let fade = (1.0 - t / stop_at.max(1e-6)).max(0.0);
@@ -737,36 +915,24 @@ fn blur3(px: &mut [[f32; 4]], w: usize, h: usize) {
     });
 }
 
-/// Screen composite of the layer over eight-bit RGB, as Qt's `CompositionMode_Screen`.
-fn screen_over(px: &[[f32; 4]], rgb: &mut [u8]) {
-    crate::parx::chunks_exact_mut_enum(rgb, 3, |i, out| {
-        let p = &px[i];
-        let a = p[3].clamp(0.0, 1.0);
-        if a <= 0.0 {
-            return;
-        }
-        for c in 0..3 {
-            let dst = out[c] as f32 / 255.0;
-            let src = p[c].clamp(0.0, 1.0);
-            let screen = 1.0 - (1.0 - dst) * (1.0 - src);
-            let o = dst * (1.0 - a) + screen * a;
-            out[c] = (o.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    });
-}
-
 /// The drawing calls of the spikes of `stars` in frame pixels, and the number of stars drawn.
 fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
     let mut prims: Vec<Prim> = Vec::new();
-    let limit = (stars.len() as f32 * cfg.star_amount / 100.0) as usize;
+    let detected = stars.iter().filter(|s| !s.manual).count();
+    let limit = (detected as f32 * cfg.star_amount / 100.0) as usize;
     let deg_to_rad = std::f32::consts::PI / 180.0;
     let angle_rad = cfg.angle * deg_to_rad;
     let sec_angle_rad = (cfg.angle + cfg.secondary_offset) * deg_to_rad;
     let mut drawn = 0usize;
 
-    for (index, star) in stars.iter().enumerate() {
-        if index >= limit {
-            break;
+    let mut index = 0usize;
+    for star in stars {
+        // Star Amount keeps the first stars found; a star placed by hand is always drawn.
+        if !star.manual {
+            index += 1;
+            if index > limit {
+                continue;
+            }
         }
         if star.radius < cfg.min_star_size || star.radius > cfg.max_star_size {
             continue;
@@ -817,7 +983,16 @@ fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
                 let start = (sx + dx * 1.5, sy + dy * 1.5);
                 let end = (sx + dx * base_len, sy + dy * base_len);
                 let base_alpha = if rainbow_str > 0.0 { color_a * 0.4 } else { color_a };
-                prims.push(Prim::Ray { start, end, half_width: thick * 0.5, rgb: color, alpha0: base_alpha, stop_at: 1.0, rainbow: None });
+                prims.push(Prim::Ray {
+                    start,
+                    end,
+                    half_width: thick * 0.5,
+                    rgb: color,
+                    alpha0: base_alpha,
+                    stop_at: 1.0,
+                    rainbow: None,
+                    soft: RAY_BLUR,
+                });
                 if rainbow_str > 0.0 {
                     let strength = (cfg.intensity * rainbow_str * 2.0).min(1.0);
                     prims.push(Prim::Ray {
@@ -828,6 +1003,7 @@ fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
                         alpha0: 0.0,
                         stop_at: cfg.rainbow_length,
                         rainbow: Some((strength, cfg.rainbow_frequency)),
+                        soft: RAY_BLUR,
                     });
                 }
             }
@@ -842,7 +1018,16 @@ fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
                 let (dx, dy) = (theta.cos(), theta.sin());
                 let start = (sx + dx * 2.0, sy + dy * 2.0);
                 let end = (sx + dx * sec_len, sy + dy * sec_len);
-                prims.push(Prim::Ray { start, end, half_width: thick * 0.3, rgb: sec_color, alpha0: sec_a, stop_at: 1.0, rainbow: None });
+                prims.push(Prim::Ray {
+                    start,
+                    end,
+                    half_width: thick * 0.3,
+                    rgb: sec_color,
+                    alpha0: sec_a,
+                    stop_at: 1.0,
+                    rainbow: None,
+                    soft: RAY_BLUR,
+                });
             }
         }
 
@@ -872,10 +1057,10 @@ fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
 /// The rows of the layer one band of the parallel painting takes.
 const BAND: usize = 16;
 
-/// Paint `prims` on a `w` x `h` layer, blur it and screen it over `rgb`. Only the rows the calls
-/// reach (two rows of margin, the blur spreads the layer by one) are held: the other rows of the
-/// layer are empty and leave `rgb` as it is.
-fn paint(prims: &[Prim], rgb: &mut [u8], w: usize, h: usize) {
+/// Paint `prims` on a layer, soften it by one pixel and screen it over the image in floating
+/// point. Only the pixels the layer reaches change; a mono image takes the luminance of the light.
+fn paint(prims: &[Prim], img: &mut Image) {
+    let (w, h, ch) = (img.width(), img.height(), img.channels());
     if prims.is_empty() || w == 0 || h == 0 {
         return;
     }
@@ -904,81 +1089,65 @@ fn paint(prims: &[Prim], rgb: &mut [u8], w: usize, h: usize) {
             }
         }
     });
-    // The rows next to the slice are empty in the whole layer: the slice is blurred with a zero
-    // row on each side it does not share with the frame, the frame edges clamp as before.
-    let pad_top = usize::from(top > 0);
-    let pad_bottom = usize::from(bottom < h);
-    if pad_top + pad_bottom > 0 {
-        let mut padded = vec![[0.0f32; 4]; w * (rows + pad_top + pad_bottom)];
-        padded[pad_top * w..(pad_top + rows) * w].copy_from_slice(&px);
-        blur3(&mut padded, w, rows + pad_top + pad_bottom);
-        px.copy_from_slice(&padded[pad_top * w..(pad_top + rows) * w]);
-    } else {
-        blur3(&mut px, w, rows);
+    blur3(&mut px, w, rows);
+
+    let plane = w * h;
+    let span = top * w..bottom * w;
+    let data = img.data_mut();
+    let screen = |d: &mut f32, s: f32, a: f32| {
+        if a > 0.0 && s > 0.0 {
+            *d += a.min(1.0) * s.min(1.0) * (1.0 - *d).max(0.0);
+        }
+    };
+    if ch >= 3 {
+        for c in 0..3 {
+            let slice = &mut data[c * plane..(c + 1) * plane][span.clone()];
+            crate::parx::each_mut_enum(slice, |i, d| {
+                let p = &px[i];
+                screen(d, p[c], p[3]);
+            });
+        }
+    } else if ch >= 1 {
+        crate::parx::each_mut_enum(&mut data[span], |i, d| {
+            let p = &px[i];
+            screen(d, LUMA_R * p[0] + LUMA_G * p[1] + LUMA_B * p[2], p[3]);
+        });
     }
-    screen_over(&px, &mut rgb[top * w * 3..bottom * w * 3]);
 }
 
-/// Render the spikes of `stars` into `img`, as the engine `applyToDocument` does. Returns the
-/// number of stars actually drawn (those inside the star amount and size filters).
+/// Draw the spikes of `stars` on the image.
 pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) -> usize {
     render_spikes_scaled(img, stars, cfg, 1.0)
 }
 
-/// [`render_spikes`] of the stars of a frame on a copy of it `scale` times its size: the spikes
-/// are laid out on the frame and the whole drawing is scaled, as the canvas of the dialog paints
-/// its preview (`QPainter::scale` on the layer, lengths, widths and rings included).
+/// Draw the spikes of `stars`, measured on the full frame, on an image `scale` times its size
+/// (the preview proxy).
 pub fn render_spikes_scaled(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig, scale: f32) -> usize {
     let (prims, drawn) = spike_prims(stars, cfg);
     let prims: Vec<Prim> = if scale == 1.0 { prims } else { prims.into_iter().map(|p| p.scaled(scale)).collect() };
-    let (mut rgb, w, h) = to_rgb8(img);
-    paint(&prims, &mut rgb, w, h);
-
-    // Write the eight-bit result back as float, as the engine does.
-    let ch = img.channels();
-    let plane = w * h;
-    let rgb = &rgb;
-    let data = img.data_mut();
-    if ch >= 3 {
-        let (r_plane, rest) = data.split_at_mut(plane);
-        let (g_plane, b_plane) = rest.split_at_mut(plane);
-        crate::parx::each_mut_enum3(r_plane, g_plane, &mut b_plane[..plane], |i, r, g, b| {
-            *r = rgb[i * 3] as f32 / 255.0;
-            *g = rgb[i * 3 + 1] as f32 / 255.0;
-            *b = rgb[i * 3 + 2] as f32 / 255.0;
-        });
-    } else if ch == 1 {
-        crate::parx::each_mut_enum(&mut data[..plane], |i, v| {
-            let (r, g, b) = (rgb[i * 3] as f32 / 255.0, rgb[i * 3 + 1] as f32 / 255.0, rgb[i * 3 + 2] as f32 / 255.0);
-            *v = LUMA_R * r + LUMA_G * g + LUMA_B * b;
-        });
-    }
+    paint(&prims, img);
     drawn
 }
 
-/// Detect, filter and render in one call, the way the dialog applies its result.
-///
-/// `add` holds the stars placed by hand on the canvas (`x`, `y` in image pixels and the radius
-/// of the "Size" slider of the reference dialog); `erase` holds the points the eraser brushed, which drop every
-/// detected star inside `erase_radius` pixels. A star placed by hand takes the colour and the
-/// brightness of the pixel under the click, so its sprite follows the star it replaces.
+/// Filter the `detected` stars, apply the canvas edits and draw.
 pub fn apply_with_edits(
     img: &mut Image,
     cfg: &SpikeConfig,
+    detected: &[SpikeStar],
     add: &[(f32, f32, f32)],
     erase: &[(f32, f32)],
     erase_radius: f32,
 ) -> Result<usize> {
-    let stars = edit_stars(img, filter_stars(&detect_stars(img), cfg.threshold), add, erase, erase_radius);
+    let stars = edit_stars(img, filter_stars(detected, cfg.threshold), add, erase, erase_radius);
     if stars.is_empty() {
         return Ok(0);
     }
     Ok(render_spikes(img, &stars, cfg))
 }
 
-/// The stars the dialog draws: the detected ones `stars` minus those inside `erase_radius` of an
-/// eraser point, plus the ones placed by hand in `add`, each taking the colour and the brightness
-/// of the pixel of `img` under the click.
+/// The stars of the canvas: the detected ones minus those under an eraser stroke, plus the stars
+/// placed by hand. A placed star is measured inside its brush: its size, light and colour come
+/// from the star under the brush, an empty spot gives a small white star of a fifth of the brush.
 pub fn edit_stars(
     img: &Image,
     mut stars: Vec<SpikeStar>,
@@ -990,37 +1159,63 @@ pub fn edit_stars(
         let r = erase_radius.max(0.0);
         stars.retain(|s| !erase.iter().any(|&(x, y)| ((s.x - x).powi(2) + (s.y - y).powi(2)).sqrt() <= r));
     }
+    if add.is_empty() {
+        return stars;
+    }
     let (w, h, ch) = (img.width(), img.height(), img.channels());
-    for &(x, y, radius) in add {
-        // The eraser brushes the whole list: a star placed on a stroke is removed as well.
-        if erase.iter().any(|&(ex, ey)| ((x - ex).powi(2) + (y - ey).powi(2)).sqrt() <= erase_radius.max(0.0)) {
+    let pixel = |x: usize, y: usize| -> [f32; 3] {
+        let s = |c: usize| img.get(x, y, c.min(ch.saturating_sub(1))).unwrap_or(0.0).clamp(0.0, 1.0);
+        if ch >= 3 { [s(0), s(1), s(2)] } else { [s(0); 3] }
+    };
+    let luma = |p: [f32; 3]| LUMA_R * p[0] + LUMA_G * p[1] + LUMA_B * p[2];
+    for &(x, y, size) in add {
+        if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
             continue;
         }
-        let (px, py) = (x.round().max(0.0) as usize, y.round().max(0.0) as usize);
-        if px >= w || py >= h {
-            continue;
+        let brush = size.clamp(1.0, 200.0);
+        // The sky: the median of sixteen points just outside the brush.
+        let mut sky: Vec<[f32; 3]> = (0..16)
+            .filter_map(|k| {
+                let a = k as f32 * std::f32::consts::PI / 8.0;
+                let (px, py) = (x + a.cos() * brush * 1.2, y + a.sin() * brush * 1.2);
+                (px >= 0.0 && py >= 0.0 && px < w as f32 && py < h as f32).then(|| pixel(px as usize, py as usize))
+            })
+            .collect();
+        sky.sort_by(|a, b| luma(*a).total_cmp(&luma(*b)));
+        let sky = sky.get(sky.len() / 2).copied().unwrap_or([0.0; 3]);
+        let bg = luma(sky);
+        let r = brush.ceil() as usize;
+        let (px0, px1) = ((x as usize).saturating_sub(r), (x as usize + r).min(w - 1));
+        let (py0, py1) = ((y as usize).saturating_sub(r), (y as usize + r).min(h - 1));
+        let mut inside = Vec::new();
+        for py in py0..=py1 {
+            for px in px0..=px1 {
+                if (px as f32 - x).powi(2) + (py as f32 - y).powi(2) <= brush * brush {
+                    inside.push(pixel(px, py));
+                }
+            }
         }
-        let sample = |c: usize| img.get(px, py, c.min(ch.saturating_sub(1))).unwrap_or(1.0).clamp(0.0, 1.0);
-        let (r, g, b) = if ch >= 3 { (sample(0), sample(1), sample(2)) } else { (sample(0), sample(0), sample(0)) };
-        let brightness = (r.max(g).max(b)).max(0.3);
-        stars.push(SpikeStar {
-            x,
-            y,
-            brightness,
-            radius: radius.max(0.5),
-            color: [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8],
-        });
+        let peak = inside.iter().map(|p| luma(*p)).fold(bg, f32::max);
+        let signal = peak - bg;
+        let (radius, brightness, color) = if signal < 0.03 {
+            (brush * 0.2, 0.3, [255u8; 3])
+        } else {
+            let half = bg + signal * 0.5;
+            let area = inside.iter().filter(|p| luma(**p) >= half).count() as f32;
+            let mut acc = [0.0f32; 3];
+            for p in inside.iter().filter(|p| luma(**p) >= bg + signal * 0.05 && p[0].max(p[1]).max(p[2]) < 0.98) {
+                let wgt = luma(*p) - bg;
+                for c in 0..3 {
+                    acc[c] += (p[c] - sky[c]).max(0.0) * wgt;
+                }
+            }
+            let top = acc[0].max(acc[1]).max(acc[2]);
+            let color = if top > 0.0 { acc.map(|v| (v / top * 255.0) as u8) } else { [255u8; 3] };
+            ((area / std::f32::consts::PI).sqrt().max(brush * 0.2), (signal / (1.0 - bg).max(1e-3)).clamp(0.3, 1.0), color)
+        };
+        stars.push(SpikeStar { x, y, brightness, radius: radius.max(0.5), color, areas: [0; 11], manual: true });
     }
     stars
-}
-
-/// Detect, filter and render in one call, the way the dialog applies its result.
-pub fn apply(img: &mut Image, cfg: &SpikeConfig) -> Result<usize> {
-    let stars = filter_stars(&detect_stars(img), cfg.threshold);
-    if stars.is_empty() {
-        return Ok(0);
-    }
-    Ok(render_spikes(img, &stars, cfg))
 }
 
 #[cfg(test)]
@@ -1046,39 +1241,46 @@ mod tests {
         img
     }
 
-    #[test]
-    fn detects_the_three_stars() {
-        let img = star_field(80, 60);
-        let stars = detect_stars(&img);
-        assert!(stars.len() >= 3, "found {}", stars.len());
-        let near = |cx: f32, cy: f32| stars.iter().any(|s| (s.x - cx).abs() < 1.5 && (s.y - cy).abs() < 1.5);
-        assert!(near(20.0, 20.0), "{stars:?}");
-        assert!(near(60.0, 40.0), "{stars:?}");
-        let brightest = stars[0];
-        assert!(brightest.brightness >= stars[1].brightness);
+    /// The stars of [`star_field`] as the detection gives them.
+    fn field_stars() -> Vec<SpikeStar> {
+        let s = |x: f32, y: f32, brightness: f32, radius: f32| SpikeStar {
+            x,
+            y,
+            brightness,
+            radius,
+            color: [255, 230, 204],
+            areas: [0; 11],
+            manual: false,
+        };
+        vec![s(20.0, 20.0, 1.0, 3.0), s(60.0, 40.0, 0.72, 3.0), s(40.0, 8.0, 0.52, 2.0)]
     }
 
     #[test]
     fn threshold_filter_maps_the_slider() {
-        let stars = vec![
-            SpikeStar { x: 1.0, y: 1.0, brightness: 0.1, radius: 2.0, color: [255, 255, 255] },
-            SpikeStar { x: 5.0, y: 5.0, brightness: 0.95, radius: 2.0, color: [255, 255, 255] },
-        ];
+        let stars = field_stars();
+        // The third star peaks below 140 of 255.
         assert_eq!(filter_stars(&stars, 1.0).len(), 2);
-        assert_eq!(filter_stars(&stars, 80.0).len(), 1);
-        assert_eq!(filter_stars(&stars, 100.0).len(), 1);
+        let low = [SpikeStar { brightness: 150.0 / 255.0, ..stars[1] }, stars[0]];
+        assert_eq!(filter_stars(&low, 1.0).len(), 2);
+        let top = filter_stars(&low, 100.0);
+        assert_eq!(top.len(), 1);
+        // The default keeps the measured size; a lower threshold draws the same star larger.
+        assert_eq!(top[0], stars[0]);
+        assert!(filter_stars(&stars, 40.0)[0].radius > stars[0].radius);
+        let placed = SpikeStar { brightness: 0.1, manual: true, ..stars[2] };
+        assert_eq!(filter_stars(&[placed], 100.0), vec![placed]);
     }
 
     #[test]
     fn rendering_leaves_untouched_pixels_and_is_deterministic() {
         let mut a = star_field(80, 60);
         let cfg = SpikeConfig::default();
-        let stars = filter_stars(&detect_stars(&a), cfg.threshold);
+        let stars = filter_stars(&field_stars(), cfg.threshold);
         assert!(!stars.is_empty());
         let drawn = render_spikes(&mut a, &stars, &cfg);
         assert_eq!(drawn, stars.len());
         let mut b = star_field(80, 60);
-        let stars_b = filter_stars(&detect_stars(&b), cfg.threshold);
+        let stars_b = filter_stars(&field_stars(), cfg.threshold);
         let _ = render_spikes(&mut b, &stars_b, &cfg);
         assert_eq!(a.data(), b.data());
         // A corner far from every star keeps its original brightness.
@@ -1086,15 +1288,15 @@ mod tests {
         assert!((corner - 0.02).abs() < 0.01, "corner {corner}");
         // The spike layer brightens pixels along the 45 degree ray of the brightest star.
         let s = stars[0];
-        let px = (s.x + 6.0) as usize;
-        let py = (s.y + 6.0) as usize;
+        let px = (s.x + 3.0) as usize;
+        let py = (s.y + 3.0) as usize;
         assert!(a.get(px, py, 0).unwrap_or(0.0) > 0.05, "ray pixel {}", a.get(px, py, 0).unwrap_or(-1.0));
     }
 
     #[test]
     fn quantity_and_intensity_change_the_output() {
         let base = star_field(80, 60);
-        let stars = detect_stars(&base);
+        let stars = field_stars();
         assert!(!stars.is_empty());
         let mut four = base.clone();
         let mut cfg4 = SpikeConfig { soft_flare_intensity: 0.0, secondary_intensity: 0.0, ..SpikeConfig::default() };
@@ -1105,17 +1307,13 @@ mod tests {
         cfg8.quantity = 8.0;
         let _ = render_spikes(&mut eight, &stars, &cfg8);
         assert_ne!(four.data(), eight.data());
-        // With every effect off the layer is empty, and the engine's write-back only quantises
-        // the eight-bit display image: no pixel may change beyond that quantisation.
+        // With every effect off the layer is empty and no pixel changes.
         let mut none = base.clone();
         let mut cfg0 = cfg4;
         cfg0.intensity = 0.0;
         cfg0.color_saturation = 1.0;
         let _ = render_spikes(&mut none, &stars, &cfg0);
-        for (o, b) in none.data().iter().zip(base.data()) {
-            let quantised = ((b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8) as f32 / 255.0;
-            assert!((o - quantised).abs() < 1e-6, "{o} vs {quantised}");
-        }
+        assert_eq!(none.data(), base.data());
     }
 
     /// The canvas of the dialog: a hand-placed star is drawn even where nothing was detected, and
@@ -1124,22 +1322,24 @@ mod tests {
     fn hand_placed_stars_are_drawn_and_the_eraser_removes_the_detected_ones() {
         let cfg = SpikeConfig { threshold: 20.0, ..SpikeConfig::default() };
         let base = star_field(80, 60);
-        let detected = filter_stars(&detect_stars(&base), cfg.threshold);
-        assert!(detected.len() >= 3, "{}", detected.len());
+        let all = [field_stars()[0], SpikeStar { x: 60.0, y: 40.0, brightness: 0.9, ..field_stars()[0] }];
+        let detected = filter_stars(&all, cfg.threshold);
+        assert_eq!(detected.len(), 2);
         // Erasing over the first star leaves the others untouched.
         let mut erased = base.clone();
         let first = detected[0];
-        let drawn = apply_with_edits(&mut erased, &cfg, &[], &[(first.x, first.y)], 6.0).expect("the erased render");
+        let drawn = apply_with_edits(&mut erased, &cfg, &all, &[], &[(first.x, first.y)], 6.0).expect("the erased render");
         assert_eq!(drawn, detected.len() - 1, "only the erased star is dropped");
         // A star placed in the dark corner draws a sprite where detection found nothing.
         let mut placed = Image::filled(80, 60, 3, 0.02).unwrap_or_else(|_| unreachable!());
-        let none = apply_with_edits(&mut placed, &SpikeConfig::default(), &[], &[], 0.0).expect("no star");
+        let none = apply_with_edits(&mut placed, &SpikeConfig::default(), &[], &[], &[], 0.0).expect("no star");
         assert_eq!(none, 0);
-        let drawn = apply_with_edits(&mut placed, &SpikeConfig::default(), &[(40.0, 30.0, 2.0)], &[], 0.0).expect("the placed star");
+        let drawn = apply_with_edits(&mut placed, &SpikeConfig::default(), &[], &[(40.0, 30.0, DEFAULT_PLACED_STAR)], &[], 0.0)
+            .expect("the placed star");
         assert_eq!(drawn, 1);
         assert!(placed.get(46, 36, 0).unwrap_or(0.0) > 0.05, "the sprite is drawn along the ray");
         // A click outside the frame is ignored instead of panicking.
-        let empty = apply_with_edits(&mut placed, &SpikeConfig::default(), &[(400.0, 400.0, 2.0)], &[], 0.0);
+        let empty = apply_with_edits(&mut placed, &SpikeConfig::default(), &[], &[(400.0, 400.0, 2.0)], &[], 0.0);
         assert!(empty.is_ok());
     }
 
@@ -1153,11 +1353,49 @@ mod tests {
                 let _ = img.set(x, y, 0, (-(dx * dx + dy * dy) / 8.0).exp());
             }
         }
-        let stars = detect_stars(&img);
-        assert!(!stars.is_empty());
+        let stars = [SpikeStar { x: 32.0, y: 32.0, brightness: 1.0, radius: 3.0, color: [255; 3], areas: [0; 11], manual: false }];
         let _ = render_spikes(&mut img, &stars, &SpikeConfig::default());
         for &v in img.data() {
             assert!(v.is_finite() && (0.0..=1.0).contains(&v));
         }
+    }
+
+    /// The pixels the spikes do not reach keep their exact floating-point value (nothing is
+    /// rounded to eight bits), and a mono frame stays mono.
+    #[test]
+    fn untouched_pixels_keep_their_exact_value() {
+        let mut img = star_field(80, 60);
+        let _ = img.set(78, 2, 0, 0.123_456_7);
+        let cfg = SpikeConfig { soft_flare_intensity: 0.0, ..SpikeConfig::default() };
+        let stars = filter_stars(&field_stars(), cfg.threshold);
+        render_spikes(&mut img, &stars, &cfg);
+        assert_eq!(img.get(78, 2, 0), Some(0.123_456_7));
+        let mut mono = Image::filled(64, 64, 1, 0.011).unwrap_or_else(|_| unreachable!());
+        let star = SpikeStar { x: 32.0, y: 32.0, brightness: 1.0, radius: 2.0, color: [255; 3], areas: [0; 11], manual: false };
+        render_spikes(&mut mono, &[star], &cfg);
+        assert_eq!(mono.channels(), 1);
+        assert_eq!(mono.get(20, 1, 0), Some(0.011));
+        assert!(mono.get(32 + 8, 32 + 8, 0).unwrap_or(0.0) > 0.05, "the ray lights the mono frame");
+    }
+
+    /// A star placed on an empty spot is a small white star a fifth of the brush; placed on a real
+    /// star it takes its size and colour.
+    #[test]
+    fn placed_stars_are_measured_under_the_brush() {
+        let empty = Image::filled(100, 100, 3, 0.2).unwrap_or_else(|_| unreachable!());
+        let placed = edit_stars(&empty, Vec::new(), &[(50.0, 50.0, 20.0)], &[], 20.0);
+        assert_eq!(placed.len(), 1);
+        assert!(placed[0].manual && (placed[0].radius - 4.0).abs() < 1e-3, "{placed:?}");
+        let mut img = Image::filled(100, 100, 3, 0.2).unwrap_or_else(|_| unreachable!());
+        for y in 0..100 {
+            for x in 0..100 {
+                let g = 0.7 * (-((x as f32 - 50.0).powi(2) + (y as f32 - 50.0).powi(2)) / 32.0).exp();
+                let _ = img.set(x, y, 0, 0.2 + g * 0.5);
+                let _ = img.set(x, y, 1, 0.2 + g * 0.7);
+                let _ = img.set(x, y, 2, 0.2 + g);
+            }
+        }
+        let placed = edit_stars(&img, Vec::new(), &[(50.0, 50.0, 20.0)], &[], 20.0);
+        assert!(placed[0].radius > 4.0 && placed[0].color[2] > placed[0].color[0], "{placed:?}");
     }
 }

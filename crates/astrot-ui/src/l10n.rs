@@ -339,11 +339,12 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
         }
         return std::borrow::Cow::Owned(out);
     }
-    // A message prefixed with the command or the tool that raised it ("invert_mask: ..."): the
-    // prefix and the message are translated each on their own.
+    // A message prefixed with the command or the tool that raised it ("invert_mask: ..."), or
+    // with the file it is about (a path of any length, kept as written): the prefix and the
+    // message are translated each on their own.
     if let Some((head, tail)) = text.split_once(": ")
         && !head.is_empty()
-        && head.len() <= 48
+        && (head.len() <= 48 || head.contains(['/', '\\']))
         && !tail.is_empty()
     {
         let (h, t) = (piece_in(lang, head, depth), piece_in(lang, tail, depth));
@@ -509,6 +510,13 @@ mod tests {
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");
+        // The reason after a long file path is translated, the path stays as written.
+        let path = r"C:\Users\someone\Pictures\astro\2026\session_with_a_long_name\light_0001.nef";
+        let text = format!("malformed RAW data: {path}: the camera of this file is not supported, or the file is damaged");
+        assert_eq!(
+            t_dyn_in(Lang::It, &text),
+            format!("dati RAW non validi: {path}: la fotocamera di questo file non è supportata, oppure il file è danneggiato")
+        );
     }
 
     /// An error of the engine is composed: the command, the parameter, the reason. Every piece

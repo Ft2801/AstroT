@@ -661,6 +661,12 @@ pub fn stays_open(command: &str) -> bool {
     matches!(command, "spcc" | "platesolve" | "abe" | "detect_streaks")
 }
 
+/// The stretch dialogs, which stay open after Apply for the next round, back on their neutral
+/// values (the curve of the stretched image starts again from the identity).
+pub fn iterative(command: &str) -> bool {
+    matches!(command, "mtf" | "asinh" | "curves" | "star_stretch" | "stat_stretch")
+}
+
 /// The dialogs whose tool draws exclusion polygons on its image (`ImageViewer::setAbeMode`).
 pub fn draws_exclusions(command: &str) -> bool {
     command == "abe"
@@ -684,7 +690,7 @@ pub fn draws_histogram(command: &str) -> bool {
 /// The reference layout of `command`, when it has one.
 pub fn layout_for(command: &str) -> Option<Layout> {
     let (title, size, preview, body, buttons): Entry = match command {
-        "asinh" => ("Arcsinh Stretch", [420.0, 300.0], true, arcsinh, RESET_CANCEL_APPLY),
+        "asinh" => ("ArcSinh Stretch", [420.0, 300.0], true, arcsinh, RESET_CANCEL_APPLY),
         "scnr" => ("SCNR", [356.0, 196.0], false, scnr, CLOSE_APPLY),
         "magenta_correction" => ("Magenta Correction", [386.0, 216.0], false, magenta, CLOSE_APPLY),
         "binning" => ("Image Binning", [206.0, 116.0], false, binning, CLOSE_APPLY_WIDE),
@@ -763,7 +769,6 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         ),
         "star_analysis" => ("Star Analysis", [606.0, 536.0], false, star_analysis_dialog, &[Stretch, Close]),
         "perfectpalette" => ("Perfect Palette Picker", [1006.0, 686.0], false, perfect_palette_picker, &[]),
-        "star_spikes" => ("Diffraction Spikes", [470.0, 640.0], true, star_spikes, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "astrospike" => ("AstroSpike", [1306.0, 736.0], false, astrospike, &[]),
         "raw_editor" => ("RawEditor (Light and Color)", [1206.0, 786.0], false, raw_editor, &[Stretch, Cancel, Btn::ApplyGreen]),
         "blink_comparator" => ("Blink Comparator", [906.0, 636.0], false, blink_comparator, &[]),
@@ -1691,47 +1696,6 @@ fn wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 }
             });
         }
-    });
-}
-
-/// Diffraction Spikes: the detection of the stars, the aperture of the telescope and the pattern.
-/// The segmented pupil has only its rotation.
-fn star_spikes(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    let labels =
-        ["Detection Threshold (σ):", "Number of Vanes:", "Smallest Shrink:", "Largest Shrink:", "Aperture Type:", "PSF Blur Sigma:"];
-    let w = Form::form_width(ui, &labels);
-    let spin = |f: &mut Form, ui: &mut Ui, label: &str, key: &'static str| {
-        f.form_row(ui, w, label, |f, ui| {
-            f.spin(ui, key, 90.0);
-            f.slider(ui, key);
-        });
-    };
-    qt::group(ui, "Star Detection", |ui| {
-        f.form_row(ui, w, "Flux Min:", |f, ui| f.spin(ui, "flux_min", 110.0));
-        spin(f, ui, "Detection Threshold (σ):", "threshold");
-    });
-    qt::group(ui, "Aperture", |ui| {
-        f.form_row(ui, w, "Aperture Type:", |f, ui| f.combo(ui, "aperture", None, 160.0));
-        if f.f("aperture") as i64 == 1 {
-            for key in ["radius", "obstruction", "vanes", "vane_width"] {
-                f.mark(key);
-            }
-        } else {
-            spin(f, ui, "Pupil Radius:", "radius");
-            spin(f, ui, "Obstruction:", "obstruction");
-            spin(f, ui, "Number of Vanes:", "vanes");
-            spin(f, ui, "Vane Width:", "vane_width");
-        }
-        spin(f, ui, "Rotation (deg):", "rotation");
-    });
-    qt::group(ui, "PSF & Synthesis", |ui| {
-        spin(f, ui, "Spike Boost:", "boost");
-        spin(f, ui, "PSF Blur Sigma:", "blur");
-        f.form_row(ui, w, "Flux Max:", |f, ui| f.spin(ui, "flux_max", 110.0));
-        spin(f, ui, "Smallest Gain:", "bscale_min");
-        spin(f, ui, "Largest Gain:", "bscale_max");
-        spin(f, ui, "Smallest Shrink:", "shrink_min");
-        spin(f, ui, "Largest Shrink:", "shrink_max");
     });
 }
 
@@ -2979,7 +2943,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.form_row(ui, lw, "White Reference (SED):", |f, ui| {
             let w = ui.available_width() - 8.0;
             let r = ui.scope(|ui| qt::combo(ui, (f.id, "white_ref"), &mut cur, &options, w));
-            r.response.on_hover_text(crate::l10n::t("Stellar SED used as the white point reference (e.g., G2V for Sun-like)."));
+            r.response.on_hover_text(crate::l10n::t("Which kind of star should look white. G2V is a Sun-like star, the usual choice."));
             if r.inner {
                 f.set("white_ref", json!(cur));
             }
@@ -3012,7 +2976,8 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.form_row(ui, lw, "Sensor (QE curve):", |f, ui| {
             let w = ui.available_width() - 8.0;
             let r = ui.scope(|ui| qt::combo(ui, (f.id, "sensor"), &mut cur, &sensors, w));
-            r.response.on_hover_text(crate::l10n::t("Quantum Efficiency curve of the camera sensor. Applies to all channels."));
+            r.response
+                .on_hover_text(crate::l10n::t("How sensitive your camera sensor is to each colour of light. Applies to all channels."));
             if r.inner {
                 // The engine takes the mono filters with a mono sensor, the OSC filters with an
                 // OSC one: the other set clears.
@@ -3445,7 +3410,9 @@ fn abe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     wide(f, ui, "RBF Smooth:", "smooth");
     qt::row(ui, |ui| {
         let r = ui.scope(|ui| f.check(ui, "Normalize Background (Undo Color Calib)", "normalize")).response;
-        r.on_hover_text(crate::l10n::t("If checked, aligns channel backgrounds to the same level.\nUncheck if you have already performed Photometric Color Calibration (PCC)."));
+        r.on_hover_text(crate::l10n::t(
+            "Makes the sky background of red, green and blue the same level.\nTurn it off if you already did a colour calibration (PCC).",
+        ));
     });
     f.check(ui, "Result = Background Model", "show_bg");
     f.mark("exclude");
@@ -4996,8 +4963,9 @@ pub const ANNOT_CATALOGS: &[(&str, &str, &str)] = &[
 
 /// `AnnotationToolDialog` ("Annotation Tool", at least 400 wide): "Drawing Tools" (Select,
 /// Circle, Rect, Arrow, Text), "Color:" with Undo, Redo and Clear All, the status line,
-/// "Catalogs & Grid" (the catalogues, WCS Grid, Compass and its position, "Annotate Image") and
-/// the tip. The drawing happens on the image window of the dialog.
+/// "Catalogs & Grid" (the catalogues, WCS Grid, Compass and its position) and the tip. The
+/// objects follow the image and the options as they change; the drawing happens on the image
+/// window of the dialog.
 fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     // The burn options of the engine command belong to File > Save.
     for key in ["grid", "grid_step", "compass", "scalebar", "reticle", "font", "out"] {
@@ -5111,14 +5079,6 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 f.set("compass_pos", json!(cur));
             }
         });
-        let r = ui.add_sized(
-            [ui.available_width(), qt::ROW_H],
-            egui::Button::new(egui::RichText::new(crate::l10n::t("Annotate Image")).color(egui::Color32::WHITE)),
-        );
-        f.notes.push(("annot_run", r.rect));
-        if r.clicked() {
-            f.action = Some("annot_run");
-        }
     });
     // The tip, grey and italic over a top rule.
     let top = ui.cursor().min.y;
@@ -5794,8 +5754,8 @@ fn spike_brush(f: &mut Form, ui: &mut Ui, key: &'static str, default: f64, (min,
     );
 }
 
-/// `AstroSpikeDialog` ("AstroSpike", 1300 x 700): the top bar on #252526 (Apply, Undo, Redo,
-/// Add Star, Eraser, the two brush sliders, the status, then "+", "-", "Fit" and Reset), the canvas
+/// `AstroSpikeDialog` ("AstroSpike", 1300 x 700): the top bar on #252526 (Undo, Redo, Add Star,
+/// Eraser, the two brush sliders, the status, then "+", "-", "Fit", Reset and Apply), the canvas
 /// over a 300 px scrolling panel of the seven groups, each slider a name and its value over the
 /// slider. The canvas pans until a tool is picked; a click then places a star or erases the ones
 /// inside the eraser.
@@ -5832,9 +5792,6 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         .min_size(egui::vec2(75.0, qt::ROW_H)),
                 )
             };
-            let r = button(ui, "Apply", ctx.target.is_some());
-            apply = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
-            ui.add_space(20.0);
             let r = button(ui, "Undo", !undo_stack.is_empty());
             f.notes.push(("spike_undo", r.rect));
             undo = r.clicked();
@@ -5853,7 +5810,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             }
             ui.add_space(10.0);
             ui.label(egui::RichText::new(crate::l10n::t("Size:")).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
-            spike_brush(f, ui, "star_size", 4.0, (1.0, 50.0));
+            spike_brush(f, ui, "star_size", 20.0, (1.0, 100.0));
             ui.label(egui::RichText::new(crate::l10n::t("Erase:")).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
             spike_brush(f, ui, "erase_radius", 20.0, (5.0, 200.0));
             ui.add_space(10.0);
@@ -5868,6 +5825,10 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
             let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
             qt::right(ui, |ui| {
+                // Right to left: Apply last on the bar, after Reset.
+                let r = button(ui, "Apply", ctx.target.is_some());
+                apply = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
+                ui.add_space(10.0);
                 let r = button(ui, "Reset", true);
                 f.notes.push(("spike_reset", r.rect));
                 reset = r.clicked();
@@ -5930,7 +5891,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 .unwrap_or_else(|| (rect.width() / iw as f32).min(rect.height() / ih as f32));
             let pan: egui::Vec2 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.pan", id)))).unwrap_or_default();
             let radius = |key: &str, default: f64| f.values.get(key).and_then(Value::as_f64).unwrap_or(default) as f32;
-            let brush = if tool == SpikeTool::Erase { radius("erase_radius", 20.0) } else { radius("star_size", 4.0) };
+            let brush = if tool == SpikeTool::Erase { radius("erase_radius", 20.0) } else { radius("star_size", 20.0) };
             if tool != SpikeTool::Pan
                 && let Some(p) = resp.hover_pos()
             {
@@ -5961,6 +5922,16 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     let mut list = spike_points(f.values, key);
                     list.push(point);
                     f.set(key, json!(list));
+                    if tool != SpikeTool::Add {
+                        // The stroke also takes away the stars placed by hand under it now; the
+                        // ones placed there afterwards stay.
+                        let mut placed = spike_points(f.values, "add_stars");
+                        let radius = f.values.get("erase_radius").and_then(Value::as_f64).unwrap_or(20.0).max(0.0);
+                        let near =
+                            |p: &[i32; 2]| (f64::from(p[0] - point[0]).powi(2) + f64::from(p[1] - point[1]).powi(2)).sqrt() <= radius;
+                        placed.retain(|p| !near(p));
+                        f.set("add_stars", json!(placed));
+                    }
                 }
             }
         }
@@ -6984,7 +6955,9 @@ fn astrometric_distortion_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.notes.push(("distortion_view", area));
         qt::row(ui, |ui| {
             qt::label(ui, "Grid warp:");
-            let (value_w, unwarp_w) = (44.0, 160.0);
+            // The button is as wide as its label in the language of the interface, at least 160.
+            let unwarp = crate::l10n::t("Unwarp This Image\u{2026}");
+            let (value_w, unwarp_w) = (44.0, (qt::button_width(ui, unwarp) - ui.spacing().item_spacing.x).max(160.0));
             let slider_w = (ui.available_width() - value_w - unwarp_w - 16.0 - 3.0 * qt::SPACING).max(160.0);
             ui.allocate_ui(egui::vec2(slider_w, qt::ROW_H), |ui| f.slider(ui, "amplify"));
             let amp = f.f("amplify").round() as i64;
@@ -6995,8 +6968,7 @@ fn astrometric_distortion_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.add_space(16.0);
             let r = ui.add_enabled(
                 ctx.target.is_some(),
-                egui::Button::new(egui::RichText::new(crate::l10n::t("Unwarp This Image\u{2026}")).color(egui::Color32::WHITE))
-                    .min_size(egui::vec2(unwarp_w, qt::ROW_H)),
+                egui::Button::new(egui::RichText::new(unwarp).color(egui::Color32::WHITE)).min_size(egui::vec2(unwarp_w, qt::ROW_H)),
             );
             if r.clicked() {
                 f.action = Some("distortion_unwarp");
@@ -7089,7 +7061,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         if r.changed() {
                             f.set("denoise", json!(denoise));
                         }
-                        r.on_hover_text(crate::l10n::t("Runs Cosmic Clarity denoise on the linear continuum-subtracted image before any non-linear stretch."));
+                        r.on_hover_text(crate::l10n::t("Cleans the noise with Cosmic Clarity before the image is brightened."));
                         qt::group(ui, crate::l10n::t("Settings"), |ui| {
                             let lw = Form::form_width(ui, &["WB Star Threshold:", "Curves Boost:"]);
                             qt::row(ui, |ui| {
@@ -7112,7 +7084,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    crate::l10n::t("Pipeline: BG Neutralization > Red-to-Green Normalization > Star WB > Linear Subtraction (NB - Q*(Cont - median)) > Stretch"),
+                                    crate::l10n::t("Steps: BG Neutralization > Red-to-Green Normalization > Star WB > Linear Subtraction (NB - Q*(Cont - median)) > Stretch"),
                                 )
                                 .italics()
                                 .color(egui::Color32::GRAY),
@@ -7356,7 +7328,7 @@ fn star_analysis_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// Parameters" (Allow Rotation, Allow Scale, Detection Threshold from 2 to 20 in 0.5 steps), the
 /// status line and the buttons Refresh List, Close and Align.
 ///
-/// AstroT adds the "Align" choice above them (2026-12-06): the separate images of the reference's dialog,
+/// AstroT adds the "Align" choice above them: the separate images of the reference's dialog,
 /// or the three channels of one colour image, which is the reference's `AlignChannels` process and the
 /// engine's `rgbalign` (one command): the channels are matched on their stars and aligned on the
 /// reference channel, which stays in place.

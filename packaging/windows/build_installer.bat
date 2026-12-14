@@ -45,8 +45,6 @@ if "%VERSION%"=="" (
     popd & exit /b 1
 )
 set "TRIPLE=%~2"
-set "ARCH=x64"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "ARCH=arm64"
 
 where dotnet >nul 2>&1 || (
     echo error: the .NET SDK is required for the WiX Toolset, see https://dotnet.microsoft.com
@@ -71,28 +69,15 @@ if not defined WIX (
 )
 "%WIX%" extension add -g WixToolset.UI.wixext/%WIX_VERSION% 2>nul
 
-rem Stage the binaries, catalogues, runtime, licences and documentation, write the .wxs, and
-rem validate it with the WiX compiler before the package is built.
-python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% --check --wix "%WIX%" || (
-    echo error: staging or WiX authoring failed
-    popd & exit /b 1
-)
-
-rem -arch selects the package architecture; the per-file platform check happens at install time.
+rem Stage the binaries, catalogues, runtime, licences and documentation, write the .wxs, validate
+rem it with the WiX compiler, then build the package of every language of AstroT and merge them in
+rem one MSI that speaks the language of the system.
 set "MSI=dist\AstroT-%VERSION%-windows-x86_64.msi"
 if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT-%VERSION%-windows-arm64.msi"
-if not exist "dist" mkdir "dist"
-rem WiX resolves File/@Source and the WixVariable paths against the working directory: build
-rem from the stage, where the .wxs and the payload sit, and write the MSI back under the root.
-pushd "packaging\stage\windows" || (
-    echo error: cannot enter the stage directory
+python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% --check --wix "%WIX%" --build "%ROOT%\%MSI%" || (
+    echo error: staging, WiX authoring or the package build failed
     popd & exit /b 1
 )
-"%WIX%" build -ext WixToolset.UI.wixext -loc AstroT.wxl -arch %ARCH% -o "%ROOT%\%MSI%" AstroT.wxs || (
-    echo error: wix build failed
-    popd & popd & exit /b 1
-)
-popd
 
 echo.
 echo %MSI%

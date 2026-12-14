@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -119,22 +120,37 @@ class WixIdentifiers(unittest.TestCase):
 
     def test_the_finish_page_has_its_own_bitmap(self):
         # The exit dialog reads the binary named by the overridable string ExitDialogBitmap: the
-        # .wxl next to the .wxs points it at the binary of the finish picture, and the build passes
-        # that .wxl with -loc.
+        # localization file of every culture points it at the binary of the finish picture.
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
             (staged / "a.txt").write_text("x", encoding="utf-8")
             source = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
             root = self.wix.ET.parse(source).getroot()
-            loc = self.wix.ET.parse(staged / self.wix.LOCALIZATION).getroot()
+            locs = {c: self.wix.ET.parse(staged / self.wix.localization(c)).getroot() for c, _ in self.wix.CULTURES}
         local = lambda e: e.tag.rsplit("}", 1)[-1]
         binaries = [e for e in root.iter() if local(e) == "Binary" and e.get("Id") == self.wix.FINISH_BITMAP_ID]
         self.assertEqual(len(binaries), 1)
         self.assertTrue(binaries[0].get("SourceFile").endswith("assets/wix-finish.bmp"))
-        strings = {e.get("Id"): e.get("Value") for e in loc.iter() if local(e) == "String"}
-        self.assertEqual(strings, {"ExitDialogBitmap": self.wix.FINISH_BITMAP_ID})
+        for culture, loc in locs.items():
+            strings = {e.get("Id"): e.get("Value") for e in loc.iter() if local(e) == "String"}
+            self.assertEqual(strings["ExitDialogBitmap"], self.wix.FINISH_BITMAP_ID, culture)
+
+    def test_every_culture_defines_every_text_the_package_uses(self):
+        # A !(loc.X) without its string in one culture fails that build: every culture carries the
+        # same keys, and the package uses no key that the cultures lack.
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp)
+            (staged / "a.txt").write_text("x", encoding="utf-8")
+            text = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged).read_text(encoding="utf-8")
+        used = set(re.findall(r"!\(loc\.(\w+)\)", text))
+        keys = set(self.wix.TEXTS["en-us"]) | {"ProductLanguage", "ExitDialogBitmap"}
+        self.assertTrue(used <= keys, used - keys)
+        for culture, _ in self.wix.CULTURES:
+            self.assertEqual(set(self.wix.TEXTS[culture]), set(self.wix.TEXTS["en-us"]), culture)
+            for value in self.wix.TEXTS[culture].values():
+                value.encode("cp1252")
         bat = (ROOT / "packaging/windows/build_installer.bat").read_text(encoding="utf-8")
-        self.assertIn(f"-loc {self.wix.LOCALIZATION}", bat)
+        self.assertIn("--build", bat)
 
     def test_the_wizard_bitmaps_carry_the_workspace_version(self):
         sys.path.insert(0, str(ROOT / "packaging/scripts"))

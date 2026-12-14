@@ -163,7 +163,12 @@ impl AstroTApp {
         }
         self.message_box = Some(MessageBox {
             title: self.tr("Exit AstroT").to_string(),
-            text: self.tr("Are you sure you want to exit?").to_string(),
+            // A tool, a script or a stacking still working stops with AstroT: the question says so.
+            text: if self.engine_busy() {
+                self.tr("An operation is still running and will be stopped. Are you sure you want to exit?").to_string()
+            } else {
+                self.tr("Are you sure you want to exit?").to_string()
+            },
             buttons: vec![Answer::Yes, Answer::No],
             topic: Topic::Exit,
         });
@@ -323,7 +328,9 @@ impl AstroTApp {
                 );
                 self.show_console_temporarily(2.0);
             }
-            Err(e) => self.session.log(crate::session::LogLevel::Error, format!("{title}: {e}")),
+            Err(e) => {
+                self.session.log(crate::session::LogLevel::Error, format!("{title}: {}", crate::dialogs::plain_error(&e.to_string())))
+            }
         }
     }
 
@@ -419,9 +426,21 @@ mod tests {
     fn app_with_image() -> (AstroTApp, u64, u64) {
         let mut app = AstroTApp::new().without_splash();
         let img = astrot_core::Image::from_planar(16, 12, 1, vec![0.2; 16 * 12]).unwrap();
-        let doc = app.session.add_image("m42", img, None);
+        // An image opened from its file: unchanged until a tool changes it.
+        let doc = app.session.add_image("m42", img, Some(std::path::PathBuf::from("m42.fit")));
         let win = app.show_doc(doc);
         (app, doc, win)
+    }
+
+    /// An image a tool created, with no file behind it, asks before it closes.
+    #[test]
+    fn a_new_image_without_a_file_asks_before_it_closes() {
+        let mut app = AstroTApp::new().without_splash();
+        let img = astrot_core::Image::from_planar(16, 12, 1, vec![0.2; 16 * 12]).unwrap();
+        let doc = app.session.add_image("m42_recomposed", img, None);
+        let win = app.show_doc(doc);
+        app.request_close_window(win);
+        assert!(app.message_box.is_some(), "the new image asks to be kept");
     }
 
     #[test]

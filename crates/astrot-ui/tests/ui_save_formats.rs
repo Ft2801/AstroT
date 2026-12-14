@@ -48,7 +48,7 @@ fn save_depth_choices_match_tstar_per_format() {
         );
         assert_eq!(o.iter().map(|e| e.1).collect::<Vec<_>>(), [S::F32, S::U32, S::U16, S::U8], "{ext}");
     }
-    // XISF adds the owner-requested Float16 entry after the reference's four.
+    // XISF adds the AstroT Float16 entry after the reference's four.
     let o = AstroTApp::save_depth_options("xisf");
     assert_eq!(o.last().unwrap().1, S::F16);
     // PNG: 16/8; JPG: 8 only.

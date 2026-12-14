@@ -223,7 +223,12 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: Params = de(v)?;
     let img = e.image()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
+    // Without SIP terms the reason depends on the header: a frame that was never plate solved
+    // is told so, a solved one is told it needs a SIP-enabled solve.
     let mut sip = SipPolynomials::from_cards(&img.meta.cards).ok_or_else(|| {
+        if astrot_core::wcs::Wcs::from_meta(&img.meta).is_none() {
+            return Error::param("astrometric_distortion", "The frame has no astrometric solution, aborting.");
+        }
         Error::param(
             "astrometric_distortion",
             "This image has a valid WCS, but no SIP distortion terms (A_*, B_*).\nAstrometric distortion analysis requires a SIP-enabled solve.",
@@ -471,8 +476,10 @@ mod tests {
 
     #[test]
     fn a_frame_without_sip_or_with_bad_options_is_refused() {
+        // The fixture header has no full solution (no CRVAL): the reason says it is not solved.
         let mut e = engine(false);
-        assert!(e.exec_line("astrometric_distortion").is_err());
+        let err = e.exec_line("astrometric_distortion").expect_err("no SIP terms").to_string();
+        assert!(err.contains("no astrometric solution"), "{err}");
         let mut e = engine(true);
         assert!(e.exec_line("astrometric_distortion -grid=0").is_err());
         assert!(e.exec_line("astrometric_distortion -amplify=300").is_err());

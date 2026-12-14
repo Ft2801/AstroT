@@ -2695,7 +2695,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "abe",
             aliases: &[],
             usage: "abe [-degree=0..6] [-samples=n] [-down=n] [-patch=n] [-rbf[=0|1]] [-smooth=x] [-normalize=0|1] [-showbg] [-exclude=x,y,...;...]",
-            summary: "AstroT Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas",
+            summary: "Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas",
             origins: &[Application],
             needs_image: true,
             records_history: true,
@@ -2724,22 +2724,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_create_mask,
         ),
         s("apply_mask", "apply_mask [-invert]", "Multiply the image by its mask", true, parse_apply_mask, exec_apply_mask),
-        s(
-            "mask_select",
-            "mask_select <name>",
-            "AstroT applyMaskAction: pick a saved mask as the current mask",
-            true,
-            parse_mask_select,
-            exec_mask_select,
-        ),
-        s("masks", "masks", "AstroT MaskManager::getMaskNames: the names of the saved masks", true, parse_masks, exec_masks),
+        s("mask_select", "mask_select <name>", "Choose a saved mask as the current mask", true, parse_mask_select, exec_mask_select),
+        s("masks", "masks", "The names of the saved masks", true, parse_masks, exec_masks),
         s("invert_mask", "invert_mask", "Turn the mask the other way round", true, |_| Ok(json!({})), exec_invert_mask),
         s("remove_mask", "remove_mask", "Drop the mask", false, |_| Ok(json!({})), exec_remove_mask),
         s("show_mask", "show_mask", "Draw the mask over the image", false, |_| Ok(json!({})), exec_show_mask),
         s(
             "mask_shapes",
             "mask_shapes [-shapes=json] [-blur=px] [-invert]",
-            "AstroT MaskCanvas: rasterize the drawn shapes (polygons, ellipses) to a mask with the edge blur of the reference",
+            "Rasterize the drawn shapes (polygons, ellipses) to a mask with an edge blur",
             true,
             parse_mask_shapes,
             exec_mask_shapes,
@@ -2747,7 +2740,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "morphology",
             "morphology [-op=erode|dilate|open|close|gradient|tophat|blackhat] [-size=3] [-iterations=1]",
-            "AstroT Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel",
+            "Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel",
             true,
             parse_morphology,
             exec_morphology,
@@ -2755,7 +2748,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "background_neutralization",
             "background_neutralization [-left=0] [-top=0] [-width=0] [-height=0] [-find] [-box=50] [-margin=100] [-sample=mean|median] [-mode=offset|pivot] [-pedestal]",
-            "AstroT Background Neutralization: the means of the rectangle become the grey of the image",
+            "Background Neutralization: the means of the rectangle become the grey of the image",
             true,
             parse_background_neutralization,
             exec_background_neutralization,
@@ -2763,7 +2756,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "selective_color",
             "selective_color [-huestart=0] [-hueend=360] [-smoothness=0] [-minchroma=0] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]",
-            "AstroT Selective Color: nine adjustments under a mask of the hues of the image",
+            "Selective Color: nine adjustments under a mask of the hues of the image",
             true,
             parse_selective_color,
             exec_selective_color,
@@ -2782,7 +2775,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "blend",
                 "blend -with=file [-mode=normal|multiply|screen|overlay|add|subtract|difference|softlight|hardlight] [-opacity=1] [-low=0] [-high=1] [-feather=0] [-channel=all]",
-                "AstroT Image Blending: blend modes with intensity range mask",
+                "Image Blending: blend modes with intensity range mask",
                 true,
                 parse_blend,
                 exec_blend,
@@ -2791,7 +2784,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "multiscale_decomp",
             "multiscale_decomp [-layers=4] [-sigma=1] [-mode=threshold|linear] [-noresidual] [-layerN=enabled,gain,thr,amount,denoise] | -detail=amount [-layers=5]",
-            "AstroT Multiscale Decomposition (dialog per-layer operations, or the scripting detail gain)",
+            "Multiscale Decomposition: per-layer operations, or a detail gain",
             true,
             parse_multiscale,
             exec_multiscale,
@@ -2801,7 +2794,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "nb_normalization",
                 "nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]",
-                "AstroT Narrowband Normalization: normalised channels mapped to an RGB palette",
+                "Narrowband Normalization: normalised channels mapped to an RGB palette",
                 false,
                 parse_nbn,
                 exec_nbn,
@@ -2812,7 +2805,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "nb_rgb_stars",
                 "nb_rgb_stars [-ha=file] [-oiii=file] [-sii=file] [-osc=file] [-ratio=0.3] [-factor=5] [-nostretch] [-saturation=1] [-noscnr]",
-                "AstroT NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB",
+                "NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB",
                 false,
                 parse_nbstars,
                 exec_nbstars,
@@ -2823,7 +2816,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "align_views",
                 "align_views reference [-rotation=1] [-scale=0] [-sigma=4]",
-                "AstroT Align Channels: registers the image against a reference image and warps it onto it",
+                "Align Channels: registers the image against a reference image and warps it onto it",
                 false,
                 parse_align_views,
                 exec_align_views,
@@ -2835,7 +2828,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "star_recomposition",
                 "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
-                "AstroT Star Recomposition: a stretched star layer blended back by screen or add at a ratio",
+                "Star Recomposition: a stretched star layer blended back by screen or add at a ratio",
                 true,
                 parse_star_recomposition,
                 exec_star_recomposition,
@@ -2844,7 +2837,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "wavescale_hdr",
             "wavescale_hdr [-scales=5] [-compression=1.5] [-mask_gamma=5] [-dim_gamma=1] [-opacity=1] | -layers=5 -amount=1",
-            "AstroT WaveScale HDR: a trous compression of the coarse scales under a luminance mask (or the scripting form, a per-channel sharpening)",
+            "WaveScale HDR: a trous compression of the coarse scales under a luminance mask",
             true,
             parse_wavescale,
             exec_wavescale,
@@ -2852,7 +2845,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "star_halo_removal",
             "star_halo_removal [-level=0|1|2|3] [-linear=on|off] | -radius=50 -strength=1 -threshold=3",
-            "AstroT Star Halo Removal: the ring around every detected star dimmed towards its edge",
+            "Star Halo Removal: the ring around every detected star dimmed towards its edge",
             true,
             parse_star_halo_removal,
             exec_star_halo_removal,
@@ -2860,7 +2853,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "continuum_subtract",
             "continuum_subtract continuum_file [-factors=r,g,b]",
-            "AstroT Continuum Subtraction (scripting form): x - continuum x factor",
+            "Continuum Subtraction: x - continuum x factor",
             true,
             parse_continuum,
             exec_continuum,
@@ -2868,7 +2861,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "blink_comparator",
             "blink_comparator second_image [-mode=difference|absdiff|ratio] [-gain=1]",
-            "AstroT Blink Comparator: difference, absolute difference or ratio with a second image",
+            "Blink Comparator: difference, absolute difference or ratio with a second image",
             true,
             parse_blink_comparator,
             exec_blink_comparator,

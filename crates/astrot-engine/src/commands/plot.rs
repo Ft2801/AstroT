@@ -252,7 +252,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "plot",
         aliases: &["plot_profile"],
         usage: USAGE,
-        summary: "Draw the curves of a profile file (Pipeline plot .dat) or a row of the image as an SVG",
+        summary: "Draw the curves of a profile file (.dat) or a row of the image as an SVG",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,

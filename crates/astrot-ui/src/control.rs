@@ -276,7 +276,12 @@ impl AstroTApp {
             }
             "doc.save" => {
                 let doc = p.get("doc").and_then(Value::as_u64).or(self.state.active_doc()).ok_or("no document")?;
-                self.session.save(doc, std::path::Path::new(str_param(p, "path")?)).map_err(|e| e.to_string())?;
+                if p.get("burn").and_then(Value::as_bool).unwrap_or(false) {
+                    // File > Save with the annotations burnt in, as the menu does it
+                    self.pending.push(crate::app::Pending::SavePath(doc, str_param(p, "path")?.to_string(), None, true));
+                } else {
+                    self.session.save(doc, std::path::Path::new(str_param(p, "path")?)).map_err(|e| e.to_string())?;
+                }
                 done(json!({ "doc": doc }))
             }
             "doc.list" => done(self.docs_json()),

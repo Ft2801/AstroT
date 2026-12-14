@@ -284,10 +284,7 @@ fn exec_mirrorx_single(e: &mut Engine, v: &Value) -> Result<Outcome> {
         .map_err(|_| Error::param("image", format!("Error opening image {}: file not found or not supported.", p.file)))?;
     let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
     if !matches!(ext.as_str(), "fit" | "fits" | "fts") {
-        return Err(Error::unsupported(
-            "mirrorx_single",
-            "only single FITS images are handled (Pipeline also accepts TIFF, which it then rewrites as FITS data)",
-        ));
+        return Err(Error::unsupported("mirrorx_single", "only single FITS images are handled"));
     }
     let mut img = astrot_io::load(&path)?;
     if img.meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP") {
@@ -1390,7 +1387,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "linear_match",
                 "linear_match reference target [-out=] | linear_match reference low high",
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
+                "Match a file to the median and MAD of a reference, or fit the loaded image to a reference over a pixel range",
                 false,
                 true,
                 parse_linear_match,

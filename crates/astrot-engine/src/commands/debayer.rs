@@ -621,7 +621,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         name: "debayer",
         aliases: &[],
         usage: "debayer [sequence] [-pattern=auto|detect|RGGB|BGGR|GBRG|GRBG] [-method=edge|bilinear|superpixel|rcd|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse]",
-        summary: "Demosaic a loaded CFA image or AstroT-style sequence; auto prefers a recognized Bayer/X-Trans header, falls back to Bayer scoring, and routes X-Trans to Pipeline's default one-pass Markesteijn method.",
+        summary: "Demosaic a loaded CFA image or sequence; auto prefers a recognized Bayer/X-Trans header, falls back to Bayer scoring, and uses the one-pass Markesteijn method for X-Trans.",
         origins: &[Origin::Engine, Origin::Application],
         needs_image: false,
         records_history: true,

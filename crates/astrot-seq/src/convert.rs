@@ -717,8 +717,7 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
             seq.write()?;
         } else {
             messages.push(
-                "Cannot load SER sequence. Need at least 2 frames to be usable in Pipeline. Please convert the SER file into FITS file."
-                    .to_string(),
+                "Cannot load SER sequence. Need at least 2 frames to be usable. Please convert the SER file into FITS file.".to_string(),
             );
         }
     }

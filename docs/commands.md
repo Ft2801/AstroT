@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-340 commands.
+339 commands.
 
 ## aavso_batch
 
@@ -22,7 +22,7 @@ AAVSO submission of the Magnitude Tool: the last measurement as AAVSO rows, a ba
 abe [-degree=0..6] [-samples=n] [-down=n] [-patch=n] [-rbf[=0|1]] [-smooth=x] [-normalize=0|1] [-showbg] [-exclude=x,y,...;...]
 ```
 
-AstroT Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas
+Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas
 
 Needs a loaded image.
 
@@ -52,7 +52,7 @@ Needs a loaded image.
 addwcs [filename [-flip]]
 ```
 
-Pipeline addwcs: copy the solution of another file, or remove the solution of the image
+Copy the solution of another file, or remove the solution of the image
 
 Needs a loaded image.
 
@@ -62,7 +62,7 @@ Needs a loaded image.
 align_views reference [-rotation=1] [-scale=0] [-sigma=4]
 ```
 
-AstroT Align Channels: registers the image against a reference image and warps it onto it
+Align Channels: registers the image against a reference image and warps it onto it
 
 Also: `alignpsf`, `aligndft`, `alinglobal`.
 
@@ -72,7 +72,7 @@ Also: `alignpsf`, `aligndft`, `alinglobal`.
 annotate [-grid=on|off] [-grid_step=deg] [-compass=on|off] [-scalebar=off|auto|arcsec] [-reticle=on|off] [-font=f] [-out=file]
 ```
 
-AstroT Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution
+Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution
 
 Also: `annotator`, `draw_annotations`. Needs a loaded image.
 
@@ -132,7 +132,7 @@ Needs a loaded image.
 astrospike [-threshold=1..100] [-star_amount=] [-min_star_size=] [-max_star_size=] [-add_star=x,y] [-erase_star=x,y] [-star_size=] [-erase_radius=] [-quantity=] [-length=] [-global_scale=] [-angle=] [-intensity=] [-spike_width=] [-color_saturation=] [-hue_shift=] [-secondary_intensity=] [-secondary_length=] [-secondary_offset=] [-soft_flare_intensity=] [-soft_flare_size=] [-halo=on|off] [-halo_intensity=] [-halo_scale=] [-halo_width=] [-halo_blur=] [-halo_saturation=] [-rainbow=on|off] [-rainbow_spikes=on|off] [-rainbow_intensity=] [-rainbow_frequency=] [-rainbow_length=]
 ```
 
-AstroT AstroSpike: detect the stars and draw diffraction spikes, glow, halo and rainbow over the image
+AstroSpike: detect the stars and draw diffraction spikes, glow, halo and rainbow over the image
 
 Also: `spikes`, `diffraction`. Needs a loaded image.
 
@@ -162,7 +162,7 @@ Also: `auto_stretch`, `stf`. Needs a loaded image.
 background_neutralization [-left=0] [-top=0] [-width=0] [-height=0] [-find] [-box=50] [-margin=100] [-sample=mean|median] [-mode=offset|pivot] [-pedestal]
 ```
 
-AstroT Background Neutralization: the means of the rectangle become the grey of the image
+Background Neutralization: the means of the rectangle become the grey of the image
 
 Needs a loaded image.
 
@@ -230,7 +230,7 @@ Also: `bin`. Needs a loaded image.
 blend -with=file [-mode=normal|multiply|screen|overlay|add|subtract|difference|softlight|hardlight] [-opacity=1] [-low=0] [-high=1] [-feather=0] [-channel=all]
 ```
 
-AstroT Image Blending: blend modes with intensity range mask
+Image Blending: blend modes with intensity range mask
 
 Also: `image_blend`, `image_combine`. Needs a loaded image.
 
@@ -240,7 +240,7 @@ Also: `image_blend`, `image_combine`. Needs a loaded image.
 blink_comparator second_image [-mode=difference|absdiff|ratio] [-gain=1]
 ```
 
-AstroT Blink Comparator: difference, absolute difference or ratio with a second image
+Blink Comparator: difference, absolute difference or ratio with a second image
 
 Needs a loaded image.
 
@@ -304,7 +304,7 @@ Also: `acv_export`. Needs a loaded image.
 catquery [limit_magnitude] [-cat=] [-ra=] [-dec=] [-radius=] [-obscode=] [-out=filename]
 ```
 
-Pipeline catquery: query a catalogue around a position and save the result to a CSV file
+Query a catalogue around a position and save the result to a CSV file
 
 ## catsearch
 
@@ -312,7 +312,7 @@ Pipeline catquery: query a catalogue around a position and save the result to a 
 catsearch name
 ```
 
-Pipeline catsearch: catalog search
+Search the catalogues for an object by name
 
 Needs a loaded image.
 
@@ -322,7 +322,7 @@ Needs a loaded image.
 cbe [-reference=<file>|-survey=<hips>] [-smoothing=<16..1024>] [-gradient] [-protect_stars=on|off] [-flip_h=on|off] [-flip_v=on|off] [-rotate=<deg>]
 ```
 
-AstroT Catalog Background Extraction: subtract the gradient measured against an aligned survey reference
+Catalog Background Extraction: subtract the gradient measured against an aligned survey reference
 
 Also: `catalog_background_extraction`, `catalogbg`. Needs a loaded image.
 
@@ -416,7 +416,7 @@ Remove the mask of the loaded image
 clearstar
 ```
 
-Pipeline clearstar: forget the star list of the loaded image
+Forget the star list of the loaded image
 
 ## close
 
@@ -432,7 +432,7 @@ Close the current image
 conesearch [limit_magnitude] [-cat=] [-phot] [-obscode=] [-tag={on|off}] [-log={on|off}] [-trix=] [-out=]
 ```
 
-Pipeline conesearch: cone search
+Cone search around a position
 
 Needs a loaded image.
 
@@ -442,7 +442,7 @@ Needs a loaded image.
 continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.25] [-curves=0.5] [-denoise]
 ```
 
-AstroT Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)
+Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)
 
 Needs a loaded image.
 
@@ -452,7 +452,7 @@ Needs a loaded image.
 continuum_subtract continuum_file [-factors=r,g,b]
 ```
 
-AstroT Continuum Subtraction (scripting form): x - continuum x factor
+Continuum Subtraction: x - continuum x factor
 
 Needs a loaded image.
 
@@ -470,7 +470,7 @@ Convert the images of the working directory (FITS, XISF, TIFF, PNG) to a FITS se
 convert_raw_fits file... [-outdir=dir] [-format=fits|xisf|tiff] [-bits=32] [-debayer=1]
 ```
 
-AstroT Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits
+Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits
 
 ## convertraw
 
@@ -478,7 +478,7 @@ AstroT Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as F
 convertraw basename [-debayer] [-fitseq] [-ser] [-start=index] [-out=]
 ```
 
-Pipeline convertraw: RAW conversion
+RAW conversion
 
 ## convo
 
@@ -506,7 +506,7 @@ Needs a loaded image.
 correction_brush -x= -y= [-radius=12] [-feather=0.5] [-opacity=1] [-channels=rgb] [-method=contentaware|standard|clone] [-source=x,y]
 ```
 
-AstroT Correction Brush: fill a blemish with a median of nearby patches, a content aware patch, or a clone of another point
+Correction Brush: fill a blemish with a median of nearby patches, a content aware patch, or a clone of another point
 
 Also: `heal`, `blemish`, `spot_heal`, `clone_stamp`, `clone_dab`. Needs a loaded image.
 
@@ -566,7 +566,7 @@ Needs a loaded image.
 crop x y width height [-frame=bottomup|topdown]
 ```
 
-Crop (Pipeline frame: y from the top of Pipeline's bottom-up display)
+Crop (y counted from the bottom of the image)
 
 Needs a loaded image.
 
@@ -576,7 +576,7 @@ Needs a loaded image.
 crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=]
 ```
 
-Crop and rotate (AstroT CropRotate)
+Crop and rotate
 
 Needs a loaded image.
 
@@ -586,7 +586,7 @@ Needs a loaded image.
 curves -points=x1,y1,x2,y2[,...] [-channels=rgb|l|c] [-interp=spline|akima]
 ```
 
-AstroT Curves Transformation: natural cubic spline through the control points
+Curves Transformation: natural cubic spline through the control points
 
 Needs a loaded image.
 
@@ -606,7 +606,7 @@ Needs a loaded image.
 debayer [sequence] [-pattern=auto|detect|RGGB|BGGR|GBRG|GRBG] [-method=edge|bilinear|superpixel|rcd|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse]
 ```
 
-Demosaic a loaded CFA image or AstroT-style sequence; auto prefers a recognized Bayer/X-Trans header, falls back to Bayer scoring, and routes X-Trans to Pipeline's default one-pass Markesteijn method.
+Demosaic a loaded CFA image or sequence; auto prefers a recognized Bayer/X-Trans header, falls back to Bayer scoring, and uses the one-pass Markesteijn method for X-Trans.
 
 ## deconv
 
@@ -624,7 +624,7 @@ Also: `deconvolution`, `rl`, `sb`, `wiener`, `vancittert`. Needs a loaded image.
 denoise [-nocosmetic] [-mod=m] [ -vst | -da3d | -sos=n [-rho=r] ] [-indep]
 ```
 
-Pipeline NL-Bayes denoise with the SOS iterations, the Anscombe VST, the independent channel mode and the DA3D final stage
+NL-Bayes denoise with the SOS iterations, the Anscombe VST, the independent channel mode and the DA3D final stage
 
 Needs a loaded image.
 
@@ -644,7 +644,7 @@ Needs a loaded image.
 detect_streaks [-bright] [length]
 ```
 
-Pipeline detect_streaks: the satellite trails of the frame, their photometry and the .streaks CSV
+The satellite trails of the frame, their photometry and the .streaks CSV
 
 Needs a loaded image.
 
@@ -654,7 +654,7 @@ Needs a loaded image.
 disto [clear]
 ```
 
-Pipeline disto: the distortion of the astrometric solution of the image
+The distortion of the astrometric solution of the image
 
 Needs a loaded image.
 
@@ -674,7 +674,7 @@ Also: `dithering_analysis`.
 download_astap
 ```
 
-AstroT Settings downloader: download the ASTAP D50 star database installer for this platform and launch it
+Download the ASTAP D50 star database installer for this platform and launch it
 
 ## download_rar
 
@@ -682,7 +682,7 @@ AstroT Settings downloader: download the ASTAP D50 star database installer for t
 download_rar
 ```
 
-AstroT RAR dialog downloader: download the pinned aberration remover ONNX model into the model store
+Download the aberration remover ONNX model into the model store
 
 ## dumpheader
 
@@ -730,7 +730,7 @@ Needs a loaded image.
 eqcrop ra1 dec1 ra2 dec2 [ { -marginpx= | -marginasec= } ] [-minsize=]
 ```
 
-Pipeline eqcrop: crop the rectangle the two equatorial corners describe
+Crop the rectangle the two equatorial corners describe
 
 Needs a loaded image.
 
@@ -788,7 +788,7 @@ Needs a loaded image.
 extract_luminance [-method=rec709|rec601|rec2020|average|max|median|snr|custom] [-weights=r,g,b] [-noise=r,g,b]
 ```
 
-AstroT Extract Luminance: replaces the image by its luminance
+Extract Luminance: replaces the image by its luminance
 
 Also: `extractlum`, `extract_lum`, `rgb_to_mono`, `grayscale`, `monochrome`. Needs a loaded image.
 
@@ -818,7 +818,7 @@ Needs a loaded image.
 fftd modulus phase
 ```
 
-Pipeline fftd: the Fourier transform of the image, as its modulus and its phase
+The Fourier transform of the image, as its modulus and its phase
 
 Needs a loaded image.
 
@@ -828,7 +828,7 @@ Needs a loaded image.
 ffti modulus phase
 ```
 
-Pipeline ffti: the image the modulus and the phase of a transform come back to
+The image the modulus and the phase of a transform come back to
 
 Needs a loaded image.
 
@@ -894,7 +894,7 @@ Looks for GraXpert, StarNet, ASTAP and RCAstro where they are usually installed,
 findstar [-out=] [-layer=] [-maxstars=]
 ```
 
-Detect stars (Pipeline peaker + PSF fits); -out= writes the star list
+Detect stars (peak finder + PSF fits); -out= writes the star list
 
 Needs a loaded image.
 
@@ -914,7 +914,7 @@ Also: `export_fits_bundle`.
 fix_xtrans
 ```
 
-Pipeline fix_xtrans: correct the auto-focus pixels of an X-Trans sensor
+Correct the auto-focus pixels of an X-Trans sensor
 
 Needs a loaded image.
 
@@ -1004,7 +1004,7 @@ Also: `gaussianblur`, `gaussian_blur`. Needs a loaded image.
 get { -a | -A | variable }
 ```
 
-Print preferences by their Pipeline names
+Print preferences by their script names
 
 ## getref
 
@@ -1020,7 +1020,7 @@ Print the reference image of a sequence
 ghs -D= -B= -SP= -LP= -HP= -BP= -mode= -color= -clipmode= [channels]
 ```
 
-Generalised hyperbolic stretch with AstroT dialog semantics (raw D)
+Generalised hyperbolic stretch
 
 Also: `universal_hyperbolic_stretch`. Needs a loaded image.
 
@@ -1030,7 +1030,7 @@ Also: `universal_hyperbolic_stretch`. Needs a loaded image.
 ght -D= [-B=] [-LP=] [-SP=] [-HP=] [-clipmode=] [-human | -even | -independent | -sat] [channels]
 ```
 
-Generalised hyperbolic stretch (Pipeline CLI: D is expm1-mapped)
+Generalised hyperbolic stretch (D given on a logarithmic scale)
 
 Also: `payne`. Needs a loaded image.
 
@@ -1040,7 +1040,7 @@ Also: `payne`. Needs a loaded image.
 graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]
 ```
 
-AstroT GraXpert: background extraction or denoising by the external GraXpert tool
+GraXpert: background extraction or denoising by the external GraXpert tool
 
 Needs a loaded image.
 
@@ -1060,7 +1060,7 @@ Needs a loaded image.
 hdr file1 file2 [file3 ...] [-feather=value]
 ```
 
-Pipeline hdr: compose images of different exposure times into one with an extended dynamic range
+Compose images of different exposure times into one with an extended dynamic range
 
 ## header_batch
 
@@ -1076,7 +1076,7 @@ Add, replace or delete one header card in every FITS file of a folder
 header_edit -key=<keyword> [-value=<text>] [-comment=<text>] [-delete]
 ```
 
-AstroT FITS Header Editor: set or replace a header card, or delete the first card with a keyword
+FITS Header Editor: set or replace a header card, or delete the first card with a keyword
 
 Also: `header_set`. Needs a loaded image.
 
@@ -1086,7 +1086,7 @@ Also: `header_set`. Needs a loaded image.
 header_import -from=<file>
 ```
 
-AstroT FITS Header Editor: replace the header cards with the ones of another image
+FITS Header Editor: replace the header cards with the ones of another image
 
 Needs a loaded image.
 
@@ -1096,7 +1096,7 @@ Needs a loaded image.
 healpix
 ```
 
-Pipeline healpix: list NESTED HEALPix pixels (level 1 and 8) covering the solved image
+List NESTED HEALPix pixels (level 1 and 8) covering the solved image
 
 Needs a loaded image.
 
@@ -1124,7 +1124,7 @@ Also: `clear_hips_cache`.
 hips_fetch -hips=<survey> -out=<file>
 ```
 
-AstroT CBE: download a HiPS survey cutout of the field and align it to the active frame
+CBE: download a HiPS survey cutout of the field and align it to the active frame
 
 Also: `hips`. Needs a loaded image.
 
@@ -1162,7 +1162,7 @@ Needs a loaded image.
 icc_assign profile
 ```
 
-Pipeline icc_assign: say what the colours of the image mean (ICC-001)
+Say what the colours of the image mean (ICC-001)
 
 Needs a loaded image.
 
@@ -1172,7 +1172,7 @@ Needs a loaded image.
 icc_convert_to profile [intent]
 ```
 
-Pipeline icc_convert_to: the checks of the line, the conversion being refused (ICC-002)
+The checks of the line, the conversion being refused (ICC-002)
 
 Needs a loaded image.
 
@@ -1182,7 +1182,7 @@ Needs a loaded image.
 icc_remove
 ```
 
-Pipeline icc_remove: forget the colour profile of the image
+Forget the colour profile of the image
 
 Needs a loaded image.
 
@@ -1192,7 +1192,7 @@ Needs a loaded image.
 icctool [-profile=name] [-intent=name]
 ```
 
-Pipeline ICC tool: built-in profile conversion of the RGB image
+ICC tool: built-in profile conversion of the RGB image
 
 Needs a loaded image.
 
@@ -1240,7 +1240,7 @@ Also: `imageinfo`. Needs a loaded image.
 inspector [name]
 ```
 
-Pipeline inspector: the nine crops of the CCD inspector and what each of them holds
+The nine crops of the CCD inspector and what each of them holds
 
 Needs a loaded image.
 
@@ -1328,7 +1328,7 @@ Also: `larson_sekanina`. Needs a loaded image.
 light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]
 ```
 
-Pipeline light_curve: the light curve of a variable star and its comparison stars (LC-001)
+The light curve of a variable star and its comparison stars (LC-001)
 
 Also: `ninalightcurve`.
 
@@ -1368,7 +1368,7 @@ Needs a loaded image.
 linear_match reference target [-out=] | linear_match reference low high
 ```
 
-Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range
+Match a file to the median and MAD of a reference, or fit the loaded image to a reference over a pixel range
 
 Also: `linearmatch`.
 
@@ -1396,7 +1396,7 @@ Needs a loaded image.
 livestack filename
 ```
 
-Pipeline livestack: live stack
+Live stack the incoming frames
 
 ## load
 
@@ -1440,7 +1440,7 @@ Also: `dir`.
 magenta_correction [-amount=0.5] [-threshold=0.1] [-starmask]
 ```
 
-AstroT Magenta Correction: blue pulled toward green in magenta pixels above a luma threshold
+Magenta Correction: blue pulled toward green in magenta pixels above a luma threshold
 
 Needs a loaded image.
 
@@ -1460,7 +1460,7 @@ Also: `mag_measure`, `photometry`, `magtool`. Needs a loaded image.
 makepsf clear | makepsf load <file> | makepsf save <file> | makepsf stars [-sym] [-ks=] [-savepsf=] | makepsf manual { -gaussian | -moffat | -disc | -airy } [-fwhm=] [-angle=] [-ratio=] [-beta=] [-dia=] [-fl=] [-wl=] [-pixelsize=] [-obstruct=] [-ks=] [-savepsf=]
 ```
 
-Pipeline makepsf: the deconvolution kernel, from the stars of the image or from the parameters of the line
+The deconvolution kernel, from the stars of the image or from the parameters of the line
 
 ## mask_autostretch
 
@@ -1578,7 +1578,7 @@ Needs a loaded image.
 mask_select <name>
 ```
 
-AstroT applyMaskAction: pick a saved mask as the current mask
+Choose a saved mask as the current mask
 
 Needs a loaded image.
 
@@ -1588,7 +1588,7 @@ Needs a loaded image.
 mask_shapes [-shapes=json] [-blur=px] [-invert]
 ```
 
-AstroT MaskCanvas: rasterize the drawn shapes (polygons, ellipses) to a mask with the edge blur of the reference
+Rasterize the drawn shapes (polygons, ellipses) to a mask with an edge blur
 
 Needs a loaded image.
 
@@ -1608,7 +1608,7 @@ Needs a loaded image.
 masks
 ```
 
-AstroT MaskManager::getMaskNames: the names of the saved masks
+The names of the saved masks
 
 Needs a loaded image.
 
@@ -1680,7 +1680,7 @@ Needs a loaded image.
 morphology [-op=erode|dilate|open|close|gradient|tophat|blackhat] [-size=3] [-iterations=1]
 ```
 
-AstroT Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel
+Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel
 
 Needs a loaded image.
 
@@ -1708,7 +1708,7 @@ Also: `levels`. Needs a loaded image.
 multiscale_decomp [-layers=4] [-sigma=1] [-mode=threshold|linear] [-noresidual] [-layerN=enabled,gain,thr,amount,denoise] | -detail=amount [-layers=5]
 ```
 
-AstroT Multiscale Decomposition (dialog per-layer operations, or the scripting detail gain)
+Multiscale Decomposition: per-layer operations, or a detail gain
 
 Needs a loaded image.
 
@@ -1728,7 +1728,7 @@ Also: `narrowband_integration`. Needs a loaded image.
 nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]
 ```
 
-AstroT Narrowband Normalization: normalised channels mapped to an RGB palette
+Narrowband Normalization: normalised channels mapped to an RGB palette
 
 Also: `narrowbandnorm`.
 
@@ -1738,7 +1738,7 @@ Also: `narrowbandnorm`.
 nb_rgb_stars [-ha=file] [-oiii=file] [-sii=file] [-osc=file] [-ratio=0.3] [-factor=5] [-nostretch] [-saturation=1] [-noscnr]
 ```
 
-AstroT NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB
+NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB
 
 Also: `nbtorgb`.
 
@@ -1814,7 +1814,7 @@ Allow the commands that need the network to use it
 open_project <dir>
 ```
 
-AstroT StackingProject load: open an existing stacking project and activate its directory
+Open an existing stacking project and activate its directory
 
 ## parse
 
@@ -1822,7 +1822,7 @@ AstroT StackingProject load: open an existing stacking project and activate its 
 parse expression [-r]
 ```
 
-Pipeline parse: the name a sentence of keywords stands for
+The name a sentence of keywords stands for
 
 ## pcc
 
@@ -1830,7 +1830,7 @@ Pipeline parse: the name a sentence of keywords stands for
 pcc [-catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|simbad|local] [-catfile=file.csv] [-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv]
 ```
 
-AstroT photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit
+Photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit
 
 Also: `photometric_color_calibration`. Needs a loaded image.
 
@@ -1908,7 +1908,7 @@ Needs a loaded image.
 plot [-dat=file.dat] [-series=name -x=name] [-title=text] [-width=800] [-height=480] [-out=plot.svg]
 ```
 
-Draw the curves of a profile file (Pipeline plot .dat) or a row of the image as an SVG
+Draw the curves of a profile file (.dat) or a row of the image as an SVG
 
 Also: `plot_profile`.
 
@@ -1938,7 +1938,7 @@ Needs a loaded image.
 psf [channel]
 ```
 
-Pipeline PSF: fit the star of the selection and measure it (aperture photometry)
+PSF: fit the star of the selection and measure it (aperture photometry)
 
 Needs a loaded image.
 
@@ -1976,7 +1976,7 @@ Print the current working directory
 pyscript [-async] script [args]
 ```
 
-Pipeline pyscript: run a Python script with the interpreter of the machine
+Run a Python script with the interpreter of the machine
 
 ## rar
 
@@ -1984,7 +1984,7 @@ Pipeline pyscript: run a Python script with the interpreter of the machine
 rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]
 ```
 
-AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool
+Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool
 
 Also: `aberrationremover`. Needs a loaded image.
 
@@ -1994,7 +1994,7 @@ Also: `aberrationremover`. Needs a loaded image.
 raw_editor [-exposure=] [-brightness=] [-contrast=] [-highlights=] [-shadows=] [-whites=] [-blacks=] [-temperature=] [-tint=] [-saturation=] [-vibrance=] [-red_hue=] [-green_hue=] [-blue_hue=] [-red_sat=] [-green_sat=] [-blue_sat=] [-shadows_tint=] [-shadows_hue=] [-shadows_sat=] [-shadows_lum=] [-midtones_hue=] [-midtones_sat=] [-midtones_lum=] [-highlights_hue=] [-highlights_sat=] [-highlights_lum=] [-grading_blending=] [-grading_balance=] [-hsl_<red|orange|yellow|green|aqua|blue|purple|magenta>_<hue|sat|lum>=] [-sharpness=] [-clarity=] [-structure=] [-dehaze=] [-luma_nr=] [-color_nr=] [-ca_red_cyan=] [-ca_blue_yellow=] [-vignette_amount=] [-vignette_midpoint=] [-vignette_roundness=] [-vignette_feather=] [-grain_amount=] [-grain_size=] [-grain_roughness=] [-luma_curve=x,y,...] [-red_curve=x,y,...] [-green_curve=x,y,...] [-blue_curve=x,y,...]
 ```
 
-AstroT RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain
+RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain
 
 Also: `raweditor`, `raw_edit`. Needs a loaded image.
 
@@ -2032,7 +2032,7 @@ Global star registration of a sequence (star alignment, RANSAC fitting and warpP
 register_comet sequencename -at=frame,x,y -at=frame,x,y
 ```
 
-Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration (AstroT StackingSequence::computeCometShifts)
+Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration
 
 ## register_mpp
 
@@ -2048,7 +2048,7 @@ Multipoint registration Stages A+B, persisting the <seqname>.mpp sidecar
 reloadscripts
 ```
 
-Pipeline reloadscripts: the list of the scripts of the session (`.atsf`, `.ssf` and `.py`, with the title of their first comment)
+The list of the scripts of the session (`.atsf`, `.ssf` and `.py`, with the title of their first comment)
 
 ## remove_mask
 
@@ -2092,7 +2092,7 @@ Also: `resize_canvas`, `canvas_resize`, `pad`. Needs a loaded image.
 rgbalign [-global] [-psf] [-dft] [-kombat] [-ref=0|1|2]
 ```
 
-Pipeline rgbalign: align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match
+Align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match
 
 Also: `align_channels`. Needs a loaded image.
 
@@ -2182,7 +2182,7 @@ Needs a loaded image.
 savejxl filename [-quality=value] [-effort=value] [-8bit]
 ```
 
-Pipeline savejxl: save the image as a JPEG XL picture (quality, effort, 8 bits)
+Save the image as a JPEG XL picture (quality, effort, 8 bits)
 
 Needs a loaded image.
 
@@ -2270,7 +2270,7 @@ Include images from..to (1-based) in the sequence selection
 selective_color [-huestart=0] [-hueend=360] [-smoothness=0] [-minchroma=0] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]
 ```
 
-AstroT Selective Color: nine adjustments under a mask of the hues of the image
+Selective Color: nine adjustments under a mask of the hues of the image
 
 Needs a loaded image.
 
@@ -2458,7 +2458,7 @@ mtf on every selected image of a sequence (prefix mtf_)
 seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]
 ```
 
-Pipeline seqplatesolve: solve every frame of a sequence with the ASTAP solver and write its WCS
+Solve every frame of a sequence with the ASTAP solver and write its WCS
 
 ## seqprofile
 
@@ -2474,7 +2474,7 @@ Intensity profile of every image of a sequence along a line
 seqpsf sequencename [channel] [{ -at=x,y | -wcs=ra,dec }] [-followstar]
 ```
 
-Pipeline PSF on every frame of a sequence: fit and photometry of one star
+PSF on every frame of a sequence: fit and photometry of one star
 
 ## seqresample
 
@@ -2490,7 +2490,7 @@ Resample every selected image of a sequence (prefix scaled_, area interpolation 
 seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]
 ```
 
-Pipeline seqrl: sequence Richardson-Lucy
+Richardson-Lucy deconvolution of a sequence
 
 ## seqsb
 
@@ -2498,7 +2498,7 @@ Pipeline seqrl: sequence Richardson-Lucy
 seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]
 ```
 
-Pipeline seqsb: sequence Split Bregman
+Split Bregman deconvolution of a sequence
 
 ## seqsetmag
 
@@ -2506,7 +2506,7 @@ Pipeline seqsb: sequence Split Bregman
 seqsetmag magnitude [sequencename]
 ```
 
-Pipeline seqsetmag: reference magnitude of the sequence measured by seqpsf
+Reference magnitude of the sequence measured by seqpsf
 
 ## seqsplit_cfa
 
@@ -2538,7 +2538,7 @@ Background gradient extraction on every frame of a sequence (`-auto` included)
 seqtilt sequencename
 ```
 
-Pipeline tilt on every selected image of a sequence
+Tilt on every selected image of a sequence
 
 ## sequnsetmag
 
@@ -2546,7 +2546,7 @@ Pipeline tilt on every selected image of a sequence
 sequnsetmag
 ```
 
-Pipeline sequnsetmag: forget the reference magnitude of the sequence
+Forget the reference magnitude of the sequence
 
 ## sequpdate_key
 
@@ -2562,7 +2562,7 @@ Set, delete, rename a FITS keyword (or add a comment) in every selected frame
 seqwiener sequencename [-loadpsf=] [-alpha=]
 ```
 
-Pipeline seqwiener: sequence Wiener
+Wiener deconvolution of a sequence
 
 ## set
 
@@ -2626,7 +2626,7 @@ Star detection parameters for findstar and registration
 setmag magnitude
 ```
 
-Pipeline setmag: measure the star of the selection and give it that magnitude
+Measure the star of the selection and give it that magnitude
 
 Needs a loaded image.
 
@@ -2660,7 +2660,7 @@ Set the reference image of a sequence (1-based)
 show [-clear] [-list=file.csv | name RA Dec] [-nolog] [-notag]
 ```
 
-Pipeline show: the objects of a catalogue tagged over a plate solved image
+The objects of a catalogue tagged over a plate solved image
 
 Needs a loaded image.
 
@@ -2728,7 +2728,7 @@ Also: `solar_post`, `lrsharpen`. Needs a loaded image.
 spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]]
 ```
 
-Pipeline spcc: spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars
+Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars
 
 Also: `spectrophotometric_color_calibration`, `sfcc`, `sssc`, `sssc_calibrate`, `standard_star_calibration`. Needs a loaded image.
 
@@ -2738,7 +2738,7 @@ Also: `spectrophotometric_color_calibration`, `sfcc`, `sssc`, `sssc_calibrate`, 
 spcc_list <oscsensor|monosensor|redfilter|greenfilter|bluefilter|oscfilter|osclpf|whiteref>
 ```
 
-Pipeline SPCC database: list the sensors, filters, low-pass filters or white references of the spectral database
+SPCC database: list the sensors, filters, low-pass filters or white references of the spectral database
 
 Also: `spectral_list`, `spcc_database`.
 
@@ -2768,7 +2768,7 @@ Needs a loaded image.
 ssr [knoise]
 ```
 
-Pipeline ssr: erase the detected stars with a disc at median + knoise * noise
+Erase the detected stars with a disc at median + knoise * noise
 
 Needs a loaded image.
 
@@ -2802,7 +2802,7 @@ Stack every sequence of the working directory
 star_analysis [-channel=] [-list]
 ```
 
-AstroT star analysis: count and describe the stars (HQ detection)
+Star analysis: count and describe the stars (HQ detection)
 
 Needs a loaded image.
 
@@ -2812,7 +2812,7 @@ Needs a loaded image.
 star_halo_removal [-level=0|1|2|3] [-linear=on|off] | -radius=50 -strength=1 -threshold=3
 ```
 
-AstroT Star Halo Removal: the ring around every detected star dimmed towards its edge
+Star Halo Removal: the ring around every detected star dimmed towards its edge
 
 Needs a loaded image.
 
@@ -2822,19 +2822,9 @@ Needs a loaded image.
 star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]
 ```
 
-AstroT Star Recomposition: a stretched star layer blended back by screen or add at a ratio
+Star Recomposition: a stretched star layer blended back by screen or add at a ratio
 
 Also: `add_stars`. Needs a loaded image.
-
-## star_spikes
-
-```text
-star_spikes [-radius=128] [-obstruction=0.2] [-vanes=4] [-vane_width=4] [-rotation=0] [-flux_min=30] [-flux_max=300] [-bscale=10,30] [-shrink=1,5] [-boost=1.5] [-blur=2] [-threshold=5] [-aperture=circular|jwst] [-out=file.fit]
-```
-
-Diffraction Spikes: simulate the pupil of the telescope and add its spikes to every star
-
-Also: `diffraction_spikes`. Needs a loaded image.
 
 ## star_stats
 
@@ -2842,7 +2832,7 @@ Also: `diffraction_spikes`. Needs a loaded image.
 star_stats [-sigma=5] [-minarea=5]
 ```
 
-AstroT Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes
+Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes
 
 Needs a loaded image.
 
@@ -2872,7 +2862,7 @@ Also: `removestars`, `seqstarnet`, `starremoval`, `star_removal`.
 start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files]
 ```
 
-Pipeline start_ls: start live stacking
+Start a live stacking session
 
 ## stat
 
@@ -2880,7 +2870,7 @@ Pipeline start_ls: start live stacking
 stat [-cfa] [main] | stat -full
 ```
 
-Per-channel statistics of the image or the selection (Pipeline statistics)
+Per-channel statistics of the image or the selection
 
 Also: `imgstats`. Needs a loaded image.
 
@@ -2890,7 +2880,7 @@ Also: `imgstats`. Needs a loaded image.
 stat_stretch [-target=0.25] [-unlinked] [-normalize] [-curves=b] [-hdr=a] [-knee=k] [-luma] [-lumamode=0|1|2] [-highrange] [-hrpedestal=p] [-hrsoftceil=pct] [-hrhardceil=pct] [-hrsoftclip=t] [-bpsigma=s] [-noblackclip]
 ```
 
-AstroT/statistical auto-stretch
+Statistical auto-stretch
 
 Also: `statstretch`, `statistical_stretch`. Needs a loaded image.
 
@@ -2900,7 +2890,7 @@ Also: `statstretch`, `statistical_stretch`. Needs a loaded image.
 stop_ls
 ```
 
-Pipeline stop_ls: stop live stacking
+Stop the live stacking session
 
 ## subsky
 
@@ -2938,7 +2928,7 @@ Needs a loaded image.
 synthstar
 ```
 
-Pipeline synthstar: the star mask of the image, rebuilt from the stars the finder measured
+The star mask of the image, rebuilt from the stars the finder measured
 
 Needs a loaded image.
 
@@ -2978,7 +2968,7 @@ Also: `threshlo`, `threshhi`. Needs a loaded image.
 tilt [clear]
 ```
 
-Pipeline tilt: sensor tilt and off-axis aberration from the stars of the image
+Sensor tilt and off-axis aberration from the stars of the image
 
 Also: `showtilt`. Needs a loaded image.
 
@@ -2988,7 +2978,7 @@ Also: `showtilt`. Needs a loaded image.
 trixel [-p]
 ```
 
-Pipeline trixel: HTM trixel
+HTM trixel
 
 Needs a loaded image.
 
@@ -2998,7 +2988,7 @@ Needs a loaded image.
 unclipstars
 ```
 
-Pipeline unclipstars: give the saturated stars of the image their clipped profile back
+Give the saturated stars of the image their clipped profile back
 
 Needs a loaded image.
 
@@ -3026,7 +3016,7 @@ Exclude images from..to (1-based) from the sequence selection
 unsetmag
 ```
 
-Pipeline unsetmag: magnitudes are printed relative again
+Magnitudes are printed relative again
 
 ## unsharp
 
@@ -3144,7 +3134,7 @@ Also: `vectra`. Needs a loaded image.
 visu low high
 ```
 
-Pipeline visu: the two levels the image is displayed from and to
+The two levels the image is displayed from and to
 
 Needs a loaded image.
 
@@ -3174,7 +3164,7 @@ Needs a loaded image.
 wavescale_hdr [-scales=5] [-compression=1.5] [-mask_gamma=5] [-dim_gamma=1] [-opacity=1] | -layers=5 -amount=1
 ```
 
-AstroT WaveScale HDR: a trous compression of the coarse scales under a luminance mask (or the scripting form, a per-channel sharpening)
+WaveScale HDR: a trous compression of the coarse scales under a luminance mask
 
 Needs a loaded image.
 

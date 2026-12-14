@@ -853,7 +853,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "hdr",
         aliases: &[],
         usage: "hdr file1 file2 [file3 ...] [-feather=value]",
-        summary: "Pipeline hdr: compose images of different exposure times into one with an extended dynamic range",
+        summary: "Compose images of different exposure times into one with an extended dynamic range",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,

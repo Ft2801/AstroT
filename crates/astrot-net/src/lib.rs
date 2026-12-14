@@ -433,8 +433,8 @@ pub const TABLES: &[Table] = &[
         name_col: None,
     },
     // Gaia DR4 (December 2026) of the ESA archive: more stars and better motions, positions at
-    // J2017.5. A choice of the user: the default stays DR3, the release of the reference, whose
-    // sampled XP spectra the spectrophotometric tools need.
+    // J2017.5. Asked for by its name; the default stays DR3, the release of the
+    // reference, whose sampled XP spectra the spectrophotometric tools need.
     Table {
         name: "gaiadr4",
         code: "gaiadr4.gaia_source",

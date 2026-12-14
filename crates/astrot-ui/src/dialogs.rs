@@ -61,6 +61,11 @@ pub use astrot_engine::normalize_lists;
 /// The rows a window shows: the rows of the other mode of a window with two modes are left out
 /// (the window then fits its height to the rows it shows).
 pub(crate) fn param_visible(command: &str, key: &str, values: &Value) -> bool {
+    // FX: the rows of the effect picked, and the blending of the effects that blend a layer.
+    if command == "fx" {
+        let effect = values.get("effect").and_then(Value::as_str).unwrap_or("orton_glow");
+        return fx_rows(effect).contains(&key) || matches!(key, "effect");
+    }
     // RCAstro: the product is picked with the three tabs at the top, and each tab shows the rows
     // of its product only.
     if command == "rcastro" {
@@ -227,7 +232,7 @@ pub fn tool_title(command: &str) -> String {
         "newproject" => "New Project",
         "open_project" => "Open Project",
         "stat_stretch" => "Auto Stretch",
-        "asinh" => "Arcsinh Stretch",
+        "asinh" => "ArcSinh Stretch",
         "mtf" => "Histogram Transformation",
         "ghs" => "GHS (Generalized Hyperbolic)",
         "scnr" => "SCNR (Remove Green)",
@@ -271,6 +276,55 @@ pub fn tool_title(command: &str) -> String {
 pub use crate::session::ai_result_suffix;
 
 /// Tools whose result opens in a new view (the reference "Apply to New View").
+/// The text of an error as a tool window shows it: the engine names the parameter or the
+/// command it refused (`invalid parameter \`x\`: `, `operation \`x\` is not supported for this
+/// image: `), which the console and the scripts keep; a dialog shows the reason alone.
+pub(crate) fn plain_error(text: &str) -> String {
+    let mut out = text.to_string();
+    for (head, tail) in [("invalid parameter `", "`: "), ("operation `", "` is not supported for this image: ")] {
+        while let Some(start) = out.find(head) {
+            let Some(len) = out[start + head.len()..].find(tail) else { break };
+            out.replace_range(start..start + head.len() + len + tail.len(), "");
+        }
+    }
+    out.trim().to_string()
+}
+
+/// The rows of each effect of FX.
+fn fx_rows(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "soft_focus" => &["opacity", "blur_radius", "blend_mode"],
+        "bloom" => &["opacity", "threshold", "blur_radius", "brightness", "luma_recovery", "blend_mode"],
+        "vignette" => &["amount", "radius", "softness"],
+        "split_tone" => &["shadow_hue", "highlight_hue", "balance", "strength"],
+        "film_grain" => &["intensity", "size", "mono"],
+        _ => &["opacity", "blur_radius", "glow_brightness", "highlight_protect", "luma_recovery", "blend_mode"],
+    }
+}
+
+/// The windows whose group boxes stand in two columns: those with a preview, but FX, whose
+/// short boxes read better in one.
+fn two_columns(command: &str) -> bool {
+    previewable(command) && command != "fx"
+}
+
+/// The channels a tool works on, when it works on one kind of image only: 3 for the colour
+/// tools, 1 for the monochrome ones (the engine refuses the other kind).
+pub(crate) fn required_channels(command: &str) -> Option<usize> {
+    match command {
+        "background_neutralization"
+        | "scnr"
+        | "whitebalance"
+        | "recombine_luminance"
+        | "nbextract"
+        | "nb_integration"
+        | "swap_rb"
+        | "planetproj" => Some(3),
+        "isophote" | "debayer" | "mono_to_rgb" => Some(1),
+        _ => None,
+    }
+}
+
 pub fn new_view_command(command: &str) -> bool {
     matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
 }
@@ -342,7 +396,7 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "raw_editor" => [1200.0, 750.0],
         // The group boxes take the room of their frames and titles.
         _ if PARAM_GROUPS.iter().any(|(c, _)| *c == command) => {
-            [if previewable(command) { 880.0 } else { 560.0 }, grouped_window_height(command)]
+            [if two_columns(command) { 880.0 } else { 560.0 }, grouped_window_height(command)]
         }
         _ => [420.0, (150.0 + 46.0 * n_params as f32).min(700.0)],
     }
@@ -469,7 +523,9 @@ impl AstroTApp {
 impl AstroTApp {
     /// The Low / High line of a stretch window, counted on the whole frame by a worker thread:
     /// the value of the last finished count is shown while the next one runs, and a count starts
-    /// again with the values of the moment once the previous one is done.
+    /// again with the values of the moment once the previous one is done. Nothing is counted
+    /// while a slider or a marker is dragged: the curve and the histogram follow the pointer, the
+    /// count of the whole frame comes when it is released.
     pub(crate) fn full_clip_stats(&mut self, ui: &egui::Ui, id: u64, command: &str, doc: u64, values: &Value) -> Option<(f64, f64)> {
         let revision = self.session.doc(doc)?.revision;
         let mut shown = values.clone();
@@ -491,7 +547,7 @@ impl AstroTApp {
         }
         let running = entry.pending.is_some();
         let stale = entry.key != key;
-        if stale && !running {
+        if stale && !running && !self.slider_drag {
             let frame = match &self.full_frame {
                 Some((d, r, img)) if *d == doc && *r == revision => img.clone(),
                 _ => {
@@ -696,13 +752,22 @@ fn grouped_window_height(command: &str) -> f32 {
     let loose: usize = param_groups(command, spec).iter().filter(|(t, _)| t.is_empty()).map(|(_, r)| r.len()).sum();
     let column = |b: &[(&str, &[Param])]| b.iter().map(|(_, r)| r.len() as f32 * 30.0 + 56.0).sum::<f32>();
     // A window without a preview shows its boxes in one column (see `tool_ui`).
-    let tallest = if previewable(command) {
+    let tallest = if two_columns(command) {
         let split = two_column_split(&boxes);
         column(&boxes[..split]).max(column(&boxes[split..]))
     } else {
         column(&boxes)
     };
-    (tallest + loose as f32 * 30.0 + 108.0).clamp(300.0, 820.0)
+    // FX shows the rows of one effect at a time: the window fits the effect with the most.
+    let fx_most = 1 + ["orton_glow", "soft_focus", "bloom", "vignette", "split_tone", "film_grain"]
+        .iter()
+        .map(|e| fx_rows(e).len())
+        .max()
+        .unwrap_or(0);
+    let tallest = if command == "fx" { 3.0 * 56.0 + fx_most as f32 * 38.0 } else { tallest };
+    // The Preview box under the rows of a window that has one.
+    let preview = if previewable(command) { 26.0 } else { 0.0 };
+    (tallest + loose as f32 * 30.0 + 108.0 + preview).clamp(300.0, 920.0)
 }
 
 /// The rows of a tool window cut into the group boxes of [`PARAM_GROUPS`]; a window without
@@ -1126,7 +1191,7 @@ impl AstroTApp {
                     draw(ui, title, rows);
                 }
                 // Two columns only beside a preview; a window without one keeps a single column.
-                if boxed.len() < 2 || !previewable(&command) {
+                if boxed.len() < 2 || !two_columns(&command) {
                     for (title, rows) in &boxed {
                         draw(ui, title, rows);
                     }
@@ -1328,7 +1393,7 @@ impl AstroTApp {
         let ghs = match (command.as_str(), target) {
             ("ghs", Some(doc)) => self.session.doc(doc).map(|d| {
                 let revision = d.revision;
-                self.ghs_panels.entry(id).or_default().refresh(doc, revision, &d.image, &values).clone()
+                self.ghs_panels.entry(id).or_default().refresh(doc, revision, &d.image, &values, !self.slider_drag).clone()
             }),
             _ => None,
         };
@@ -2254,9 +2319,10 @@ impl AstroTApp {
         let Some(revision) = self.session.doc(doc).map(|d| d.revision) else {
             return changed;
         };
+        let settled = !self.slider_drag;
         let cache = self.ghs_panels.entry(id).or_default();
         let data = match self.session.doc(doc) {
-            Some(d) => cache.refresh(doc, revision, &d.image, values).clone(),
+            Some(d) => cache.refresh(doc, revision, &d.image, values, settled).clone(),
             None => return changed,
         };
         let params = crate::ghsdialog::params_from_values(values);
@@ -2615,7 +2681,7 @@ impl AstroTApp {
         let mut values = match self.resolve_views(command, values.clone()) {
             Ok(v) => v,
             Err(e) => {
-                self.session.log(LogLevel::Error, format!("{title}: {e}"));
+                self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string())));
                 return;
             }
         };
@@ -2633,7 +2699,7 @@ impl AstroTApp {
                 }
                 self.state.activate(id);
             }
-            Err(e) => self.session.log(LogLevel::Error, format!("{title}: {e}")),
+            Err(e) => self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string()))),
         }
     }
 
@@ -4151,8 +4217,43 @@ impl AstroTApp {
         }
     }
 
+    /// The key of what the objects of an Annotation Tool are placed from: the solution of the
+    /// image (tangent point, reference pixel, matrix), its size and the ticked catalogues.
+    fn annot_key(&self, doc: u64, values: &Value) -> Option<String> {
+        let d = self.session.doc(doc)?;
+        let wcs = astrot_core::wcs::Wcs::from_meta(&d.image.meta)?;
+        let ticked: Vec<bool> = crate::tstar_dialogs::ANNOT_CATALOGS
+            .iter()
+            .map(|(key, ..)| values.get(*key).and_then(Value::as_bool).unwrap_or(false))
+            .collect();
+        Some(format!("{:?} {:?} {:?} {}x{} {ticked:?}", wcs.crval, wcs.crpix, wcs.cd, d.image.width(), d.image.height()))
+    }
+
+    /// The Annotation Tools place their objects from the solution of the image: they find them
+    /// when they open and again whenever the solution moves (a turn, a flip, a crop) or the
+    /// catalogues change, folded or not.
+    pub(crate) fn annotations_follow(&mut self) {
+        let tools: Vec<(u64, Option<u64>, Value)> = self
+            .state
+            .windows
+            .iter()
+            .filter_map(|w| match &w.kind {
+                WindowKind::Tool { command, target, values, .. } if command == "annotate" => Some((w.id, *target, values.clone())),
+                _ => None,
+            })
+            .collect();
+        for (id, target, values) in tools {
+            let Some(doc) = target else { continue };
+            let Some(key) = self.annot_key(doc, &values) else { continue };
+            if self.annot_shown.get(&id) != Some(&(doc, key.clone())) {
+                self.annot_shown.insert(id, (doc, key));
+                self.annot_action(id, target, "annot_run", &values);
+            }
+        }
+    }
+
     /// The buttons of `AnnotationToolDialog`: Undo, Redo and Clear All on the shapes of the image,
-    /// and "Annotate Image" (`refreshAutomaticAnnotations`) with the checked catalogues.
+    /// and the objects of the checked catalogues (`refreshAutomaticAnnotations`, `annot_run`).
     fn annot_action(&mut self, id: u64, target: Option<u64>, action: &str, values: &Value) {
         let Some(doc) = target else { return };
         let layer = self.annot.entry(doc).or_default();
@@ -4441,14 +4542,14 @@ impl AstroTApp {
                     Ok(())
                 }
                 Err(e) => {
-                    self.session.log(LogLevel::Error, format!("{title}: {e}"));
+                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string())));
                     Err(e.to_string())
                 }
             }
         } else {
             let Some((mask, mw, mh)) = self.apply_mask_data(&key, true, Some(doc)) else {
                 let msg = self.tr("Invalid mask data").to_string();
-                self.session.log(LogLevel::Error, format!("{title}: {msg}"));
+                self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                 return Err(msg);
             };
             let (w, h) = self.session.doc(doc).map(|d| (d.image.width(), d.image.height())).unwrap_or((0, 0));
@@ -4539,14 +4640,14 @@ impl AstroTApp {
                         self.session.log(LogLevel::Info, m);
                     }
                     let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
-                    self.session.log(LogLevel::Success, format!("{title} applied to {doc_title}"));
+                    self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
                     self.show_console_temporarily(2.0);
                     self.open_mask_save_prompt(id, command, Some(doc), values, preview);
                     return Ok(());
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {msg}"));
+                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                     return Err(msg);
                 }
             }
@@ -4579,7 +4680,7 @@ impl AstroTApp {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {msg}"));
+                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                     Err(msg)
                 }
             };
@@ -4612,6 +4713,11 @@ impl AstroTApp {
                 ("perfectpalette", Some(p)) => format!("Palette_{p}"),
                 _ => recomposed.clone().unwrap_or_else(|| title.clone()),
             };
+            // With an image to work on, the command runs on the worker thread like every other
+            // Apply (the interface stays live); its result opens as the new view when it lands.
+            if background && let Some(doc) = target {
+                return self.spawn_tool_job(id, doc, command, title, values, preview, None, Some(new_title));
+            }
             return match self.session.apply_new_view(target, &command, &values, &new_title) {
                 Ok((doc_id, out)) => {
                     for m in out.messages {
@@ -4624,7 +4730,7 @@ impl AstroTApp {
                     Ok(())
                 }
                 Err(e) => {
-                    self.session.log(LogLevel::Error, format!("{title}: {e}"));
+                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string())));
                     Err(e.to_string())
                 }
             };
@@ -4652,7 +4758,7 @@ impl AstroTApp {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {msg}"));
+                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                     Err(msg)
                 }
             };
@@ -4668,25 +4774,7 @@ impl AstroTApp {
         let new_view =
             ai_result_suffix(&command, &values).and_then(|s| self.session.doc(doc).map(|d| crate::mdi::child_title(&d.title, s)));
         if background {
-            let mut job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
-            job.new_view = new_view;
-            let mut engine = self.session.lend_engine();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.repaint.clone();
-            let worker = job.clone();
-            let spawned = std::thread::Builder::new().name("astrot-tool".into()).spawn(move || {
-                let result = astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(&mut engine, &worker));
-                let _ = tx.send((engine, result));
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
-            });
-            if let Err(e) = spawned {
-                return Err(format!("{title}: the worker thread could not start: {e}"));
-            }
-            self.session.log(LogLevel::Info, format!("Processing {title}..."));
-            self.job = Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time });
-            return Ok(());
+            return self.spawn_tool_job(id, doc, command, title, values, preview, next_ghs, new_view);
         }
         let result = match self.session.prepare_apply(doc, &command, &values) {
             Ok(mut job) => {
@@ -4697,6 +4785,42 @@ impl AstroTApp {
             Err(e) => Err(e),
         };
         self.tool_applied(id, doc, command, title, values, preview, next_ghs, result)
+    }
+
+    /// The command of a tool window on the worker thread: the engine is lent to it, and
+    /// [`AstroTApp::tool_applied`] takes the result in a later frame; `new_view` opens the result
+    /// as a new image with that title instead of changing `doc`.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_tool_job(
+        &mut self,
+        id: u64,
+        doc: u64,
+        command: String,
+        title: String,
+        values: Value,
+        preview: bool,
+        next_ghs: Option<Value>,
+        new_view: Option<String>,
+    ) -> Result<(), String> {
+        let mut job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
+        job.new_view = new_view;
+        let mut engine = self.session.lend_engine();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.repaint.clone();
+        let worker = job.clone();
+        let spawned = std::thread::Builder::new().name("astrot-tool".into()).spawn(move || {
+            let result = astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(&mut engine, &worker));
+            let _ = tx.send((engine, result));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        if let Err(e) = spawned {
+            return Err(format!("{title}: the worker thread could not start: {e}"));
+        }
+        self.session.log(LogLevel::Info, format!("Processing {title}..."));
+        self.job = Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time });
+        Ok(())
     }
 
     /// The end of a tool Apply, on the interface thread: the log lines, the console, the window
@@ -4724,7 +4848,10 @@ impl AstroTApp {
                 }
                 let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
                 // An AI tool opens its result as a new image, named in its messages above.
-                if ai_result_suffix(&command, &values).is_some() && !self.session.created_docs.is_empty() {
+                let opens_view = ai_result_suffix(&command, &values).is_some()
+                    || new_view_command(&command)
+                    || values.get("apply_to").and_then(Value::as_str) == Some("1");
+                if opens_view && !self.session.created_docs.is_empty() {
                     self.session.log(LogLevel::Success, format!("{title} completed"));
                 } else {
                     self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
@@ -4791,6 +4918,8 @@ impl AstroTApp {
                             values[key] = json!(0);
                         }
                     }
+                } else if crate::tstar_dialogs::iterative(&command) {
+                    self.reset_tool(id);
                 } else {
                     self.close_window(id);
                 }
@@ -4804,7 +4933,7 @@ impl AstroTApp {
                 } else if crate::tstar_dialogs::stays_open(&command) {
                     self.tool_results.entry(id).or_default().status = "Calibration failed.".into();
                 }
-                self.session.log(LogLevel::Error, format!("{title}: {e}"));
+                self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string())));
                 Err(e.to_string())
             }
         }
@@ -5761,6 +5890,19 @@ fn solve_log_head(values: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tool window shows the reason of an engine error, without the parameter or the command
+    /// the engine names for the console.
+    #[test]
+    fn a_dialog_error_keeps_the_reason_alone() {
+        assert_eq!(plain_error("invalid parameter `nbextract`: it must be plate solved"), "it must be plate solved");
+        assert_eq!(
+            plain_error("Recombine: operation `recombine_luminance` is not supported for this image: needs a mono source"),
+            "Recombine: needs a mono source"
+        );
+        assert_eq!(plain_error("script error at line 3: no such file"), "script error at line 3: no such file");
+        assert_eq!(plain_error("invalid parameter `x"), "invalid parameter `x", "an unclosed name stays as written");
+    }
 
     /// The file rows of the tool windows and what their Browse chooses.
     #[test]

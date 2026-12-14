@@ -1166,7 +1166,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "icctool",
             "icctool [-profile=name] [-intent=name]",
-            "Pipeline ICC tool: built-in profile conversion of the RGB image",
+            "ICC tool: built-in profile conversion of the RGB image",
             &[Engine],
             true,
             true,

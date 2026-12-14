@@ -263,7 +263,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         name: "register_comet",
         aliases: &[],
         usage: "register_comet sequencename -at=frame,x,y -at=frame,x,y",
-        summary: "Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration (AstroT StackingSequence::computeCometShifts)",
+        summary: "Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration",
         origins: &[Application],
         needs_image: false,
         records_history: false,

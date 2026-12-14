@@ -29,7 +29,9 @@ executor in `catch_panic`.
 changes through `Session::apply`) + `UiState` (serde: sub-windows in z-order, sidebars, display
 options, search, console input). Each frame draws the toolbar, the status bar, the left strip, the
 right strip and the MDI area (background, sub-windows, sidebar overlays). Interactions queue
-`Pending` actions that run after the frame. Image windows cache their display texture by
+`Pending` actions that run after the frame; the Apply of a tool window runs its command on a
+worker thread, the result (the changed image or a new view) lands in a later frame. Undo snapshots
+are capped at 10 steps and at a quarter of the memory of the machine. Image windows cache their display texture by
 (document revision, display options, preview key); the texture is the display transform of the
 suite (`astrot_stretch::display::render`).
 

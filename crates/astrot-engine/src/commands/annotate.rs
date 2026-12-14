@@ -232,7 +232,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "annotate",
         aliases: &["annotator", "draw_annotations"],
         usage: "annotate [-grid=on|off] [-grid_step=deg] [-compass=on|off] [-scalebar=off|auto|arcsec] [-reticle=on|off] [-font=f] [-out=file]",
-        summary: "AstroT Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution",
+        summary: "Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

@@ -1037,15 +1037,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "BlurXTerminator, StarXTerminator und NoiseXTerminator laufen über die RCAstro-Befehlszeile, die separat von der RCAstro-Website installiert wird.",
     ),
     (
-        "Brightness range of the stars that receive spikes and the scale of each spike",
-        "Intervallo di luminosità delle stelle che ricevono gli spike e scala di ciascuno spike",
-        "Rango de brillo de las estrellas que reciben picos y escala de cada pico",
-        "Plage de luminosité des étoiles qui reçoivent des aigrettes et échelle de chaque aigrette",
-        "Helligkeitsbereich der Sterne, die Spitzen erhalten, und Maßstab jeder Spitze",
-    ),
-    (
         "Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.",
-        "Zu den Kanaloperationen gehören auch das Vertauschen von Rot und Blau, die Umwandlung von Monochrom nach RGB und die Extraktion von Schmalbanddaten.",
+        "Le operazioni sui canali comprendono anche lo scambio di rosso e blu, la conversione da monocromatico a RGB e l'estrazione in banda stretta.",
         "Las operaciones de canal también incluyen el intercambio de rojo y azul, la conversión de monocromo a RGB y la extracción de banda estrecha.",
         "Les opérations sur les canaux comprennent aussi l’inversion du rouge et du bleu, la conversion du monochrome en RVB et l’extraction en bande étroite.",
         "Zu den Kanaloperationen gehören auch das Vertauschen von Rot und Blau, die Umwandlung von Monochrom nach RGB und die Schmalbandextraktion.",
@@ -1125,6 +1118,7 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Strg+0 | An Fenster anpassen",
     ),
     ("Ctrl+1 | Zoom 100%", "Ctrl+1 | Zoom al 100%", "Ctrl+1 | Zoom al 100%", "Ctrl+1 | Zoom à 100 %", "Strg+1 | Zoom 100 %"),
+    ("Ctrl+K | Search", "Ctrl+K | Cerca", "Ctrl+K | Buscar", "Ctrl+K | Rechercher", "Strg+K | Suchen"),
     ("Ctrl+O | Open file", "Ctrl+O | Apri file", "Ctrl+O | Abrir archivo", "Ctrl+O | Ouvrir un fichier", "Strg+O | Datei öffnen"),
     (
         "Ctrl+S | Save file",
@@ -1140,21 +1134,21 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ctrl+Maj+Z | Rétablir",
         "Strg+Umschalt+Z | Wiederholen",
     ),
+    (
+        "Ctrl+W | Close the active window; an image with unsaved changes asks first",
+        "Ctrl+W | Chiudi la finestra attiva; un'immagine con modifiche non salvate chiede prima",
+        "Ctrl+W | Cerrar la ventana activa; una imagen con cambios sin guardar pregunta antes",
+        "Ctrl+W | Fermer la fenêtre active ; une image avec des modifications non enregistrées demande d'abord",
+        "Strg+W | Aktives Fenster schließen; ein Bild mit ungespeicherten Änderungen fragt vorher",
+    ),
     ("Ctrl+Y | Redo", "Ctrl+Y | Ripristina", "Ctrl+Y | Rehacer", "Ctrl+Y | Rétablir", "Strg+Y | Wiederholen"),
     ("Ctrl+Z | Undo", "Ctrl+Z | Annulla", "Ctrl+Z | Deshacer", "Ctrl+Z | Annuler", "Strg+Z | Rückgängig"),
     (
-        "Detection threshold and star size range of the stars that receive spikes",
-        "Soglia di rilevamento e intervallo di dimensione delle stelle che ricevono gli spike",
-        "Umbral de detección y rango de tamaño de las estrellas que reciben picos",
-        "Seuil de détection et plage de taille des étoiles qui reçoivent des aigrettes",
-        "Erkennungsschwelle und Größenbereich der Sterne, die Spitzen erhalten",
-    ),
-    (
-        "Diffraction Spikes (Telescope Pupil)",
-        "Spike di diffrazione (pupilla del telescopio)",
-        "Picos de difracción (pupila del telescopio)",
-        "Aigrettes de diffraction (pupille du télescope)",
-        "Beugungsspitzen (Teleskoppupille)",
+        "Detection threshold (lower values take more stars and draw them larger) and star size range of the stars that receive spikes",
+        "Soglia di rilevamento (valori più bassi prendono più stelle e le disegnano più grandi) e intervallo di dimensione delle stelle che ricevono gli spike",
+        "Umbral de detección (valores más bajos toman más estrellas y las dibujan más grandes) y rango de tamaño de las estrellas que reciben picos",
+        "Seuil de détection (des valeurs plus basses prennent plus d'étoiles et les dessinent plus grandes) et plage de taille des étoiles qui reçoivent des aigrettes",
+        "Erkennungsschwelle (niedrigere Werte nehmen mehr Sterne und zeichnen sie größer) und Größenbereich der Sterne, die Spitzen erhalten",
     ),
     (
         "Double-click a script, or use Run Script, to open it in the Script Runner",
@@ -1169,6 +1163,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Dibuja áreas de exclusión en la imagen para dejar el objeto fuera de las muestras; Clear Selections las elimina",
         "Dessinez des zones d'exclusion sur l'image pour garder l'objet hors des échantillons ; Clear Selections les supprime",
         "Zeichnen Sie Ausschlussbereiche auf das Bild, um das Objekt aus den Stichproben herauszuhalten; Clear Selections entfernt sie",
+    ),
+    (
+        "Each image keeps up to 10 undo steps, fewer for very large images, so the history never fills the memory",
+        "Ogni immagine conserva fino a 10 passi di annullamento, meno per le immagini molto grandi, così la cronologia non riempie mai la memoria",
+        "Cada imagen conserva hasta 10 pasos de deshacer, menos para las imágenes muy grandes, así el historial nunca llena la memoria",
+        "Chaque image garde jusqu'à 10 étapes d'annulation, moins pour les très grandes images, pour que l'historique ne remplisse jamais la mémoire",
+        "Jedes Bild behält bis zu 10 Rückgängig-Schritte, weniger bei sehr großen Bildern, damit der Verlauf nie den Speicher füllt",
     ),
     (
         "Every command, with all its options, is listed by `help` in the console and in the Command Reference of the documentation (docs/commands.md).",
@@ -1261,6 +1262,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Las herramientas de imagen redimensionan el lienzo, recortan un rectángulo ecuatorial y convierten imágenes, capturas RAW o carpetas completas en secuencias. El apilado en directo integra los fotogramas entrantes, mientras que un flujo combinado de registro y apilado alinea y combina una secuencia en una sola operación.",
         "Les outils d’image redimensionnent la toile, recadrent un rectangle équatorial et convertissent des images, des prises de vue RAW ou des dossiers entiers en séquences. L’empilement en direct intègre les nouvelles images ; un flux combinant alignement et empilement aligne et combine une séquence en une seule opération.",
         "Bildwerkzeuge ändern die Leinwandgröße, schneiden ein äquatoriales Rechteck aus und wandeln Bilder, RAW-Aufnahmen oder ganze Ordner in Sequenzen um. Live-Stacking fügt eintreffende Frames hinzu; ein kombinierter Ablauf richtet eine Sequenz aus und stapelt sie in einem Schritt.",
+    ),
+    (
+        "Images created by a tool have no file yet: closing them, or AstroT, asks whether to keep them",
+        "Le immagini create da uno strumento non hanno ancora un file: chiuderle, o chiudere AstroT, chiede se conservarle",
+        "Las imágenes creadas por una herramienta aún no tienen archivo: cerrarlas, o cerrar AstroT, pregunta si conservarlas",
+        "Les images créées par un outil n'ont pas encore de fichier : les fermer, ou fermer AstroT, demande s'il faut les garder",
+        "Von einem Werkzeug erzeugte Bilder haben noch keine Datei: Beim Schließen, oder beim Beenden von AstroT, wird gefragt, ob sie behalten werden sollen",
     ),
     (
         "More Tools by Task",
@@ -1360,13 +1368,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "PSF y diagnóstico óptico",
         "PSF et diagnostic optique",
         "PSF und Optikdiagnose",
-    ),
-    (
-        "Pupil radius, central obstruction, number and width of the spider vanes and rotation",
-        "Raggio della pupilla, ostruzione centrale, numero e larghezza delle razze dello spider e rotazione",
-        "Radio de la pupila, obstrucción central, número y anchura de las aspas de la araña y rotación",
-        "Rayon de la pupille, obstruction centrale, nombre et largeur des branches de l'araignée et rotation",
-        "Pupillenradius, zentrale Obstruktion, Anzahl und Breite der Spinnenstreben und Drehung",
     ),
     (
         "RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.",
@@ -1493,13 +1494,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "El procesamiento especializado también incluye mezcla de banda estrecha, ajustes de curvas y stretch, corrección del fondo y los gradientes, realce de estructura, composición de capas estelares y gradación de color.",
         "Les outils spécialisés proposent également le mélange en bande étroite, le réglage des courbes et du stretch, la correction du fond et des gradients, le renforcement de la structure, la recomposition des calques d’étoiles et l’étalonnage des couleurs.",
         "Spezialwerkzeuge bieten außerdem Schmalbandmischung, Kurven- und Stretch-Anpassungen, Hintergrund- und Gradienten-Korrektur, Strukturverstärkung, Sternkomposition und Farbkorrektur.",
-    ),
-    (
-        "Spikes computed from a simulated telescope pupil rather than drawn as lines:",
-        "Spike calcolati da una pupilla di telescopio simulata invece che disegnati come linee:",
-        "Picos calculados a partir de una pupila de telescopio simulada en lugar de dibujados como líneas:",
-        "Aigrettes calculées à partir d'une pupille de télescope simulée au lieu d'être tracées comme des lignes :",
-        "Spitzen, die aus einer simulierten Teleskoppupille berechnet statt als Linien gezeichnet werden:",
     ),
     (
         "Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.",
@@ -1684,6 +1678,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "¡Te damos la bienvenida! Esta guía presenta las herramientas y los flujos de trabajo disponibles en la aplicación.",
         "Bienvenue ! Ce guide présente les outils et les flux de travail disponibles dans l’application.",
         "Willkommen! Dieser Leitfaden stellt die Werkzeuge und Arbeitsabläufe der Anwendung vor.",
+    ),
+    (
+        "While typing in a text field, Ctrl+Z, Ctrl+W and the zoom keys act on the text, not on the image",
+        "Mentre scrivi in un campo di testo, Ctrl+Z, Ctrl+W e i tasti di zoom agiscono sul testo, non sull'immagine",
+        "Mientras escribes en un campo de texto, Ctrl+Z, Ctrl+W y las teclas de zoom actúan sobre el texto, no sobre la imagen",
+        "Pendant la saisie dans un champ de texte, Ctrl+Z, Ctrl+W et les touches de zoom agissent sur le texte, pas sur l'image",
+        "Beim Schreiben in einem Textfeld wirken Strg+Z, Strg+W und die Zoomtasten auf den Text, nicht auf das Bild",
     ),
     (
         "White balance, saturation, vibrance, HSL per color band and color grading",

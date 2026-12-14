@@ -169,7 +169,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "cbe",
         aliases: &["catalog_background_extraction", "catalogbg"],
         usage: "cbe [-reference=<file>|-survey=<hips>] [-smoothing=<16..1024>] [-gradient] [-protect_stars=on|off] [-flip_h=on|off] [-flip_v=on|off] [-rotate=<deg>]",
-        summary: "AstroT Catalog Background Extraction: subtract the gradient measured against an aligned survey reference",
+        summary: "Catalog Background Extraction: subtract the gradient measured against an aligned survey reference",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

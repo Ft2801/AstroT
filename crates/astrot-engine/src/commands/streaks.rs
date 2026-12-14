@@ -1100,7 +1100,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "detect_streaks",
         aliases: &[],
         usage: STREAKS_USAGE,
-        summary: "Pipeline detect_streaks: the satellite trails of the frame, their photometry and the .streaks CSV",
+        summary: "The satellite trails of the frame, their photometry and the .streaks CSV",
         origins: &[Origin::Engine],
         needs_image: true,
         records_history: true,

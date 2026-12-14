@@ -23,8 +23,7 @@
 
 //! The optics of the frame from the shapes of its stars: `focal_plane` (maps of width,
 //! ellipticity and orientation, the diagnosis, and the sensor tilt and field curvature fitted
-//! together on the widths of the stars). `tilt_analysis` is the same command (one window since
-//! 2026-12-06).
+//! together on the widths of the stars). `tilt_analysis` is the same command, in the same window.
 
 use std::collections::BTreeMap;
 

@@ -696,7 +696,7 @@ fn parse_spcc(args: &[String]) -> Result<Value> {
         if p.nb_center.iter().any(Option::is_none) || p.nb_bandwidth.iter().any(Option::is_none) {
             return Err(Error::param(
                 "spcc",
-                "narrowband mode needs -rwl=, -gwl=, -bwl=, -rbw=, -gbw= and -bbw=: AstroT stores no SPCC defaults, aborting.",
+                "narrowband mode needs -rwl=, -gwl=, -bwl=, -rbw=, -gbw= and -bbw=: no SPCC defaults are stored, aborting.",
             ));
         }
         let centers = p.nb_center.map(Option::unwrap_or_default);
@@ -1378,7 +1378,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } \
                 [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] \
                 [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]]",
-            summary: "Pipeline spcc: spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars",
+            summary: "Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: true,
@@ -1390,7 +1390,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "spcc_list",
             aliases: &["spectral_list", "spcc_database"],
             usage: "spcc_list <oscsensor|monosensor|redfilter|greenfilter|bluefilter|oscfilter|osclpf|whiteref>",
-            summary: "Pipeline SPCC database: list the sensors, filters, low-pass filters or white references of the spectral database",
+            summary: "SPCC database: list the sensors, filters, low-pass filters or white references of the spectral database",
             origins: &[Origin::Engine],
             needs_image: false,
             records_history: false,

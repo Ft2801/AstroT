@@ -240,7 +240,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             // the "Show tilt" of the image menu is this command
             aliases: &["showtilt"],
             usage: "tilt [clear]",
-            summary: "Pipeline tilt: sensor tilt and off-axis aberration from the stars of the image",
+            summary: "Sensor tilt and off-axis aberration from the stars of the image",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: false,
@@ -252,7 +252,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "seqtilt",
             aliases: &[],
             usage: "seqtilt sequencename",
-            summary: "Pipeline tilt on every selected image of a sequence",
+            summary: "Tilt on every selected image of a sequence",
             origins: &[Origin::Engine],
             needs_image: false,
             records_history: false,

@@ -667,7 +667,7 @@ fn exec_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
         None => e.cwd.clone(),
     };
     let Ok(rd) = std::fs::read_dir(&path) else {
-        return Err(Error::param("path", "Pipeline cannot open the directory."));
+        return Err(Error::param("path", "Cannot open the directory."));
     };
     // `alphasort` is `strcoll`, a byte comparison in the C locale of the reference binary.
     let mut names: Vec<String> = rd.filter_map(|r| r.ok()).map(|r| r.file_name().to_string_lossy().into_owned()).collect();
@@ -945,7 +945,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "savejxl",
             &[],
             "savejxl filename [-quality=value] [-effort=value] [-8bit]",
-            "Pipeline savejxl: save the image as a JPEG XL picture (quality, effort, 8 bits)",
+            "Save the image as a JPEG XL picture (quality, effort, 8 bits)",
             &[Engine],
             true,
             parse_savejxl,

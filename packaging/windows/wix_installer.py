@@ -35,8 +35,8 @@ The script does the two halves of the job, identically on a developer PC and on 
    documents.
 2. ``author`` walks that stage and writes ``packaging/stage/windows/AstroT.wxs``, the WiX source
    of the MSI: one component per file with a stable GUID derived from its path, Start menu and
-   desktop shortcuts, the licence page, the English user interface and the major-upgrade rule
-   that removes the previous version before the new one is installed.
+   desktop shortcuts, the licence page, the user interface in the language of the system and the
+   major-upgrade rule that removes the previous version before the new one is installed.
 
 ``packaging/windows/build_installer.bat`` and ``dev/automation/build_release.py`` call both steps
 and then run ``wix build``, which produces ``dist/AstroT_Setup_<version>.msi`` on x86-64 and
@@ -70,9 +70,66 @@ STAGE = ROOT / "packaging/stage/windows"
 WIX_NS = "http://wixtoolset.org/schemas/v4/wxs"
 WIX_UI_NS = "http://wixtoolset.org/schemas/v4/wxs/ui"
 WIX_LOC_NS = "http://wixtoolset.org/schemas/v4/wxl"
-# The localization file next to the .wxs, and the binary of the picture of the finish page.
-LOCALIZATION = "AstroT.wxl"
+# The binary of the picture of the finish page.
 FINISH_BITMAP_ID = "AstroTFinishBmp"
+# The languages of the installer, the ones of AstroT: the culture of WiX (its standard pages come
+# translated with the UI extension) and the Windows language id. The first is the package itself,
+# the others are embedded in it as language transforms, and Windows Installer applies the one of
+# the language of the user; any other language gets the first.
+CULTURES = (("en-us", 1033), ("it-it", 1040), ("es-es", 3082), ("fr-fr", 1036), ("de-de", 1031))
+# The texts of the package outside the standard pages, per culture.
+TEXTS = {
+    "en-us": {
+        "DowngradeError": "A newer version of [ProductName] is already installed.",
+        "NeedsWindows10": "[ProductName] requires Windows 10 (64-bit) or later.",
+        "NeedsWindowsArm": "[ProductName] requires Windows 11 on ARM (64-bit).",
+        "LaunchAfterInstall": "Launch AstroT",
+        "AppDescription": "Astronomical image processing",
+        "CliName": "AstroT Command Line",
+        "CliDescription": "AstroT command line",
+        "ChangelogName": "AstroT changelog",
+    },
+    "it-it": {
+        "DowngradeError": "È già installata una versione più recente di [ProductName].",
+        "NeedsWindows10": "[ProductName] richiede Windows 10 (64 bit) o successivo.",
+        "NeedsWindowsArm": "[ProductName] richiede Windows 11 su ARM (64 bit).",
+        "LaunchAfterInstall": "Avvia AstroT",
+        "AppDescription": "Elaborazione di immagini astronomiche",
+        "CliName": "Riga di comando di AstroT",
+        "CliDescription": "Riga di comando di AstroT",
+        "ChangelogName": "Novità di AstroT",
+    },
+    "es-es": {
+        "DowngradeError": "Ya está instalada una versión más reciente de [ProductName].",
+        "NeedsWindows10": "[ProductName] requiere Windows 10 (64 bits) o posterior.",
+        "NeedsWindowsArm": "[ProductName] requiere Windows 11 en ARM (64 bits).",
+        "LaunchAfterInstall": "Iniciar AstroT",
+        "AppDescription": "Procesamiento de imágenes astronómicas",
+        "CliName": "Línea de comandos de AstroT",
+        "CliDescription": "Línea de comandos de AstroT",
+        "ChangelogName": "Novedades de AstroT",
+    },
+    "fr-fr": {
+        "DowngradeError": "Une version plus récente de [ProductName] est déjà installée.",
+        "NeedsWindows10": "[ProductName] nécessite Windows 10 (64 bits) ou une version ultérieure.",
+        "NeedsWindowsArm": "[ProductName] nécessite Windows 11 sur ARM (64 bits).",
+        "LaunchAfterInstall": "Lancer AstroT",
+        "AppDescription": "Traitement d'images astronomiques",
+        "CliName": "Ligne de commande AstroT",
+        "CliDescription": "Ligne de commande AstroT",
+        "ChangelogName": "Nouveautés d'AstroT",
+    },
+    "de-de": {
+        "DowngradeError": "Eine neuere Version von [ProductName] ist bereits installiert.",
+        "NeedsWindows10": "[ProductName] erfordert Windows 10 (64 Bit) oder neuer.",
+        "NeedsWindowsArm": "[ProductName] erfordert Windows 11 auf ARM (64 Bit).",
+        "LaunchAfterInstall": "AstroT starten",
+        "AppDescription": "Astronomische Bildbearbeitung",
+        "CliName": "AstroT-Befehlszeile",
+        "CliDescription": "AstroT-Befehlszeile",
+        "ChangelogName": "Neuerungen in AstroT",
+    },
+}
 UPGRADE_CODE = "{7C1E42B9-6D3A-4F58-9E27-5B0D8A4C3F61}"
 MANUFACTURER = "Fabio Tempera"
 PRODUCT_NAME = "AstroT"
@@ -219,16 +276,26 @@ def stage(version: str, triple: str) -> Path:
     return STAGE
 
 
-def write_localization(target: Path) -> None:
-    """The strings that replace overridable ones of the standard interface: the finish page shows
-    the bitmap of AstroT instead of the one of the welcome page."""
-    target.write_text(
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        f'<WixLocalization Culture="en-us" xmlns="{WIX_LOC_NS}">\n'
-        f'  <String Id="ExitDialogBitmap" Value="{FINISH_BITMAP_ID}" />\n'
-        "</WixLocalization>\n",
-        encoding="utf-8",
-    )
+def localization(culture: str) -> str:
+    """The name of the localization file of one culture, next to the .wxs."""
+    return f"AstroT.{culture}.wxl"
+
+
+def write_localizations(staged: Path) -> None:
+    """One localization file per culture: the texts of the package, its language, and the string
+    that the finish page reads for its picture (the bitmap of AstroT instead of the one of the
+    welcome page). Every language of AstroT is written in code page 1252."""
+    from xml.sax.saxutils import quoteattr
+    for culture, lcid in CULTURES:
+        strings = {"ProductLanguage": str(lcid), "ExitDialogBitmap": FINISH_BITMAP_ID, **TEXTS[culture]}
+        lines = [f'  <String Id="{key}" Value={quoteattr(value)} />' for key, value in strings.items()]
+        (staged / localization(culture)).write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<WixLocalization Culture="{culture}" Codepage="1252" xmlns="{WIX_LOC_NS}">\n'
+            + "\n".join(lines)
+            + "\n</WixLocalization>\n",
+            encoding="utf-8",
+        )
 
 
 def author(version: str, triple: str, staged: Path) -> Path:
@@ -252,7 +319,11 @@ def author(version: str, triple: str, staged: Path) -> Path:
         Manufacturer=MANUFACTURER,
         Version=version,
         UpgradeCode=UPGRADE_CODE,
-        Language="1033",
+        # One product code for every language of this build: the language transforms change the
+        # texts, never the identity of the product.
+        ProductCode="{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://astrot.invalid/product/{version}/{triple}")).upper() + "}",
+        Language="!(loc.ProductLanguage)",
+        Codepage="1252",
         Scope="perMachine",
         InstallerVersion="500",
         Compressed="yes",
@@ -264,7 +335,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
     sub(
         package,
         "MajorUpgrade",
-        DowngradeErrorMessage="A newer version of [ProductName] is already installed.",
+        DowngradeErrorMessage="!(loc.DowngradeError)",
         AllowSameVersionUpgrades="yes",
     )
     sub(package, "MediaTemplate", EmbedCab="yes")
@@ -310,14 +381,14 @@ def author(version: str, triple: str, staged: Path) -> Path:
             package,
             "Launch",
             Condition=f'Installed OR ({windows10} AND VersionNT64 AND ASTROT_NATIVE_ARCH = "ARM64")',
-            Message="[ProductName] requires Windows 11 on ARM (64-bit).",
+            Message="!(loc.NeedsWindowsArm)",
         )
     else:
         sub(
             package,
             "Launch",
             Condition=f'Installed OR ({windows10} AND ASTROT_NATIVE_ARCH <> "ARM64")',
-            Message="[ProductName] requires Windows 10 (64-bit) or later.",
+            Message="!(loc.NeedsWindows10)",
         )
     # The entry of Installed apps: the icon of AstroT, the publisher and the links of the project.
     # No Modify button either (the package has one feature): `WixUI_InstallDir` already sets
@@ -335,7 +406,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # The pictures of the wizard (without them WiX would draw its default ones): a plain white
     # banner on the inner pages, the logo on the welcome page. The finish page has a picture of its
     # own, the look of the splash screen: its bitmap control reads the binary named by the string
-    # ExitDialogBitmap, which AstroT.wxl (written next to the .wxs) points at this one.
+    # ExitDialogBitmap, which the localization files (written next to the .wxs) point at this one.
     sub(package, "WixVariable", Id="WixUIBannerBmp", Value=f"{outside}/assets/wix-banner.bmp")
     sub(package, "WixVariable", Id="WixUIDialogBmp", Value=f"{outside}/assets/wix-dialog.bmp")
     sub(package, "Binary", Id=FINISH_BITMAP_ID, SourceFile=f"{outside}/assets/wix-finish.bmp")
@@ -350,7 +421,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # dialog runs the executable once the user presses Finish after an installation (not after a
     # removal or a repair). The command needs no WiX extension: the full path of the installed
     # executable, started without waiting for it.
-    sub(package, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value=f"Launch {PRODUCT_NAME}")
+    sub(package, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value="!(loc.LaunchAfterInstall)")
     sub(package, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX", Value="1")
     sub(
         package,
@@ -435,7 +506,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
                     Id=shortcut_id,
                     Directory=folder,
                     Name=PRODUCT_NAME,
-                    Description="Astronomical image processing",
+                    Description="!(loc.AppDescription)",
                     WorkingDirectory="INSTALLFOLDER",
                     Advertise="no",
                     Icon=ICON_ID,
@@ -449,8 +520,8 @@ def author(version: str, triple: str, staged: Path) -> Path:
                 "Shortcut",
                 Id="CliShortcut",
                 Directory="ProgramMenuDir",
-                Name=f"{PRODUCT_NAME} Command Line",
-                Description="AstroT command line",
+                Name="!(loc.CliName)",
+                Description="!(loc.CliDescription)",
                 WorkingDirectory="PersonalFolder",
                 Advertise="no",
                 Icon=ICON_ID,
@@ -473,7 +544,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
                 "Shortcut",
                 Id="ChangelogShortcut",
                 Directory="ProgramMenuDir",
-                Name=f"{PRODUCT_NAME} changelog",
+                Name="!(loc.ChangelogName)",
             )
 
     # The Start menu folder exists for the shortcuts and is removed by the uninstaller; its
@@ -517,9 +588,126 @@ def author(version: str, triple: str, staged: Path) -> Path:
     target = staged / "AstroT.wxs"
     body = ET.tostring(wix, encoding="unicode")
     target.write_text('<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n", encoding="utf-8")
-    write_localization(staged / LOCALIZATION)
+    write_localizations(staged)
     print(f"Wrote {target.relative_to(ROOT) if target.is_relative_to(ROOT) else target} ({len(files)} files)")
     return target
+
+
+def _msi():
+    """The functions of msi.dll the language transforms need (Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+    dll = ctypes.WinDLL("msi.dll")
+    handle = wintypes.DWORD
+    sigs = {
+        "MsiOpenDatabaseW": (wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(handle)),
+        "MsiDatabaseGenerateTransformW": (handle, handle, wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int),
+        "MsiCreateTransformSummaryInfoW": (handle, handle, wintypes.LPCWSTR, ctypes.c_int, ctypes.c_int),
+        "MsiDatabaseOpenViewW": (handle, wintypes.LPCWSTR, ctypes.POINTER(handle)),
+        "MsiViewExecute": (handle, handle),
+        "MsiViewModify": (handle, ctypes.c_int, handle),
+        "MsiCreateRecord": (wintypes.UINT,),
+        "MsiRecordSetStringW": (handle, wintypes.UINT, wintypes.LPCWSTR),
+        "MsiRecordSetStreamW": (handle, wintypes.UINT, wintypes.LPCWSTR),
+        "MsiGetSummaryInformationW": (handle, wintypes.LPCWSTR, wintypes.UINT, ctypes.POINTER(handle)),
+        "MsiSummaryInfoGetPropertyW": (handle, wintypes.UINT, ctypes.POINTER(wintypes.UINT), ctypes.c_void_p,
+                                       ctypes.c_void_p, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
+        "MsiSummaryInfoSetPropertyW": (handle, wintypes.UINT, wintypes.UINT, ctypes.c_int, ctypes.c_void_p, wintypes.LPCWSTR),
+        "MsiSummaryInfoPersist": (handle,),
+        "MsiDatabaseCommit": (handle,),
+        "MsiCloseHandle": (handle,),
+    }
+    for name, args in sigs.items():
+        getattr(dll, name).argtypes = args
+    dll.MsiCreateRecord.restype = handle
+    return dll, handle
+
+
+def embed_languages(base: Path, translated: dict[int, Path], work: Path) -> None:
+    """Embed every translated package in the base one as a language transform, a sub-storage
+    named by its language id, and list the languages in the summary information: Windows
+    Installer then applies the transform of the language of the user by itself."""
+    import ctypes
+    from ctypes import wintypes
+    dll, handle = _msi()
+
+    def check(code: int, what: str) -> None:
+        if code != 0:
+            raise SystemExit(f"error: {what} failed with {code}")
+
+    def open_db(path: Path, mode: int) -> int:
+        h = handle()
+        check(dll.MsiOpenDatabaseW(str(path), ctypes.c_void_p(mode), ctypes.byref(h)), f"opening {path.name}")
+        return h.value
+
+    reference = open_db(base, 0)  # read only
+    transforms: dict[int, Path] = {}
+    try:
+        for lcid, msi in translated.items():
+            other = open_db(msi, 0)
+            mst = work / f"{lcid}.mst"
+            try:
+                check(dll.MsiDatabaseGenerateTransformW(other, reference, str(mst), 0, 0), f"the transform {lcid}")
+                # No error condition and no validation: the transform applies to this package
+                # whatever its language, which is the point of it.
+                check(dll.MsiCreateTransformSummaryInfoW(other, reference, str(mst), 0, 0), f"the summary of {lcid}")
+            finally:
+                dll.MsiCloseHandle(other)
+            transforms[lcid] = mst
+    finally:
+        dll.MsiCloseHandle(reference)
+
+    db = open_db(base, 2)  # direct
+    try:
+        view = handle()
+        check(dll.MsiDatabaseOpenViewW(db, "SELECT `Name`,`Data` FROM `_Storages`", ctypes.byref(view)), "the storages view")
+        check(dll.MsiViewExecute(view, 0), "the storages view")
+        for lcid, mst in transforms.items():
+            record = dll.MsiCreateRecord(2)
+            check(dll.MsiRecordSetStringW(record, 1, str(lcid)), "a storage name")
+            check(dll.MsiRecordSetStreamW(record, 2, str(mst)), "a storage stream")
+            check(dll.MsiViewModify(view, 3, record), f"embedding {lcid}")  # MSIMODIFY_ASSIGN
+            dll.MsiCloseHandle(record)
+        dll.MsiCloseHandle(view)
+        summary = handle()
+        check(dll.MsiGetSummaryInformationW(db, None, 1, ctypes.byref(summary)), "the summary information")
+        kind = wintypes.UINT()
+        size = wintypes.DWORD(256)
+        buffer = ctypes.create_unicode_buffer(256)
+        check(dll.MsiSummaryInfoGetPropertyW(summary, 7, ctypes.byref(kind), None, None, buffer, ctypes.byref(size)), "the template")
+        platform = buffer.value.split(";", 1)[0]
+        languages = ",".join(str(lcid) for _, lcid in CULTURES)
+        check(dll.MsiSummaryInfoSetPropertyW(summary, 7, 30, 0, None, f"{platform};{languages}"), "the template")  # VT_LPSTR
+        check(dll.MsiSummaryInfoPersist(summary), "the summary information")
+        dll.MsiCloseHandle(summary)
+        check(dll.MsiDatabaseCommit(db), "the package")
+    finally:
+        dll.MsiCloseHandle(db)
+
+
+def build(wix: str, target: str, staged: Path, output: Path) -> None:
+    """Build the package of every culture from the stage and merge them into one MSI: the first
+    culture is the package, the others its embedded language transforms."""
+    import tempfile
+    arch = "arm64" if target == "aarch64-pc-windows-msvc" else "x64"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        built: dict[str, Path] = {}
+        for culture, _ in CULTURES:
+            msi = work / f"AstroT.{culture}.msi"
+            # WiX resolves File/@Source and the WixVariable paths against the working directory:
+            # the build runs from the stage, where the .wxs and the payload sit.
+            subprocess.run(
+                [wix, "build", "-ext", WIX_UI_EXTENSION, "-culture", culture, "-loc", localization(culture),
+                 "-arch", arch, "-o", str(msi), "AstroT.wxs"],
+                cwd=staged, check=True,
+            )
+            built[culture] = msi
+        base = built[CULTURES[0][0]]
+        embed_languages(base, {lcid: built[culture] for culture, lcid in CULTURES[1:]}, work)
+        shutil.copy2(base, output)
+    print(f"Wrote {output} ({', '.join(c for c, _ in CULTURES)})")
 
 
 def main() -> int:
@@ -529,6 +717,7 @@ def main() -> int:
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--check", action="store_true", help="validate the .wxs with `wix build` without packaging")
     parser.add_argument("--wix", default="wix", help="the wix executable")
+    parser.add_argument("--build", type=Path, help="build the multilingual MSI at this path")
     args = parser.parse_args()
     staged = stage(args.version, args.target)
     if args.stage_only:
@@ -545,7 +734,7 @@ def main() -> int:
             # directory, so the build runs from the stage (where the .wxs and the payload sit):
             # "bin/..." and "../../generated/..." then resolve to the staged files and the repo.
             result = subprocess.run(
-                [args.wix, "build", "-ext", WIX_UI_EXTENSION, "-loc", LOCALIZATION, "-arch",
+                [args.wix, "build", "-ext", WIX_UI_EXTENSION, "-culture", CULTURES[0][0], "-loc", localization(CULTURES[0][0]), "-arch",
                  "arm64" if args.target == "aarch64-pc-windows-msvc" else "x64",
                  "-o", str(output), source.name],
                 cwd=staged, text=True, capture_output=True,
@@ -560,6 +749,8 @@ def main() -> int:
                 print(f"error: {len(real)} authoring error(s) in {source.name}", file=sys.stderr)
                 return 1
             print(f"WiX authoring OK: {source.name}")
+    if args.build:
+        build(args.wix, args.target, staged, args.build.resolve())
     return 0
 
 

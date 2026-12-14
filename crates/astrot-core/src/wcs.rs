@@ -233,6 +233,155 @@ fn read_cd(meta: &Metadata) -> Option<[f64; 4]> {
     None
 }
 
+/// Write `wcs` into `meta` in place of whatever solution the header had: the tangent point,
+/// the reference pixel, the matrix and, when there is one, the SIP distortion with its orders.
+pub fn write(meta: &mut Metadata, wcs: &Wcs) {
+    let stale = |k: &str| {
+        matches!(
+            k,
+            "CTYPE1"
+                | "CTYPE2"
+                | "CRVAL1"
+                | "CRVAL2"
+                | "CRPIX1"
+                | "CRPIX2"
+                | "CD1_1"
+                | "CD1_2"
+                | "CD2_1"
+                | "CD2_2"
+                | "PC1_1"
+                | "PC1_2"
+                | "PC2_1"
+                | "PC2_2"
+                | "CDELT1"
+                | "CDELT2"
+                | "CROTA1"
+                | "CROTA2"
+        ) || ["A_", "B_", "AP_", "BP_"].iter().any(|p| {
+            k.strip_prefix(p).is_some_and(|r| r == "ORDER" || (!r.is_empty() && r.chars().all(|c| c.is_ascii_digit() || c == '_')))
+        })
+    };
+    meta.cards.retain(|c| !stale(c.key.trim()));
+    let sip = wcs.has_distortion();
+    let suffix = if sip { "-SIP" } else { "" };
+    meta.set("CTYPE1", crate::CardValue::Str(format!("RA---TAN{suffix}")), "TAN (gnomonic) projection");
+    meta.set("CTYPE2", crate::CardValue::Str(format!("DEC--TAN{suffix}")), "TAN (gnomonic) projection");
+    let real = |meta: &mut Metadata, k: &str, v: f64| meta.set(k, crate::CardValue::Real(v), "");
+    real(meta, "CRVAL1", wcs.crval[0]);
+    real(meta, "CRVAL2", wcs.crval[1]);
+    real(meta, "CRPIX1", wcs.crpix[0]);
+    real(meta, "CRPIX2", wcs.crpix[1]);
+    for (k, v) in ["CD1_1", "CD1_2", "CD2_1", "CD2_2"].into_iter().zip(wcs.cd) {
+        real(meta, k, v);
+    }
+    for (name, terms) in [("A", &wcs.sip_a), ("B", &wcs.sip_b), ("AP", &wcs.sip_ap), ("BP", &wcs.sip_bp)] {
+        if terms.is_empty() {
+            continue;
+        }
+        let order = terms.iter().map(|t| t.i + t.j).max().unwrap_or(0);
+        meta.set(&format!("{name}_ORDER"), crate::CardValue::Int(i64::from(order)), "");
+        for t in terms {
+            real(meta, &format!("{name}_{}_{}", t.i, t.j), t.c);
+        }
+    }
+}
+
+/// The solution of an image whose pixels were moved: a pixel at `p` (one based) is now at
+/// `m p + t`, with `m` = `[m11, m12, m21, m22]` (a crop, a flip, a quarter or any turn). The
+/// reference pixel moves with the pixels, the matrix becomes `CD m^-1`, and the four SIP
+/// polynomials are rewritten in the new axes (`A'(u) = m A(m^-1 u)`), so every pixel keeps its
+/// place on the sky. Nothing happens when the image carries no solution.
+pub fn remap_pixels(meta: &mut Metadata, m: [f64; 4], t: [f64; 2]) {
+    let Some(wcs) = Wcs::from_meta(meta) else { return };
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-12 {
+        return;
+    }
+    let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
+    let crpix = [m[0] * wcs.crpix[0] + m[1] * wcs.crpix[1] + t[0], m[2] * wcs.crpix[0] + m[3] * wcs.crpix[1] + t[1]];
+    let c = wcs.cd;
+    let cd = [c[0] * inv[0] + c[1] * inv[2], c[0] * inv[1] + c[1] * inv[3], c[2] * inv[0] + c[3] * inv[2], c[2] * inv[1] + c[3] * inv[3]];
+    let real = |meta: &mut Metadata, key: &str, v: f64| {
+        let comment = meta.card(key).map(|c| c.comment.clone()).unwrap_or_default();
+        meta.set(key, crate::CardValue::Real(v), &comment);
+    };
+    real(meta, "CRPIX1", crpix[0]);
+    real(meta, "CRPIX2", crpix[1]);
+    for (k, v) in ["CD1_1", "CD1_2", "CD2_1", "CD2_2"].into_iter().zip(cd) {
+        real(meta, k, v);
+    }
+    // The matrix is written as CD: a PC or CROTA left beside it would tell another reader a
+    // different story.
+    for k in ["PC1_1", "PC1_2", "PC2_1", "PC2_2", "CROTA1", "CROTA2"] {
+        meta.remove(k);
+    }
+    for (x, y) in [("A", "B"), ("AP", "BP")] {
+        let (px, py) = (sip_cards(meta, x), sip_cards(meta, y));
+        if px.is_empty() && py.is_empty() {
+            continue;
+        }
+        let (sx, sy) = (substitute(&px, inv), substitute(&py, inv));
+        let mut keys: Vec<(u32, u32)> = px.iter().chain(&py).map(|&(i, j, _)| (i, j)).collect();
+        keys.extend(sx.keys().chain(sy.keys()).copied());
+        keys.sort_unstable();
+        keys.dedup();
+        let at = |map: &std::collections::BTreeMap<(u32, u32), f64>, k: &(u32, u32)| map.get(k).copied().unwrap_or(0.0);
+        for k in &keys {
+            let (a, b) = (at(&sx, k), at(&sy, k));
+            if !px.is_empty() {
+                real(meta, &format!("{x}_{}_{}", k.0, k.1), m[0] * a + m[1] * b);
+            }
+            if !py.is_empty() {
+                real(meta, &format!("{y}_{}_{}", k.0, k.1), m[2] * a + m[3] * b);
+            }
+        }
+    }
+}
+
+/// Every coefficient `prefix_i_j` of the header, the constant one included.
+fn sip_cards(meta: &Metadata, prefix: &str) -> Vec<(u32, u32, f64)> {
+    let mut out = Vec::new();
+    for card in &meta.cards {
+        let Some(rest) = card.key.trim().strip_prefix(prefix).and_then(|r| r.strip_prefix('_')) else { continue };
+        let mut parts = rest.split('_');
+        if let (Some(i), Some(j), None) = (parts.next(), parts.next(), parts.next())
+            && let (Ok(i), Ok(j), Some(c)) = (i.parse::<u32>(), j.parse::<u32>(), card.value.as_f64())
+        {
+            out.push((i, j, c));
+        }
+    }
+    out
+}
+
+/// The polynomial `sum c u^i v^j` with `u = n11 u' + n12 v'` and `v = n21 u' + n22 v'`
+/// expanded in `u'` and `v'`.
+fn substitute(terms: &[(u32, u32, f64)], n: [f64; 4]) -> std::collections::BTreeMap<(u32, u32), f64> {
+    // The binomial expansion of `(a u' + b v')^k`: the coefficient of `u'^r v'^(k-r)`.
+    fn power(a: f64, b: f64, k: u32) -> Vec<f64> {
+        let mut out = vec![1.0];
+        for _ in 0..k {
+            let mut next = vec![0.0; out.len() + 1];
+            for (r, c) in out.iter().enumerate() {
+                next[r + 1] += c * a;
+                next[r] += c * b;
+            }
+            out = next;
+        }
+        out
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for &(i, j, c) in terms {
+        let (pu, pv) = (power(n[0], n[1], i), power(n[2], n[3], j));
+        for (r, cu) in pu.iter().enumerate() {
+            for (s, cv) in pv.iter().enumerate() {
+                let (p, q) = ((r + s) as u32, i + j - (r + s) as u32);
+                *out.entry((p, q)).or_insert(0.0) += c * cu * cv;
+            }
+        }
+    }
+    out
+}
+
 /// The SIP terms of one family: `A` and `B` for the forward distortion, `AP` and `BP` for the
 /// backward one. The keywords are read from the cards, not by name, because their number is
 /// only known from the header itself.
@@ -331,6 +480,64 @@ mod tests {
         // astropy array is (51, 101) here.
         let p = w.world_to_pixel(150.04903, 2.000999).expect("a pixel");
         assert!((p[0] - 51.0).abs() < 0.05 && (p[1] - 101.0).abs() < 0.05, "{p:?}");
+    }
+
+    /// Moving the pixels (a flip, a quarter turn, any turn, a shift) moves the solution with
+    /// them: every pixel keeps its place on the sky, distortion included, both ways.
+    #[test]
+    fn a_moved_frame_keeps_its_sky() {
+        let mut base = Metadata::default();
+        for (k, v) in [
+            ("CRVAL1", 85.386),
+            ("CRVAL2", -2.16),
+            ("CRPIX1", 1385.8),
+            ("CRPIX2", 814.7),
+            ("CD1_1", -2.557e-5),
+            ("CD1_2", -7.6736e-4),
+            ("CD2_1", -7.6683e-4),
+            ("CD2_2", 2.668e-5),
+            ("A_2_0", -4.9e-7),
+            ("A_1_1", 8.2e-7),
+            ("A_0_2", -6.7e-8),
+            ("B_2_0", 2.3e-7),
+            ("B_1_1", -4.9e-7),
+            ("B_0_2", 1.25e-7),
+            ("AP_2_0", 4.9e-7),
+            ("AP_1_1", -8.2e-7),
+            ("AP_0_2", 6.6e-8),
+            ("BP_2_0", -2.3e-7),
+            ("BP_1_1", 4.9e-7),
+            ("BP_0_2", -1.25e-7),
+        ] {
+            base.set(k, CardValue::Real(v), "");
+        }
+        base.set("A_ORDER", CardValue::Int(2), "");
+        base.set("B_ORDER", CardValue::Int(2), "");
+        let (w, h) = (2065.0, 1377.0);
+        let (c, s) = (0.3f64.cos(), 0.3f64.sin());
+        let moves: [([f64; 4], [f64; 2]); 7] = [
+            ([1.0, 0.0, 0.0, 1.0], [-310.0, -51.0]),
+            ([-1.0, 0.0, 0.0, 1.0], [w + 1.0, 0.0]),
+            ([1.0, 0.0, 0.0, -1.0], [0.0, h + 1.0]),
+            ([-1.0, 0.0, 0.0, -1.0], [w + 1.0, h + 1.0]),
+            ([0.0, -1.0, 1.0, 0.0], [h + 1.0, 0.0]),
+            ([0.0, 1.0, -1.0, 0.0], [0.0, w + 1.0]),
+            ([c, -s, s, c], [40.0, -25.0]),
+        ];
+        let before = Wcs::from_meta(&base).expect("the solution");
+        for (m, t) in moves {
+            let mut meta = base.clone();
+            remap_pixels(&mut meta, m, t);
+            let after = Wcs::from_meta(&meta).expect("the moved solution");
+            for p in [[1.0, 1.0], [w, 1.0], [1.0, h], [w, h], [700.0, 900.0], [1385.8, 814.7]] {
+                let q = [m[0] * p[0] + m[1] * p[1] + t[0], m[2] * p[0] + m[3] * p[1] + t[1]];
+                let (a, b) = (before.pixel_to_world(p).unwrap(), after.pixel_to_world(q).unwrap());
+                let arcsec = ((a[0] - b[0]) * a[1].to_radians().cos()).hypot(a[1] - b[1]) * 3600.0;
+                assert!(arcsec < 1e-3, "{m:?} {p:?}: {arcsec} arcsec");
+                let back = after.world_to_pixel(a[0], a[1]).unwrap();
+                assert!((back[0] - q[0]).hypot(back[1] - q[1]) < 1e-3, "{m:?} {p:?}: {back:?} vs {q:?}");
+            }
+        }
     }
 
     #[test]

@@ -369,7 +369,8 @@ pub fn decode_raw(path: &std::path::Path) -> Result<Image, Error> {
 pub fn decode_raw_with(path: &std::path::Path, opts: RawOptions) -> Result<Image, Error> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
     let mut cursor = std::io::Cursor::new(&bytes);
-    let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", format!("{}: {e}", path.display())))?;
+    let raw =
+        rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", format!("{}: {}", path.display(), raw_reason(&e.to_string()))))?;
     let mut img = image_from_raw_with(&raw, opts)?;
     crate::exif::shooting_cards(&bytes, &mut img.meta);
     if opts.bottom_up
@@ -380,10 +381,22 @@ pub fn decode_raw_with(path: &std::path::Path, opts: RawOptions) -> Result<Image
     Ok(img)
 }
 
+/// The reason of a RAW the decoder refused: a camera it has no decoder for is named as such,
+/// without the request of the decoder library to send it samples.
+fn raw_reason(text: &str) -> String {
+    // An unknown camera, and a decoder that gave up on broken data, say the same to the user;
+    // the decoder's own request to file a bug report is for its developers, not for them.
+    if text.contains("Couldn't find a decoder") || text.contains("Caught a panic") {
+        return "the camera of this file is not supported, or the file is damaged".to_string();
+    }
+    let text = text.trim_start_matches("RawLoaderError: ").trim_matches('"');
+    text.lines().filter(|l| !l.contains("file a bug") && !l.contains("submit samples")).collect::<Vec<_>>().join(" ").trim().to_string()
+}
+
 /// Decode RAW bytes, as when the file cannot be read twice.
 pub fn decode_raw_bytes(bytes: &[u8]) -> Result<Image, Error> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", e.to_string()))?;
+    let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", raw_reason(&e.to_string())))?;
     let mut img = image_from_raw(&raw)?;
     crate::exif::shooting_cards(bytes, &mut img.meta);
     Ok(img)
@@ -393,6 +406,17 @@ pub fn decode_raw_bytes(bytes: &[u8]) -> Result<Image, Error> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A camera the decoder does not know is named as such, the other reasons stay readable.
+    #[test]
+    fn a_refused_raw_says_why_in_plain_words() {
+        let unknown = "RawLoaderError: \"Couldn't find a decoder for this file.\nPlease submit samples at https://example.org\"";
+        assert_eq!(raw_reason(unknown), "the camera of this file is not supported, or the file is damaged");
+        assert_eq!(raw_reason("RawLoaderError: \"bad header\""), "bad header");
+        let panic = "Caught a panic while decoding.\nPlease file a bug with a sample file at https://example.org/issues";
+        assert_eq!(raw_reason(panic), "the camera of this file is not supported, or the file is damaged");
+        assert_eq!(raw_reason("RawLoaderError: \"short read\nPlease file a bug at https://example.org\""), "short read");
+    }
 
     fn synthetic() -> rawloader::RawImage {
         // 4x4 RGGB, black 100, white 1000: the red pixel at the origin is mid grey, the green

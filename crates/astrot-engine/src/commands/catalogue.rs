@@ -213,7 +213,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "catquery",
         aliases: &[],
         usage: CATQUERY_USAGE,
-        summary: "Pipeline catquery: query a catalogue around a position and save the result to a CSV file",
+        summary: "Query a catalogue around a position and save the result to a CSV file",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,

@@ -261,6 +261,35 @@ pub(crate) fn peaker_stars_with(
 /// half maximum, the amplitude above the background, and the colour of the pixel at the centre.
 /// `layer` is the channel searched (`None`: green on a colour frame, the frame itself in mono).
 pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderParams, threads: usize) -> Vec<astrot_ops::HqStar> {
+    let (w, c) = (img.width(), img.channels());
+    let planes: Vec<&[f32]> = img.planes().collect();
+    findstar_fits(img, layer, finder, threads)
+        .iter()
+        .map(|(x, y, s)| {
+            let (px, py) = ((x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(img.height() - 1));
+            let at = |ch: usize| planes[ch.min(c - 1)][py * w + px];
+            astrot_ops::HqStar {
+                x: *x,
+                y: *y,
+                brightness: s.a as f32,
+                radius: ((s.fwhmx + s.fwhmy) / 4.0) as f32,
+                r: at(0),
+                g: at(1),
+                b: at(2),
+            }
+        })
+        .collect()
+}
+
+/// The stars of the engine's `findstar` on `layer` of `img` (`None`: green on a colour frame) with
+/// their fitted profile, each with its centre in the rows of the planes (from the top, from the
+/// pixel centre).
+pub(crate) fn findstar_fits(
+    img: &Image,
+    layer: Option<usize>,
+    finder: &FinderParams,
+    threads: usize,
+) -> Vec<(f32, f32, astrot_register::PsfStar)> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if w == 0 || h == 0 || c == 0 {
         return Vec::new();
@@ -282,17 +311,13 @@ pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderPara
         max: st.max,
         norm_value: st.norm_value,
     };
-    let planes: Vec<&[f32]> = img.planes().collect();
     astrot_register::find_stars(&lay, layer, finder, None)
         .stars
-        .iter()
+        .into_iter()
         .map(|s| {
             // findstar gives the FITS position (pixel centres at +0.5, rows from the bottom of
             // the frame); the planes count from the top, from the pixel centre.
-            let (x, y) = ((s.xpos - 0.5) as f32, (h as f64 - s.ypos - 0.5) as f32);
-            let (px, py) = ((x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(h - 1));
-            let at = |ch: usize| planes[ch.min(c - 1)][py * w + px];
-            astrot_ops::HqStar { x, y, brightness: s.a as f32, radius: ((s.fwhmx + s.fwhmy) / 4.0) as f32, r: at(0), g: at(1), b: at(2) }
+            ((s.xpos - 0.5) as f32, (h as f64 - s.ypos - 0.5) as f32, s)
         })
         .collect()
 }
@@ -2158,7 +2183,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "findstar",
             aliases: &[],
             usage: "findstar [-out=] [-layer=] [-maxstars=]",
-            summary: "Detect stars (Pipeline peaker + PSF fits); -out= writes the star list",
+            summary: "Detect stars (peak finder + PSF fits); -out= writes the star list",
             origins: &[Engine, Application],
             needs_image: true,
             records_history: false,
@@ -2170,7 +2195,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "ssr",
             aliases: &[],
             usage: "ssr [knoise]",
-            summary: "Pipeline ssr: erase the detected stars with a disc at median + knoise * noise",
+            summary: "Erase the detected stars with a disc at median + knoise * noise",
             origins: &[Engine],
             needs_image: true,
             records_history: false,
@@ -2182,7 +2207,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "star_analysis",
             aliases: &[],
             usage: "star_analysis [-channel=] [-list]",
-            summary: "AstroT star analysis: count and describe the stars (HQ detection)",
+            summary: "Star analysis: count and describe the stars (HQ detection)",
             origins: &[Application],
             needs_image: true,
             records_history: false,
@@ -2194,7 +2219,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "star_stats",
             aliases: &[],
             usage: "star_stats [-sigma=5] [-minarea=5]",
-            summary: "AstroT Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes",
+            summary: "Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes",
             origins: &[Application],
             needs_image: true,
             records_history: false,
@@ -2218,7 +2243,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "psf",
             aliases: &[],
             usage: "psf [channel]",
-            summary: "Pipeline PSF: fit the star of the selection and measure it (aperture photometry)",
+            summary: "PSF: fit the star of the selection and measure it (aperture photometry)",
             origins: &[Engine],
             needs_image: true,
             records_history: false,
@@ -2230,7 +2255,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "seqpsf",
             aliases: &[],
             usage: "seqpsf sequencename [channel] [{ -at=x,y | -wcs=ra,dec }] [-followstar]",
-            summary: "Pipeline PSF on every frame of a sequence: fit and photometry of one star",
+            summary: "PSF on every frame of a sequence: fit and photometry of one star",
             origins: &[Engine],
             needs_image: false,
             records_history: false,
@@ -2242,7 +2267,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "setmag",
             aliases: &[],
             usage: "setmag magnitude",
-            summary: "Pipeline setmag: measure the star of the selection and give it that magnitude",
+            summary: "Measure the star of the selection and give it that magnitude",
             origins: &[Engine],
             needs_image: true,
             records_history: false,
@@ -2254,7 +2279,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "unsetmag",
             aliases: &[],
             usage: "unsetmag",
-            summary: "Pipeline unsetmag: magnitudes are printed relative again",
+            summary: "Magnitudes are printed relative again",
             origins: &[Engine],
             needs_image: false,
             records_history: false,
@@ -2266,7 +2291,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "seqsetmag",
             aliases: &[],
             usage: "seqsetmag magnitude [sequencename]",
-            summary: "Pipeline seqsetmag: reference magnitude of the sequence measured by seqpsf",
+            summary: "Reference magnitude of the sequence measured by seqpsf",
             origins: &[Engine],
             needs_image: false,
             records_history: false,
@@ -2278,7 +2303,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "sequnsetmag",
             aliases: &[],
             usage: "sequnsetmag",
-            summary: "Pipeline sequnsetmag: forget the reference magnitude of the sequence",
+            summary: "Forget the reference magnitude of the sequence",
             origins: &[Engine],
             needs_image: false,
             records_history: false,
@@ -2290,7 +2315,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "clearstar",
             aliases: &[],
             usage: "clearstar",
-            summary: "Pipeline clearstar: forget the star list of the loaded image",
+            summary: "Forget the star list of the loaded image",
             origins: &[Engine],
             needs_image: false,
             records_history: false,

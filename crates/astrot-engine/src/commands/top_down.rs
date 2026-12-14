@@ -46,7 +46,6 @@ pub(crate) const TOP_DOWN_VIEW: &[&str] = &[
     "planetproj",
     "psf_viewer",
     "signature_insert",
-    "star_spikes",
     "whitebalance",
 ];
 
@@ -166,7 +165,7 @@ fn flip_mask(mask: &mut [f32], w: usize) {
 /// The commands of [`TOP_DOWN_VIEW`] that draw something with an up and a down (a signature, the
 /// spikes): they run turned over whenever the application shows the frame with its first row
 /// at the bottom, so what they draw stands upright on the screen.
-pub(crate) const DISPLAY_BOUND: &[&str] = &["signature_insert", "star_spikes"];
+pub(crate) const DISPLAY_BOUND: &[&str] = &["signature_insert"];
 
 /// Whether a command of [`TOP_DOWN_VIEW`] runs on the frame turned over: the drawing ones as the
 /// frame is shown, the others as the reference holds it ([`reference_flips`]).

@@ -475,7 +475,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         s("getref", "getref sequencename", "Print the reference image of a sequence", exec_getref),
         s("setmem", "setmem ratio", "Ratio of the available memory used for stacking, in [0.05, 4]", exec_setmem),
         s("set", "set { -import=inifilepath | variable=value }", "Set a preference by its group.key=value name", exec_set),
-        s("get", "get { -a | -A | variable }", "Print preferences by their Pipeline names", exec_get),
+        s("get", "get { -a | -A | variable }", "Print preferences by their script names", exec_get),
         s(
             "setcompress",
             "setcompress 0/1 [-type=rice|gzip1|gzip2|hcompress] [q]",

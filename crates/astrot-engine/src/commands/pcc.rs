@@ -287,7 +287,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "pcc",
         aliases: &["photometric_color_calibration"],
         usage: USAGE,
-        summary: "AstroT photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit",
+        summary: "Photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit",
         origins: &[Origin::Application, Origin::Engine],
         needs_image: true,
         records_history: true,

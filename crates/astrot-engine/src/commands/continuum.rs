@@ -470,7 +470,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "continuum_pipeline",
         aliases: &[],
         usage: "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.25] [-curves=0.5] [-denoise]",
-        summary: "AstroT Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)",
+        summary: "Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

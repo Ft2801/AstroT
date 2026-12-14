@@ -679,14 +679,14 @@ fn clip_grid_segment(a: (f32, f32), b: (f32, f32), width: f32, height: f32) -> C
     Some((start, end, boundary))
 }
 
-fn format_grid_ra(ra: f64, step_ra: f64) -> String {
+pub(crate) fn format_grid_ra(ra: f64, step_ra: f64) -> String {
     let total_seconds = (ra.rem_euclid(360.0) / 15.0 * 3600.0).round() as u32 % (24 * 3600);
     let (hours, remainder) = (total_seconds / 3600, total_seconds % 3600);
     let (minutes, seconds) = (remainder / 60, remainder % 60);
     if step_ra < 0.25 { format!("{hours:02}h{minutes:02}m{seconds:02}s") } else { format!("{hours:02}h{minutes:02}m") }
 }
 
-fn format_grid_dec(dec: f64) -> String {
+pub(crate) fn format_grid_dec(dec: f64) -> String {
     let sign = if dec < 0.0 { '-' } else { '+' };
     let total_minutes = (dec.abs() * 60.0).round() as u32;
     format!("{sign}{:02}°{:02}'", total_minutes / 60, total_minutes % 60)

@@ -1485,38 +1485,32 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
             Ok(mut out) => {
                 let mut r = reg;
-                // WCS propagation (AST-001): update CRPIX and CD for the homography applied.
-                let hh = &reg.h;
-                // applyreg save: `if (has_wcs(fit) || (seq->ext_ref && regargs->wcsref))`; when the
-                // external reference is plate-solved its solution is the base of every output.
-                // 1.5: the output WCS is the merged reference astrometry whenever it exists
-                // (external reference or reframed master); the frame solution is the fallback.
-                let frame_wcs = out_wcs.clone().or_else(|| astrot_core::wcs::Wcs::from_meta(&fr.img.meta));
-                if let Some(wcs) = frame_wcs {
-                    // The homography maps output pixel to input pixel.
-                    // New CRPIX = hh * old_CRPIX (in homogeneous coordinates).
-                    let crpix_h = [wcs.crpix[0], wcs.crpix[1], 1.0];
-                    let new_x = hh[0] * crpix_h[0] + hh[1] * crpix_h[1] + hh[2] * crpix_h[2];
-                    let new_y = hh[3] * crpix_h[0] + hh[4] * crpix_h[1] + hh[5] * crpix_h[2];
-                    let new_w = hh[6] * crpix_h[0] + hh[7] * crpix_h[1] + hh[8] * crpix_h[2];
-                    if new_w.abs() > 1e-12 {
-                        let new_crpix = [new_x / new_w, new_y / new_w];
-                        // New CD = old_CD * hh_linear (2x2 upper-left of hh).
-                        let new_cd = [
-                            wcs.cd[0] * hh[0] + wcs.cd[1] * hh[3],
-                            wcs.cd[0] * hh[1] + wcs.cd[1] * hh[4],
-                            wcs.cd[2] * hh[0] + wcs.cd[3] * hh[3],
-                            wcs.cd[2] * hh[1] + wcs.cd[3] * hh[4],
-                        ];
-                        // The origin of the frame is already inside `new_crpix`: the homography
-                        // above moved the reference pixel, so no further shift is applied here.
-                        out.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (registered)");
-                        out.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (registered)");
-                        out.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (registered)");
-                        out.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (registered)");
-                        out.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (registered)");
-                        out.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (registered)");
+                // The world coordinates of the output. The frames are drawn in the geometry of the
+                // reference: with a solved reference (applyreg: `has_wcs(fit) || (seq->ext_ref &&
+                // regargs->wcsref)`; 1.5 shares the merged reference astrometry) every output
+                // carries that solution, moved by the scale of the output as the reference itself
+                // is; without one, the frame's own solution follows the warp of the frame.
+                let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+                let top_down = out.meta.display_top_down;
+                let out_h = out.height();
+                let warp_of = |hom: &[f64; 9]| -> ([f64; 4], [f64; 2]) {
+                    let k = astrot_register::global::prepare_h(hom, o.scale, fh, out_h);
+                    let (mut m, mut t) = ([k[0], k[1], k[3], k[4]], [k[2], k[5]]);
+                    if top_down {
+                        // the warp runs on the rows turned over: y' = h - 1 - y on both sides
+                        let (sh, dh) = ((fh - 1) as f64, (out_h - 1) as f64);
+                        t = [t[0] + m[1] * sh, dh - t[1] - m[3] * sh];
+                        m = [m[0], -m[1], -m[2], m[3]];
                     }
+                    (m, [t[0] + 1.0 - m[0] - m[1], t[1] + 1.0 - m[2] - m[3]])
+                };
+                if let Some(ref_wcs) = out_wcs.as_ref() {
+                    astrot_core::wcs::write(&mut out.meta, ref_wcs);
+                    let (m, t) = warp_of(&eye);
+                    astrot_core::wcs::remap_pixels(&mut out.meta, m, t);
+                } else if astrot_core::wcs::Wcs::from_meta(&out.meta).is_some() {
+                    let (m, t) = warp_of(&astrot_cv::linalg::solve3x3(&eye, &reg.h));
+                    astrot_core::wcs::remap_pixels(&mut out.meta, m, t);
                 }
                 r.h = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
                 if o.scale != 1.0 {
@@ -3075,8 +3069,8 @@ mod tests {
         }
         // the output frames inherit the ext astrometry (applyreg-style copy of the ext WCS)
         let out1 = astrot_io::load(dir.join("r_s_00001.fit")).unwrap();
-        // the writer reframed the ext solution with the frame's H (CRPIX moved by +T_x)
-        assert!((out1.meta.get_f64("CRPIX1").unwrap_or_default() - 62.25).abs() < 0.3, "{:?}", out1.meta.get_f64("CRPIX1"));
+        // the frames are drawn on the canvas of the reference, so its solution holds unchanged
+        assert!((out1.meta.get_f64("CRPIX1").unwrap_or_default() - 60.0).abs() < 1e-9, "{:?}", out1.meta.get_f64("CRPIX1"));
         assert!((out1.meta.get_f64("CD1_1").unwrap_or_default() - -3.0e-4).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
     }

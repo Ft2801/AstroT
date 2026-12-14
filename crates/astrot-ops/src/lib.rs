@@ -82,7 +82,6 @@ pub mod peeker;
 pub mod photometry;
 pub mod planet_wavelets;
 pub mod pocketfft;
-pub mod pupil_psf;
 pub mod raw_editor;
 pub mod raw_editor_nr;
 pub mod seamless;
@@ -106,6 +105,5 @@ pub use geometry::{
     CanvasAnchor, Interpolation, anchor_offsets, bin, bin_block, bin_u16, crop, crop_clamped, crop_rotated, mirror_x, mirror_y, resample,
     resample_u16, resize_canvas, resize_canvas_at, rotate_bilinear, rotate90_ccw, rotate90_cw, rotate180,
 };
-pub use pupil_psf::PupilSpec;
-pub use spikes::{SpikeConfig, SpikeStar, apply as apply_spikes, detect_stars as detect_spike_stars};
+pub use spikes::{SpikeConfig, SpikeStar};
 pub use stars::{HqStar, detect_stars_hq, star_mask_hq};

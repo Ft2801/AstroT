@@ -86,27 +86,36 @@ VIZIER_CDS = "https://vizier.cds.unistra.fr/"
 VIZIER_MIRRORS = ("https://vizier.cfa.harvard.edu/", "https://vizier.idia.ac.za/")
 
 
-def fetch_vizier(url: str, rounds: int = 2, pause: float = 20.0) -> bytes:
+def fetch_vizier(url: str, want: str = "-", rounds: int = 2, pause: float = 20.0) -> bytes:
     """Use the VizieR mirrors only if the pinned CDS endpoint cannot be reached.
 
     Every server is tried in turn, and the whole list again after a pause, because a busy server
-    answers with a temporary error (404 during a CDS outage, 504 from an overloaded mirror). The
-    converted catalogue is still checked against the original data.lock digest.
+    answers with a temporary error (404 during a CDS outage, 504 from an overloaded mirror) or
+    with a cut-short table. Returns the converted catalogue: the first one whose digest is the
+    data.lock pin, else the last one received, which the caller then reports as a mismatch.
     """
     if not url.startswith(VIZIER_CDS):
-        return http_get(url)
+        return vizier_to_siril_csv(http_get(url))
     path = url[len(VIZIER_CDS) :]
     hosts = (VIZIER_CDS,) + VIZIER_MIRRORS
     last: Exception | None = None
+    got: bytes | None = None
     for attempt in range(rounds):
         if attempt:
             time.sleep(pause)
         for host in hosts:
             try:
-                return http_get(host + path)
+                data = vizier_to_siril_csv(http_get(host + path))
             except (OSError, TimeoutError) as exc:
                 last = exc
                 print(f"warning: VizieR at {host} unavailable ({exc})", flush=True)
+                continue
+            if want == "-" or sha256_bytes(data) == want:
+                return data
+            got = data
+            print(f"warning: VizieR at {host} sent a different table, trying the next server", flush=True)
+    if got is not None:
+        return got
     assert last is not None
     raise last
 
@@ -303,7 +312,7 @@ def main():
                 if row["kind"] == "gitfile":
                     data = fetch_gitfile(row)
                 elif row["kind"] == "vizier":
-                    data = vizier_to_siril_csv(fetch_vizier(row["source"]))
+                    data = fetch_vizier(row["source"], want)
                 else:
                     raise ValueError(f"unknown kind {row['kind']}")
                 have = sha256_bytes(data)

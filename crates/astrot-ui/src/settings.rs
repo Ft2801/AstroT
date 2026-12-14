@@ -285,7 +285,12 @@ impl AppSettings {
             Ok(s) => (s, None, None),
             Err(err) => {
                 let preserved = preserve_broken_settings(path, &text);
-                (Self::default(), Some(format!("the settings file could not be read: {err}")), preserved)
+                match Self::salvage(&text) {
+                    // a value another version wrote in a shape this one does not know: only that
+                    // value goes back to its default, every other setting is kept
+                    Some((s, lost)) => (s, Some(format!("these settings were reset to their defaults: {}", lost.join(", "))), preserved),
+                    None => (Self::default(), Some(format!("the settings file could not be read: {err}")), preserved),
+                }
             }
         };
         if settings.stack_defaults_version < 1 {
@@ -297,6 +302,25 @@ impl AppSettings {
             settings.stack_defaults_version = d.stack_defaults_version;
         }
         SettingsLoad { settings, problem, preserved }
+    }
+
+    /// The settings of a file that holds a JSON object but does not read as a whole: each value
+    /// is taken on its own, and the names of the ones that could not be read are returned.
+    fn salvage(text: &str) -> Option<(Self, Vec<String>)> {
+        let serde_json::Value::Object(file) = serde_json::from_str::<serde_json::Value>(text).ok()? else { return None };
+        let serde_json::Value::Object(mut merged) = serde_json::to_value(Self::default()).ok()? else { return None };
+        let mut lost = Vec::new();
+        for (key, value) in file {
+            let before = merged.insert(key.clone(), value);
+            if serde_json::from_value::<Self>(serde_json::Value::Object(merged.clone())).is_err() {
+                match before {
+                    Some(old) => merged.insert(key.clone(), old),
+                    None => merged.remove(&key),
+                };
+                lost.push(key);
+            }
+        }
+        serde_json::from_value::<Self>(serde_json::Value::Object(merged)).ok().map(|s| (s, lost))
     }
 
     /// Persist the settings; creates the config directory if needed. Returns the file path.
@@ -468,6 +492,28 @@ mod tests {
         assert_eq!(second.preserved, Some(preserved), "the same copy is reported, a new one is not made");
         let copies = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".broken-")).count();
         assert_eq!(copies, 1, "one preserved copy per damaged text");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file of another version keeps every setting this one can read: a value of an unknown
+    /// shape goes back to its default alone, a field this version lacks is ignored.
+    #[test]
+    fn the_settings_of_another_version_survive() {
+        let dir = std::env::temp_dir().join(format!("astrot_settings_other_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let text = r#"{"graxpert_path":"D:/AI/GraXpert.exe","starnet_path":"D:/AI/starnet2.exe","threads":6,
+            "check_updates":false,"default_stretch":"SomeFutureMode","a_future_setting":[1,2,3]}"#;
+        std::fs::write(&path, text).unwrap();
+        let load = AppSettings::load_from(&path);
+        let s = load.settings;
+        assert_eq!(s.graxpert_path, "D:/AI/GraXpert.exe");
+        assert_eq!(s.starnet_path, "D:/AI/starnet2.exe");
+        assert_eq!(s.threads, 6);
+        assert!(!s.check_updates);
+        assert_eq!(s.default_stretch, AppSettings::default().default_stretch, "the unreadable value alone is reset");
+        assert!(load.problem.as_deref().is_some_and(|p| p.contains("default_stretch")), "{:?}", load.problem);
         let _ = std::fs::remove_dir_all(dir);
     }
 

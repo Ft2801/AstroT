@@ -131,7 +131,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         // The clone stamp of the reference (spot_heal, clone_stamp, clone_dab) is the Clone method.
         aliases: &["heal", "blemish", "spot_heal", "clone_stamp", "clone_dab"],
         usage: "correction_brush -x= -y= [-radius=12] [-feather=0.5] [-opacity=1] [-channels=rgb] [-method=contentaware|standard|clone] [-source=x,y]",
-        summary: "AstroT Correction Brush: fill a blemish with a median of nearby patches, a content aware patch, or a clone of another point",
+        summary: "Correction Brush: fill a blemish with a median of nearby patches, a content aware patch, or a clone of another point",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

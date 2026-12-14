@@ -50,6 +50,7 @@ pub mod words;
 
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
+pub use commands::astrospike::spike_stars as astrospike_stars;
 pub use commands::debayer::detect_pattern_from_header;
 pub use commands::external_tools::{ToolPaths, discover_tools};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};

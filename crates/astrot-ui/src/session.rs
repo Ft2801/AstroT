@@ -173,6 +173,31 @@ fn has_fraction(text: &str) -> bool {
     })
 }
 
+/// The memory the undo steps of one image may hold: a quarter of the memory of the machine, at
+/// least 1 GiB (4 GiB when the machine does not tell its memory).
+fn undo_budget() -> u64 {
+    static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| astrot_core::host::total_memory_bytes().map_or(4 << 30, |total| (total / 4).max(1 << 30)))
+}
+
+/// The bytes a step of undo holds: its image and its mask, in 32-bit floats.
+fn snapshot_bytes(s: &Snapshot) -> u64 {
+    ((s.image.data().len() + s.mask.as_ref().map_or(0, Vec::len)) * 4) as u64
+}
+
+/// After a step joins the undo list: at most [`UNDO_DEPTH`] steps, and the oldest ones go while
+/// the list holds more than [`undo_budget`] (the last step always stays), so large images cannot
+/// fill the memory with their history.
+fn trim_undo(undo: &mut Vec<Snapshot>) {
+    while undo.len() > UNDO_DEPTH {
+        undo.remove(0);
+    }
+    let budget = undo_budget();
+    while undo.len() > 1 && undo.iter().map(snapshot_bytes).sum::<u64>() > budget {
+        undo.remove(0);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub label: String,
@@ -362,10 +387,13 @@ impl Session {
         self.docs.iter_mut().find(|d| d.id == id).ok_or_else(|| Error::param("document", format!("no document {id}")))
     }
 
-    /// Add an in-memory image as a new document.
+    /// Add an in-memory image as a new document. An image with no file behind it (the result of
+    /// a tool, a channel, a paste) has unsaved changes from the start: closing it, or AstroT,
+    /// asks whether to keep it.
     pub fn add_image(&mut self, title: impl Into<String>, image: Image, path: Option<PathBuf>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        let clean_revision = if path.is_some() { 1 } else { 0 };
         self.docs.push(Document {
             id,
             title: title.into(),
@@ -376,7 +404,7 @@ impl Session {
             redo: Vec::new(),
             history: Vec::new(),
             revision: 1,
-            clean_revision: 1,
+            clean_revision,
             preview_lut: None,
             preview_tables: None,
         });
@@ -476,8 +504,12 @@ impl Session {
         let new_image = match (new_view, new_image) {
             (Some(title), Some(image)) => {
                 out.messages.push(format!("New image: {title}"));
+                // The mask goes with the new image when it still covers its pixels, as on the
+                // views a tool creates without the worker thread (`apply_new_view`).
+                let mask = next_mask.clone().filter(|m| m.len() == image.pixel_count());
                 let id = self.add_image(title, image, None);
                 if let Ok(d) = self.doc_mut(id) {
+                    d.mask = mask;
                     d.history.push(format!("{canon} {params}"));
                 }
                 self.created_docs.push(id);
@@ -505,9 +537,7 @@ impl Session {
             let before = std::mem::replace(&mut d.image, new_image);
             let mask_before = std::mem::replace(&mut d.mask, next_mask);
             d.undo.push(Snapshot { label: canon.clone(), image: before, mask: mask_before });
-            if d.undo.len() > UNDO_DEPTH {
-                d.undo.remove(0);
-            }
+            trim_undo(&mut d.undo);
             d.redo.clear();
             d.history.push(format!("{canon} {params}"));
             d.revision += 1;
@@ -532,9 +562,7 @@ impl Session {
         let before = d.image.clone();
         let mask_before = d.mask.replace(mask);
         d.undo.push(Snapshot { label: label.to_string(), image: before, mask: mask_before });
-        if d.undo.len() > UNDO_DEPTH {
-            d.undo.remove(0);
-        }
+        trim_undo(&mut d.undo);
         d.redo.clear();
         d.history.push(label.to_string());
         d.revision += 1;
@@ -549,9 +577,7 @@ impl Session {
         let d = self.doc_mut(doc)?;
         let snapshot = Snapshot { label: label.to_string(), image: d.image.clone(), mask: d.mask.clone() };
         d.undo.push(snapshot);
-        if d.undo.len() > UNDO_DEPTH {
-            d.undo.remove(0);
-        }
+        trim_undo(&mut d.undo);
         d.redo.clear();
         Ok(())
     }
@@ -580,9 +606,7 @@ impl Session {
             d.mask = None;
         }
         d.undo.push(Snapshot { label: "setBuffer".into(), image: before, mask: mask_before });
-        if d.undo.len() > UNDO_DEPTH {
-            d.undo.remove(0);
-        }
+        trim_undo(&mut d.undo);
         d.redo.clear();
         d.history.push("setBuffer".into());
         d.revision = d.revision.wrapping_add(1);
@@ -601,9 +625,7 @@ impl Session {
         }
         let before = std::mem::replace(&mut d.image, img);
         d.undo.push(Snapshot { label: "load".into(), image: before, mask: d.mask.clone() });
-        if d.undo.len() > UNDO_DEPTH {
-            d.undo.remove(0);
-        }
+        trim_undo(&mut d.undo);
         d.redo.clear();
         d.history.push(format!("load {}", full.display()));
         d.revision = d.revision.wrapping_add(1);
@@ -930,8 +952,22 @@ impl Session {
             let bytes = astrot_io::export::webp_bytes(image, self.webp.0, self.webp.1, !image.meta.display_top_down)?;
             return astrot_io::export::write_bytes(full, &bytes);
         }
-        let opts = astrot_io::SaveOptions { sample, ..Default::default() };
-        astrot_core::catch_panic("save", || astrot_io::save(full, image, &opts))
+        // The rows are written so the file shows the image the way the window does: the raster
+        // formats store the top row first, FITS the bottom one (the `save*` commands do the same).
+        let top_down = image.meta.display_top_down;
+        let (flip_rows, image) = match astrot_io::FileFormat::from_extension(&ext) {
+            Some(astrot_io::FileFormat::Tiff | astrot_io::FileFormat::Png | astrot_io::FileFormat::Jpeg) => {
+                (!top_down, std::borrow::Cow::Borrowed(image))
+            }
+            Some(astrot_io::FileFormat::Fits) if top_down => {
+                let mut out = image.clone();
+                out.meta.set("ROWORDER", astrot_core::CardValue::Str("TOP-DOWN".into()), "Order of the rows in image array");
+                (true, std::borrow::Cow::Owned(out))
+            }
+            _ => (false, std::borrow::Cow::Borrowed(image)),
+        };
+        let opts = astrot_io::SaveOptions { sample, flip_rows, ..Default::default() };
+        astrot_core::catch_panic("save", || astrot_io::save(full, &image, &opts))
     }
 
     /// `ImageViewer::isModified`: the pixels differ from the file they came from (or the
@@ -1035,6 +1071,33 @@ mod tests {
         let img = Image::from_planar(4, 3, 3, (0..36).map(|i| i as f32 / 40.0).collect()).unwrap();
         let id = s.add_image("test", img, None);
         (s, id)
+    }
+
+    /// A picture saved from the window keeps the top of the image at the top, whether the image
+    /// stores its rows from the top (PNG) or from the bottom (FITS).
+    #[test]
+    fn a_saved_picture_keeps_the_image_upright() {
+        let dir = std::env::temp_dir().join(format!("astrot_upright_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Session::new();
+        for top_down in [false, true] {
+            let (w, h) = (5usize, 4usize);
+            let mut data = vec![0.0f32; w * h];
+            // The mark on the top row as shown: the last row in memory for a bottom-up image.
+            data[if top_down { 0 } else { (h - 1) * w }] = 1.0;
+            let mut img = Image::from_planar(w, h, 1, data).unwrap();
+            img.meta.display_top_down = top_down;
+            for ext in ["png", "tif", "fit"] {
+                let path = dir.join(format!("up_{top_down}.{ext}"));
+                s.write_file(&path, &img, astrot_core::SampleFormat::U16).unwrap();
+                let back = astrot_io::load(&path).unwrap();
+                let plane = back.plane(0).unwrap();
+                let at = plane.iter().position(|v| *v > 0.5).unwrap();
+                let shown_row = if back.meta.display_top_down { at / w } else { h - 1 - at / w };
+                assert_eq!((shown_row, at % w), (0, 0), "{ext}, top_down {top_down}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

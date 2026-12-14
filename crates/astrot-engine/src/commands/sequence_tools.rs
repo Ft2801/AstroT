@@ -2333,20 +2333,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
-        s("catsearch", "catsearch name", "Pipeline catsearch: catalog search", parse_catsearch, exec_catsearch, true),
+        s("catsearch", "catsearch name", "Search the catalogues for an object by name", parse_catsearch, exec_catsearch, true),
         s(
             "conesearch",
             "conesearch [limit_magnitude] [-cat=] [-phot] [-obscode=] [-tag={on|off}] [-log={on|off}] [-trix=] [-out=]",
-            "Pipeline conesearch: cone search",
+            "Cone search around a position",
             parse_conesearch,
             exec_conesearch,
             true,
         ),
-        s("trixel", "trixel [-p]", "Pipeline trixel: HTM trixel", parse_trixel, exec_trixel, true),
+        s("trixel", "trixel [-p]", "HTM trixel", parse_trixel, exec_trixel, true),
         s(
             "convertraw",
             "convertraw basename [-debayer] [-fitseq] [-ser] [-start=index] [-out=]",
-            "Pipeline convertraw: RAW conversion",
+            "RAW conversion",
             parse_convertraw,
             exec_convertraw,
             false,
@@ -2354,7 +2354,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "denoise",
             "denoise [-nocosmetic] [-mod=m] [ -vst | -da3d | -sos=n [-rho=r] ] [-indep]",
-            "Pipeline NL-Bayes denoise with the SOS iterations, the Anscombe VST, the independent channel mode and the DA3D final stage",
+            "NL-Bayes denoise with the SOS iterations, the Anscombe VST, the independent channel mode and the DA3D final stage",
             parse_denoise,
             exec_denoise,
             true,
@@ -2362,7 +2362,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqrl",
             "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]",
-            "Pipeline seqrl: sequence Richardson-Lucy",
+            "Richardson-Lucy deconvolution of a sequence",
             |a| parse_seqdecon(a, "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]"),
             exec_seqrl,
             false,
@@ -2370,7 +2370,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqsb",
             "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]",
-            "Pipeline seqsb: sequence Split Bregman",
+            "Split Bregman deconvolution of a sequence",
             |a| parse_seqdecon(a, "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]"),
             exec_seqsb,
             false,
@@ -2378,7 +2378,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqwiener",
             "seqwiener sequencename [-loadpsf=] [-alpha=]",
-            "Pipeline seqwiener: sequence Wiener",
+            "Wiener deconvolution of a sequence",
             parse_seqwiener,
             exec_seqwiener,
             false,
@@ -2386,21 +2386,21 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqplatesolve",
             "seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]",
-            "Pipeline seqplatesolve: solve every frame of a sequence with the ASTAP solver and write its WCS",
+            "Solve every frame of a sequence with the ASTAP solver and write its WCS",
             parse_seqplatesolve,
             exec_seqplatesolve,
             false,
         ),
-        s("livestack", "livestack filename", "Pipeline livestack: live stack", parse_livestack, exec_livestack, false),
+        s("livestack", "livestack filename", "Live stack the incoming frames", parse_livestack, exec_livestack, false),
         s(
             "start_ls",
             "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files]",
-            "Pipeline start_ls: start live stacking",
+            "Start a live stacking session",
             parse_start_ls,
             exec_start_ls,
             false,
         ),
-        s("stop_ls", "stop_ls", "Pipeline stop_ls: stop live stacking", parse_stop_ls, exec_stop_ls, false),
+        s("stop_ls", "stop_ls", "Stop the live stacking session", parse_stop_ls, exec_stop_ls, false),
         CommandSpec {
             aliases: &["histo"],
             ..s(
@@ -2415,7 +2415,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "addwcs",
             "addwcs [filename [-flip]]",
-            "Pipeline addwcs: copy the solution of another file, or remove the solution of the image",
+            "Copy the solution of another file, or remove the solution of the image",
             parse_addwcs,
             exec_addwcs,
             true,
@@ -2423,7 +2423,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "eqcrop",
             "eqcrop ra1 dec1 ra2 dec2 [ { -marginpx= | -marginasec= } ] [-minsize=]",
-            "Pipeline eqcrop: crop the rectangle the two equatorial corners describe",
+            "Crop the rectangle the two equatorial corners describe",
             parse_eqcrop,
             exec_eqcrop,
             true,
@@ -2623,9 +2623,6 @@ fn parse_addwcs(args: &[String]) -> Result<Value> {
     }
 }
 
-/// The keywords a solution is written with, in the order the reference writes them.
-const WCS_KEYS: [&str; 8] = ["CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CD1_1", "CD1_2", "CD2_1", "CD2_2"];
-
 fn exec_addwcs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let file = p.get("file").and_then(Value::as_str).filter(|f| !f.trim().is_empty());
     let flip = p.get("flip").and_then(Value::as_bool).unwrap_or(false);
@@ -2636,14 +2633,12 @@ fn exec_addwcs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let Some(file) = file else {
         // `free_wcs` + `reset_wcsdata`: every card of the solution leaves the header.
         let img = e.image_mut()?;
-        let mut removed = 0;
-        for key in WCS_KEYS {
-            removed += img.meta.remove(key);
-        }
-        for key in ["CTYPE1", "CTYPE2"] {
-            removed += img.meta.remove(key);
-        }
-        if removed == 0 {
+        let before = img.meta.cards.len();
+        let solved = astrot_core::wcs::Wcs::from_meta(&img.meta).is_some();
+        // the distortion and every other card of the solution go with it
+        super::cfa::free_wcs_cards(&mut img.meta);
+        let removed = before - img.meta.cards.len();
+        if removed == 0 && !solved {
             return Ok(Outcome::msg("Image is not plate solved, nothing to remove"));
         }
         return Ok(Outcome::msg("WCS solution removed"));
@@ -2654,34 +2649,18 @@ fn exec_addwcs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let source = astrot_io::load(&path)
         .map_err(|err| Error::param("addwcs", format!("Could not read the WCS solution from {}: {err}", path.display())))?;
-    let Some(mut wcs) = astrot_core::wcs::Wcs::from_meta(&source.meta) else {
+    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&source.meta) else {
         return Err(Error::param("addwcs", format!("No WCS solution found in {}", path.display())));
     };
-    if flip {
-        // `flip_bottom_up_astrometry_data`: the homography y -> ry - y, so the second column of
-        // the matrix changes sign and the reference row is mirrored about the image.
-        wcs.cd[1] = -wcs.cd[1];
-        wcs.cd[3] = -wcs.cd[3];
-        wcs.crpix[1] = height as f64 - wcs.crpix[1];
-    }
     let img = e.image_mut()?;
     let _ = width;
-    for (key, value) in [
-        ("CRVAL1", wcs.crval[0]),
-        ("CRVAL2", wcs.crval[1]),
-        ("CRPIX1", wcs.crpix[0]),
-        ("CRPIX2", wcs.crpix[1]),
-        ("CD1_1", wcs.cd[0]),
-        ("CD1_2", wcs.cd[1]),
-        ("CD2_1", wcs.cd[2]),
-        ("CD2_2", wcs.cd[3]),
-    ] {
-        img.meta.set(key, astrot_core::CardValue::Real(value), "");
+    // The whole solution, its distortion included, takes the place of the old one.
+    astrot_core::wcs::write(&mut img.meta, &wcs);
+    if flip {
+        // `flip_bottom_up_astrometry_data`: the rows turned over, a pixel (x, y) is now at
+        // (x, h + 1 - y), the distortion with it.
+        astrot_core::wcs::remap_pixels(&mut img.meta, [1.0, 0.0, 0.0, -1.0], [0.0, height as f64 + 1.0]);
     }
-    let ctype =
-        [source.meta.get_str("CTYPE1").unwrap_or("RA---TAN").to_string(), source.meta.get_str("CTYPE2").unwrap_or("DEC--TAN").to_string()];
-    img.meta.set("CTYPE1", astrot_core::CardValue::Str(ctype[0].clone()), "");
-    img.meta.set("CTYPE2", astrot_core::CardValue::Str(ctype[1].clone()), "");
     Ok(Outcome::msg(format!("WCS solution copied from {}", path.display())))
 }
 
@@ -2881,13 +2860,10 @@ fn exec_eqcrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if w <= 0 || h <= 0 {
         return Err(Error::param("eqcrop", "The specified coordinates are not in the image"));
     }
-    let area = [x as usize, y as usize, w as usize, h as usize];
+    // The solution counts the rows as stored; the crop takes them in the frame of the plan.
+    let y = super::engine_to_tstar(e.image()?, y as usize, h as usize)?;
+    let area = [x as usize, y, w as usize, h as usize];
     let (out, [x, y, w, h]) = super::geometry::crop_image(e.image()?, area, true)?;
-    let mut out = out;
-    if let Some(solution) = astrot_core::wcs::Wcs::from_meta(&out.meta) {
-        out.meta.set("CRPIX1", astrot_core::CardValue::Real(solution.crpix[0] - x as f64), "reference pixel X (cropped)");
-        out.meta.set("CRPIX2", astrot_core::CardValue::Real(solution.crpix[1] - y as f64), "reference pixel Y (cropped)");
-    }
     e.image = Some(out);
     Ok(Outcome::msg(format!("Cropping image to pixel coordinates ({x}, {y}), size {w} x {h}")))
 }
@@ -3044,12 +3020,15 @@ mod tests {
         let wcs = astrot_core::wcs::Wcs::from_meta(&e.image.as_ref().expect("image").meta).expect("the solution");
         assert!((wcs.crval[0] - 100.0).abs() < 1e-9);
         assert!((wcs.cd[1] - 0.001).abs() < 1e-12);
-        // `-flip`: the second column changes sign and the reference row is mirrored.
+        // `-flip`: the second column changes sign and the reference row is mirrored, a pixel
+        // (x, y) going to (x, h + 1 - y); every pixel keeps its place on the sky.
         let crpix2 = wcs.crpix[1];
         e.exec_line("addwcs solved.fit -flip").expect("the flipped solution");
         let flipped = astrot_core::wcs::Wcs::from_meta(&e.image.as_ref().expect("image").meta).expect("the solution");
         assert!((flipped.cd[1] + 0.001).abs() < 1e-12);
-        assert!((flipped.crpix[1] - (30.0 - crpix2)).abs() < 1e-9);
+        assert!((flipped.crpix[1] - (31.0 - crpix2)).abs() < 1e-9);
+        let (a, b) = (wcs.pixel_to_world([12.0, 7.0]).expect("sky"), flipped.pixel_to_world([12.0, 24.0]).expect("sky"));
+        assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{a:?} {b:?}");
         // No argument: the cards leave the header.
         let out = e.exec_line("addwcs").expect("the solution is removed");
         assert!(out.messages.iter().any(|m| m.contains("WCS solution removed")), "{:?}", out.messages);

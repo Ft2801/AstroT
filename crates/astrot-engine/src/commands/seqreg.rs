@@ -1190,7 +1190,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         return fail(messages, "Unselect the images generating the error or change framing method to max");
     };
     if fr.w.max(fr.h) > 32767 {
-        messages.push("Images will be larger than what Pipeline can display for now.".into());
+        messages.push("Images will be larger than what can be displayed for now.".into());
         messages.push("Tune scale ratio to get max dimension smaller than 32767 pixels.".into());
     }
     let (rx0, ry0) = if seq.is_variable {
@@ -1598,6 +1598,25 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 out.meta.set(k, v.clone(), c);
             }
         }
+        // Without a solution shared by the outputs, the frame keeps its own: it follows the
+        // pixels through the warp just applied (scale included), so every star keeps its place
+        // on the sky. A frame whose distortion was taken out by the warp keeps its header.
+        let own_wcs_moved = astro_wcsref.is_none()
+            && ext_ref_wcs.is_empty()
+            && fr_disto.is_none_or(|d| d.dtype == DistoType::None)
+            && astrot_core::wcs::Wcs::from_meta(&out.meta).is_some();
+        if own_wcs_moved {
+            let (m, t) = if interp == Interp::None && drizzle_sel.is_none() {
+                let (dx, dy) = (hh[2], -hh[5]);
+                let (sx, sy) = (astrot_stats::robust::round_to_int(dx), astrot_stats::robust::round_to_int(dy));
+                ([1.0, 0.0, 0.0, 1.0], [f64::from(sx), f64::from(sy)])
+            } else {
+                let k = astrot_register::global::prepare_h(&hh, f64::from(scale), h, oh);
+                let m = [k[0], k[1], k[3], k[4]];
+                (m, [k[2] + 1.0 - m[0] - m[1], k[5] + 1.0 - m[2] - m[3]])
+            };
+            astrot_core::wcs::remap_pixels(&mut out.meta, m, t);
+        }
         // DISTO_FILE_COMET with a velocity: reframe_wcs of the comet shift before writing
         // (applyreg.c:420-429; a pure translation with h02 = -reg.x, h12 = +reg.y).
         if let (Some(t0), Some(dp)) = (comet_ref_date, &distoparam)
@@ -1634,14 +1653,16 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             }
             // WCS propagation: scale the CD matrix and CDELT by 1/scale, and CRPIX by scale.
             // This keeps the sky coordinates of every pixel correct after resampling.
-            for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2", "CDELT1", "CDELT2"] {
-                if let Some(v) = out.meta.get_f64(key) {
-                    out.meta.set(key, astrot_core::CardValue::Real(v * inv_scale), "");
+            if !own_wcs_moved {
+                for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2", "CDELT1", "CDELT2"] {
+                    if let Some(v) = out.meta.get_f64(key) {
+                        out.meta.set(key, astrot_core::CardValue::Real(v * inv_scale), "");
+                    }
                 }
-            }
-            for key in ["CRPIX1", "CRPIX2"] {
-                if let Some(v) = out.meta.get_f64(key) {
-                    out.meta.set(key, astrot_core::CardValue::Real(v * f64::from(scale)), "");
+                for key in ["CRPIX1", "CRPIX2"] {
+                    if let Some(v) = out.meta.get_f64(key) {
+                        out.meta.set(key, astrot_core::CardValue::Real(v * f64::from(scale)), "");
+                    }
                 }
             }
             r.fwhm *= scale;

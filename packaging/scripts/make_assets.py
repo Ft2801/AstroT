@@ -158,7 +158,7 @@ def write_finish_bitmap(path: Path, version: str) -> None:
     draw = ImageDraw.Draw(band)
     centred(draw, 170, "AstroT", 26, (255, 255, 255))
     centred(draw, 204, f"v{version}", 12, (180, 180, 200))
-    centred(draw, 286, "(c) 2026 Fabio Tempera", 10, (160, 160, 160))
+    centred(draw, 286, "\u00a9 2026 Fabio Tempera", 10, (160, 160, 160))
     img = Image.new("RGB", DIALOG, WHITE)
     img.paste(band.convert("RGB"), (0, 0))
     img.save(path, format="BMP")

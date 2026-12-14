@@ -127,7 +127,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         name: "convert_raw_fits",
         aliases: &[],
         usage: USAGE,
-        summary: "AstroT Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits",
+        summary: "Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits",
         origins: &[Origin::Application],
         needs_image: false,
         records_history: false,

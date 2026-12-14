@@ -45,6 +45,41 @@ use crate::widgets;
 pub(crate) type Histogram = std::sync::Arc<Vec<Vec<f32>>>;
 
 /// The value of a header card as the header table shows it.
+/// The row of a history entry: the name of the tool in the language of the interface, and its
+/// settings one per line for the tooltip. The entry itself keeps the command and its parameters,
+/// which the function bundles run again.
+fn history_label(entry: &str) -> (String, Option<String>) {
+    let (command, rest) = entry.split_once(' ').unwrap_or((entry, ""));
+    let named = |command: &str| crate::l10n::t(&crate::dialogs::tool_title(command)).to_string();
+    let is_command = !command.is_empty() && command.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if is_command
+        && rest.trim_start().starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(rest)
+    {
+        let lines: Vec<String> = map
+            .iter()
+            .filter(|(_, v)| !v.is_null() && v.as_str() != Some(""))
+            .map(|(k, v)| format!("{}: {}", k.replace('_', " "), history_value(v)))
+            .collect();
+        return (named(command), (!lines.is_empty()).then(|| lines.join("\n")));
+    }
+    if is_command && rest.is_empty() && crate::dialogs::tool_title(command) != command {
+        return (named(command), None);
+    }
+    (crate::l10n::t(entry).to_string(), None)
+}
+
+/// One setting of a history entry as a person reads it.
+fn history_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Bool(b) => crate::l10n::t(if *b { "On" } else { "Off" }).to_string(),
+        serde_json::Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |x| format!("{}", (x * 1e4).round() / 1e4)),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => items.iter().map(history_value).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
 fn card_value(value: &astrot_core::CardValue) -> String {
     match value {
         astrot_core::CardValue::None => String::new(),
@@ -537,6 +572,9 @@ pub struct AstroTApp {
     pub(crate) pending_clipboard_image: Option<egui::ColorImage>,
     /// Image document whose `show` command produced the current annotation list.
     pub(crate) annotation_doc: Option<u64>,
+    /// The Annotation Tool windows, with their image and the solution and catalogues their
+    /// objects were placed from.
+    pub(crate) annot_shown: std::collections::HashMap<u64, (u64, String)>,
     /// Whether the WCS coordinate grid and north/east compass are visible in MDI and Snapshot.
     pub(crate) wcs_grid_visible: bool,
     /// `ImageViewer::m_showMaskOverlay` (on by default): the image windows whose mask
@@ -709,6 +747,7 @@ impl AstroTApp {
             system_open_enabled: true,
             pending_clipboard_image: None,
             annotation_doc: None,
+            annot_shown: std::collections::HashMap::new(),
             wcs_grid_visible: false,
             mask_overlay_off: HashSet::new(),
             live_runs: HashMap::new(),
@@ -788,8 +827,8 @@ impl AstroTApp {
     /// UI label translation (Qt `tr()`): the language is the Settings choice; missing labels
     /// fall back to their English source, like Qt does for untranslated strings.
     /// The Bit Depth entries of the reference Save Options dialog for the given
-    /// extension (MainWindow.cpp:2325-2340). `xisf` appends the owner-requested
-    /// 16-bit float entry after the four the reference choices.
+    /// extension (MainWindow.cpp:2325-2340). `xisf` appends the AstroT 16-bit
+    /// float entry after the four of the reference.
     pub fn save_depth_options(ext: &str) -> Vec<(&'static str, astrot_core::SampleFormat)> {
         use astrot_core::SampleFormat as S;
         match ext {
@@ -814,6 +853,16 @@ impl AstroTApp {
     }
 
     /// Open an image file in a new image window.
+    /// A file that could not be opened, in the console: the reason alone when it already names
+    /// the file (RAW, JPEG), else the file then the reason.
+    fn log_open_error(&mut self, path: &str, error: &str) -> String {
+        let reason = crate::dialogs::plain_error(error);
+        let text = if reason.contains(path) { reason } else { format!("{path}: {reason}") };
+        self.session.log(LogLevel::Error, text.clone());
+        self.show_console_temporarily(2.0);
+        text
+    }
+
     pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
         // every image of the file in a window of its own; the window of the first is returned
         let docs = self.session.open_all(std::path::Path::new(path)).map_err(|e| e.to_string())?;
@@ -867,7 +916,9 @@ impl AstroTApp {
                     self.show_doc(doc);
                     self.check_color_profile(doc);
                 }
-                Err(e) => self.session.log(LogLevel::Error, format!("{}: {e}", loaded.path.display())),
+                Err(e) => {
+                    self.log_open_error(&loaded.path.display().to_string(), &e);
+                }
             }
         }
         if self.loader.busy() {
@@ -928,6 +979,7 @@ impl AstroTApp {
         self.pump_loader(&ctx);
         self.widget_rects.clear();
         self.forget_retargeted();
+        self.annotations_follow();
 
         // --- the startup of the reference (`main.cpp`, `SplashScreen`, `MainWindow::startFadeIn`) ---
         // The window starts as the splash window; once the splash has faded out it becomes the
@@ -1035,26 +1087,34 @@ impl AstroTApp {
                 pending.push(Pending::Ui(a));
             }
         };
+        // While a text field has the focus, undo, redo, zoom and Ctrl+W belong to the text: the
+        // field reads them in this frame, the image is not touched.
+        let typing = ctx.egui_wants_keyboard_input();
         let p = &mut self.pending;
-        fire(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, UiAction::Redo, p);
-        fire(Modifiers::COMMAND, Key::Y, UiAction::Redo, p);
-        fire(Modifiers::COMMAND, Key::Z, UiAction::Undo, p);
+        if !typing {
+            fire(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, UiAction::Redo, p);
+            fire(Modifiers::COMMAND, Key::Y, UiAction::Redo, p);
+            fire(Modifiers::COMMAND, Key::Z, UiAction::Undo, p);
+            fire(Modifiers::COMMAND, Key::Num0, UiAction::FitToScreen, p);
+            fire(Modifiers::COMMAND, Key::Num1, UiAction::Zoom100, p);
+            fire(Modifiers::COMMAND, Key::Plus, UiAction::ZoomIn, p);
+            fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
+            fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
+        }
         fire(Modifiers::COMMAND, Key::O, UiAction::OpenFile, p);
         fire(Modifiers::COMMAND, Key::S, UiAction::SaveFile, p);
-        fire(Modifiers::COMMAND, Key::Num0, UiAction::FitToScreen, p);
-        fire(Modifiers::COMMAND, Key::Num1, UiAction::Zoom100, p);
-        fire(Modifiers::COMMAND, Key::Plus, UiAction::ZoomIn, p);
-        fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
-        fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
         fire(Modifiers::NONE, Key::F1, UiAction::Help, p);
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))) {
             self.state.right_tab = Some(RightTab::Search);
             self.search_focus = true;
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W)))
+        // Ctrl+W closes the active window the way its close button does: an image with unsaved
+        // changes asks first, an image in use by a tool stays.
+        if !typing
+            && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W)))
             && let Some(active) = self.state.active
         {
-            self.state.close_window(active);
+            self.request_close_window(active);
         }
     }
 
@@ -1598,7 +1658,7 @@ impl AstroTApp {
                 }
             });
             Self::open_on_hover(ui, &r.response, egui::Popup::default_response_id(&r.response));
-            let resp = r.response.on_hover_text(crate::l10n::t("Target Median for Auto Stretch"));
+            let resp = r.response.on_hover_text(crate::l10n::t("How bright the image becomes with the automatic stretch"));
             self.note_rect("toolbar.median", resp.rect);
         });
     }
@@ -1910,7 +1970,8 @@ impl AstroTApp {
     /// Width factor of a right sidebar page (`switchToTab`: Search and Stats 1.5, Script 3).
     fn right_factor(tab: RightTab) -> f32 {
         match tab {
-            RightTab::Previews => 1.0,
+            // 240 px at the default width: thumbnails that can be read at a glance.
+            RightTab::Previews => 240.0 / 175.0,
             RightTab::Search | RightTab::Stats => 1.5,
             RightTab::Script => 3.0,
         }
@@ -2024,7 +2085,8 @@ impl AstroTApp {
         let resp = console_menu.unwrap_or_else(|| resp.interact(Sense::click()));
         resp.context_menu(|ui| {
             if ui.button(self.tr("Copy")).clicked() {
-                let text: String = self.session.log.iter().map(|l| format!("[{}] {}\n", l.stamp, l.text)).collect();
+                // The lines as the console shows them, in the language of the interface.
+                let text: String = self.session.log.iter().map(|l| format!("[{}] {}\n", l.stamp, crate::l10n::t_dyn(&l.text))).collect();
                 ui.ctx().copy_text(text);
                 ui.close();
             }
@@ -2313,9 +2375,14 @@ impl AstroTApp {
                     ui.painter().rect_filled(stripe, CornerRadius::ZERO, t.alt_row);
                 }
                 let is_current = index == current;
-                let label = egui::RichText::new(crate::l10n::t(text)).font(FontId::proportional(10.0)).color(t.console_text);
+                let (shown, details) = history_label(text);
+                let label = egui::RichText::new(shown).font(FontId::proportional(10.0)).color(t.console_text);
                 let label = if is_current { label.strong() } else { label };
                 let resp = ui.selectable_label(is_current, label);
+                let resp = match details {
+                    Some(d) => resp.on_hover_text(d),
+                    None => resp,
+                };
                 if resp.clicked() {
                     if index < current {
                         self.pending.push(Pending::JumpHistory { doc: id, steps: current - index });
@@ -2337,7 +2404,7 @@ impl AstroTApp {
     /// `RightSidebarWidget` Previews page: the "Hide minimized views" top bar (persisted
     /// in QSettings `RightSidebar/hideMinimizedViews`; checked, the collapsed sub-windows also
     /// leave the MDI area) and one `ThumbnailItem` per collapsed view in creation order: a
-    /// 160x120 thumbnail with a black 1 px border, the elided title (10 px, `#ccc`) below it,
+    /// thumbnail (4:3, the width of the panel, at least 200x150) with a black 1 px border, the elided title (10 px, `#ccc`) below it,
     /// `#333` rounded hover, a click restores and activates the view.
     fn previews_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
@@ -2361,16 +2428,20 @@ impl AstroTApp {
         egui::ScrollArea::vertical().id_salt("previews.list").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.y = 6.0;
+            // The thumbnail fills the width of the panel in a 4:3 box, at least 200x150.
+            let thumb_w = (ui.available_width() - 8.0).max(200.0);
+            let thumb_h = (thumb_w * 0.75).round();
             for (id, title) in wins {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0 + 120.0 + 3.0 + 18.0 + 4.0), Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0 + thumb_h + 3.0 + 18.0 + 4.0), Sense::click());
                 self.note_rect(&format!("previews.{id}"), rect);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0x33, 0x33, 0x33));
                 }
-                let thumb = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(rect.width() - 8.0, 120.0));
+                let thumb = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(rect.width() - 8.0, thumb_h));
                 if let Some(vt) = self.textures.get(&id) {
                     let [iw, ih] = vt.image_size;
-                    let s = (160.0 / iw as f32).min(120.0 / ih as f32);
+                    let s = (thumb.width() / iw as f32).min(thumb_h / ih as f32);
                     let r = Rect::from_center_size(thumb.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
                     let flip = match self.state.window(id).map(|w| &w.kind) {
                         Some(WindowKind::Image { doc }) => self.session.doc(*doc).is_some_and(|d| !d.image.meta.display_top_down),
@@ -2380,7 +2451,7 @@ impl AstroTApp {
                 }
                 ui.painter().rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Inside);
                 let label = Rect::from_min_size(Pos2::new(rect.min.x + 4.0, thumb.max.y + 3.0), Vec2::new(rect.width() - 8.0, 18.0));
-                let elided = widgets::elide(ui.painter(), &title, FontId::proportional(10.0), 160.0 - 4.0);
+                let elided = widgets::elide(ui.painter(), &title, FontId::proportional(10.0), thumb.width() - 4.0);
                 ui.painter().text(label.center(), Align2::CENTER_CENTER, elided, FontId::proportional(10.0), t.tab_text);
                 if resp.on_hover_text(crate::l10n::t(&title)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     if self.state.window(id).is_some_and(|w| w.shaded) {
@@ -3365,6 +3436,17 @@ impl AstroTApp {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return Err("No Image: please select an image first".into());
         }
+        // A tool made for colour or for monochrome images says so when it opens, not after its
+        // options have been set and Apply pressed.
+        let channels = target.and_then(|d| self.session.doc(d)).map(|d| d.image.channels());
+        if let (Some(need), Some(have)) = (crate::dialogs::required_channels(&canon), channels)
+            && need != have
+        {
+            let text = if need == 3 { "This tool needs a colour (RGB) image." } else { "This tool needs a monochrome image." };
+            self.session.log(LogLevel::Warning, format!("{}: {text}", crate::dialogs::tool_title(&canon)));
+            self.show_console_temporarily(2.0);
+            return Err(text.into());
+        }
         // A window with a single image to choose opens on the active one (the reference's view combos
         // start on `currentViewer()`); an empty combo asked for a choice that was already made.
         let required: Vec<&'static str> =
@@ -3441,7 +3523,20 @@ impl AstroTApp {
         }
     }
 
+    /// The quarter turn of the data that turns the active image the named way on screen: an
+    /// image stored bottom-up (FITS) is shown flipped, so a clockwise turn of its rows looks
+    /// counter-clockwise and the two are exchanged.
+    fn screen_turn<'a>(&self, command: &'a str) -> &'a str {
+        let bottom_up = self.state.active_doc().and_then(|d| self.session.doc(d)).is_some_and(|d| !d.image.meta.display_top_down);
+        match command {
+            "rot90cw" if bottom_up => "rot90ccw",
+            "rot90ccw" if bottom_up => "rot90cw",
+            other => other,
+        }
+    }
+
     pub(crate) fn run_on_active(&mut self, command: &str, params: &Value) -> Result<(), String> {
+        let command = self.screen_turn(command);
         // A command that works on the session (the workspace project) runs as typed, with or
         // without an image.
         if command == "project_new" {
@@ -4218,13 +4313,35 @@ impl AstroTApp {
         }
     }
 
+    /// Apply of a tool window from its button: an error the tool did not write to the log goes
+    /// there too (the console opens on it), in the plain text of the dialogs, so pressing Apply
+    /// never looks like nothing happened.
+    fn apply_tool_reported(&mut self, id: u64) -> Result<(), String> {
+        let bump = self.session.log_bump;
+        let result = self.apply_tool_in(id, self.background_jobs);
+        let Err(e) = result else { return Ok(()) };
+        let plain = crate::dialogs::plain_error(&e);
+        let logged = self.session.log_bump != bump
+            && self.session.log.last().is_some_and(|l| matches!(l.level, LogLevel::Error | LogLevel::Warning));
+        if !logged {
+            let title = match self.state.window(id).map(|w| &w.kind) {
+                Some(WindowKind::Tool { command, .. }) => crate::dialogs::tool_title(command),
+                _ => String::new(),
+            };
+            let text = if title.is_empty() || plain.starts_with(&title) { plain.clone() } else { format!("{title}: {plain}") };
+            self.session.log(LogLevel::Error, text);
+            self.show_console_temporarily(2.0);
+        }
+        Err(plain)
+    }
+
     pub(crate) fn run_one(&mut self, p: Pending) -> Result<(), String> {
         match p {
             Pending::Ui(a) => self.ui_action(a),
             Pending::Menu(item) => self.invoke_menu(item),
             Pending::OpenTool(c) => self.open_tool(&c).map(|_| ()),
             Pending::Run(c) => self.run_on_active(&c, &Value::Object(Default::default())),
-            Pending::ApplyTool(id) => self.apply_tool_in(id, self.background_jobs),
+            Pending::ApplyTool(id) => self.apply_tool_reported(id),
             Pending::ResetTool(id) => {
                 self.reset_tool(id);
                 Ok(())
@@ -4238,7 +4355,9 @@ impl AstroTApp {
                 Ok(())
             }
             Pending::ExecLine(line) => self.exec_console_line(&line),
-            Pending::OpenPath(path) => self.open_path(&path).map(|_| ()),
+            // The file chosen in the in-app browser: a failure is told in the console, as for the
+            // files the loader opens in the background.
+            Pending::OpenPath(path) => self.open_path(&path).map(|_| ()).map_err(|e| self.log_open_error(&path, &e)),
             Pending::SavePath(doc, path, sample, burn) => {
                 // The reference's "Burn Annotations": the frame as the viewer shows it, with the overlay of
                 // the Annotation Tool painted over it, written at 8 bits.
@@ -4250,7 +4369,14 @@ impl AstroTApp {
                         (true, Some(layer), Some(d)) => annot_items(layer, d.image.width(), d.image.height()),
                         _ => Vec::new(),
                     };
-                    self.session.save_with_items(doc, std::path::Path::new(&path), sample, burn, &drawn).map_err(|e| e.to_string())
+                    let saved = self.session.save_with_items(doc, std::path::Path::new(&path), sample, burn, &drawn);
+                    saved.map_err(|e| {
+                        // A failed save is told in the console, not only in the status bar.
+                        let reason = crate::dialogs::plain_error(&e.to_string());
+                        self.session.log(LogLevel::Error, format!("Save failed: {reason}"));
+                        self.show_console_temporarily(2.0);
+                        reason
+                    })
                 }
             }
             Pending::SetHome(dir) => {
@@ -4520,6 +4646,7 @@ impl AstroTApp {
         }
         self.brush.remove(&id);
         // The overlay of the Annotation Tool goes with it (it comes back when the tool reopens).
+        self.annot_shown.remove(&id);
         if let Some(crate::state::WindowKind::Tool { command, target: Some(doc), .. }) = self.state.window(id).map(|w| &w.kind)
             && command == "annotate"
             && self.annotation_doc == Some(*doc)
@@ -6508,5 +6635,81 @@ mod tests {
         assert!(d.revision > before && d.undo.len() == 1, "the new image with its undo step");
         assert!(app.session.log.iter().any(|l| l.text.starts_with("Processing ")));
         assert!(app.session.engine.find("asinh").is_some(), "the engine is back in the session");
+    }
+
+    /// The Rotate Right button turns the image clockwise on screen, whether its rows are stored
+    /// top-down (PNG) or bottom-up (FITS); Rotate Left turns it the other way.
+    #[test]
+    fn the_rotate_buttons_turn_the_image_as_seen() {
+        for top_down in [false, true] {
+            for (action, right) in [("Rotate Right", true), ("Rotate Left", false)] {
+                let mut app = AstroTApp::new();
+                let (w, h) = (4usize, 3usize);
+                // A mark in the corner shown at the top left.
+                let mut data = vec![0.0f32; w * h];
+                let top_row = if top_down { 0 } else { h - 1 };
+                data[top_row * w] = 1.0;
+                let mut img = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
+                img.meta.display_top_down = top_down;
+                let doc = app.session.add_image("turn.fit", img, None);
+                app.show_doc(doc);
+                let (_, _, run) = crate::menus::TOOLBAR.iter().find(|(_, tip, _)| *tip == action).copied().unwrap();
+                let crate::menus::Action::Run(command) = run else { panic!("{action} runs a command") };
+                app.run_on_active(command, &Value::Object(Default::default())).unwrap();
+                let d = app.session.doc(doc).unwrap();
+                let (nw, nh) = (d.image.width(), d.image.height());
+                let plane = d.image.plane(0).unwrap();
+                // Where the mark is on screen now: clockwise takes the top left to the top right.
+                let at = plane.iter().position(|v| *v == 1.0).unwrap();
+                let (row, col) = (at / nw, at % nw);
+                let screen_row = if top_down { row } else { nh - 1 - row };
+                let expected = if right { (0, nw - 1) } else { (nh - 1, 0) };
+                assert_eq!((screen_row, col), expected, "{action}, top_down {top_down}");
+            }
+        }
+    }
+
+    /// A tool whose result is a new view runs on the worker thread too: the interface stays live,
+    /// the new image opens when the result lands, unsaved, and the tool window closes.
+    #[test]
+    fn a_new_view_tool_runs_in_the_background() {
+        let mut app = AstroTApp::new();
+        app.background_jobs = true;
+        let img = crate::session::synthetic_sky(240, 160, 3, 4).unwrap();
+        let doc = app.session.add_image("sky.fit", img, Some(std::path::PathBuf::from("sky.fit")));
+        app.show_doc(doc);
+        let item = crate::menus::find("Process/Channel Operations/Star Recomposition").unwrap();
+        app.invoke_menu(item).unwrap();
+        let tool = app.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Tool { .. })).map(|w| w.id).unwrap();
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        host.frame(&mut app);
+        app.pending.push(Pending::ApplyTool(tool));
+        host.frame(&mut app);
+        assert!(app.job.is_some(), "the new view is computed on the worker thread");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.job.is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.frame(&mut app);
+        }
+        host.frame(&mut app);
+        let new = app.session.docs.iter().find(|d| d.title.ends_with("_recomposed")).map(|d| d.id).expect("the new view opened");
+        assert!(app.session.is_modified(new), "a new view without a file asks to be saved");
+        assert!(!app.session.is_modified(doc), "the source image is untouched");
+        assert!(app.state.window(tool).is_none(), "the tool window closed");
+        assert!(app.session.log.iter().any(|l| l.text == "Star Recomposition completed"), "{:?}", app.session.log.last());
+    }
+
+    /// A tool made for colour images refuses a monochrome one when it opens, in the console.
+    #[test]
+    fn a_colour_tool_refuses_a_mono_image_when_it_opens() {
+        let mut app = AstroTApp::new();
+        let img = crate::session::synthetic_sky(64, 48, 1, 2).unwrap();
+        let doc = app.session.add_image("mono.fit", img, None);
+        app.show_doc(doc);
+        let item = crate::menus::find("Process/Color Management/SCNR (Remove Green)").unwrap();
+        let err = app.invoke_menu(item).unwrap_err();
+        assert_eq!(err, "This tool needs a colour (RGB) image.");
+        assert!(!app.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Tool { .. })), "no tool window opened");
+        assert!(app.session.log.last().is_some_and(|l| l.text == "SCNR: This tool needs a colour (RGB) image."));
     }
 }

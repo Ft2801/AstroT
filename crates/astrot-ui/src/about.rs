@@ -180,8 +180,7 @@ impl AstroTApp {
         let t = PALETTE;
         let items: [(&str, &str, Option<UiAction>, &str); 4] = [
             ("help", "Help", Some(UiAction::Help), ""),
-            // The custom script menu announced in the final notes is deliberately not
-            // placed here: it opens from the sidemenu once its pages are wired.
+            // The custom script menu is not placed here: it opens from the sidemenu.
             ("info", "About AstroT", Some(UiAction::About), ""),
             ("astrometry", "Image Annotation", Some(UiAction::Annotation), ""),
             ("color_management", "Color Profile Management", Some(UiAction::ColorProfile), ""),

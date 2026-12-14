@@ -2662,7 +2662,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "synthstar",
             "synthstar",
-            "Pipeline synthstar: the star mask of the image, rebuilt from the stars the finder measured",
+            "The star mask of the image, rebuilt from the stars the finder measured",
             true,
             true,
             |_| Ok(json!({})),
@@ -2671,7 +2671,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "unclipstars",
             "unclipstars",
-            "Pipeline unclipstars: give the saturated stars of the image their clipped profile back",
+            "Give the saturated stars of the image their clipped profile back",
             true,
             true,
             |_| Ok(json!({})),
@@ -2680,7 +2680,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "makepsf",
             "makepsf clear | makepsf load <file> | makepsf save <file> | makepsf stars [-sym] [-ks=] [-savepsf=] | makepsf manual { -gaussian | -moffat | -disc | -airy } [-fwhm=] [-angle=] [-ratio=] [-beta=] [-dia=] [-fl=] [-wl=] [-pixelsize=] [-obstruct=] [-ks=] [-savepsf=]",
-            "Pipeline makepsf: the deconvolution kernel, from the stars of the image or from the parameters of the line",
+            "The deconvolution kernel, from the stars of the image or from the parameters of the line",
             false,
             false,
             parse_makepsf,

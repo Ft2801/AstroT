@@ -73,9 +73,9 @@ fn parse_unwarp(args: &[String]) -> Result<Value> {
 /// every keyword of the old world coordinate system, the size of the array included.
 fn is_old_wcs_key(key: &str) -> bool {
     let k = key.to_ascii_uppercase();
-    let prefixed = ["A_", "B_", "AP_", "BP_"]
-        .iter()
-        .any(|p| k.starts_with(p) && k.len() > p.len() && k[p.len()..].chars().all(|c| c.is_ascii_digit() || c == '_'));
+    let prefixed = ["A_", "B_", "AP_", "BP_"].iter().any(|p| {
+        k.starts_with(p) && k.len() > p.len() && (&k[p.len()..] == "ORDER" || k[p.len()..].chars().all(|c| c.is_ascii_digit() || c == '_'))
+    });
     if prefixed {
         return true;
     }
@@ -257,6 +257,7 @@ mod tests {
         assert_eq!(img.width(), data["width"].as_u64().unwrap() as usize);
         assert!(img.width() >= 24 && img.height() >= 20);
         assert!(img.meta.card("A_2_0").is_none(), "the SIP cards are gone");
+        assert!(img.meta.card("A_ORDER").is_none(), "the order of the polynomial goes with it");
         assert_eq!(img.meta.get_str("CTYPE1"), Some("RA---TAN"));
         assert_eq!(img.meta.get_i64("NAXIS1"), Some(img.width() as i64));
         assert_eq!(img.meta.card("UNWRPSIP").and_then(|c| c.value.as_bool()), Some(true));

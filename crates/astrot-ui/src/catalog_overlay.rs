@@ -183,6 +183,60 @@ fn text_at_baseline(p: &Painter, origin: Pos2, text: &str, font: &FontId, color:
     rect
 }
 
+/// A label with a thin dark rim, readable on bright nebulae and on dark sky alike; `top_left`
+/// is the corner of its box.
+fn label_text(p: &Painter, top_left: Pos2, text: &str, font: &FontId, color: Color32) {
+    let rim = Color32::from_rgba_unmultiplied(0, 0, 0, 190);
+    let w = (font.size / 13.0).max(1.0);
+    for d in [Vec2::new(-w, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, -w), Vec2::new(0.0, w)] {
+        p.galley(top_left + d, p.layout_no_wrap(text.to_string(), font.clone(), rim), rim);
+    }
+    p.galley(top_left, p.layout_no_wrap(text.to_string(), font.clone(), color), color);
+}
+
+/// Where the label of an object goes: against the outside of its outline (an ellipse of radii
+/// `rx`, `ry` turned by `rot`, or the size of its marker), up and to the right first, then round
+/// the other directions. A place is taken only when the whole label lies inside `bounds` (the
+/// image) and clear of the labels already placed; a large object whose outline leaves the image
+/// gets its label inside, near its centre. Returns the top-left corner of the label's box.
+#[allow(clippy::too_many_arguments)]
+fn place_label(center: Pos2, rx: f64, ry: f64, rot: f64, size: Vec2, gap: f32, bounds: Rect, occupied: &[Rect]) -> Option<Rect> {
+    let fits = |r: Rect| bounds.contains_rect(r) && !occupied.iter().any(|q| q.intersects(r));
+    let deg = [-45.0, -135.0, 45.0, 135.0, -90.0, 90.0, 0.0, 180.0, -22.5, -67.5, -112.5, -157.5, 22.5, 67.5, 112.5, 157.5];
+    let at_angle = |a: f64| {
+        let a = f64::to_radians(a);
+        let edge = ellipse_point(center, rx, ry, a, rot);
+        let d = Vec2::new(a.cos() as f32, a.sin() as f32);
+        let edge = edge + d * gap;
+        // the box leans away from the outline on the side of the direction
+        let x = if d.x > 0.38 {
+            edge.x
+        } else if d.x < -0.38 {
+            edge.x - size.x
+        } else {
+            edge.x - size.x / 2.0
+        };
+        let y = if d.y < -0.38 {
+            edge.y - size.y
+        } else if d.y > 0.38 {
+            edge.y
+        } else {
+            edge.y - size.y / 2.0
+        };
+        Rect::from_min_size(Pos2::new(x, y), size)
+    };
+    if let Some(r) = deg.iter().map(|&a| at_angle(a)).find(|r| fits(*r)) {
+        return Some(r);
+    }
+    // inside the outline: an object larger than the part of the image around it
+    let inside = Rect::from_min_size(center - Vec2::new(size.x / 2.0, size.y + gap), size);
+    if bounds.contains(center) && fits(inside) {
+        return Some(inside);
+    }
+    // nowhere clear: the first place that at least stays inside the image
+    deg.iter().map(|&a| at_angle(a)).find(|r| bounds.contains_rect(*r))
+}
+
 /// `AnnotationOverlay::drawWCSObjects`: the objects on the viewer. `to_screen` maps the top-down
 /// frame coordinates of [`frame_point`] to the screen, `zoom` is the viewer's, `widget` the area
 /// the labels must stay in.
@@ -198,7 +252,7 @@ pub(crate) fn draw_screen(
     widget: Rect,
     to_screen: &dyn Fn(f64, f64) -> Pos2,
 ) {
-    let font = FontId::proportional(13.0);
+    let font = FontId::proportional(12.0);
     let image_rect = Rect::from_two_pos(to_screen(0.0, 0.0), to_screen(width as f64, height as f64));
     let mut occupied: Vec<Rect> = Vec::new();
     for obj in objects {
@@ -251,69 +305,27 @@ pub(crate) fn draw_screen(
         if label.is_empty() {
             continue;
         }
-        let galley = p.layout_no_wrap(label.clone(), font.clone(), color);
-        let (lw, lh) = (galley.size().x, galley.size().y);
-        if use_shape {
-            let mut angle = -std::f64::consts::FRAC_PI_4;
-            let rx = if obj.minor_diameter > 0.0 { minor } else { radius };
-            let ry = radius;
-            let mut edge = ellipse_point(pos, rx, ry, angle, rot);
-            let mut text = ellipse_point(pos, rx * 1.15, ry * 1.15, angle, rot);
-            let (wl, wt, wr, wb) = (widget.left(), widget.top(), widget.right(), widget.bottom());
-            if text.x < wl + 20.0 || text.x > wr - lw - 20.0 || text.y < wt + 20.0 || text.y > wb - 20.0 {
-                angle += std::f64::consts::PI;
-                edge = ellipse_point(pos, rx, ry, angle, rot);
-                text = ellipse_point(pos, rx * 1.15, ry * 1.15, angle, rot);
-            }
-            p.line_segment([edge, text], stroke);
-            let mut origin = text + Vec2::new(2.0, -2.0);
-            origin.x = origin.x.max(wl + 5.0).min(wr - lw - 5.0);
-            origin.y = origin.y.max(wt + 15.0).min(wb - 5.0);
-            let r = text_at_baseline(p, origin, &label, &font, color);
-            occupied.push(Rect::from_min_size(Pos2::new(origin.x, origin.y - 15.0), Vec2::new(lw, lh)));
-            let _ = r;
+        let size = p.layout_no_wrap(label.clone(), font.clone(), color).size();
+        let (rx, ry) = if use_shape {
+            (if obj.minor_diameter > 0.0 { minor } else { radius }, radius)
+        } else if is_name {
+            (0.0, 0.0)
         } else {
-            let offset = 10.0;
-            let candidates = [
-                pos + Vec2::new(offset, lh / 2.0 - 2.0),
-                pos + Vec2::new(-lw / 2.0, -offset),
-                pos + Vec2::new(-offset - lw, lh / 2.0 - 2.0),
-                pos + Vec2::new(-lw / 2.0, offset + lh),
-            ];
-            let rect_of = |o: Pos2| Rect::from_min_size(Pos2::new(o.x, o.y - lh + 2.0), Vec2::new(lw, lh));
-            let inside = |r: Rect| {
-                r.left() >= widget.left() + 5.0
-                    && r.right() <= widget.right() - 5.0
-                    && r.top() >= widget.top() + 5.0
-                    && r.bottom() <= widget.bottom() - 5.0
-            };
-            let chosen = candidates.iter().copied().find(|o| {
-                let r = rect_of(*o);
-                inside(r) && !occupied.iter().any(|q| q.intersects(r))
-            });
-            let (origin, rect) = match chosen {
-                Some(o) => (o, rect_of(o)),
-                None => {
-                    // nudge the first candidate inside the area
-                    let mut o = candidates[0];
-                    let r = rect_of(o);
-                    if r.left() < widget.left() + 5.0 {
-                        o.x += widget.left() + 5.0 - r.left();
-                    }
-                    if r.right() > widget.right() - 5.0 {
-                        o.x -= r.right() - (widget.right() - 5.0);
-                    }
-                    if r.top() < widget.top() + 5.0 {
-                        o.y += widget.top() + 5.0 - r.top();
-                    }
-                    if r.bottom() > widget.bottom() - 5.0 {
-                        o.y -= r.bottom() - (widget.bottom() - 5.0);
-                    }
-                    (o, rect_of(o))
-                }
-            };
-            text_at_baseline(p, origin, &label, &font, color);
-            occupied.push(rect);
+            let arm = if obj.kind == "Star" { 10.0 } else { 15.0 };
+            (arm, arm)
+        };
+        let bounds = image_rect.intersect(widget).shrink(2.0);
+        if is_name {
+            let r = Rect::from_center_size(pos, size);
+            if bounds.contains_rect(r) && !occupied.iter().any(|q| q.intersects(r)) {
+                label_text(p, r.min, &label, &font, color);
+                occupied.push(r);
+            }
+            continue;
+        }
+        if let Some(r) = place_label(pos, rx, ry, if use_shape { rot } else { 0.0 }, size, 3.0, bounds, &occupied) {
+            label_text(p, r.min, &label, &font, color);
+            occupied.push(r);
         }
     }
 }
@@ -344,8 +356,10 @@ pub(crate) fn draw_export(
 ) {
     let at = |x: f64, y: f64| Pos2::new((x - origin.0) as f32, (y - origin.1) as f32);
     let sm = scale_m as f32;
-    let font = FontId::proportional(13.0 * sm);
+    // 13 points on the viewer, never more than a fiftieth of the short side of the frame
+    let font = FontId::proportional((13.0 * sm).min(width.min(height) as f32 / 50.0).max(9.0));
     let frame = Rect::from_min_size(at(0.0, 0.0), Vec2::new(width as f32, height as f32));
+    let mut occupied: Vec<Rect> = Vec::new();
     let scale = if look.scale > 0.0 { look.scale } else { 1.0 };
     for obj in objects {
         let (tx, ty) = frame_point(obj.position, height, flip);
@@ -392,27 +406,31 @@ pub(crate) fn draw_export(
             }
         }
         let label = label_of(obj);
-        if label.is_empty() {
+        // a name only for an object whose centre is on the frame
+        if label.is_empty() || !frame.contains(pos) {
             continue;
         }
-        if shaped {
-            let mut angle = -std::f64::consts::FRAC_PI_4;
-            let rx = if obj.minor_diameter > 0.0 { minor } else { radius };
-            let mut edge = ellipse_point(pos, rx, radius, angle, rot);
-            let mut tp = ellipse_point(pos, rx * 1.15, radius * 1.15, angle, rot);
-            let (fx, fy) = (tp.x - frame.left(), tp.y - frame.top());
-            if fx < 10.0 || fx > width as f32 - 50.0 || fy < 10.0 || fy > height as f32 - 10.0 {
-                angle += std::f64::consts::PI;
-                edge = ellipse_point(pos, rx, radius, angle, rot);
-                tp = ellipse_point(pos, rx * 1.15, radius * 1.15, angle, rot);
-            }
-            if obj.kind != "ConstellationName" {
-                p.line_segment([edge, tp], stroke);
-            }
-            text_at_baseline(p, tp + Vec2::new(2.0 * sm, -2.0 * sm), &label, &font, color);
+        let size = p.layout_no_wrap(label.clone(), font.clone(), color).size();
+        let (rx, ry) = if shaped {
+            (if obj.minor_diameter > 0.0 { minor } else { radius }, radius)
+        } else if obj.kind == "ConstellationName" {
+            (0.0, 0.0)
         } else {
-            let lh = p.layout_no_wrap(label.clone(), font.clone(), color).size().y;
-            text_at_baseline(p, pos + Vec2::new(10.0 * sm, lh / 2.0 - 2.0 * sm), &label, &font, color);
+            let arm = f64::from(if obj.kind == "Star" { 9.0 * sm } else { 13.0 * sm });
+            (arm, arm)
+        };
+        let bounds = frame.shrink(2.0 * sm);
+        if obj.kind == "ConstellationName" {
+            let r = Rect::from_center_size(pos, size);
+            if bounds.contains_rect(r) && !occupied.iter().any(|q| q.intersects(r)) {
+                label_text(p, r.min, &label, &font, color);
+                occupied.push(r);
+            }
+            continue;
+        }
+        if let Some(r) = place_label(pos, rx, ry, if shaped { rot } else { 0.0 }, size, 3.0 * sm, bounds, &occupied) {
+            label_text(p, r.min, &label, &font, color);
+            occupied.push(r);
         }
     }
     // the shapes the user drew, already in the pixels of the frame
@@ -522,7 +540,8 @@ pub(crate) fn draw_grid_export(
             p.extend(egui::Shape::dashed_line(&points, pen, 4.0 * width_px, 2.0 * width_px));
         }
         if let Some((x, y)) = label {
-            let text = if is_ra { format!("{:.1}h", constant / 15.0) } else { format!("{constant:.1}\u{00B0}") };
+            // the same writing as the grid of the viewer: hours and minutes, degrees and minutes
+            let text = if is_ra { crate::snapshot::format_grid_ra(constant, step) } else { crate::snapshot::format_grid_dec(constant) };
             text_at_baseline(&p, at(x + 5.0 * scale_m, y + 5.0 * scale_m), &text, &font, label_colour);
         }
     };

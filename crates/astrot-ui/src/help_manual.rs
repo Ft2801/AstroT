@@ -436,13 +436,9 @@ Create and apply masks for selective processing:
 ## Effects
 ### AstroSpike
 Adds artificial diffraction spikes to bright stars for aesthetic effect:
-- Detection threshold and star size range of the stars that receive spikes
+- Detection threshold (lower values take more stars and draw them larger) and star size range of the stars that receive spikes
 - Primary and secondary spikes, halos and rainbow effects with their own sliders
 - Add Star and Eraser tools to place or remove stars by hand on the canvas
-### Diffraction Spikes (Telescope Pupil)
-Spikes computed from a simulated telescope pupil rather than drawn as lines:
-- Pupil radius, central obstruction, number and width of the spider vanes and rotation
-- Brightness range of the stars that receive spikes and the scale of each spike
 ### RawEditor (Light and Color)
 Global light and color adjustments on one view, with a live preview:
 - Exposure, brightness, contrast, highlights, shadows, whites and blacks
@@ -474,9 +470,14 @@ Write and run custom processing scripts (.atsf):
 - Ctrl + | Zoom in
 - Ctrl - | Zoom out
 - F1 | Help
+- Ctrl+W | Close the active window; an image with unsaved changes asks first
+- Ctrl+K | Search
+- While typing in a text field, Ctrl+Z, Ctrl+W and the zoom keys act on the text, not on the image
 ## Tips & Best Practices
 - Always work on a copy of your original data
 - Use Undo frequently - every operation is reversible
+- Each image keeps up to 10 undo steps, fewer for very large images, so the history never fills the memory
+- Images created by a tool have no file yet: closing them, or AstroT, asks whether to keep them
 - For best results, stretch AFTER background removal
 - Enable RGB Link for color images to maintain color balance
 - Check the Console panel for processing messages

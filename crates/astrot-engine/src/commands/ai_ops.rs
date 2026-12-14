@@ -911,7 +911,13 @@ pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> 
     }
     messages.extend(log.into_iter().filter(|l| !l.starts_with("PROGRESS:")));
     let (w, h, c) = (out.width(), out.height(), out.channels());
-    e.image_mut()?.replace_data(w, h, c, out.into_data())?;
+    let img = e.image_mut()?;
+    let before = (img.width(), img.height());
+    img.replace_data(w, h, c, out.into_data())?;
+    if before != (w, h) {
+        // super-resolution: the solution follows the enlarged pixels
+        super::geometry::scale_wcs(&mut img.meta, before, (w, h));
+    }
     messages.push(format!("Done: {w}x{h} {c}ch"));
     Ok(Outcome { messages, data: Some(json!({ "width": w, "height": h, "channels": c })) })
 }
@@ -1518,6 +1524,11 @@ fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The solution goes into the metadata and the header, the way JSPlateSolvingProcess does it.
     {
         let img = e.image_mut()?;
+        // The new solution replaces the old one whole: a distortion or a matrix of an earlier
+        // solve left beside it would bend the new one.
+        super::cfa::free_wcs_cards(&mut img.meta);
+        img.meta.set("CTYPE1", astrot_core::CardValue::Str("RA---TAN".into()), "TAN (gnomonic) projection");
+        img.meta.set("CTYPE2", astrot_core::CardValue::Str("DEC--TAN".into()), "TAN (gnomonic) projection");
         img.meta.set("RA", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the centre (deg)");
         img.meta.set("DEC", astrot_core::CardValue::Real(sol.crval2), "Declination of the centre (deg)");
         img.meta.set("CRVAL1", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the reference pixel");
@@ -1594,7 +1605,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "graxpert",
             "graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]",
-            "AstroT GraXpert: background extraction or denoising by the external GraXpert tool",
+            "GraXpert: background extraction or denoising by the external GraXpert tool",
             true,
             parse_graxpert,
             exec_graxpert,
@@ -1604,7 +1615,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "rar",
                 "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]",
-                "AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
+                "Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
                 true,
                 parse_rar,
                 exec_rar,

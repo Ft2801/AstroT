@@ -213,10 +213,10 @@ mod tests {
         let mut total = 0;
         for spec in engine.commands() {
             for p in spec.params {
+                total += 1;
                 if p.tooltip.is_empty() || lookup_in(spec.name, p.key, Lang::It).is_some() {
                     continue;
                 }
-                total += 1;
                 for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
                     if std::ptr::eq(crate::l10n::tr(lang, p.tooltip), p.tooltip) {
                         missing.insert(p.tooltip);

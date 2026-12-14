@@ -976,12 +976,13 @@ impl PrepForm {
     pub fn script_error(&self) -> Option<String> {
         if self.debayer && self.debayer_algo == 2 {
             return Some(
-                "Debayer algorithm Super Pixel has no Pipeline calibrate -debayer equivalent (its 2x2 binning halves the image); choose Bilinear or VNG".into(),
+                "Debayer algorithm Super Pixel has no calibrate -debayer equivalent (its 2x2 binning halves the image); choose Bilinear or VNG".into(),
             );
         }
         if self.pedestal != 0.0 && self.use_bias && (self.bias_value != 0 || !self.bias.is_empty()) {
             return Some(
-                "Pedestal is mapped to Pipeline's negative-bias pedestal, so it cannot be combined with a bias master or level; clear one of the two".into(),
+                "Pedestal is applied as a negative bias level, so it cannot be combined with a bias master or level; clear one of the two"
+                    .into(),
             );
         }
         None
@@ -1598,7 +1599,7 @@ impl AstroTApp {
                             ui.horizontal(|ui| {
                                 ui.label(crate::l10n::t("Scale:"));
                                 ui.add(egui::DragValue::new(&mut f.drizzle_scale).range(0.1..=3.0).speed(0.1).fixed_decimals(2))
-                                    .on_hover_text(crate::l10n::t("output scale of the drizzle (register -scale=)"));
+                                    .on_hover_text(crate::l10n::t("How much bigger the drizzled result is (1 keeps the size)"));
                                 ui.label(crate::l10n::t("Pixfrac:"));
                                 ui.add(egui::DragValue::new(&mut f.drizzle_pixfrac).range(0.1..=10.0).speed(0.05).fixed_decimals(2))
                                     .on_hover_text(crate::l10n::t(
@@ -1615,7 +1616,7 @@ impl AstroTApp {
                             });
                         });
                         ui.checkbox(&mut f.upscale, crate::l10n::t("Upscale 2x at stacking"))
-                            .on_hover_text(crate::l10n::t("stack -upscale: doubles the integrated frame without a drizzle kernel"));
+                            .on_hover_text(crate::l10n::t("Doubles the size of the stacked image, a simpler alternative to drizzle"));
                         ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
                         ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
                         ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
@@ -1781,7 +1782,7 @@ impl AstroTApp {
                         }
                         if ui
                             .button(crate::l10n::t("Create"))
-                            .on_hover_text(crate::l10n::t("Stack the frames you choose into a master (rejection 3 3, as the stacking tool)"))
+                            .on_hover_text(crate::l10n::t("Combines the frames you choose into one master file"))
                             .clicked()
                         {
                             pick = Some(format!("prep_{kind}_files"));
@@ -1791,7 +1792,7 @@ impl AstroTApp {
                 let ui = &mut cols[3];
                 ui.label(crate::l10n::t("Dark for Flat:"));
                 ui.add(egui::TextEdit::singleline(&mut f.darkflat).desired_width(ui.available_width()).hint_text(crate::l10n::t("(Optional)"))).on_hover_text(
-                    crate::l10n::t("master dark matched to the flat: the flat is calibrated with it first (Pipeline calibrate_single -dark=, output df_<flat>.fit)"),
+                    crate::l10n::t("master dark matched to the flat: the flat is calibrated with it first (calibrate_single -dark=, output df_<flat>.fit)"),
                 );
                 ui.horizontal(|ui| {
                     if ui.button("...").clicked() {
@@ -1815,22 +1816,22 @@ impl AstroTApp {
                     "interpolates defective rows and columns from the good neighbours (calibrate -bad_lines)",
                 ));
                 ui.checkbox(&mut f.fix_xtrans, crate::l10n::t("Fix X-Trans"))
-                    .on_hover_text(crate::l10n::t("corrects the auto-focus pixels of the Fuji X-Trans masters (calibrate -fix_xtrans)"));
+                    .on_hover_text(crate::l10n::t("Repairs the focus pixels of Fujifilm cameras that show as a faint pattern"));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(crate::l10n::t("Bias value:"));
                 ui.add(egui::DragValue::new(&mut f.bias_value).range(0..=65535))
-                    .on_hover_text(crate::l10n::t("synthetic offset in ADU (0: use the master bias)"));
+                    .on_hover_text(crate::l10n::t("A fixed bias level to use instead of a master bias file (0: use the master bias)"));
                 ui.label(crate::l10n::t("Pedestal:"));
                 ui.add(egui::DragValue::new(&mut f.pedestal).range(0.0..=10000.0).speed(1.0)).on_hover_text(crate::l10n::t(
-                    "ADU added after the dark subtraction (Pipeline pedestal through a negative bias level)",
+                    "ADU added after the dark subtraction (a pedestal applied as a negative bias level)",
                 ));
                 ui.label(crate::l10n::t("Prefix:"));
                 ui.add(egui::TextEdit::singleline(&mut f.prefix).desired_width(60.0));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer:")).on_hover_text(crate::l10n::t(
-                    "demosaic the calibrated frames with the debayer preferences (Pipeline calibrate -debayer)",
+                    "demosaic the calibrated frames with the debayer preferences (calibrate -debayer)",
                 ));
                 ui.add_enabled_ui(f.debayer, |ui| {
                     egui::ComboBox::from_id_salt(("prep_pattern", id))
@@ -2166,10 +2167,10 @@ impl AstroTApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Ring:"));
                         ui.add(egui::DragValue::new(&mut f.prom_margin).range(0.0..=2.0).speed(0.01).fixed_decimals(2))
-                            .on_hover_text(crate::l10n::t("width of the ring beyond the limb, a share of the radius of the disc"));
+                            .on_hover_text(crate::l10n::t("How wide the area just outside the disc edge is, compared with the disc radius"));
                         ui.label(crate::l10n::t("Ring brightness:"));
                         ui.add(egui::DragValue::new(&mut f.prom_ratio).range(0.0..=1.0).speed(0.01).fixed_decimals(2))
-                            .on_hover_text(crate::l10n::t("brightness a point of the ring needs, a share of the minimum on the disc"));
+                            .on_hover_text(crate::l10n::t("How bright a point just outside the disc edge must be to count, compared with the darkest part of the disc"));
                     });
                 }
                 if f.ap_select == 3 {
@@ -2184,7 +2185,7 @@ impl AstroTApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Stacks (%):"));
                     ui.add(egui::TextEdit::singleline(&mut f.keeps).desired_width(110.0).hint_text("5,10,20,40"))
-                        .on_hover_text(crate::l10n::t("several shares stacked from one analysis, one file each (empty: Keep)"));
+                        .on_hover_text(crate::l10n::t("Several stacks at once with different percentages of the best frames, one file each (empty: the value above)"));
                     let r = ui.button(crate::l10n::t("Show Alignment Points"));
                     self.note_rect(&format!("window.{id}.show_aps"), r.rect);
                     if r.clicked() {
@@ -2205,24 +2206,24 @@ impl AstroTApp {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Keep:"));
                     ui.add(egui::DragValue::new(&mut f.keep).range(1..=100).speed(1.0).fixed_decimals(0))
-                        .on_hover_text(crate::l10n::t("percentage of the frames the engine keeps for the stack"));
+                        .on_hover_text(crate::l10n::t("Percentage of the best frames kept for stacking"));
                     ui.label("%");
                     ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
                 });
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("AP step:"));
                     ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
-                        .on_hover_text(crate::l10n::t("spacing of the alignment point grid in pixels (0: engine default)"));
+                        .on_hover_text(crate::l10n::t("Distance between alignment points, in pixels (0: chosen automatically)"));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Half box:"));
                     ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
                     ui.label(crate::l10n::t("Search:"));
                     ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
-                        .on_hover_text(crate::l10n::t("search half-width of every alignment point in pixels"));
+                        .on_hover_text(crate::l10n::t("How far each alignment point may move to find its match, in pixels"));
                     ui.label(crate::l10n::t("global:"));
                     ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
-                        .on_hover_text(crate::l10n::t("search width of the global pass that seeds the points"));
+                        .on_hover_text(crate::l10n::t("How far the whole image may move between frames, in pixels"));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Min structure:"));
@@ -2235,11 +2236,11 @@ impl AstroTApp {
                     ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
                     ui.label(crate::l10n::t("Shift smooth:"));
                     ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
-                        .on_hover_text(crate::l10n::t("smoothing of the shift field over the alignment points, in ap steps"));
+                        .on_hover_text(crate::l10n::t("How much the movements of neighbouring alignment points are smoothed together"));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs"))
-                        .on_hover_text(crate::l10n::t("alignment points whose search fails are dropped instead of shrinking the stack"));
+                        .on_hover_text(crate::l10n::t("Alignment points that cannot be matched are skipped, instead of stacking fewer frames"));
                     ui.checkbox(&mut f.no_normalize, crate::l10n::t("No normalization"));
                     ui.checkbox(&mut f.exhaustive, crate::l10n::t("Exhaustive registration (slower)")).on_hover_text(crate::l10n::t(
                         "every alignment point searched by exhaustive correlation, with a second pass on a refined reference: several times slower, the result of the classic method",
@@ -2248,7 +2249,7 @@ impl AstroTApp {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Stack frames:"));
                     ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
-                        .on_hover_text(crate::l10n::t("frames the stack itself integrates (-1: every frame the engine keeps)"));
+                        .on_hover_text(crate::l10n::t("How many frames are combined (-1: every frame that was kept)"));
                 });
             });
             });
@@ -2270,14 +2271,14 @@ impl AstroTApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Centre:"));
                         ui.add(egui::DragValue::new(&mut f.derot_cx).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text(crate::l10n::t("x of the centre (0: middle of the frame)"));
+                            .on_hover_text(crate::l10n::t("Horizontal position of the centre (0: middle of the image)"));
                         ui.add(egui::DragValue::new(&mut f.derot_cy).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text(crate::l10n::t("y of the centre (0: middle of the frame)"));
+                            .on_hover_text(crate::l10n::t("Vertical position of the centre (0: middle of the image)"));
                     });
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Radius:"));
                         ui.add(egui::DragValue::new(&mut f.derot_r).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text(crate::l10n::t("radius of the disc (0: 45% of the shorter side)"));
+                            .on_hover_text(crate::l10n::t("Radius of the disc in pixels (0: 45% of the shorter side of the image)"));
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label(crate::l10n::t("Step:"));
@@ -2285,7 +2286,7 @@ impl AstroTApp {
                             .on_hover_text(crate::l10n::t("degrees per frame"));
                         ui.label(crate::l10n::t("or period:"));
                         ui.add(egui::DragValue::new(&mut f.derot_period).range(0.0..=100.0).speed(0.01).fixed_decimals(3))
-                            .on_hover_text(crate::l10n::t("rotation period in hours, with the interval below"));
+                            .on_hover_text(crate::l10n::t("How many hours the planet takes to turn once; used with the time span below"));
                         ui.label(crate::l10n::t("every"));
                         ui.add(egui::DragValue::new(&mut f.derot_interval).range(0.0..=3600.0).speed(0.1).fixed_decimals(2));
                         ui.label("s");

@@ -465,8 +465,11 @@ impl crate::app::AstroTApp {
             [x, if flip { f64::from(fh) - y } else { y }]
         };
         let draw = |shape: &Shape, c: Color32| {
-            // thin and dashed, as every selection drawn on an image
+            // thin and dashed, as every selection drawn on an image, filled at 30 alpha in its colour
             let mut pts: Vec<Pos2> = shape.outline().into_iter().map(to_screen).collect();
+            if pts.len() > 2 {
+                crate::viewzoom::fill_polygon(&p, &pts, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 30));
+            }
             if let Some(first) = pts.first().copied() {
                 pts.push(first);
             }

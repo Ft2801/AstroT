@@ -521,10 +521,9 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
                 }
             }
             let canvas = ((xmax as i32 - xmin as i32 + 1).max(1) as usize, (ymax as i32 - ymin as i32 + 1).max(1) as usize);
-            wcs_off = match cfg.method {
-                Method::Mean | Method::Median => ((xmin as i32) as f64, -(ymin as i32) as f64),
-                _ => ((xmin as i32) as f64, -(ymax as i32) as f64),
-            };
+            // Every method lays the frames on the canvas the same way, the reference included:
+            // its solution moves by its place there, measured from the lowest corner.
+            wcs_off = ((xmin as i32) as f64, -(ymin as i32) as f64);
             let shifts = indices
                 .iter()
                 .enumerate()
@@ -574,8 +573,7 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         None => (vec![(0, 0); indices.len()], (seq.rx * scale, seq.ry * scale)),
     };
     // `if (update_wcs && has_wcs(...))`: only meaningful with registration data.
-    // sum.c:411-419: maximized framing carries (xmin, -ymax) with the same sign convention
-    // as the shifts (median_and_mean.c:187-188 uses (xmin, -ymin)); without -maximize the
+    // A maximized framing carries the lowest corner of the canvas; without -maximize the
     // offset is the truncated reference translation.
     let wcs_offset: Option<(f64, f64)> = reg.as_ref().map(|_| wcs_off);
     let ref_pos = plan_ref_position(&indices, ref_image);
@@ -735,7 +733,7 @@ type Combined = (Vec<Vec<f32>>, Vec<RowRejections>);
 /// copied from the reference is reframed by the translation Hs (reframe H, see
 /// [`reframe_h`]). AstroT images have no `upside_down` flag (frame data is stored bottom-up
 /// like in the engine memory): `cvApplyFlips` leaves Hs unchanged and this reduces to
-/// CRPIX1 -= h02, CRPIX2 -= h12 (the engine reframe wcs with a flipless translation, and the
+/// CRPIX1 += h02, CRPIX2 -= h12 (the engine reframe wcs with a flipless translation, and the
 /// AstroT writer keeps the same flipped-double axis sum.c `h12 = offset[1] - dy` yields).
 fn reframe_result_crpix(
     meta: &mut astrot_core::Metadata,
@@ -749,7 +747,7 @@ fn reframe_result_crpix(
     let cr1 = meta.get_f64("CRPIX1");
     let cr2 = meta.get_f64("CRPIX2");
     if let (Some(c1), Some(c2)) = (cr1, cr2) {
-        meta.set("CRPIX1", CardValue::Real(c1 - hs.h02), "Axis1 reference pixel");
+        meta.set("CRPIX1", CardValue::Real(c1 + hs.h02), "Axis1 reference pixel");
         meta.set("CRPIX2", CardValue::Real(c2 - hs.h12), "Axis2 reference pixel");
     }
 }
@@ -2237,9 +2235,8 @@ mod tests {
         astrot_fits::write_image(dir.join(name), &img, SampleFormat::U16).expect("the frame is written");
     }
 
-    /// sum.c:429-437 (identical in median_and_mean.c:199-213 with its own offsets): the
-    /// stacked canvas of a `-maximize` sum gets its reference WCS reframed by
-    /// h02 = dx_ref - xmin, h12 = -ymax - dy_ref (no upscale, flipless memory layout).
+    /// sum.c:429-437 (identical in median_and_mean.c:199-213): the stacked canvas of a
+    /// `-maximize` sum gets its reference WCS moved by the place of the reference on it.
     #[test]
     fn sum_maximize_reframes_the_reference_wcs() {
         let dir = std::env::temp_dir().join(format!("astrot_stack_wcsmax_{}", std::process::id()));
@@ -2255,9 +2252,9 @@ mod tests {
         let out = stack(&mut seq, &cfg).expect("the maximized sum stack runs");
         assert!(out.image.width() == 101 && out.image.height() == 99, "framing {}x{}", out.image.width(), out.image.height());
         let (c1, c2) = (out.image.meta.get_f64("CRPIX1").unwrap(), out.image.meta.get_f64("CRPIX2").unwrap());
-        // sum.c:424-437 translated literally (see reframe_h): c2 = 48 - ((-98) + (96-99)) = 149
-        // (a CRPIX outside the canvas is legal FITS).
-        assert!(c1 == 47.0 && c2 == 149.0, "CRPIX ({c1}, {c2})");
+        // the reference lies one column in (frame 3 reaches x = -1) and, in the rows of the
+        // memory, three rows up (the canvas is 99 rows high, the reference 96, at the top)
+        assert!(c1 == 49.0 && c2 == 51.0, "CRPIX ({c1}, {c2})");
         assert!(out.image.meta.get_f64("CD1_1").unwrap() == -3.0e-4);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2278,9 +2275,9 @@ mod tests {
         let cfg = StackConfig { method: Method::Sum, ..Default::default() };
         let out = stack(&mut seq, &cfg).expect("the sum stack runs");
         let (c1, c2) = (out.image.meta.get_f64("CRPIX1").unwrap(), out.image.meta.get_f64("CRPIX2").unwrap());
-        // sum.c:411-418 offsets (int dx, int dy) = (2, 1): Hs = (0.4, -0.6), flip term 0:
-        // c1 = 48 - 0.4, c2 = 48 + 0.6.
-        assert!((c1 - 47.6).abs() < 1e-12 && (c2 - 48.6).abs() < 1e-12, "CRPIX ({c1}, {c2})");
+        // sum.c:411-418 offsets (int dx, int dy) = (2, 1): the reference keeps the fractions of
+        // its shift, 0.4 to the right and 0.6 up in the rows of the memory.
+        assert!((c1 - 48.4).abs() < 1e-12 && (c2 - 48.6).abs() < 1e-12, "CRPIX ({c1}, {c2})");
         std::fs::remove_dir_all(&dir).ok();
     }
 

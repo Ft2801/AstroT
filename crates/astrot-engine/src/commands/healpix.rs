@@ -109,7 +109,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "healpix",
         aliases: &[],
         usage: "healpix",
-        summary: "Pipeline healpix: list NESTED HEALPix pixels (level 1 and 8) covering the solved image",
+        summary: "List NESTED HEALPix pixels (level 1 and 8) covering the solved image",
         origins: &[Origin::Engine],
         needs_image: true,
         records_history: false,

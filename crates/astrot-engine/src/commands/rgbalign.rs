@@ -96,7 +96,7 @@ impl Method {
 struct RgbAlignParams {
     method: String,
     /// `-ref=`: the channel the two others are aligned on, which then stays where it is (the reference
-    /// `JSAlignChannelsProcess`, folded into this command on 2026-12-06). Without it the engine's
+    /// `JSAlignChannelsProcess`, which this command also covers). Without it the engine's
     /// rule: the red channel is the reference and the canvas follows the mean centre.
     #[serde(default)]
     reference: Option<usize>,
@@ -374,7 +374,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         // reference (see the implied words of `align_channels`).
         aliases: &["align_channels"],
         usage: "rgbalign [-global] [-psf] [-dft] [-kombat] [-ref=0|1|2]",
-        summary: "Pipeline rgbalign: align the three channels of the colour image with the star match, \
+        summary: "Align the three channels of the colour image with the star match, \
                   the PSF of one star, the phase correlation or the KOMBAT template match",
         origins: &[Origin::Engine],
         needs_image: true,

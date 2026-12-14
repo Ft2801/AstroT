@@ -696,7 +696,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "stat",
                 "stat [-cfa] [main] | stat -full",
-                "Per-channel statistics of the image or the selection (Pipeline statistics)",
+                "Per-channel statistics of the image or the selection",
                 true,
                 parse_words,
                 exec_stat,

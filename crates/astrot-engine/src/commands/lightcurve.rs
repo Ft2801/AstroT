@@ -898,7 +898,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "light_curve",
         aliases: &["ninalightcurve"],
         usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
-        summary: "Pipeline light_curve: the light curve of a variable star and its comparison stars (LC-001)",
+        summary: "The light curve of a variable star and its comparison stars (LC-001)",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,

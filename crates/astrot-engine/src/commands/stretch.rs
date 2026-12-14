@@ -709,8 +709,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_autostretch,
             exec_autostretch,
         ),
-        // The "Bake Display Stretch" of the reference is this one command (decision of 2026-12-06): its names
-        // stay as aliases.
+        // The "Bake Display Stretch" of the reference is this one command: its names are aliases.
         s(
             "burn_display",
             &["bake_display_stretch", "display_stretch"],
@@ -743,7 +742,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             // the Payne-Cranfield stretch is this one
             &["payne"],
             "ght -D= [-B=] [-LP=] [-SP=] [-HP=] [-clipmode=] [-human | -even | -independent | -sat] [channels]",
-            "Generalised hyperbolic stretch (Pipeline CLI: D is expm1-mapped)",
+            "Generalised hyperbolic stretch (D given on a logarithmic scale)",
             &[Engine, Application, Toolkit],
             parse_ght,
             exec_ght,
@@ -772,7 +771,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "ghs",
             &["universal_hyperbolic_stretch"],
             "ghs -D= -B= -SP= -LP= -HP= -BP= -mode= -color= -clipmode= [channels]",
-            "Generalised hyperbolic stretch with AstroT dialog semantics (raw D)",
+            "Generalised hyperbolic stretch",
             &[Application, Toolkit],
             parse_ghs,
             exec_tstar_ghs,
@@ -781,7 +780,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "stat_stretch",
             &["statstretch", "statistical_stretch"],
             "stat_stretch [-target=0.25] [-unlinked] [-normalize] [-curves=b] [-hdr=a] [-knee=k] [-luma] [-lumamode=0|1|2] [-highrange] [-hrpedestal=p] [-hrsoftceil=pct] [-hrhardceil=pct] [-hrsoftclip=t] [-bpsigma=s] [-noblackclip]",
-            "AstroT/statistical auto-stretch",
+            "Statistical auto-stretch",
             &[Application, Toolkit],
             parse_stat_stretch,
             exec_stat_stretch,

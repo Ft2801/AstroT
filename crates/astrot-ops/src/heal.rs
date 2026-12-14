@@ -40,7 +40,7 @@ pub enum HealMethod {
     /// Best matching patch in the neighbourhood, blended with a Poisson solve.
     ContentAware,
     /// The clone stamp: the disc around [`HealParams::source`] copied onto the brush, feathered
-    /// (`blend_clone_dab` of the clone stamp, the one the Correction Brush took over on 2026-12-06).
+    /// (`blend_clone_dab` of the clone stamp, which the Correction Brush also uses).
     Clone,
 }
 

@@ -155,14 +155,14 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         s(
             "download_astap",
             "download_astap",
-            "AstroT Settings downloader: download the ASTAP D50 star database installer for this platform and launch it",
+            "Download the ASTAP D50 star database installer for this platform and launch it",
             parse_download_astap,
             exec_download_astap,
         ),
         s(
             "download_rar",
             "download_rar",
-            "AstroT RAR dialog downloader: download the pinned aberration remover ONNX model into the model store",
+            "Download the aberration remover ONNX model into the model store",
             parse_download_rar,
             exec_download_rar,
         ),

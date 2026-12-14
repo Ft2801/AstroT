@@ -154,10 +154,7 @@ pub fn shell_unquote(s: &str) -> Option<String> {
 /// this note to the output.
 pub fn quote_warning(words: &[String]) -> Option<String> {
     let w = words.iter().find(|w| w.starts_with('-') && w.contains("=\""))?;
-    Some(format!(
-        "note: the quotes in '{w}' are kept literally (Pipeline syntax); quote the whole word instead: \"{}\"",
-        w.replace('"', "")
-    ))
+    Some(format!("note: the quotes in '{w}' are kept literally; quote the whole word instead: \"{}\"", w.replace('"', "")))
 }
 
 /// Value of a `-key=value` option (case-insensitive key), if present.

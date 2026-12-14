@@ -117,7 +117,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "fix_xtrans",
         aliases: &[],
         usage: "fix_xtrans",
-        summary: "Pipeline fix_xtrans: correct the auto-focus pixels of an X-Trans sensor",
+        summary: "Correct the auto-focus pixels of an X-Trans sensor",
         origins: &[Origin::Engine],
         needs_image: true,
         records_history: true,

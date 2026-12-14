@@ -46,8 +46,8 @@ fn map_id(id: u64) -> egui::Id {
     egui::Id::unique(("optics.map", id))
 }
 
-/// `Focal Plane Analysis` with the `Sensor Tilt Analysis` of the reference: one window since
-/// 2026-12-06, the tilt plane being one of its maps and the corners part of its report.
+/// `Focal Plane Analysis` with the `Sensor Tilt Analysis` of the reference in one window, the
+/// tilt plane being one of its maps and the corners part of its report.
 pub(crate) fn focal_plane_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     f.mark("prefix");

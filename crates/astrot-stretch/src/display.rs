@@ -421,7 +421,7 @@ pub fn render_identity(img: &Image, max_width: usize, max_height: usize) -> Disp
 /// float, the same transfer of every mode (target median, linked channels, inversion, false
 /// colour, channel view) without the 8-bit rounding, so the burnt image looks as the view did.
 ///
-/// With `hd` (the default, AstroT decision of 2026-12-06) every mode reads the sample itself
+/// With `hd` (the default) every mode reads the sample itself
 /// instead of its 16-bit level: the curves of Linear, Sqrt, Log and ArcSinh run on the continuous
 /// level, the equalisation interpolates its cumulative shares and the false colour takes its hue
 /// from the unrounded values, so the burnt picture has no 16-bit or 8-bit steps (the precision of

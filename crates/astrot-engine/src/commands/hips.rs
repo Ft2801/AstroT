@@ -206,7 +206,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "hips_fetch",
             aliases: &["hips"],
             usage: USAGE,
-            summary: "AstroT CBE: download a HiPS survey cutout of the field and align it to the active frame",
+            summary: "CBE: download a HiPS survey cutout of the field and align it to the active frame",
             origins: &[Origin::Application],
             needs_image: true,
             records_history: false,

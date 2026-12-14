@@ -266,7 +266,8 @@ fn resize_meta(m: &mut astrot_core::Metadata, rx: usize, ry: usize, to_x: usize,
             m.set(k, CardValue::Real(v * f), &comment);
         }
     }
-    super::cfa::free_wcs_cards(m);
+    // The world coordinates are scaled with the frame.
+    super::geometry::scale_wcs(m, (rx, ry), (to_x, to_y));
 }
 
 fn exec_seqresample(e: &mut Engine, v: &Value) -> Result<Outcome> {

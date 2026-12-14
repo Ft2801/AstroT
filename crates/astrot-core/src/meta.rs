@@ -96,7 +96,7 @@ pub enum SampleFormat {
     F32,
     F64,
     /// IEEE 754 binary16 (`Float16` in XISF; no FITS/TIFF counterpart in the reference).
-    /// AstroT extension requested by the project owner: 16-bit float read/write.
+    /// AstroT extension: 16-bit float read/write.
     F16,
 }
 
