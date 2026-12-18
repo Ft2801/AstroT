@@ -1123,8 +1123,8 @@ fn parse_selective_color(args: &[String]) -> Result<Value> {
     let mut p = json!({
         "huestart": opt_num(args, "huestart", 0.0)?,
         "hueend": opt_num(args, "hueend", 360.0)?,
-        "smoothness": opt_num(args, "smoothness", 0.0)?,
-        "minchroma": opt_num(args, "minchroma", 0.0)?,
+        "smoothness": opt_num(args, "smoothness", 10.0)?,
+        "minchroma": opt_num(args, "minchroma", 0.05)?,
         "intensity": opt_num(args, "intensity", 1.0)?,
         "invert": words::flag(args, "invert"),
         "show_mask": words::flag(args, "showmask"),
@@ -2755,7 +2755,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "selective_color",
-            "selective_color [-huestart=0] [-hueend=360] [-smoothness=0] [-minchroma=0] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]",
+            "selective_color [-huestart=0] [-hueend=360] [-smoothness=10] [-minchroma=0.05] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]",
             "Selective Color: nine adjustments under a mask of the hues of the image",
             true,
             parse_selective_color,
@@ -3094,6 +3094,25 @@ mod tests {
             data[2 * w * h + i] = 0.30 + ((i * 3) % 17) as f32 * 0.001;
         }
         Image::from_planar(w, h, 3, data).expect("the frame")
+    }
+
+    /// The parser keeps the window's defaults for a missing `-smoothness=` / `-minchroma=`:
+    /// the reference `SelectiveColorDialog::onReset` opens on 10 degrees and 0.05, and the
+    /// dialog table of the command documents the same values. A line with no option other
+    /// than the defaults of the window therefore still parses to them.
+    #[test]
+    fn selective_color_defaults_are_the_ones_of_the_window() {
+        let words = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = parse_selective_color(&words(&[])).expect("the defaults parse");
+        assert_eq!(p["smoothness"], json!(10.0));
+        assert_eq!(p["minchroma"], json!(0.05));
+        assert_eq!(p["huestart"], json!(0.0));
+        assert_eq!(p["hueend"], json!(360.0));
+        assert_eq!(p["intensity"], json!(1.0));
+        // and an explicit value still wins over the default
+        let p = parse_selective_color(&words(&["-smoothness=0", "-minchroma=0"])).expect("the words parse");
+        assert_eq!(p["smoothness"], json!(0.0));
+        assert_eq!(p["minchroma"], json!(0.0));
     }
 
     fn channel_median(img: &Image, c: usize) -> f32 {

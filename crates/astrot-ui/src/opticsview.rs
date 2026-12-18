@@ -24,6 +24,7 @@
 //! The window of the optics analysis: Focal Plane and Sensor Tilt Analysis (one window). The
 //! optics and the detection on the left with the report under them, the picture on the right.
 
+use crate::theme::TEXT;
 use egui::{Color32, Ui};
 use serde_json::{Value, json};
 
@@ -139,15 +140,14 @@ pub(crate) fn para(ui: &mut Ui, text: &str, colour: Color32, strong: bool) {
 pub(crate) fn pair(ui: &mut Ui, name: &str, value: String) {
     qt::row(ui, |ui| {
         let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(egui::vec2(w * 0.52, qt::ROW_H), egui::Sense::hover());
-        // a long name shrinks to its column
-        let galley = [13.0, 12.0, 11.0, 10.0]
-            .iter()
-            .map(|s| ui.painter().layout_no_wrap(crate::l10n::t(name).to_string(), egui::FontId::proportional(*s), DETAIL))
-            .find(|g| g.size().x <= r.width() - 4.0)
-            .unwrap_or_else(|| {
-                ui.painter().layout(crate::l10n::t(name).to_string(), egui::FontId::proportional(10.0), DETAIL, r.width() - 4.0)
-            });
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(w * 0.52, qt::ROW_H), egui::Sense::hover());
+        // a long name is cut to its column and read in full on hover
+        let full = crate::l10n::t(name);
+        let shown = qt::elide(ui, full, r.width() - 4.0);
+        if shown != full {
+            resp.on_hover_text(full);
+        }
+        let galley = ui.painter().layout_no_wrap(shown, egui::FontId::proportional(TEXT), DETAIL);
         ui.painter().galley(r.left_center() - egui::vec2(0.0, galley.size().y / 2.0), galley, DETAIL);
         ui.add(egui::Label::new(egui::RichText::new(value).color(Color32::WHITE)));
     });
@@ -289,7 +289,7 @@ impl crate::app::AstroTApp {
         let s = (f64::from(pane.width()) / w).min(f64::from(pane.height()) / h);
         let img = egui::Rect::from_center_size(pane.center(), egui::vec2((w * s) as f32, (h * s) as f32));
         p.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-        let font = egui::FontId::proportional(12.0);
+        let font = egui::FontId::proportional(TEXT);
         let foot_at = egui::pos2(rect.min.x + 8.0, rect.max.y - 8.0);
         let footnote = |text: String| {
             p.text(foot_at, egui::Align2::LEFT_BOTTOM, text, font.clone(), NOTE);
@@ -388,7 +388,7 @@ impl crate::app::AstroTApp {
                 at,
                 egui::Align2::CENTER_CENTER,
                 format!("|e| = {e:.3}"),
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(TEXT),
                 faded(r, g, b, if strong { 255.0 } else { 150.0 }),
             );
         }

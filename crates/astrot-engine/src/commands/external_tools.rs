@@ -55,7 +55,7 @@ pub fn discover_tools() -> ToolPaths {
     ToolPaths {
         graxpert: s(graxpert()),
         starnet: s(starnet()),
-        astap_exe: super::ai_ops::astap_executable(&engine).or_else(|| s(on_path(names(&["astap_cli", "astap"])))),
+        astap_exe: super::ai_ops::astap_executable(&engine).or_else(|| s(on_path(names(Program::Astap.stems())))),
         astap_db: super::ai_ops::astap_database(&engine),
         rcastro: s(rcastro()),
         cosmic_models: s(cosmic_models_dir()),
@@ -186,20 +186,167 @@ fn find_program(stems: &[&str], prefixes: &[&str]) -> Option<PathBuf> {
     flat.iter().find_map(|d| file_in(d, &names)).or_else(|| on_path(names))
 }
 
+/// An external program AstroT starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    GraXpert,
+    StarNet,
+    Astap,
+    RcAstro,
+}
+
+impl Program {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GraXpert => "GraXpert",
+            Self::StarNet => "StarNet",
+            Self::Astap => "ASTAP",
+            Self::RcAstro => "RCAstro",
+        }
+    }
+
+    /// The names of the executable, the preferred one first: `starnet2` is the version 2 command
+    /// line and `starnet++` the older one; GraXpert has an installer, a single file for each
+    /// system and a macOS bundle.
+    fn stems(self) -> &'static [&'static str] {
+        match self {
+            Self::GraXpert => &["GraXpert", "GraXpert-win64", "GraXpert-linux", "graxpert"],
+            Self::StarNet => &["starnet2", "starnet++", "StarNetv2CLI"],
+            Self::Astap => &["astap_cli", "astap"],
+            Self::RcAstro => &["rc-astro", "rcastro"],
+        }
+    }
+}
+
+/// What a path given for a program is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramPath {
+    /// The executable to start: the file itself, or the one inside the folder or the macOS bundle.
+    Ready(PathBuf),
+    /// An installer, a disk image or an archive: the program is not installed yet.
+    Installer,
+    /// A file this system cannot start.
+    NotExecutable,
+    /// Nothing is there, or the folder does not hold the program.
+    Missing,
+}
+
+/// The extensions of the packages the programs are distributed in.
+const PACKAGES: &[&str] = &["pkg", "dmg", "msi", "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "bz2", "deb", "rpm", "iso", "mpkg"];
+
+fn is_package(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    PACKAGES.contains(&ext.as_str()) || name.contains("setup") || name.contains("installer") || (ext == "sh" && name.contains("_linux_"))
+}
+
+#[cfg(unix)]
+fn can_start(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn can_start(path: &Path) -> bool {
+    path.extension().is_some_and(|e| ["exe", "bat", "cmd", "com"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// What `value`, a path typed or picked for `program`, really is. Spaces are fine, the quotes of
+/// a pasted path are taken off, and a bare name is looked for on the `PATH`.
+pub fn check_program(value: &str, program: Program) -> ProgramPath {
+    let text = value.trim().trim_matches(['"', '\'']).trim();
+    if text.is_empty() {
+        return ProgramPath::Missing;
+    }
+    let path = match text.strip_prefix("~/").zip(home()) {
+        Some((rest, home)) => home.join(rest),
+        None => PathBuf::from(text),
+    };
+    if path.is_dir() {
+        let names = names(program.stems());
+        return match exe_dirs(&path).iter().find_map(|d| file_in(d, &names)) {
+            Some(hit) if can_start(&hit) => ProgramPath::Ready(hit),
+            Some(_) => ProgramPath::NotExecutable,
+            None => ProgramPath::Missing,
+        };
+    }
+    if !path.is_file() {
+        let bare = !text.contains(['/', '\\']);
+        return match on_path(if bare { [names(&[text]), vec![text.to_string()]].concat() } else { Vec::new() }) {
+            Some(hit) => ProgramPath::Ready(hit),
+            None => ProgramPath::Missing,
+        };
+    }
+    if is_package(&path) {
+        ProgramPath::Installer
+    } else if can_start(&path) {
+        ProgramPath::Ready(path)
+    } else {
+        ProgramPath::NotExecutable
+    }
+}
+
+/// Why the path given for a program cannot be used, and what to do.
+fn path_problem(value: &str, program: Program, found: &ProgramPath) -> String {
+    let (value, name) = (value.trim(), program.name());
+    match found {
+        ProgramPath::Installer => format!(
+            "The file '{value}' is the installer of {name}, not the program. Open it to install it, then press Search Again in the Settings."
+        ),
+        ProgramPath::NotExecutable => {
+            format!("The file '{value}' is not a program this computer can start. Choose the {name} executable in the Settings.")
+        }
+        _ => format!("Nothing was found at '{value}'. Choose the executable of {name} in the Settings, or press Search Again."),
+    }
+}
+
+/// The executable to start for `program`: the one `configured` points to, else the installed one
+/// found on this computer. A configured path that is not the program does not hide an installed
+/// one: the note says which is used instead.
+pub(crate) fn resolve_program(configured: Option<&str>, program: Program) -> std::result::Result<(String, Option<String>), String> {
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let installed = || match program {
+        Program::GraXpert => graxpert(),
+        Program::StarNet => starnet(),
+        Program::RcAstro => rcastro(),
+        Program::Astap => None,
+    };
+    let Some(value) = configured.filter(|v| !v.trim().is_empty()) else {
+        return installed().map(|p| (text(&p), None)).ok_or_else(|| {
+            let name = program.name();
+            format!("The program {name} is not installed, or its path is not set. Install it, then choose its executable in the Settings.")
+        });
+    };
+    match check_program(value, program) {
+        ProgramPath::Ready(p) => Ok((text(&p), None)),
+        other => {
+            let problem = path_problem(value, program, &other);
+            match installed() {
+                Some(p) => {
+                    let name = program.name();
+                    let note = format!("The path of {name} in the Settings is not the program: the installed one is used ({})", text(&p));
+                    Ok((text(&p), Some(note)))
+                }
+                None => Err(problem),
+            }
+        }
+    }
+}
+
 /// GraXpert: `GraXpert.exe` of its installer, the single `GraXpert-win64.exe`, the macOS bundle,
 /// the Linux binary.
 pub(crate) fn graxpert() -> Option<PathBuf> {
-    find_program(&["GraXpert", "GraXpert-win64", "GraXpert-linux", "graxpert"], &["graxpert"])
+    find_program(Program::GraXpert.stems(), &["graxpert"])
 }
 
 /// StarNet: `starnet2` of the version 2 command line, else the older `starnet++`.
 pub(crate) fn starnet() -> Option<PathBuf> {
-    find_program(&["starnet2", "starnet++", "StarNetv2CLI"], &["starnet"])
+    find_program(Program::StarNet.stems(), &["starnet"])
 }
 
 /// The command line of RCAstro, in the folder its installer creates.
 pub(crate) fn rcastro() -> Option<PathBuf> {
-    find_program(&["rc-astro", "rcastro"], &["rc-astro", "rcastro"])
+    find_program(Program::RcAstro.stems(), &["rc-astro", "rcastro"])
 }
 
 // ----------------------------------------------------------------- Cosmic Clarity
@@ -411,6 +558,57 @@ mod tests {
         let hit = file_in(&d, &["starnet2".to_string(), "starnet++".to_string()]).unwrap();
         assert!(hit.ends_with("starnet2"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn runnable(path: &Path) {
+        std::fs::write(path, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_program_is_told_from_its_installer() {
+        let d = scratch("ASTRO T with spaces");
+        let exe = d.join(&names(&["starnet2"])[0]);
+        runnable(&exe);
+        let check = |p: &Path| check_program(&p.to_string_lossy(), Program::StarNet);
+        assert_eq!(check(&exe), ProgramPath::Ready(exe.clone()));
+        assert_eq!(check_program(&format!("\"{}\"", exe.display()), Program::StarNet), ProgramPath::Ready(exe.clone()), "quoted");
+        assert_eq!(check(&d), ProgramPath::Ready(exe), "the folder of the program");
+        for name in [
+            "StarNet2_macos-arm64_2.6.2-0242_COREML_arm64.pkg",
+            "StarNet2_windows_setup.exe",
+            "StarNet2_linux_2.6.2_x64.sh",
+            "StarNet2.zip",
+        ] {
+            runnable(&d.join(name));
+            assert_eq!(check(&d.join(name)), ProgramPath::Installer, "{name}");
+        }
+        std::fs::write(d.join("readme.txt"), b"").unwrap();
+        assert_eq!(check(&d.join("readme.txt")), ProgramPath::NotExecutable);
+        assert_eq!(check(&d.join("nothing.exe")), ProgramPath::Missing);
+        assert_eq!(check_program("  ", Program::StarNet), ProgramPath::Missing);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_macos_bundle_gives_the_program_inside_it() {
+        let d = scratch("bundle");
+        let inner = d.join("GraXpert.app/Contents/MacOS");
+        std::fs::create_dir_all(&inner).unwrap();
+        let exe = inner.join(&names(&["GraXpert"])[0]);
+        runnable(&exe);
+        assert_eq!(check_program(&d.join("GraXpert.app").to_string_lossy(), Program::GraXpert), ProgramPath::Ready(exe));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_error_of_an_installer_says_to_run_it() {
+        let text = path_problem("/Users/a b/StarNet2.pkg", Program::StarNet, &ProgramPath::Installer);
+        assert!(text.contains("is the installer of StarNet") && text.contains("Search Again"), "{text}");
     }
 
     #[test]

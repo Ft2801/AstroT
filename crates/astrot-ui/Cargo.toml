@@ -37,6 +37,7 @@ hayro = { version = "0.8", default-features = false, features = ["embed-fonts"] 
 astrot-core.workspace = true
 astrot-stats.workspace = true
 astrot-io.workspace = true
+astrot-fits.workspace = true
 astrot-stretch.workspace = true
 astrot-color.workspace = true
 astrot-ops.workspace = true

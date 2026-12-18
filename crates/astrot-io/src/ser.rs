@@ -192,6 +192,38 @@ pub fn date_obs_to_ser_timestamp(date_obs: &str) -> Option<u64> {
     Some(seconds as u64 * 10_000_000 + fraction)
 }
 
+/// `ser_timestamp_to_date_time` / `ser_read_frame_date` / `date_time_to_FITS_date`: the FITS
+/// date of a SER timestamp (100 ns ticks since 0001-01-01), as the engine writes it.
+///
+/// The computation mirrors glib: an integer number of unix seconds from the ticks above the
+/// 1970 epoch, then `g_date_time_add_seconds(dt, (gdouble) us / 10000000.0)`, whose span is
+/// `(double)us / 1e7 * 1e6` truncated to an integer number of microseconds. `None` when glib
+/// would return NULL: a timestamp before 1970 or past 9999-12-31.
+pub fn ser_timestamp_to_fits_date(timestamp: u64) -> Option<String> {
+    let t1970 = timestamp.wrapping_sub(SER_TIME_1970);
+    let secs = (t1970 / 10_000_000) as i64;
+    let us = (t1970 % 10_000_000) as u32;
+    // g_date_time_add_seconds: `seconds * USEC_PER_SECOND` in double, cast to GTimeSpan.
+    let span = (f64::from(us) / 10_000_000.0 * 1_000_000.0) as i64;
+    let instant = i128::from(secs) * 1_000_000 + i128::from(span) + 719_163i128 * 86_400 * 1_000_000;
+    // g_date_time_from_instant: `instant < 0 || instant > 1e18` returns NULL; the day count must
+    // fall in [1, 3652059] (0001-01-01 .. 9999-12-31).
+    if !(0..=1_000_000_000_000_000_000i128).contains(&instant) {
+        return None;
+    }
+    let day_us = 86_400i128 * 1_000_000;
+    let days = instant / day_us;
+    if !(1..=3_652_059).contains(&days) {
+        return None;
+    }
+    let usec = (instant % day_us) as i64;
+    let (y, m, d) = astrot_core::time::civil_from_days((days - 719_163) as i64);
+    let sod = usec / 1_000_000;
+    let micro = usec % 1_000_000;
+    let base = format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", sod / 3600, (sod / 60) % 60, sod % 60);
+    Some(if micro != 0 { format!("{base}.{micro:06}") } else { base })
+}
+
 /// Metadata of the frames, as the header records it.
 #[derive(Debug, Clone, Default)]
 struct FrameInfo {
@@ -604,6 +636,55 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A capture whose header flags big-endian samples (byte order 1) is read most significant
+    /// byte first by every path of the reader, not only by the whole-frame one.
+    #[test]
+    fn big_endian_samples_are_read_most_significant_byte_first() {
+        let dir = std::env::temp_dir().join(format!("astrot_ser_be_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("be.ser");
+        let mut h = vec![0u8; 178];
+        h[..14].copy_from_slice(b"LUCAM-RECORDER");
+        for (off, v) in [(14, 4660i32), (18, 0), (22, 1), (26, 2), (30, 1), (34, 16), (38, 1)] {
+            h[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        // Frame stored top down: the only row of the image. Samples 0x0102, 0x0304.
+        h.extend_from_slice(&[0x01, 0x02, 0x03, 0x04]);
+        std::fs::write(&path, &h).unwrap();
+        let mut r = SerReader::open(&path).unwrap();
+        assert!(r.header().big_endian);
+        assert_eq!(r.read_rows_u16(0, 0, 0, 1).unwrap(), vec![0x0102, 0x0304]);
+        let full = r.frame_planes(0).unwrap();
+        assert_eq!(full.len(), 2);
+        assert!((full[0] - 258.0 / 65535.0).abs() < 1e-9 && (full[1] - 772.0 / 65535.0).abs() < 1e-9, "{full:?}");
+        let rows = r.read_rows_f32(0, 0, 0, 1).unwrap();
+        assert_eq!(rows, full);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An eight bit capture keeps its bytes in the WORD lane of the reader: 0 to 255, the scale
+    /// the consumers apply themselves, not a value stretched towards 65535.
+    #[test]
+    fn eight_bit_samples_keep_their_plain_value_in_the_word_lane() {
+        let dir = std::env::temp_dir().join(format!("astrot_ser_u8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("u8.ser");
+        let mut h = vec![0u8; 178];
+        h[..14].copy_from_slice(b"LUCAM-RECORDER");
+        for (off, v) in [(14, 4660i32), (18, 0), (22, 0), (26, 3), (30, 1), (34, 8), (38, 1)] {
+            h[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        h.extend_from_slice(&[0, 128, 255]);
+        std::fs::write(&path, &h).unwrap();
+        let mut r = SerReader::open(&path).unwrap();
+        assert_eq!(r.read_rows_u16(0, 0, 0, 1).unwrap(), vec![0, 128, 255]);
+        let full = r.frame_planes(0).unwrap();
+        assert!((full[1] - 128.0 / 255.0).abs() < 1e-6, "{full:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn quantization_rounds_and_clamps_like_the_conversion() {
         let mut img = Image::new(4, 1, 1).unwrap();
@@ -652,11 +733,30 @@ pub struct SerHeader {
     pub warnings: Vec<String>,
 }
 
+impl SerHeader {
+    /// The frame rate the engine derives from the timestamp trailer (`ser_open_file`): the
+    /// difference between the first and the last timestamp, in tenths of a millisecond, gives
+    /// `(frame_count - 1) * 10000 / diff`. -1 when there are no timestamps or they are all equal.
+    pub fn fps(&self) -> f64 {
+        if self.timestamps.is_empty() {
+            return -1.0;
+        }
+        let (mut min, mut max) = (u64::MAX, 0u64);
+        for &ts in &self.timestamps {
+            min = min.min(ts);
+            max = max.max(ts);
+        }
+        let diff_ts = (max - min) as f64 / 1000.0;
+        if diff_ts > 0.0 { (self.frame_count as f64 - 1.0) * 10000.0 / diff_ts } else { -1.0 }
+    }
+}
+
 /// Reader for one SER file (the engine `io/ser.c` reading side: `ser_open_file`,
 /// `ser_read_frame`).
 ///
 /// The pixel layout is the exact mirror of the writer: frames are stored top down, 16-bit
-/// frames as little-endian words and 8-bit frames as bytes, interleaved for the RGB ids.
+/// frames as words in the byte order the header declares and 8-bit frames as bytes, interleaved
+/// for the RGB ids.
 #[derive(Debug)]
 pub struct SerReader {
     path: PathBuf,
@@ -854,9 +954,12 @@ impl SerReader {
                         }
                     }
                     SerDepth::U16 => {
+                        let big = self.header.big_endian;
                         for (x, slot) in row.iter_mut().enumerate() {
                             let o = ((fy * w + x) * planes + plane) * 2;
-                            *slot = u16::from_le_bytes([raw[o], raw[o + 1]]) as f32 * (1.0 / 65535.0);
+                            let word = [raw[o], raw[o + 1]];
+                            let v = if big { u16::from_be_bytes(word) } else { u16::from_le_bytes(word) };
+                            *slot = v as f32 * (1.0 / 65535.0);
                         }
                     }
                 }
@@ -865,8 +968,9 @@ impl SerReader {
         Ok(out)
     }
 
-    /// Raw u16 values of the rows (the engine `WORD` domain): 16-bit as stored, 8-bit scaled to
-    /// the full word range like `fit_set_data_in_uint16`.
+    /// Raw u16 values of the rows (the engine `WORD` domain): 16-bit as stored, 8-bit as its
+    /// plain value 0 to 255, the same as the `WORD` lane of an 8-bit FITS frame and the engine
+    /// `ser_manage_endianess_and_depth`, which casts the bytes to `WORD` without scaling.
     pub fn read_rows_u16(&mut self, index: usize, plane: usize, y0: usize, h: usize) -> Result<Vec<u16>> {
         let (w, fh) = (self.header.width, self.header.height);
         let planes = self.header.color.planes();
@@ -882,19 +986,81 @@ impl SerReader {
                 match depth {
                     SerDepth::U8 => {
                         for (x, slot) in row.iter_mut().enumerate() {
-                            let b = raw[(fy * w + x) * planes + plane] as u16;
-                            *slot = (b << 6) | (b >> 2);
+                            // An eight bit sample is kept as its plain value, exactly as the WORD
+                            // lane of an eight bit FITS frame and as `ser_manage_endianess_and_depth`
+                            // does: the range stays 0 to 255 and the callers scale it themselves.
+                            *slot = u16::from(raw[(fy * w + x) * planes + plane]);
                         }
                     }
                     SerDepth::U16 => {
+                        let big = self.header.big_endian;
                         for (x, slot) in row.iter_mut().enumerate() {
                             let o = ((fy * w + x) * planes + plane) * 2;
-                            *slot = u16::from_le_bytes([raw[o], raw[o + 1]]);
+                            let word = [raw[o], raw[o + 1]];
+                            *slot = if big { u16::from_be_bytes(word) } else { u16::from_le_bytes(word) };
                         }
                     }
                 }
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod timestamp_tests {
+    use super::*;
+
+    /// The FITS dates glib's `g_date_time_new_from_unix_utc` + `g_date_time_add_seconds` +
+    /// `date_time_to_FITS_date` produce for the same ticks (compiled with glib 2.74 and run as
+    /// the oracle of the C engine); a timestamp before 1970 or past 9999 makes glib fail.
+    #[test]
+    fn ser_timestamps_become_the_fits_dates_of_the_engine() {
+        let cases: &[(u64, Option<&str>)] = &[
+            (638_501_982_300_000_000, Some("2024-05-01T22:10:30")),
+            (638_501_982_302_500_000, Some("2024-05-01T22:10:30.250000")),
+            // 2490 ticks: glib's span is (double) 2.49e-4 * 1e6 = 248.99999999999997 -> 248 us.
+            (638_501_982_302_490_000, Some("2024-05-01T22:10:30.249000")),
+            (SER_TIME_1970, Some("1970-01-01T00:00:00")),
+            // 2490 ticks past the epoch: again glib's truncated span gives 248 us, not 249.
+            (SER_TIME_1970 + 2_490, Some("1970-01-01T00:00:00.000248")),
+            (SER_TIME_1970 + 24_900, Some("1970-01-01T00:00:00.002490")),
+            (SER_TIME_1970 + 100_000_000, Some("1970-01-01T00:00:10")),
+            (SER_TIME_1970 + 123_456_789, Some("1970-01-01T00:00:12.345678")),
+            (639_000_000_000_000_000, Some("2025-11-29T08:00:00")),
+            (0, None),
+            (SER_TIME_1970 - 1, None),
+            (u64::MAX, None),
+        ];
+        for &(ts, want) in cases {
+            assert_eq!(ser_timestamp_to_fits_date(ts).as_deref(), want, "timestamp {ts}");
+        }
+    }
+
+    /// `ser_open_file`: fps from the trailer, `-1` without timestamps or with equal ones.
+    #[test]
+    fn fps_comes_from_the_timestamp_trailer() {
+        let header = |timestamps: Vec<u64>, frames: u32| SerHeader {
+            width: 4,
+            height: 4,
+            color: SerColor::Mono,
+            depth: SerDepth::U16,
+            frame_count: frames,
+            bits: 16,
+            big_endian: false,
+            observer: String::new(),
+            instrument: String::new(),
+            telescope: String::new(),
+            timestamps,
+            warnings: Vec::new(),
+        };
+        assert_eq!(header(Vec::new(), 3).fps(), -1.0);
+        assert_eq!(header(vec![5, 5, 5], 3).fps(), -1.0);
+        // Ten frames one second apart: 1 s = 10^7 ticks, so `diff_ts` = 9e7 / 1000 = 90000
+        // (units of 100 us) and fps = (10 - 1) * 10000 / 90000 = 1.
+        let ts: Vec<u64> = (0..10).map(|i| 10_000_000 * i).collect();
+        let fps = header(ts, 10).fps();
+        assert!((fps - 1.0).abs() < 1e-9, "{fps}");
     }
 }

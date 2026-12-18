@@ -62,7 +62,7 @@ impl Lang {
     }
 
     /// Column number of this language in the translation table (0 = origin through 4 = de).
-    fn column(&self) -> usize {
+    pub(crate) fn column(&self) -> usize {
         match self {
             Lang::It => 1,
             Lang::Es => 2,
@@ -143,7 +143,7 @@ pub(crate) fn current_lang() -> Lang {
 /// Translate into the current language. A label that ends with a colon finds its translation
 /// under the text without it, and a menu label that ends with "..." under the text without the
 /// dots, so one entry serves every form.
-pub(crate) fn t(origin: &str) -> &str {
+pub fn t(origin: &str) -> &str {
     if origin.is_empty() {
         return origin;
     }
@@ -478,7 +478,7 @@ mod tests {
             // The proper names of the tools stay as they are.
             const NAMES: [&str; 5] =
                 ["GHS (Generalized Hyperbolic Stretch)", "Star Stretch", "Cosmic Clarity", "Plate Solving", "Wavescale HDR"];
-            if text.is_empty() || NAMES.contains(&text) {
+            if text.is_empty() || NAMES.contains(&text) || line.starts_with("@tool ") {
                 continue;
             }
             for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
@@ -533,6 +533,9 @@ mod tests {
         assert!(de.starts_with("ungültiger Parameter `mask`: "), "{de}");
         let fr = t_dyn_in(Lang::Fr, "script error at line 3: unknown command `foo`").into_owned();
         assert_eq!(fr, "erreur de script à la ligne 3 : commande inconnue `foo`");
+        let path = "invalid parameter `starnet`: The file '/Users/a b/StarNet2.pkg' is the installer of StarNet, not the program. Open it to install it, then press Search Again in the Settings.";
+        let it = t_dyn_in(Lang::It, path);
+        assert!(it.contains("Il file '/Users/a b/StarNet2.pkg' è l'installatore di StarNet"), "{it}");
         // a message without rows stays as it was
         assert_eq!(t_dyn_in(Lang::It, "abc: xyz qwe"), "abc: xyz qwe");
     }

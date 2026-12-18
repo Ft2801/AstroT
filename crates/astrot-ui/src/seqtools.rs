@@ -40,6 +40,10 @@ use crate::theme::PALETTE;
 pub const STACK_WORKDIR: &str = "astrot_process";
 const STACK_SEQ: &str = "astrot_stack";
 
+/// The folders of the stacked image and of the masters, next to the frames they come from.
+const RESULT_DIR: &str = "astrot_result";
+const MASTER_DIR: &str = "masters";
+
 /// Prefix `register -drizzle` gives to the registered frames, which is also the sequence the
 /// drizzle weights are named after (`drizztmp/<prefix><name><n>.fit`).
 pub const REGISTER_PREFIX: &str = "r_";
@@ -61,14 +65,20 @@ fn abs_from(base: &str, p: &str) -> String {
     if p.is_empty() || path.is_absolute() { p.to_string() } else { std::path::Path::new(base).join(path).display().to_string() }
 }
 
-/// Remove the links and the cached `.seq` of a previous run from `dir`: stale links with
-/// higher indices, or a `.seq` holding statistics of other frames, would leak into the next
-/// stack. Other files (calibrated outputs, user files) are left alone.
-pub fn clear_previous_links(dir: &std::path::Path) {
-    clear_links_of(dir, STACK_SEQ);
+/// Removes the frames, the `.seq` and the conversion list of the sequence `seq` from `dir`, before
+/// it is written again: frames left by a longer run, or a `.seq` with the statistics of other
+/// frames, would end up in the next stack. Everything else is left alone.
+pub fn clear_seq(dir: &std::path::Path, seq: &str) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(seq) && e.path().is_file() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
-/// Same sweep for any sequence name: the Planet window keeps its own links.
+/// Same sweep for the links of the Planet window, with the `.seq` of the sequences made from them.
 pub fn clear_links_of(dir: &std::path::Path, seq: &str) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
@@ -80,12 +90,102 @@ pub fn clear_links_of(dir: &std::path::Path, seq: &str) {
     }
 }
 
+/// The line that makes the sequence `seq` from the images of `folder`: the FITS files are linked,
+/// the RAW files (or the TIFF, PNG and XISF ones) are converted, as the scripts do.
+fn import_line(folder: &str, seq: &str, out: &str) -> String {
+    use astrot_seq::convert::{FolderImages, folder_images};
+    match folder_images(std::path::Path::new(folder)).0 {
+        FolderImages::Raw => format!("convert {seq} -raw {out}"),
+        FolderImages::Other => format!("convert {seq} {out}"),
+        FolderImages::Fits | FolderImages::None => format!("link {seq} {out}"),
+    }
+}
+
+/// The frames of the sequence `seq` (its name ends with `_`) in the folder `dir`, in order.
+fn seq_frames(dir: &std::path::Path, seq: &str) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    names.retain(|n| {
+        n.strip_prefix(seq).and_then(|r| r.split_once('.')).is_some_and(|(number, ext)| {
+            !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()) && ext.to_ascii_lowercase().starts_with("fit")
+        })
+    });
+    names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
+    names
+}
+
+/// The sequences the earlier steps left in the working folder `dir`: the calibrated frames and
+/// the registered ones.
+fn steps_in(dir: &std::path::Path) -> Vec<String> {
+    let own = format!("{STACK_SEQ}_");
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".seq").map(str::to_string)).collect())
+        .unwrap_or_default();
+    out.retain(|s| *s != own && s.ends_with(&own) && !seq_frames(dir, s).is_empty());
+    out.sort();
+    out
+}
+
+/// What the "Frames:" list of the windows calls a sequence.
+fn step_label(seq: &str) -> &'static str {
+    if seq.is_empty() {
+        "Frames of the folder"
+    } else if seq.starts_with(REGISTER_PREFIX) {
+        "Registered frames"
+    } else {
+        "Calibrated frames"
+    }
+}
+
+/// The "Frames:" list: the images of the folder, or the result of an earlier step. True when
+/// another one is chosen.
+fn step_combo(ui: &mut egui::Ui, id: (&str, u64), steps: &[String], seq: &mut String) -> bool {
+    let text = |s: &str| {
+        let label = crate::l10n::t(step_label(s));
+        if s.is_empty() { label.to_string() } else { format!("{label} ({s})") }
+    };
+    let before = seq.clone();
+    ui.horizontal(|ui| {
+        ui.label(crate::l10n::t("Frames:"));
+        let options: Vec<(String, String)> =
+            std::iter::once("").chain(steps.iter().map(String::as_str)).map(|s| (s.to_string(), text(s))).collect();
+        let width = ui.available_width().min(280.0);
+        crate::qt::combo_fixed(ui, id, seq, &options, width);
+    });
+    *seq != before
+}
+
+/// Whether the frame `path` is an undebayered colour one, and its pattern as an index of
+/// [`DEBAYER_PATTERNS`] when the file names it.
+fn frame_mosaic(path: &std::path::Path) -> (bool, Option<usize>) {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if astrot_io::raw::is_raw_ext(&ext) {
+        return (true, None);
+    }
+    let Ok(reader) = astrot_fits::FitsImageReader::open(path) else { return (false, None) };
+    let Some(pattern) = reader.value("BAYERPAT").and_then(|v| v.as_str()).map(|s| s.trim().to_uppercase()) else { return (false, None) };
+    (!pattern.is_empty(), DEBAYER_PATTERNS.iter().position(|p| *p == pattern))
+}
+
+/// The median level of a master, 0 to 1.
+fn master_level(path: &str) -> Option<f32> {
+    let image = astrot_io::load(path).ok()?;
+    let data = image.data();
+    let step = (data.len() / 100_000).max(1);
+    let mut v: Vec<f32> = data.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();
+    let mid = v.len() / 2;
+    (!v.is_empty()).then(|| *v.select_nth_unstable_by(mid, f32::total_cmp).1)
+}
+
 /// The reference Debayer "Pattern" combo: the engine `sensor_pattern` order (`set debayer.pattern=`).
 pub const DEBAYER_PATTERNS: [&str; 8] = ["RGGB", "BGGR", "GBRG", "GRBG", "X-Trans 1", "X-Trans 2", "X-Trans 3", "X-Trans 4"];
 
 /// The reference Debayer "Algorithm" combo (PreprocessingDialog): Bilinear and VNG exist in the engine's
 /// `interpolation_method` enum (0 and 1); Super Pixel has no `calibrate -debayer` equivalent.
-pub const DEBAYER_ALGOS: [&str; 3] = ["Bilinear", "VNG", "Super Pixel"];
+/// RCD, the one the scripts use, comes first in the list of the window.
+pub const DEBAYER_ALGOS: [&str; 4] = ["Bilinear", "VNG", "Super Pixel", "RCD"];
+/// The value of `debayer.interpolation` of each algorithm.
+const DEBAYER_VALUES: [usize; 4] = [0, 1, 0, 8];
 
 /// Debayering methods of the multipoint engine (`mpp -demosaic` values the command accepts,
 /// the enumeration of the reference planetary stacking stage).
@@ -99,13 +199,12 @@ pub const DRIZZLE_KERNELS: [&str; 6] = ["square", "point", "turbo", "gaussian", 
 pub const STACK_METRICS: &[&str] = &["FWHM", "Roundness", "Background", "Star Count", "Quality Score"];
 
 /// `(frame #, metric)` series of the Analysis tab (`StackingDialog::updatePlot`): one point
-/// per image of the linked sequence, frame numbers 1-based on x, values of the registration layer
+/// per image of the sequence of `file` (a `.seq`), frame numbers 1-based on x, values of the registration layer
 /// on y (0.0 for an image with no data on that layer, the reference's zero-initialised fallthrough).
 /// `None` when the sequence has no registration data at all (the reference's "No quality data available").
-pub fn plot_series(folder: &str, metric: usize) -> Option<Vec<(f64, f64)>> {
-    let path = std::path::Path::new(folder).join(STACK_WORKDIR).join(format!("{STACK_SEQ}_.seq"));
-    let text = std::fs::read_to_string(path).ok()?;
-    let seq = astrot_seq::seqfile::Sequence::parse(&text, std::path::PathBuf::from(folder)).ok()?;
+pub fn plot_series(file: &std::path::Path, metric: usize) -> Option<Vec<(f64, f64)>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let seq = astrot_seq::seqfile::Sequence::parse(&text, file.parent()?.to_path_buf()).ok()?;
     if seq.regparam.is_empty() {
         return None;
     }
@@ -163,6 +262,15 @@ pub type PlotCache = (usize, u64, Option<Vec<(f64, f64)>>);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StackingForm {
     pub folder: String,
+    /// The working folder of the earlier steps; empty: `astrot_process` in the folder.
+    #[serde(default)]
+    pub work: String,
+    /// The sequence to stack in the working folder; empty: the images of the folder.
+    #[serde(default)]
+    pub seq: String,
+    /// The sequences the earlier steps left, for the "Frames:" list.
+    #[serde(default)]
+    pub steps: Vec<String>,
     /// FITS files of the folder in `link` order, with their selection flag.
     pub files: Vec<(String, bool)>,
     pub reference: Option<usize>,
@@ -266,15 +374,29 @@ pub struct StackingForm {
 
 impl StackingForm {
     pub fn new(folder: String) -> Self {
+        Self::with_work(folder, String::new())
+    }
+
+    /// The result of a stack of `folder`, away from its frames: a second run would take it as one
+    /// of them.
+    pub fn result_of(folder: &str) -> String {
+        std::path::Path::new(folder).join(RESULT_DIR).join("stacked.fit").display().to_string()
+    }
+
+    /// The window on `folder`, whose earlier steps are in `work` (empty: `astrot_process`).
+    pub fn with_work(folder: String, work: String) -> Self {
         let mut f = Self {
-            output: std::path::Path::new(&folder).join("stacked.fit").display().to_string(),
+            output: Self::result_of(&folder),
             folder,
+            work,
+            seq: String::new(),
+            steps: Vec::new(),
             files: Vec::new(),
             reference: None,
             tab: 0,
             filter: 0,
-            // The engine's defaults (`settings.c`: STACK_SUM, Winsorized 3/3, additive with scaling).
-            method: 2,
+            // Average with rejection, the stack of the preprocessing scripts.
+            method: 0,
             rejection: 5,
             rejection_values_of: 5,
             sig_low: 3.0,
@@ -282,8 +404,8 @@ impl StackingForm {
             norm: 3,
             weighting: 0,
             force32: true,
-            output_norm: false,
-            equalize_rgb: false,
+            output_norm: true,
+            equalize_rgb: true,
             rejmaps: false,
             fastnorm: false,
             overlap_norm: false,
@@ -320,23 +442,72 @@ impl StackingForm {
         f
     }
 
-    /// List the folder's FITS files the way `link` will order them.
+    pub fn work_dir(&self) -> String {
+        abs_from(&self.folder, if self.work.trim().is_empty() { STACK_WORKDIR } else { self.work.trim() })
+    }
+
+    /// The frames to stack: the registered ones when there are some, else the calibrated ones,
+    /// else the images of the folder.
     pub fn scan(&mut self) {
-        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|e| e.path().is_file())
-                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                    .filter(|n| {
-                        let l = n.to_ascii_lowercase();
-                        !n.starts_with('.') && (l.ends_with(".fit") || l.ends_with(".fits") || l.ends_with(".fts"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
+        self.steps = steps_in(std::path::Path::new(&self.work_dir()));
+        let registered = self.steps.iter().filter(|s| s.starts_with(REGISTER_PREFIX)).max_by_key(|s| s.len());
+        self.seq = registered.or(self.steps.first()).cloned().unwrap_or_default();
+        self.list_frames();
+    }
+
+    /// The frames of the chosen sequence, in the order the engine numbers them.
+    pub fn list_frames(&mut self) {
+        let names = if self.seq.is_empty() {
+            astrot_seq::convert::folder_images(std::path::Path::new(&self.folder)).1
+        } else {
+            seq_frames(std::path::Path::new(&self.work_dir()), &self.seq)
+        };
         self.files = names.into_iter().map(|n| (n, true)).collect();
         self.reference = None;
+        self.table_sel = None;
+        self.plot = None;
+    }
+
+    /// The file of the frame `name` of the list.
+    pub fn frame_path(&self, name: &str) -> String {
+        if self.seq.is_empty() { abs_from(&self.folder, name) } else { abs_from(&self.work_dir(), name) }
+    }
+
+    /// The sequences the run writes, which are cleared before it.
+    fn written(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.seq.is_empty() {
+            let own = format!("{STACK_SEQ}_");
+            if self.debayer || self.fix_banding || self.fix_bad_lines {
+                out.push(format!("pp_{own}"));
+            }
+            out.push(own);
+        }
+        if self.drizzle {
+            let from = out.first().cloned().unwrap_or_else(|| self.unregistered().to_string());
+            out.push(format!("{REGISTER_PREFIX}{from}"));
+        }
+        out
+    }
+
+    /// The chosen sequence before its registration: drizzle registers the frames itself, and
+    /// frames already resampled must not be resampled again.
+    fn unregistered(&self) -> &str {
+        let parent = self.seq.strip_prefix(REGISTER_PREFIX).unwrap_or(&self.seq);
+        if seq_frames(std::path::Path::new(&self.work_dir()), parent).is_empty() { &self.seq } else { parent }
+    }
+
+    /// Why the run cannot start.
+    pub fn script_error(&self) -> Option<String> {
+        if !self.files.is_empty() && self.files.iter().filter(|x| x.1).count() < 2 {
+            return Some("select at least two frames to stack".into());
+        }
+        let out = self.output_path();
+        let out = std::path::Path::new(&out);
+        let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let taken =
+            self.seq.is_empty() && out.parent() == Some(std::path::Path::new(&self.folder)) && self.files.iter().any(|f| f.0 == name);
+        taken.then(|| format!("the result {name} is also one of the frames: save it to another folder"))
     }
 
     /// The engine `on_comborejection_changed`: the values, their labels and their range follow the
@@ -446,15 +617,33 @@ impl StackingForm {
 
     /// Every console line Start runs, in order.
     pub fn script(&self) -> Vec<String> {
-        let mut lines =
-            vec![format!("cd {}", q(&self.folder)), format!("link {STACK_SEQ} -out={STACK_WORKDIR}"), format!("cd {STACK_WORKDIR}")];
+        let mut lines = vec![format!("cd {}", q(&self.folder))];
+        let usual = self.work.trim().is_empty();
+        let mut seq = if self.seq.is_empty() {
+            let out = if usual { format!("-out={STACK_WORKDIR}") } else { q(&format!("-out={}", self.work_dir())) };
+            lines.push(import_line(&self.folder, STACK_SEQ, &out));
+            format!("{STACK_SEQ}_")
+        } else if self.drizzle {
+            self.unregistered().to_string()
+        } else {
+            self.seq.clone()
+        };
+        lines.push(if usual { format!("cd {STACK_WORKDIR}") } else { format!("cd {}", q(&self.work_dir())) });
+        // The number of a frame in the sequence: frames the registration left out are missing
+        // from the registered list but not from the one drizzle starts from.
+        let all =
+            if !self.seq.is_empty() && seq != self.seq { seq_frames(std::path::Path::new(&self.work_dir()), &seq) } else { Vec::new() };
+        let number = |i: usize| {
+            let name = self.files.get(i).and_then(|f| f.0.strip_prefix(REGISTER_PREFIX));
+            name.and_then(|n| all.iter().position(|a| a == n)).unwrap_or(i) + 1
+        };
         for (i, (_, sel)) in self.files.iter().enumerate() {
             if !sel {
-                lines.push(format!("unselect {STACK_SEQ}_ {} {}", i + 1, i + 1));
+                lines.push(format!("unselect {seq} {} {}", number(i), number(i)));
             }
         }
         if let Some(r) = self.reference {
-            lines.push(format!("setref {STACK_SEQ}_ {}", r + 1));
+            lines.push(format!("setref {seq} {}", number(r)));
         }
         // Preprocessing of the linked sequence: one calibrate line carries the three switches.
         let mut prep = Vec::new();
@@ -467,8 +656,9 @@ impl StackingForm {
         if self.fix_bad_lines {
             prep.push("-bad_lines".to_string());
         }
-        if !prep.is_empty() {
-            lines.push(format!("calibrate {STACK_SEQ}_ {}", prep.join(" ")));
+        if !prep.is_empty() && self.seq.is_empty() {
+            lines.push(format!("calibrate {seq} {}", prep.join(" ")));
+            seq = format!("pp_{seq}");
         }
         // Drizzle: the weights the stack integrates are written by the registration stage, so
         // the window registers the sequence itself when the box is on, at the scale of the
@@ -479,20 +669,30 @@ impl StackingForm {
                 words.push(format!("-pixfrac={}", self.drizzle_pixfrac));
             }
             words.push(format!("-kernel={}", DRIZZLE_KERNELS[self.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)]));
-            lines.push(format!("register {STACK_SEQ}_ {}", words.join(" ")));
+            lines.push(format!("register {seq} {}", words.join(" ")));
+            // The drizzle weights are named after the registered sequence, so that is the one the
+            // stack integrates.
+            seq = format!("{REGISTER_PREFIX}{seq}");
         }
         // The comet: two picked positions give the velocity of the object, which the star
-        // registration of the stack compensates.
-        if self.comet_enabled && self.comet_set == [true, true] && self.comet_a.frame != self.comet_b.frame {
+        // registration of the stack compensates. `register_comet` adds to the registration of the
+        // sequence, so frames that have none yet are registered first: shifts only, which is what
+        // the stack applies, and without writing a second set of frames.
+        let comet = self.comet_enabled && self.comet_set == [true, true] && self.comet_a.frame != self.comet_b.frame;
+        if comet && !self.drizzle && !seq.starts_with(REGISTER_PREFIX) {
+            lines.push(format!("register {seq} -2pass -transf=shift"));
+            // The two-pass registration elects a reference of its own.
+            if let Some(r) = self.reference {
+                lines.push(format!("setref {seq} {}", number(r)));
+            }
+        }
+        if comet {
             lines.push(format!(
-                "register_comet {STACK_SEQ}_ -at={},{},{} -at={},{},{}",
+                "register_comet {seq} -at={},{},{} -at={},{},{}",
                 self.comet_a.frame, self.comet_a.x, self.comet_a.y, self.comet_b.frame, self.comet_b.x, self.comet_b.y
             ));
         }
-        // The drizzle weights are named after the registered sequence, so that is the one the
-        // stack integrates when the box is on.
-        let stack_seq = if self.drizzle { format!("{REGISTER_PREFIX}{STACK_SEQ}_") } else { format!("{STACK_SEQ}_") };
-        lines.push(format!("stack {stack_seq} {} {}", self.stack_words(), q(&format!("-out={}", self.output_path()))));
+        lines.push(format!("stack {seq} {} {}", self.stack_words(), q(&format!("-out={}", self.output_path()))));
         lines.push(format!("cd {}", q(&self.folder)));
         lines
     }
@@ -873,6 +1073,10 @@ fn is_capture(name: &str) -> bool {
     l.ends_with(".ser") || l.ends_with(".avi")
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// State of the Image Calibration window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrepForm {
@@ -925,6 +1129,18 @@ pub struct PrepForm {
     /// The frames picked for a master that is being created, as (kind, path).
     #[serde(default)]
     pub sources: Vec<(String, String)>,
+    /// The lights are undebayered colour frames.
+    #[serde(default)]
+    pub cfa: bool,
+    /// The lights [`PrepForm::detect`] has read.
+    #[serde(default)]
+    pub detected: Option<String>,
+    /// The master dark still holds the bias, as a stack of dark frames does.
+    #[serde(default = "yes")]
+    pub dark_has_bias: bool,
+    /// A master flat created here with its bias (or dark) already taken off.
+    #[serde(default)]
+    pub flat_done: String,
     /// Output directory; empty means the `astrot_process` work folder of the lights folder.
     #[serde(default)]
     pub output_dir: String,
@@ -948,7 +1164,7 @@ impl PrepForm {
             darkflat: String::new(),
             pedestal: 0.0,
             bayer_pattern: 0,
-            debayer_algo: 0,
+            debayer_algo: 3,
             prefix: "pp_".into(),
             cfa_equalize: false,
             debayer: false,
@@ -958,8 +1174,68 @@ impl PrepForm {
             lights_folder: folder,
             lights: Vec::new(),
             sources: Vec::new(),
+            cfa: false,
+            detected: None,
+            dark_has_bias: true,
+            flat_done: String::new(),
             output_dir: String::new(),
             log: Vec::new(),
+        }
+    }
+
+    /// Reads the first light when the lights have changed: undebayered colour frames turn the
+    /// colour options on, as in the scripts for these cameras, and the other ones turn them off.
+    pub fn detect(&mut self) {
+        let key = self.lights.first().unwrap_or(&self.lights_folder).clone();
+        if self.detected.as_ref() == Some(&key) {
+            return;
+        }
+        let first = match self.lights.first() {
+            Some(f) => Some(std::path::PathBuf::from(f)),
+            None => {
+                let dir = std::path::Path::new(&self.lights_folder);
+                astrot_seq::convert::folder_images(dir).1.first().map(|n| dir.join(n))
+            }
+        };
+        if let Some(path) = first {
+            let (cfa, pattern) = frame_mosaic(&path);
+            self.cfa = cfa;
+            self.debayer = cfa;
+            self.cfa_equalize = cfa;
+            self.bayer_pattern = pattern.unwrap_or(self.bayer_pattern);
+        }
+        self.detected = Some(key);
+    }
+
+    /// The bias comes off the lights only when the master dark does not hold it already (or when
+    /// the dark is scaled, which works on a dark without its bias).
+    fn bias_on_lights(&self) -> bool {
+        !(self.use_dark && !self.dark.trim().is_empty() && !self.dark_optim && self.dark_has_bias)
+    }
+
+    /// Whether a bias given in the window is kept off the lights.
+    pub fn bias_left_out(&self) -> bool {
+        self.use_bias && (self.bias_value != 0 || !self.bias.trim().is_empty()) && !self.bias_on_lights()
+    }
+
+    /// Compares the levels of the two masters, to know whether the dark still holds the bias.
+    pub fn measure_dark(&mut self) {
+        self.dark_has_bias = true;
+        if !self.use_dark || !self.use_bias || self.dark.trim().is_empty() {
+            return;
+        }
+        let level = |p: &str| master_level(&abs_from(&self.lights_folder, p.trim()));
+        let bias = if self.bias_value != 0 {
+            Some(self.bias_value as f32 / 65535.0)
+        } else if self.bias.trim().is_empty() {
+            None
+        } else {
+            level(&self.bias)
+        };
+        if let Some(bias) = bias
+            && let Some(dark) = level(&self.dark)
+        {
+            self.dark_has_bias = dark >= 0.5 * bias;
         }
     }
 
@@ -1001,7 +1277,7 @@ impl PrepForm {
         // The reference "Dark for Flat": flat -= darkflat before the light calibration. the engine's
         // `calibrate_single` performs exactly that subtraction and writes the master flat in
         // the working folder, where the following `calibrate` picks it up as `-flat=`.
-        let flat_arg = if !self.darkflat.trim().is_empty() && !self.flat.trim().is_empty() {
+        let flat_arg = if !self.darkflat.trim().is_empty() && !self.flat.trim().is_empty() && self.flat != self.flat_done {
             pre.push(format!(
                 "calibrate_single {} {} -prefix=df_",
                 q(&abs_from(base, &self.flat)),
@@ -1016,13 +1292,14 @@ impl PrepForm {
         // 0/1 in the engine's enum; the reference's Bilinear and VNG are exactly those two values).
         if self.debayer {
             pre.push(format!("set debayer.pattern={}", self.bayer_pattern.min(DEBAYER_PATTERNS.len() - 1)));
-            pre.push(format!("set debayer.interpolation={}", self.debayer_algo.min(1)));
+            pre.push(format!("set debayer.interpolation={}", DEBAYER_VALUES[self.debayer_algo.min(3)]));
         }
         let mut cal = format!("calibrate {STACK_SEQ}_");
         if self.use_bias {
-            if self.bias_value != 0 {
+            let level = self.bias_on_lights();
+            if self.bias_value != 0 && level {
                 cal.push_str(&format!(" \"-bias=={}\"", self.bias_value));
-            } else if !self.bias.is_empty() {
+            } else if !self.bias.is_empty() && level {
                 cal.push_str(&format!(" {}", q(&format!("-bias={}", abs_from(base, &self.bias)))));
             } else if self.pedestal != 0.0 {
                 // The engine's pedestal: subtracting a negative bias level adds it, before the flat
@@ -1031,7 +1308,15 @@ impl PrepForm {
             }
         }
         if self.use_dark && !self.dark.is_empty() {
-            cal.push_str(&format!(" {}", q(&format!("-dark={}", abs_from(base, &self.dark)))));
+            let mut dark = abs_from(base, &self.dark);
+            // Scaling a dark that holds the bias would scale the bias too: it comes off first.
+            if self.dark_optim && self.dark_has_bias && self.use_bias && (self.bias_value != 0 || !self.bias.is_empty()) {
+                let bias = if self.bias_value != 0 { format!("={}", self.bias_value) } else { abs_from(base, &self.bias) };
+                pre.push(format!("calibrate_single {} {} -prefix=nb_", q(&dark), q(&format!("-bias={bias}"))));
+                let stem = std::path::Path::new(self.dark.trim()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                dark = format!("nb_{stem}.fit");
+            }
+            cal.push_str(&format!(" {}", q(&format!("-dark={dark}"))));
             if self.cosmetic {
                 cal.push_str(&format!(" -cc=dark {} {}", self.cold_sigma, self.hot_sigma));
             }
@@ -1042,8 +1327,13 @@ impl PrepForm {
         if self.use_flat && !self.flat.is_empty() {
             cal.push_str(&format!(" {}", q(&format!("-flat={flat_arg}"))));
             if self.cfa_equalize {
-                cal.push_str(" -cfa -equalize_cfa");
+                cal.push_str(" -equalize_cfa");
             }
+        }
+        // The neighbours of a pixel of a colour sensor are two pixels away: without this a hot
+        // pixel takes the value of the other colours.
+        if cal.contains(" -equalize_cfa") || (cal.contains(" -cc=") && (self.cfa || self.debayer)) {
+            cal.push_str(" -cfa");
         }
         if self.debayer {
             cal.push_str(" -debayer");
@@ -1059,7 +1349,7 @@ impl PrepForm {
         }
         cal.push_str(&format!(" -prefix={}", self.prefix));
         let mut lines =
-            vec![format!("cd {}", q(base)), format!("link {STACK_SEQ} {}", q(&format!("-out={work}"))), format!("cd {}", q(&work))];
+            vec![format!("cd {}", q(base)), import_line(base, STACK_SEQ, &q(&format!("-out={work}"))), format!("cd {}", q(&work))];
         lines.extend(pre);
         lines.push(cal);
         lines.push(format!("cd {}", q(base)));
@@ -1075,6 +1365,12 @@ impl PrepForm {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegisterForm {
     pub folder: String,
+    /// The sequence to register in the working folder; empty: the images of the folder.
+    #[serde(default)]
+    pub seq: String,
+    /// The calibrated sequences of the working folder, for the "Frames:" list.
+    #[serde(default)]
+    pub steps: Vec<String>,
     pub files: Vec<String>,
     pub reference: Option<usize>,
     pub selected_row: Option<usize>,
@@ -1097,12 +1393,15 @@ impl RegisterForm {
     pub fn new(folder: String) -> Self {
         Self {
             folder,
+            seq: String::new(),
+            steps: Vec::new(),
             files: Vec::new(),
             reference: None,
             selected_row: None,
-            sigma: 4.0,
-            min_stars: 20,
-            max_stars: 500,
+            // the detection and the match of the `register` command
+            sigma: 5.0,
+            min_stars: 10,
+            max_stars: 2000,
             allow_rotation: true,
             high_precision: true,
             output_dir: String::new(),
@@ -1117,25 +1416,36 @@ impl RegisterForm {
         if self.output_dir.trim().is_empty() { STACK_WORKDIR.to_string() } else { self.output_dir.trim().to_string() }
     }
 
-    /// `RegistrationDialog::onLoadSequence`: the FITS files of the folder in natural order.
+    fn work_path(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.folder).join(self.work_dir())
+    }
+
+    /// The name of the sequence the run registers.
+    fn seq_name(&self) -> String {
+        if self.seq.is_empty() { format!("{STACK_SEQ}_") } else { self.seq.clone() }
+    }
+
+    /// `RegistrationDialog::onLoadSequence`: the calibrated frames when there are some, else the
+    /// images of the folder.
     pub fn scan(&mut self) {
-        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|e| e.path().is_file())
-                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                    .filter(|n| {
-                        let l = n.to_ascii_lowercase();
-                        !n.starts_with('.') && (l.ends_with(".fit") || l.ends_with(".fits") || l.ends_with(".fts"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
-        self.files = names;
+        self.steps = steps_in(&self.work_path());
+        self.steps.retain(|s| !s.starts_with(REGISTER_PREFIX));
+        self.seq = self.steps.first().cloned().unwrap_or_default();
+        self.list_frames();
+    }
+
+    /// The frames of the chosen sequence, in the order the engine numbers them.
+    pub fn list_frames(&mut self) {
+        self.files = if self.seq.is_empty() {
+            astrot_seq::convert::folder_images(std::path::Path::new(&self.folder)).1
+        } else {
+            seq_frames(&self.work_path(), &self.seq)
+        };
         self.reference = None;
         self.selected_row = None;
         self.results.clear();
+        self.summary = format!("{} images loaded", self.files.len());
+        self.progress = 0.0;
     }
 
     /// `onAutoFindReference`: the frame with the most stars of the last run, the first one before.
@@ -1146,17 +1456,21 @@ impl RegisterForm {
 
     pub fn script(&self) -> Vec<String> {
         let wd = self.work_dir();
-        let mut lines =
-            vec![format!("cd {}", q(&self.folder)), format!("link {STACK_SEQ} {}", q(&format!("-out={wd}"))), format!("cd {}", q(&wd))];
+        let seq = self.seq_name();
+        let mut lines = vec![format!("cd {}", q(&self.folder))];
+        if self.seq.is_empty() {
+            lines.push(import_line(&self.folder, STACK_SEQ, &q(&format!("-out={wd}"))));
+        }
+        lines.push(format!("cd {}", q(&wd)));
         if let Some(r) = self.reference {
-            lines.push(format!("setref {STACK_SEQ}_ {}", r + 1));
+            lines.push(format!("setref {seq} {}", r + 1));
         }
         // The detection threshold of the dialog counts sigmas of the background; the star finder
         // of the engine multiplies its own by five.
         lines.push(format!("setfindstar -sigma={}", self.sigma / 5.0));
-        let transf = if self.allow_rotation { "similarity" } else { "shift" };
+        let transf = if self.allow_rotation { "homography" } else { "shift" };
         lines.push(format!(
-            "register {STACK_SEQ}_ -transf={transf} -minpairs={} -maxstars={} -interp={}",
+            "register {seq} -transf={transf} -minpairs={} -maxstars={} -interp={}",
             self.min_stars.clamp(4, 500),
             self.max_stars.clamp(100, 2000),
             if self.high_precision { "lanczos4" } else { "linear" }
@@ -1168,7 +1482,7 @@ impl RegisterForm {
     /// The table after a run: the translation and the star count of every frame.
     pub fn read_results(&mut self) {
         self.results = vec![None; self.files.len()];
-        let path = std::path::Path::new(&self.folder).join(self.work_dir()).join(format!("{STACK_SEQ}_.seq"));
+        let path = self.work_path().join(format!("{}.seq", self.seq_name()));
         let Ok(text) = std::fs::read_to_string(path) else { return };
         let Ok(seq) = astrot_seq::seqfile::Sequence::parse(&text, std::path::PathBuf::from(&self.folder)) else { return };
         let layer = seq.registration_layer().unwrap_or(0);
@@ -1199,7 +1513,7 @@ fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool],
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 240.0), egui::Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(40, 40, 40));
-    let (left, bottom, top, right) = (48.0, 26.0, 18.0, 8.0);
+    let (left, bottom, top, right) = (62.0, 26.0, 22.0, 8.0);
     let plot =
         egui::Rect::from_min_max(egui::pos2(rect.min.x + left, rect.min.y + top), egui::pos2(rect.max.x - right, rect.max.y - bottom));
     painter.rect_filled(plot, 0.0, bg);
@@ -1230,7 +1544,7 @@ fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool],
             egui::pos2(plot.min.x - 4.0, y),
             egui::Align2::RIGHT_CENTER,
             axis_label(val),
-            egui::FontId::monospace(10.0),
+            egui::FontId::monospace(crate::theme::TEXT),
             Color32::from_rgb(200, 200, 200),
         );
     }
@@ -1242,14 +1556,14 @@ fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool],
         egui::pos2(rect.center().x, rect.min.y + 2.0),
         egui::Align2::CENTER_TOP,
         crate::l10n::t("Quality plot"),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(crate::theme::TEXT),
         Color32::from_rgb(200, 200, 200),
     );
     painter.text(
         egui::pos2(rect.center().x, rect.max.y - 2.0),
         egui::Align2::CENTER_BOTTOM,
         crate::l10n::t("Frame #"),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(crate::theme::TEXT),
         Color32::from_rgb(200, 200, 200),
     );
     let pts: Vec<egui::Pos2> = crate::parx::map_collect(series, |&(x, y)| to_screen(x, y));
@@ -1338,7 +1652,7 @@ impl AstroTApp {
             };
             ui.label(RichText::new(status).color(t.status_text));
             if let Some(name) = f.files.get(f.comet_view - 1).map(|x| x.0.clone()) {
-                let path = abs_from(&f.folder, &name);
+                let path = f.frame_path(&name);
                 if let Some((tex, shown, full)) = self.comet_preview(ui, id, &path) {
                     let room = egui::vec2(ui.available_width(), 300.0);
                     let s = (room.x / shown[0] as f32).min(room.y / shown[1] as f32).min(1.0);
@@ -1397,7 +1711,8 @@ impl AstroTApp {
 
 fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
     if !matches!(&f.plot, Some((m, c, _)) if *m == f.plot_metric && *c == f.run_counter) {
-        let series = plot_series(&f.folder, f.plot_metric);
+        let seq = if f.seq.is_empty() { format!("{STACK_SEQ}_") } else { f.seq.clone() };
+        let series = plot_series(&std::path::Path::new(&f.work_dir()).join(format!("{seq}.seq")), f.plot_metric);
         f.plot = Some((f.plot_metric, f.run_counter, series));
     }
     group(ui, crate::l10n::t("Analysis"), |ui| {
@@ -1431,6 +1746,8 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.sub_border)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(8, 6)).show(
         ui,
         |ui| {
+            // the frame reaches the right edge whatever its rows take
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new(crate::l10n::t(title)).strong().color(t.text));
             ui.add_space(2.0);
             add(ui);
@@ -1499,14 +1816,18 @@ impl AstroTApp {
                     group(ui, crate::l10n::t("Image Sequence"), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(crate::l10n::t("Folder:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut f.folder)
-                                    .desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."))),
-                            );
-                            if ui.button(crate::l10n::t("Load Folder...")).clicked() {
+                            let width = ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."));
+                            if ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(width)).lost_focus() {
                                 f.scan();
                             }
+                            if ui.button(crate::l10n::t("Load Folder...")).clicked() {
+                                self.pending.push(Pending::PickToolFile { window: id, key: "stack_folder_dir".into() });
+                            }
                         });
+                        let steps = f.steps.clone();
+                        if step_combo(ui, ("stack_step", id), &steps, &mut f.seq) {
+                            f.list_frames();
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(crate::l10n::t("Select All")).clicked() {
                                 f.files.iter_mut().for_each(|x| x.1 = true);
@@ -1528,8 +1849,8 @@ impl AstroTApp {
                                             if f.table_sel == Some(i) {
                                                 label = format!("» {label}");
                                             }
-                                            if ui
-                                                .selectable_label(is_ref, RichText::new(label).color(t.console_text))
+                                            let width = ui.available_width();
+                                            if crate::qt::name_row(ui, is_ref, &label, Some(t.console_text), width)
                                                 .on_hover_text(crate::l10n::t("click to set the reference image"))
                                                 .clicked()
                                             {
@@ -1617,9 +1938,12 @@ impl AstroTApp {
                         });
                         ui.checkbox(&mut f.upscale, crate::l10n::t("Upscale 2x at stacking"))
                             .on_hover_text(crate::l10n::t("Doubles the size of the stacked image, a simpler alternative to drizzle"));
-                        ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
-                        ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
-                        ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
+                        // these work on the frames of the folder, before any other step
+                        ui.add_enabled_ui(f.seq.is_empty(), |ui| {
+                            ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
+                            ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
+                            ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
+                        });
                     });
                     group(ui, crate::l10n::t("Quality Filters"), |ui| {
                         ui.checkbox(&mut f.q_enabled, crate::l10n::t("Drop frames outside the bounds"));
@@ -1662,11 +1986,13 @@ impl AstroTApp {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for l in &f.log {
-                            ui.label(RichText::new(crate::l10n::t(l)).monospace().size(11.0).color(if l.starts_with("error") {
-                                t.log_error
-                            } else {
-                                t.console_text
-                            }));
+                            ui.label(
+                                RichText::new(crate::l10n::t(l)).monospace().size(crate::theme::TEXT).color(if l.starts_with("error") {
+                                    t.log_error
+                                } else {
+                                    t.console_text
+                                }),
+                            );
                         }
                     });
             });
@@ -1695,23 +2021,35 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(bar_key, bar));
             ui.ctx().request_repaint();
         }
+        if start && let Some(err) = f.script_error() {
+            f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))];
+            start = false;
+        }
         if start {
-            clear_previous_links(&std::path::Path::new(&f.folder).join(STACK_WORKDIR));
+            for seq in f.written() {
+                clear_seq(std::path::Path::new(&f.work_dir()), &seq);
+            }
             f.run_counter += 1;
             f.plot = None;
             let lines = f.script();
             f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
+            if !f.drizzle && !f.seq.starts_with(REGISTER_PREFIX) {
+                f.log.push("These frames are not registered: run the Registration first, unless the stars are already aligned.".into());
+            }
             if let Some(w) = self.state.window_mut(id) {
                 w.kind = WindowKind::Stacking(f.clone());
             }
             self.run_lines_then(id, lines, move |app, out| {
                 let Some(w) = app.state.window_mut(id) else { return };
                 let WindowKind::Stacking(f) = &mut w.kind else { return };
+                let folder = f.folder.clone();
                 f.done = !out.iter().any(|l| l.starts_with("error"));
                 f.log.extend(out);
                 if f.done {
                     let path = f.output_path();
                     app.pending.push(Pending::OpenPath(path));
+                } else {
+                    app.back_to(&folder);
                 }
             });
             if let Some(WindowKind::Stacking(now)) = self.state.window(id).map(|w| w.kind.clone()) {
@@ -1732,13 +2070,14 @@ impl AstroTApp {
         let Some(WindowKind::Preprocessing(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut start = false;
         let mut pick: Option<String> = None;
+        f.detect();
         // The frames chosen for a master arrive one by one: once the file browser is gone they
         // are all here, and the master is stacked from them.
         let browsing = self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Browser { .. }));
         if !f.sources.is_empty() && !browsing {
             let sources = std::mem::take(&mut f.sources);
             if self.background_jobs {
-                match self.plan_master(&sources) {
+                match self.plan_master(&f, &sources) {
                     Ok(plan) => {
                         f.log.extend(plan.head.clone());
                         if let Some(w) = self.state.window_mut(id) {
@@ -1843,11 +2182,11 @@ impl AstroTApp {
                             }
                         });
                     egui::ComboBox::from_id_salt(("prep_algo", id))
-                        .selected_text(crate::l10n::t(DEBAYER_ALGOS[f.debayer_algo.min(2)]))
+                        .selected_text(crate::l10n::t(DEBAYER_ALGOS[f.debayer_algo.min(3)]))
                         .width(110.0)
                         .show_ui(ui, |ui| {
-                            for (i, name) in DEBAYER_ALGOS.iter().enumerate() {
-                                ui.selectable_value(&mut f.debayer_algo, i, crate::l10n::t(name));
+                            for i in [3, 0, 1, 2] {
+                                ui.selectable_value(&mut f.debayer_algo, i, crate::l10n::t(DEBAYER_ALGOS[i]));
                             }
                         });
                 });
@@ -1888,6 +2227,7 @@ impl AstroTApp {
                     }
                     for (i, path) in f.lights.clone().iter().enumerate() {
                         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let name = crate::qt::elide(ui, &name, ui.available_width() - 12.0);
                         if ui.selectable_label(selected == Some(i), name).on_hover_text(path).clicked() {
                             selected = Some(i);
                         }
@@ -1929,11 +2269,13 @@ impl AstroTApp {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for l in &f.log {
-                            ui.label(RichText::new(crate::l10n::t(l)).monospace().size(11.0).color(if l.starts_with("error") {
-                                t.log_error
-                            } else {
-                                t.console_text
-                            }));
+                            ui.label(
+                                RichText::new(crate::l10n::t(l)).monospace().size(crate::theme::TEXT).color(if l.starts_with("error") {
+                                    t.log_error
+                                } else {
+                                    t.console_text
+                                }),
+                            );
                         }
                     });
             });
@@ -1965,7 +2307,7 @@ impl AstroTApp {
         if start {
             match f.script_error() {
                 Some(err) => {
-                    f.log = vec![format!("error: {err}")];
+                    f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))];
                 }
                 None => {
                     // The frames picked one by one are gathered into a folder of their own, next to
@@ -1975,10 +2317,13 @@ impl AstroTApp {
                         let parent = std::path::Path::new(first).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
                         let stage = parent.join("astrot_lights_selection");
                         let _ = std::fs::remove_dir_all(&stage);
+                        // numbered: frames of two nights can have the same name
                         let copied = std::fs::create_dir_all(&stage).is_ok()
-                            && f.lights
-                                .iter()
-                                .all(|p| std::path::Path::new(p).file_name().is_some_and(|n| std::fs::copy(p, stage.join(n)).is_ok()));
+                            && f.lights.iter().enumerate().all(|(i, p)| {
+                                std::path::Path::new(p)
+                                    .file_name()
+                                    .is_some_and(|n| std::fs::copy(p, stage.join(format!("{:05}_{}", i + 1, n.to_string_lossy()))).is_ok())
+                            });
                         if !copied {
                             f.log = vec!["error: the selected light frames could not be gathered".into()];
                             if let Some(w) = self.state.window_mut(id) {
@@ -1991,17 +2336,51 @@ impl AstroTApp {
                             run.output_dir = parent.join(STACK_WORKDIR).display().to_string();
                         }
                     }
-                    clear_previous_links(std::path::Path::new(&run.work_dir()));
-                    let lines = run.script();
+                    run.measure_dark();
+                    let work = run.work_dir();
+                    for seq in [format!("{STACK_SEQ}_"), format!("{}{STACK_SEQ}_", run.prefix)] {
+                        clear_seq(std::path::Path::new(&work), &seq);
+                        clear_seq(std::path::Path::new(&work), &format!("{REGISTER_PREFIX}{seq}"));
+                    }
+                    // The next steps open on this folder, whatever the result is.
+                    let folder = match f.lights.first() {
+                        Some(first) => std::path::Path::new(first).parent().map(|p| p.display().to_string()).unwrap_or_default(),
+                        None => run.lights_folder.clone(),
+                    };
+                    // The choices of this window are for this run: the scripts keep their own.
+                    let kept: Vec<String> = [("debayer.pattern", "0"), ("debayer.interpolation", "8")]
+                        .iter()
+                        .map(|(k, d)| format!("set {k}={}", self.session.engine.prefs.get(*k).map_or(*d, |v| v.as_str())))
+                        .collect();
+                    let mut lines = run.script();
+                    lines.pop();
+                    lines.push(format!("cd {}", q(&folder)));
                     f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
+                    if run.bias_left_out() {
+                        f.log.push(
+                            "The master dark already holds the bias: the bias is not subtracted from the lights a second time.".into(),
+                        );
+                    }
                     if let Some(w) = self.state.window_mut(id) {
                         w.kind = WindowKind::Preprocessing(f.clone());
                     }
                     self.run_lines_then(id, lines, move |app, out| {
+                        let failed = out.iter().any(|l| l.starts_with("error"));
+                        for line in &kept {
+                            let _ = app.session.exec_line(None, line);
+                        }
+                        if failed {
+                            app.back_to(&folder);
+                        } else {
+                            app.step_dir = Some((folder, work));
+                        }
                         if let Some(w) = app.state.window_mut(id)
                             && let WindowKind::Preprocessing(f) = &mut w.kind
                         {
                             f.log.extend(out);
+                            if !failed {
+                                f.log.push("Calibrated frames ready: continue with Registration, then Stacking.".into());
+                            }
                         }
                     });
                     if let Some(WindowKind::Preprocessing(now)) = self.state.window(id).map(|w| w.kind.clone()) {
@@ -2024,6 +2403,8 @@ struct MasterPlan {
     back: String,
     lines: Vec<String>,
     head: Vec<String>,
+    /// The frames lose their bias (or dark) before the stack.
+    calibrated: bool,
 }
 
 impl AstroTApp {
@@ -2032,7 +2413,7 @@ impl AstroTApp {
     /// (`rej 3 3`, no normalisation for bias and dark, multiplicative for the flat). The master is
     /// written next to the first frame and its name is put in the matching field.
     fn build_master(&mut self, f: &mut PrepForm, sources: &[(String, String)]) -> Vec<String> {
-        match self.plan_master(sources) {
+        match self.plan_master(f, sources) {
             Ok(plan) => {
                 let mut out = plan.head.clone();
                 let ran = run_lines(self, &plan.lines);
@@ -2043,8 +2424,19 @@ impl AstroTApp {
         }
     }
 
+    /// The folder of the frames is the current one again after a run that stopped half way.
+    pub(crate) fn back_to(&mut self, folder: &str) {
+        let _ = self.session.exec_line(None, &format!("cd {}", q(folder)));
+    }
+
+    /// The working folder of the earlier steps on `folder`, when it is not the usual one.
+    pub(crate) fn step_dir_of(&self, folder: &str) -> String {
+        let usual = abs_from(folder, STACK_WORKDIR);
+        self.step_dir.as_ref().filter(|(f, w)| f == folder && *w != usual).map(|(_, w)| w.clone()).unwrap_or_default()
+    }
+
     /// The working folder of a master, with its frames, and the lines that stack them.
-    fn plan_master(&mut self, sources: &[(String, String)]) -> Result<MasterPlan, Vec<String>> {
+    fn plan_master(&mut self, f: &PrepForm, sources: &[(String, String)]) -> Result<MasterPlan, Vec<String>> {
         let Some((kind, first)) = sources.first().cloned() else { return Err(Vec::new()) };
         let files: Vec<&String> = sources.iter().filter(|(k, _)| *k == kind).map(|(_, p)| p).collect();
         if files.len() < 3 {
@@ -2062,33 +2454,64 @@ impl AstroTApp {
                 return Err(vec![format!("error: {p} could not be read")]);
             }
         }
-        let master = parent.join(format!("master_{kind}.fit"));
+        // in a folder of its own: a script run on the same frames would take it as one of them
+        let master = parent.join(MASTER_DIR).join(format!("master_{kind}.fit"));
         let seq_dir = stage.join("seq");
         let norm = if kind == "flat" { "-norm=mul" } else { "-nonorm" };
         let back = self.session.engine.cwd.display().to_string();
-        let lines = vec![
-            format!("cd {}", q(&stage.display().to_string())),
-            format!("link mseq {}", q(&format!("-out={}", seq_dir.display()))),
+        let stage_name = stage.display().to_string();
+        let mut lines = vec![
+            format!("cd {}", q(&stage_name)),
+            import_line(&stage_name, "mseq", &q(&format!("-out={}", seq_dir.display()))),
             format!("cd {}", q(&seq_dir.display().to_string())),
-            format!("stack mseq_ rej 3 3 {norm} {}", q(&format!("-out={}", master.display()))),
-            format!("cd {}", q(&back)),
         ];
-        let head = vec![format!("Creating the master {kind} from {} frames...", files.len())];
-        Ok(MasterPlan { kind, stage, master, back, lines, head })
+        let mut head = vec![format!("Creating the master {kind} from {} frames...", files.len())];
+        // The flats lose their bias before they are averaged: left in, it makes the correction of
+        // the vignetting too weak.
+        let mut calibrated = false;
+        if kind == "flat" {
+            let base = &f.lights_folder;
+            let offset = if !f.darkflat.trim().is_empty() {
+                Some(format!("-dark={}", abs_from(base, f.darkflat.trim())))
+            } else if f.use_bias && f.bias_value != 0 {
+                Some(format!("-bias=={}", f.bias_value))
+            } else if f.use_bias && !f.bias.trim().is_empty() {
+                Some(format!("-bias={}", abs_from(base, f.bias.trim())))
+            } else {
+                None
+            };
+            match offset {
+                Some(word) => {
+                    lines.push(format!("calibrate mseq_ {}", q(&word)));
+                    calibrated = true;
+                }
+                None => {
+                    head.push("No master bias is set: the flats keep their bias. Create the bias first for a better correction.".into())
+                }
+            }
+        }
+        let seq = if calibrated { "pp_mseq_" } else { "mseq_" };
+        lines.push(format!("stack {seq} rej 3 3 {norm} {}", q(&format!("-out={}", master.display()))));
+        lines.push(format!("cd {}", q(&back)));
+        Ok(MasterPlan { kind, stage, master, back, lines, head, calibrated })
     }
 
     /// The end of a master: the working folder goes away and the field takes its name.
     fn finish_master(&mut self, f: &mut PrepForm, plan: MasterPlan, ran: Vec<String>) -> Vec<String> {
-        let MasterPlan { kind, stage, master, back, .. } = plan;
+        let MasterPlan { kind, stage, master, back, calibrated, .. } = plan;
         let mut out = ran;
+        let failed = out.iter().any(|l| l.starts_with("error"));
         let _ = self.session.exec_line(None, &format!("cd {}", q(&back)));
         let _ = std::fs::remove_dir_all(&stage);
-        if master.is_file() {
+        if !failed && master.is_file() {
             let name = master.display().to_string();
             match kind.as_str() {
                 "bias" => f.bias = name.clone(),
                 "dark" => f.dark = name.clone(),
-                _ => f.flat = name.clone(),
+                _ => {
+                    f.flat = name.clone();
+                    f.flat_done = if calibrated { name.clone() } else { String::new() };
+                }
             }
             out.push(format!("Master {kind} saved: {name}"));
         }
@@ -2124,7 +2547,8 @@ impl AstroTApp {
                         f.files.iter_mut().for_each(|x| x.1 = false);
                     }
                     if let Some(c) = f.capture().map(str::to_string) {
-                        ui.label(RichText::new(format!("capture: {c}")).color(t.console_text).size(11.0))
+                        let c = crate::qt::elide(ui, &format!("capture: {c}"), 240.0);
+                        ui.label(RichText::new(c).color(t.console_text).size(crate::theme::TEXT))
                             .on_hover_text(crate::l10n::t("the file is imported as a sequence before the stack"));
                     }
                 });
@@ -2138,8 +2562,8 @@ impl AstroTApp {
                                     ui.checkbox(sel, "");
                                     let is_ref = f.reference == Some(i);
                                     let label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
-                                    if ui
-                                        .selectable_label(is_ref, RichText::new(label).color(t.console_text))
+                                    let width = ui.available_width();
+                                    if crate::qt::name_row(ui, is_ref, &label, Some(t.console_text), width)
                                         .on_hover_text(crate::l10n::t("click to set the reference image"))
                                         .clicked()
                                     {
@@ -2299,7 +2723,7 @@ impl AstroTApp {
                     ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(ui.available_width()));
                 });
                 if let Some(err) = f.script_error() {
-                    ui.label(RichText::new(err).color(t.log_error).size(11.0));
+                    ui.label(RichText::new(err).color(t.log_error).size(crate::theme::TEXT));
                 }
             });
             });
@@ -2317,7 +2741,7 @@ impl AstroTApp {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             for l in &f.log {
-                                ui.label(RichText::new(crate::l10n::t(l)).monospace().size(11.0).color(if l.starts_with("error") {
+                                ui.label(RichText::new(crate::l10n::t(l)).monospace().size(crate::theme::TEXT).color(if l.starts_with("error") {
                                     t.log_error
                                 } else {
                                     t.console_text
@@ -2354,7 +2778,7 @@ impl AstroTApp {
         if start {
             match f.script_error() {
                 Some(err) => {
-                    f.log = vec![format!("error: {err}")];
+                    f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))];
                 }
                 None => {
                     clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
@@ -2387,7 +2811,7 @@ impl AstroTApp {
         }
         if show_aps {
             match f.script_error() {
-                Some(err) => f.log = vec![format!("error: {err}")],
+                Some(err) => f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))],
                 None => {
                     clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
                     let lines = f.ap_script();
@@ -2432,13 +2856,28 @@ impl AstroTApp {
         let bar_key = egui::Id::unique(("reg.bar", id));
         let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(160.0);
         let body_max = (ui.available_height() - bar_h).max(60.0);
-        egui::ScrollArea::vertical().id_salt(("reg.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
-            let table_h = (body_max * 0.45).clamp(80.0, 320.0);
+        // The table takes the height the other rows leave, as they measured in the frame before.
+        let rest_key = egui::Id::unique(("reg.rest", id));
+        let rest: f32 = ui.data(|d| d.get_temp(rest_key)).unwrap_or(240.0);
+        let table_h = (body_max - rest).max(80.0);
+        let body = egui::ScrollArea::vertical().id_salt(("reg.body", id)).max_height(body_max).auto_shrink([false, true]);
+        let body = body.show(ui, |ui| {
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(crate::l10n::t("Load Images...")).clicked() {
+                    ui.label(crate::l10n::t("Folder:"));
+                    let width = ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Images..."));
+                    if ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(width)).lost_focus() {
                         load = true;
                     }
+                    if ui.button(crate::l10n::t("Load Images...")).clicked() {
+                        self.pending.push(Pending::PickToolFile { window: id, key: "reg_folder_dir".into() });
+                    }
+                });
+                let steps = f.steps.clone();
+                if step_combo(ui, ("reg_step", id), &steps, &mut f.seq) {
+                    f.list_frames();
+                }
+                ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(crate::l10n::t("Auto")).clicked() {
                             auto_ref = true;
@@ -2450,21 +2889,30 @@ impl AstroTApp {
                             Some((r, n)) => format!("{} {n} ({})", crate::l10n::t("Reference:"), r + 1),
                             None => crate::l10n::t("Reference: Not set").to_string(),
                         };
-                        ui.label(text);
+                        crate::qt::name_label(ui, &text);
                     });
                 });
                 egui::Frame::NONE.fill(t.base).show(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).show(
                         ui,
                         |ui| {
+                            // the names take what the four columns of numbers leave, up to the right edge
+                            let gap = ui.spacing().item_spacing.x;
+                            let heads = ["Status", "Shift X", "Shift Y", "Stars"].map(crate::l10n::t);
+                            let numbers: f32 = heads.iter().map(|h| crate::qt::text_width(ui, h).max(60.0) + gap).sum();
+                            let name_w = (ui.available_width() - numbers).max(120.0);
                             egui::Grid::new(("reg_grid", id)).striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
-                                for h in ["Filename", "Status", "Shift X", "Shift Y", "Stars"] {
-                                    ui.label(RichText::new(crate::l10n::t(h)).strong().color(t.text));
+                                ui.horizontal(|ui| {
+                                    ui.set_min_width(name_w);
+                                    ui.label(RichText::new(crate::l10n::t("Filename")).strong().color(t.text));
+                                });
+                                for h in heads {
+                                    ui.label(RichText::new(h).strong().color(t.text));
                                 }
                                 ui.end_row();
                                 for (i, name) in f.files.clone().iter().enumerate() {
                                     let label = if f.reference == Some(i) { format!("{name} [REF]") } else { name.clone() };
-                                    if ui.selectable_label(f.selected_row == Some(i), label).clicked() {
+                                    if crate::qt::name_row(ui, f.selected_row == Some(i), &label, None, name_w).clicked() {
                                         f.selected_row = Some(i);
                                     }
                                     match f.results.get(i).copied().flatten() {
@@ -2488,34 +2936,42 @@ impl AstroTApp {
                 });
             });
             group(ui, crate::l10n::t("Registration Parameters"), |ui| {
-                let path_w = (ui.available_width() - 200.0).clamp(100.0, 260.0);
-                egui::Grid::new(("reg_params", id)).num_columns(4).show(ui, |ui| {
-                    ui.label(crate::l10n::t("Detection Sigma:"));
-                    ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
-                    ui.label(crate::l10n::t("Min Stars:"));
-                    ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
-                    ui.end_row();
-                    ui.label(crate::l10n::t("Max Stars:"));
-                    ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
-                    ui.end_row();
-                    ui.checkbox(&mut f.allow_rotation, crate::l10n::t("Allow Rotation"));
-                    ui.label("");
-                    ui.checkbox(&mut f.high_precision, crate::l10n::t("High Precision (subpixel)"));
-                    ui.end_row();
+                // three columns of the same width: the numbers on the first row, the choices under them
+                ui.columns(3, |cols| {
+                    cols[0].horizontal(|ui| {
+                        ui.label(crate::l10n::t("Detection Sigma:"));
+                        ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
+                    });
+                    cols[1].horizontal(|ui| {
+                        ui.label(crate::l10n::t("Min Stars:"));
+                        ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
+                    });
+                    cols[2].horizontal(|ui| {
+                        ui.label(crate::l10n::t("Max Stars:"));
+                        ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
+                    });
+                    cols[0].checkbox(&mut f.allow_rotation, crate::l10n::t("Allow Rotation"));
+                    cols[1].checkbox(&mut f.high_precision, crate::l10n::t("High Precision (subpixel)"));
+                });
+                ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Output Directory:"));
+                    let width = ui.available_width() - crate::qt::button_width(ui, "...");
                     ui.add(
                         egui::TextEdit::singleline(&mut f.output_dir)
-                            .desired_width(path_w)
+                            .desired_width(width)
                             .hint_text(crate::l10n::t("Leave empty for the astrot_process folder of the source")),
                     );
-                    ui.label("");
                     if ui.button("...").clicked() {
                         self.pending.push(Pending::PickToolFile { window: id, key: "reg_output_dir".into() });
                     }
-                    ui.end_row();
                 });
             });
         });
+        let taken = body.content_size.y - table_h;
+        if (taken - rest).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(rest_key, taken));
+            ui.ctx().request_repaint();
+        }
         let room = ui.available_height() - bar_h;
         if room > 0.0 {
             ui.add_space(room);
@@ -2531,15 +2987,17 @@ impl AstroTApp {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for l in &f.log {
-                            ui.label(RichText::new(crate::l10n::t(l)).monospace().size(11.0).color(if l.starts_with("error") {
-                                t.log_error
-                            } else {
-                                t.console_text
-                            }));
+                            ui.label(
+                                RichText::new(crate::l10n::t(l)).monospace().size(crate::theme::TEXT).color(if l.starts_with("error") {
+                                    t.log_error
+                                } else {
+                                    t.console_text
+                                }),
+                            );
                         }
                     });
             });
-            ui.label(&f.summary);
+            ui.label(crate::l10n::t_dyn(&f.summary));
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = ui.add_enabled(
@@ -2552,7 +3010,10 @@ impl AstroTApp {
                     if r.clicked() {
                         start = true;
                     }
-                    ui.add_enabled(false, egui::Button::new(crate::l10n::t("Cancel")));
+                    // Closes the window, as in the other stacking windows.
+                    if ui.button(crate::l10n::t("Cancel")).clicked() {
+                        self.pending.push(Pending::CloseWindow(id));
+                    }
                 });
             });
         });
@@ -2564,8 +3025,6 @@ impl AstroTApp {
         if load {
             f.scan();
             f.log.clear();
-            f.summary = format!("{} images loaded", f.files.len());
-            f.progress = 0.0;
         }
         if set_ref {
             f.reference = f.selected_row;
@@ -2574,7 +3033,11 @@ impl AstroTApp {
             f.auto_reference();
         }
         if start {
-            clear_previous_links(std::path::Path::new(&f.folder).join(f.work_dir()).as_path());
+            let name = f.seq_name();
+            if f.seq.is_empty() {
+                clear_seq(&f.work_path(), &name);
+            }
+            clear_seq(&f.work_path(), &format!("{REGISTER_PREFIX}{name}"));
             let lines = f.script();
             f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
             if let Some(w) = self.state.window_mut(id) {
@@ -2584,12 +3047,18 @@ impl AstroTApp {
                 let Some(w) = app.state.window_mut(id) else { return };
                 let WindowKind::Registration(f) = &mut w.kind else { return };
                 let failed = out.iter().any(|l| l.starts_with("error"));
+                let (folder, work) = (f.folder.clone(), f.work_path().display().to_string());
                 f.log.extend(out);
                 f.read_results();
                 let done = f.results.iter().filter(|r| r.is_some()).count();
                 f.progress = 1.0;
                 f.summary =
                     if failed { "Registration failed.".to_string() } else { format!("Registered {done} of {} images.", f.files.len()) };
+                if failed {
+                    app.back_to(&folder);
+                } else {
+                    app.step_dir = Some((folder, work));
+                }
             });
             if let Some(WindowKind::Registration(now)) = self.state.window(id).map(|w| w.kind.clone()) {
                 f = now;
@@ -2615,7 +3084,7 @@ mod tests {
     #[test]
     fn the_rejection_values_follow_the_rejection_as_in_siril() {
         let mut f = StackingForm::new("/data".into());
-        assert_eq!((f.method, f.rejection, f.norm, f.sig_low, f.sig_high), (2, 5, 3, 3.0, 3.0), "the engine's defaults");
+        assert_eq!((f.method, f.rejection, f.norm, f.sig_low, f.sig_high), (0, 5, 3, 3.0, 3.0), "the stack of the scripts");
         assert_eq!((f.drizzle_scale, f.drizzle_pixfrac), (1.0, 1.0));
         for (rej, lo, hi, label) in
             [(7, 0.3, 0.05, "ESD Outliers:"), (6, 5.0, 5.0, "Linear low:"), (1, 1.0, 1.0, "Percentile low:"), (2, 3.0, 3.0, "Sigma Low:")]
@@ -2635,9 +3104,6 @@ mod tests {
         let mut f = StackingForm::new("/nonexistent".into());
         f.files = vec![("a.fit".into(), true), ("b.fit".into(), false), ("c.fit".into(), true)];
         f.reference = Some(2);
-        // The engine's default method is the sum; the rest of the test stacks with rejection.
-        assert!(f.stack_words().starts_with("sum"), "{}", f.stack_words());
-        f.method = 0;
         let s = f.script();
         assert_eq!(s[0], "cd \"/nonexistent\"");
         assert_eq!(s[1], "link astrot_stack -out=astrot_process");
@@ -2645,14 +3111,17 @@ mod tests {
         assert!(s.contains(&"setref astrot_stack_ 3".to_string()));
         assert_eq!(
             s[s.len() - 2],
-            format!("stack astrot_stack_ rej w 3 3 -norm=addscale -32b \"-out={}\"", j("/nonexistent", "stacked.fit"))
+            format!(
+                "stack astrot_stack_ rej w 3 3 -norm=addscale -rgb_equal -output_norm -32b \"-out={}\"",
+                j(&j("/nonexistent", "astrot_result"), "stacked.fit")
+            )
         );
         assert_eq!(s[s.len() - 1], "cd \"/nonexistent\"");
         f.output = "out/r.fit".into();
         assert_eq!(f.output_path(), j("/nonexistent", "out/r.fit"));
         f.method = 1;
         f.norm = 0;
-        assert_eq!(f.stack_words(), "med -nonorm -32b");
+        assert_eq!(f.stack_words(), "med -nonorm -output_norm -32b");
 
         // The full engine surface of the dialog (the reference StackingDialog options page).
         let mut f = StackingForm::new("/data".into());
@@ -2663,7 +3132,10 @@ mod tests {
         f.feather_enabled = true;
         f.feather = 64;
         f.rejmaps = true;
-        assert_eq!(f.stack_words(), "rej w 3 3 -norm=addscale -rejmaps -overlap_norm -feather=64 -maximize -upscale -32b");
+        assert_eq!(
+            f.stack_words(),
+            "rej w 3 3 -norm=addscale -rgb_equal -output_norm -rejmaps -overlap_norm -feather=64 -maximize -upscale -32b"
+        );
     }
 
     #[test]
@@ -2681,7 +3153,11 @@ mod tests {
         let stack = s.iter().find(|l| l.starts_with("stack ")).expect("the stack line");
         assert!(stack.starts_with("stack r_astrot_stack_ "), "the stack integrates the registered sequence: {stack}");
         assert!(!stack.contains("-upscale"), "the drizzle box does not upscale the stack: {stack}");
-        assert_eq!(f.stack_words(), "rej w 3 3 -norm=addscale -32b", "the stack line of a drizzled sequence carries no upscale");
+        assert_eq!(
+            f.stack_words(),
+            "rej w 3 3 -norm=addscale -rgb_equal -output_norm -32b",
+            "the stack line of a drizzled sequence carries no upscale"
+        );
         // The separate upscale box keeps the plain 2x output of `stack`.
         let mut f = StackingForm::new("/data".into());
         f.upscale = true;
@@ -2762,7 +3238,7 @@ mod tests {
     }
 
     #[test]
-    fn create_stacks_the_picked_frames_into_a_master_next_to_them() {
+    fn create_stacks_the_picked_frames_into_a_master() {
         let dir = std::env::temp_dir().join(format!("astrot_master_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the folder");
@@ -2777,7 +3253,7 @@ mod tests {
         app.session.engine.cwd = dir.clone();
         let mut f = PrepForm::new(dir.display().to_string());
         let lines = app.build_master(&mut f, &sources);
-        let master = dir.join("master_bias.fit");
+        let master = dir.join("masters").join("master_bias.fit");
         assert!(master.is_file(), "the master is written: {lines:?}");
         assert!(f.bias.ends_with("master_bias.fit"), "the field points at it: {}", f.bias);
         let too_few = app.build_master(&mut f, &sources[..2]);
@@ -2847,6 +3323,7 @@ mod tests {
         f.comet_b = CometPick { frame: 11, x: 105.0, y: 190.0 };
         let s = f.script();
         let stack = s.iter().find(|l| l.starts_with("stack ")).expect("the stack line");
+        assert!(stack.starts_with("stack pp_astrot_stack_ "), "the preprocessed frames are the ones stacked: {stack}");
         assert!(stack.contains("-filter-fwhm=3.5"), "{stack}");
         assert!(stack.contains("-filter-round=0.8"), "{stack}");
         assert!(stack.contains("-filter-nbstars=40"), "{stack}");
@@ -2857,11 +3334,16 @@ mod tests {
         );
         assert_eq!(
             s.iter().find(|l| l.starts_with("register_comet ")).map(String::as_str),
-            Some("register_comet astrot_stack_ -at=1,100,200 -at=11,105,190")
+            Some("register_comet pp_astrot_stack_ -at=1,100,200 -at=11,105,190")
         );
-        // The order of the lines: the sequence, its preprocessing, the comet, the stack.
+        // The comet accumulates on a registration layer: without drizzle the window writes it.
+        assert!(s.contains(&"register pp_astrot_stack_ -2pass -transf=shift".to_string()), "the comet needs the registration: {s:?}");
+        // The order of the lines: the sequence, its preprocessing, the registration, the comet, the stack.
         let pos = |needle: &str| s.iter().position(|l| l.starts_with(needle)).expect(needle);
-        assert!(pos("calibrate ") < pos("register_comet ") && pos("register_comet ") < pos("stack "));
+        assert!(
+            pos("calibrate ") < pos("register ") && pos("register ") < pos("register_comet ") && pos("register_comet ") < pos("stack "),
+            "{s:?}"
+        );
         // Without the preprocessing switches the calibrate line is not written at all.
         f.debayer = false;
         f.fix_banding = false;
@@ -2891,7 +3373,13 @@ mod tests {
         let s = p.script();
         assert_eq!(s[1], "link astrot_stack \"-out=/data/cal\"");
         assert_eq!(s[2], "cd \"/data/cal\"");
-        assert!(s[3].starts_with("calibrate astrot_stack_ \"-bias==1000\" \"-dark=/abs/dark.fit\""));
+        assert!(s[3].starts_with("calibrate astrot_stack_ \"-dark=/abs/dark.fit\""), "the dark holds the bias: {}", s[3]);
+        assert!(p.bias_left_out());
+        p.dark_has_bias = false;
+        assert!(p.script()[3].starts_with("calibrate astrot_stack_ \"-bias==1000\" \"-dark=/abs/dark.fit\""));
+        p.dark_has_bias = true;
+        p.use_dark = false;
+        assert!(p.script()[3].starts_with("calibrate astrot_stack_ \"-bias==1000\" \"-flat="), "without a dark the bias comes off");
         // Every generated line tokenises without literal quotes left in a word.
         for l in &s {
             assert!(astrot_engine::words::split(l).unwrap().iter().all(|w| !w.contains('"')), "{l}");
@@ -2899,17 +3387,17 @@ mod tests {
     }
 
     #[test]
-    fn clear_previous_links_keeps_other_files() {
+    fn clear_seq_keeps_the_other_files() {
         let d = std::env::temp_dir().join(format!("astrot_clear_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         for n in ["astrot_stack_00001.fit", "astrot_stack_.seq", "pp_astrot_stack_.seq", "pp_astrot_stack_00001.fit", "mine.fit"] {
             std::fs::write(d.join(n), b"x").unwrap();
         }
-        clear_previous_links(&d);
+        clear_seq(&d, "astrot_stack_");
         let mut left: Vec<String> =
             std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, vec!["mine.fit".to_string(), "pp_astrot_stack_00001.fit".to_string()]);
+        assert_eq!(left, vec!["mine.fit", "pp_astrot_stack_.seq", "pp_astrot_stack_00001.fit"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2993,26 +3481,149 @@ mod tests {
             "R0 3.50 3.60 0.850 7.0 1200.0 20 H 1 0 0 0 1 0 0 0 1\n",
         );
         std::fs::write(d.join(STACK_WORKDIR).join("astrot_stack_.seq"), seq_text).unwrap();
-        let folder = d.display().to_string();
-        let fwhm = plot_series(&folder, 0).expect("sequence with registration data");
+        let file = d.join(STACK_WORKDIR).join("astrot_stack_.seq");
+        let fwhm = plot_series(&file, 0).expect("sequence with registration data");
         assert_eq!(fwhm.len(), 3);
         assert_eq!(fwhm[0], (1.0, 2.5));
         assert_eq!(fwhm[1], (2.0, 3.0));
         assert_eq!(fwhm[2], (3.0, 3.5));
-        let round = plot_series(&folder, 1).unwrap();
+        let round = plot_series(&file, 1).unwrap();
         // Roundness is stored as f32 in the `R` line: compare with the f32 precision.
         assert!((round[0].1 - 0.91).abs() < 1e-6, "{}", round[0].1);
-        let bg = plot_series(&folder, 2).unwrap();
+        let bg = plot_series(&file, 2).unwrap();
         assert_eq!(bg[2].1, 1200.0);
-        let stars = plot_series(&folder, 3).unwrap();
+        let stars = plot_series(&file, 3).unwrap();
         assert_eq!(stars[1].1, 30.0);
-        let quality = plot_series(&folder, 4).unwrap();
+        let quality = plot_series(&file, 4).unwrap();
         assert_eq!(quality[0].1, 12.5);
         // A sequence without R lines has no quality data: the reference shows "No quality data available".
         std::fs::write(d.join(STACK_WORKDIR).join("astrot_stack_.seq"), "S astrot_stack_ 1 3 3 0 1 4\nI 1 1 0 0\n").unwrap();
-        assert_eq!(plot_series(&folder, 0), None);
+        assert_eq!(plot_series(&file, 0), None);
         // A missing `.seq` is equally "no data" (the window is usable before the first run).
-        assert_eq!(plot_series("/nonexistent_folder", 0), None);
+        assert_eq!(plot_series(std::path::Path::new("/nonexistent/x.seq"), 0), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A session of a colour camera on disk: 64 stars on a vignetted field, a bias, hot pixels.
+    fn session_folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrot prep {name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (w, h) = (256usize, 192usize);
+        let noise = |i: usize, k: usize| ((i.wrapping_mul(2654435761).wrapping_add(k * 7919) >> 7) % 17) as f32 - 8.0;
+        let hot = |i: usize| if i % 977 == 5 { 9000.0 } else { 0.0 };
+        let write = |kind: &str, k: usize, value: &dyn Fn(usize, usize) -> f32| {
+            let folder = dir.join(kind);
+            std::fs::create_dir_all(&folder).unwrap();
+            let data = (0..w * h).map(|i| ((value(i % w, i / w) + noise(i, k)) / 65535.0).clamp(0.0, 1.0)).collect();
+            let mut img = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
+            img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+            let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::U16, ..Default::default() };
+            astrot_io::save(folder.join(format!("{kind}_{k}.fit")), &img, &opts).unwrap();
+        };
+        let vignette = |x: usize, y: usize| 1.0 - 0.4 * (((x as f32 - 128.0) / 128.0).powi(2) + ((y as f32 - 96.0) / 96.0).powi(2)) / 2.0;
+        for k in 0..4 {
+            write("bias", k, &|_, _| 500.0);
+            write("dark", k, &|x, y| 540.0 + hot(y * w + x));
+            write("flat", k, &|x, y| 500.0 + 24000.0 * vignette(x, y));
+            write("light", k, &|x, y| {
+                let stars: f32 = (0..40)
+                    .map(|s| {
+                        let (sx, sy) = (12.0 + (s * 53 % 232) as f32 + 1.5 * k as f32, 12.0 + (s * 37 % 168) as f32 + k as f32);
+                        (4000.0 + 400.0 * s as f32) * (-((x as f32 - sx).powi(2) + (y as f32 - sy).powi(2)) / 5.0).exp()
+                    })
+                    .sum();
+                540.0 + hot(y * w + x) + (600.0 + stars) * vignette(x, y)
+            });
+        }
+        dir
+    }
+
+    /// The three windows one after the other with their defaults: masters, calibration,
+    /// registration, stack, and the stack a second time.
+    #[test]
+    fn the_windows_lead_from_the_frames_to_the_stack() {
+        let dir = session_folder("windows");
+        let frames = |kind: &str| -> Vec<(String, String)> {
+            (0..4).map(|k| (kind.to_string(), dir.join(kind).join(format!("{kind}_{k}.fit")).display().to_string())).collect()
+        };
+        let mut app = crate::AstroTApp::new();
+        let lights = dir.join("light").display().to_string();
+        let mut prep = PrepForm::new(lights.clone());
+        prep.detect();
+        assert!(prep.cfa && prep.debayer && prep.cfa_equalize, "the camera pattern turns the colour options on");
+        for kind in ["bias", "dark", "flat"] {
+            let out = app.build_master(&mut prep, &frames(kind));
+            assert!(!out.iter().any(|l| l.starts_with("error")), "{kind}: {out:?}");
+        }
+        let flat = master_level(&prep.flat).unwrap() * 65535.0;
+        let raw = master_level(&frames("flat")[0].1).unwrap() * 65535.0;
+        assert!((raw - flat - 500.0).abs() < 30.0, "the bias is out of the flat: {raw} {flat}");
+        prep.measure_dark();
+        assert!(prep.dark_has_bias && prep.bias_left_out());
+        let out = run_lines(&mut app, &prep.script());
+        assert!(!out.iter().any(|l| l.starts_with("error") || l.contains("negative pixels")), "{out:?}");
+
+        let mut reg = RegisterForm::new(lights.clone());
+        reg.scan();
+        assert_eq!((reg.seq.as_str(), reg.files.len()), ("pp_astrot_stack_", 4), "the calibrated frames, and only those");
+        let out = run_lines(&mut app, &reg.script());
+        assert!(!out.iter().any(|l| l.starts_with("error")), "{out:?}");
+        reg.read_results();
+        assert!(reg.results.iter().all(Option::is_some), "{:?}", reg.results);
+
+        for run in 0..2 {
+            let stack = StackingForm::new(lights.clone());
+            assert_eq!((stack.seq.as_str(), stack.files.len()), ("r_pp_astrot_stack_", 4), "run {run}");
+            assert_eq!(stack.script_error(), None);
+            let out = run_lines(&mut app, &stack.script());
+            assert!(!out.iter().any(|l| l.starts_with("error")), "run {run}: {out:?}");
+            let result = astrot_io::load(stack.output_path()).unwrap();
+            assert_eq!(result.channels(), 3);
+        }
+        // The frames of the folder can still be stacked, also a second time.
+        for run in 0..2 {
+            let mut stack = StackingForm::new(lights.clone());
+            stack.seq.clear();
+            stack.list_frames();
+            assert_eq!(stack.files.len(), 4, "run {run}");
+            let out = run_lines(&mut app, &stack.script());
+            assert!(!out.iter().any(|l| l.starts_with("error")), "run {run}: {out:?}");
+        }
+        // Drizzle starts from the calibrated frames, not from the ones already resampled.
+        let mut stack = StackingForm::new(lights);
+        stack.drizzle = true;
+        stack.files[1].1 = false;
+        let s = stack.script();
+        assert!(s.contains(&"unselect pp_astrot_stack_ 2 2".to_string()), "{s:?}");
+        assert!(s.iter().any(|l| l.starts_with("register pp_astrot_stack_ -drizzle")), "{s:?}");
+        // A scaled dark loses its bias first, and the lights lose theirs on their own.
+        prep.dark_optim = true;
+        let s = prep.script();
+        assert!(s.iter().any(|l| l.starts_with("calibrate_single ") && l.contains("master_dark.fit") && l.contains("-bias=")), "{s:?}");
+        let out = run_lines(&mut app, &s);
+        assert!(!out.iter().any(|l| l.starts_with("error") || l.contains("negative pixels")), "{out:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn raw_and_other_images_are_converted() {
+        let dir = std::env::temp_dir().join(format!("astrot_import_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.display().to_string();
+        let line = || import_line(&folder, "s", "-out=o");
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        assert_eq!(line(), "convert s -out=o");
+        std::fs::write(dir.join("a.cr2"), b"x").unwrap();
+        assert_eq!(line(), "convert s -raw -out=o");
+        assert_eq!(astrot_seq::convert::folder_images(&dir).1, ["a.cr2"], "the preview stays out");
+        std::fs::write(dir.join("a.fit"), b"x").unwrap();
+        assert_eq!(line(), "link s -out=o");
+        // a result written among the frames would be one of them at the next run
+        let mut f = StackingForm::new(folder.clone());
+        f.files = vec![("a.fit".into(), true), ("stacked.fit".into(), true)];
+        assert_eq!(f.script_error(), None);
+        f.output = dir.join("stacked.fit").display().to_string();
+        assert!(f.script_error().unwrap().contains("stacked.fit"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

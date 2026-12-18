@@ -822,7 +822,7 @@ pub(crate) fn exec_satu(e: &mut Engine, v: &Value) -> Result<Outcome> {
     )))
 }
 
-// ------------------------------------------------------------------------- linear_match
+// ------------------------------------------------- linear_fit to a reference over a range
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LinearMatchParams {
@@ -838,7 +838,7 @@ struct LinearMatchParams {
     out: Option<String>,
 }
 
-fn parse_linear_match(args: &[String]) -> Result<Value> {
+pub(super) fn parse_linear_match(args: &[String]) -> Result<Value> {
     let usage = "linear_match reference target [-out=] | linear_match reference low high";
     let [reference, rest @ ..] = args else { return Err(words::usage_err(usage)) };
     if rest.is_empty() {
@@ -941,7 +941,7 @@ fn median_mad(data: &[f32], n: usize) -> (f64, f64) {
     (median, robust::quickmedian_f32(&mut dev))
 }
 
-fn exec_linear_match(e: &mut Engine, v: &Value) -> Result<Outcome> {
+pub(super) fn exec_linear_match(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: LinearMatchParams = de(v)?;
     let path = super::io::find_input(e, &super::io::expand_home(&p.reference))?;
     if let Some(target) = &p.target {
@@ -1382,18 +1382,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s("exit", "exit", "Ask the front end to stop, and stop the script on this line", false, false, super::no_args, exec_exit),
         s("online", "online", "Allow the commands that need the network to use it", false, false, super::no_args, exec_online),
         s("offline", "offline", "Forbid the commands that need the network from using it", false, false, super::no_args, exec_offline),
-        CommandSpec {
-            aliases: &["linearmatch"],
-            ..s(
-                "linear_match",
-                "linear_match reference target [-out=] | linear_match reference low high",
-                "Match a file to the median and MAD of a reference, or fit the loaded image to a reference over a pixel range",
-                false,
-                true,
-                parse_linear_match,
-                exec_linear_match,
-            )
-        },
         s(
             "fixbanding",
             "fixbanding amount sigma [-vertical]",
@@ -1434,6 +1422,33 @@ mod tests {
         let p = CcmParams { matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], power: 1.0 };
         apply_ccm(&mut img, &p).unwrap();
         assert_eq!(img.data(), &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    }
+
+    /// The old names of the fit to a reference run the same fit, in a script and by name.
+    #[test]
+    fn the_old_names_of_the_linear_fit_keep_their_result() {
+        let dir = std::env::temp_dir().join(format!("astrot-linear-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let n = 64 * 48;
+        let target: Vec<f32> = (0..n).map(|i| 0.1 + 0.001 * (i % 97) as f32).collect();
+        let reference: Vec<f32> = target.iter().map(|v| 2.0 * v + 0.05).collect();
+        let file = dir.join("ref.fit");
+        astrot_io::save(&file, &Image::from_planar(64, 48, 1, reference.clone()).unwrap(), &astrot_io::SaveOptions::default()).unwrap();
+        let mut e = Engine::new();
+        let path = file.display().to_string();
+        let mut run = |f: &dyn Fn(&mut Engine)| {
+            e.image = Some(Image::from_planar(64, 48, 1, target.clone()).unwrap());
+            f(&mut e);
+            e.image.as_ref().unwrap().data().to_vec()
+        };
+        let a = run(&|e| drop(e.exec_line(&format!("linear_match \"{path}\" 0 0.92")).unwrap()));
+        let b = run(&|e| drop(e.exec_line(&format!("linear_fit \"{path}\" 0 0.92")).unwrap()));
+        let c = run(&|e| drop(e.exec_json("linear_match", &json!({ "reference": path, "low": 0.0, "high": 0.92 })).unwrap()));
+        assert!(a.iter().zip(&reference).all(|(x, y)| (x - y).abs() < 1e-5), "the line is found");
+        assert_eq!(a, b);
+        assert_eq!(a, c);
+        assert!(e.exec_line("linear_match").is_err(), "a reference is needed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The script form names the file to normalise: the target takes the median and the MAD of

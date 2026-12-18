@@ -58,20 +58,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "  lights/   - Light-Bilder",
     ),
     (
-        "  output/   - Final stacked results",
-        "  output/   - Risultati finali dello stacking",
-        "  output/   - Resultados finales del apilado",
-        "  output/   - Résultats finaux de l'empilement",
-        "  output/   - Endgültige Stacking-Ergebnisse",
-    ),
-    (
-        "  process/  - Calibrated and registered files",
-        "  process/  - File calibrati e registrati",
-        "  process/  - Archivos calibrados y registrados",
-        "  process/  - Fichiers calibrés et alignés",
-        "  process/  - Kalibrierte und registrierte Dateien",
-    ),
-    (
         " img (the channel being computed), x y (0 to 1), w h",
         " img (il canale in calcolo), x y (da 0 a 1), w h",
         " img (el canal en cálculo), x y (de 0 a 1), w h",
@@ -336,13 +322,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "0=Rojo, 1=Verde, 2=Azul, 3=Todos los canales.",
         "0=Rouge, 1=Vert, 2=Bleu, 3=Tous les canaux.",
         "0=Rot, 1=Grün, 2=Blau, 3=Alle Kanäle.",
-    ),
-    (
-        "0=Sharpen, 1=Denoise, 2=Both, 3=Super resolution.",
-        "0=Nitidezza, 1=Riduzione rumore, 2=Entrambi, 3=Super risoluzione.",
-        "0=Enfoque, 1=Reducción de ruido, 2=Ambos, 3=Superresolución.",
-        "0=Netteté, 1=Débruitage, 2=Les deux, 3=Super-résolution.",
-        "0=Schärfen, 1=Entrauschen, 2=Beides, 3=Superauflösung.",
     ),
     (
         "0=SHO, 1=HSO, 2=HOS, 3=HOO.",
@@ -650,13 +629,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Modelo de IA (vacío = el más reciente):",
         "Modèle IA (vide = le plus récent) :",
         "KI-Modell (leer = neuestes):",
-    ),
-    (
-        "AI model store: list the pinned bundles (GraXpert, aberration remover, Cosmic Clarity), download and verify one, check or delete what is installed",
-        "Gestore modelli IA: elenca i pacchetti (GraXpert, correzione aberrazioni, Cosmic Clarity), scarica e verifica, controlla o elimina gli installati",
-        "Gestor de modelos IA: lista los paquetes (GraXpert, corrector de aberraciones, Cosmic Clarity), descarga y verifica, comprueba o elimina los instalados",
-        "Gestionnaire de modèles IA : liste les paquets (GraXpert, correcteur d'aberration, Cosmic Clarity), télécharge et vérifie, inspecte ou supprime les éléments installés",
-        "KI-Modellverwaltung: listet Pakete auf (GraXpert, Aberrationskorrektur, Cosmic Clarity), lädt herunter und überprüft, prüft oder löscht Installiertes",
     ),
     (
         "AI model version (e.g. 'v3').",
@@ -1866,13 +1838,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Catalogues", "Cataloghi", "Catálogos", "Catalogues", "Kataloge"),
     (
-        "Catalogues and Photometry",
-        "Cataloghi e fotometria",
-        "Catálogos y fotometría",
-        "Catalogues et photométrie",
-        "Kataloge und Photometrie",
-    ),
-    (
         "CBE: download a HiPS survey cutout of the field and align it to the active frame",
         "CBE: scarica un ritaglio survey HiPS del campo e lo allinea al frame attivo",
         "CBE: descarga un recorte de sondeo HiPS del campo y lo alinea con el fotograma activo",
@@ -2301,13 +2266,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Compute wavelets", "Calcola le wavelet", "Calcular las ondículas", "Calculer les ondelettes", "Wavelets berechnen"),
     (
-        "Computing star streaks...",
-        "Calcolo delle strisciate stellari...",
-        "Calculando los trazos estelares...",
-        "Calcul des traînées stellaires...",
-        "Sternstreifen werden berechnet...",
-    ),
-    (
         "Condition number %1, Q1=%2 Q2=%3",
         "Numero di condizionamento %1, Q1=%2 Q2=%3",
         "Número de condición %1, Q1=%2 Q2=%3",
@@ -2491,13 +2449,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Conversión de RAW a FITS: lista de archivos RAW, FITS o TIFF guardados como FITS, XISF o TIFF, a 16 o 32 bits",
         "Conversion de RAW en FITS : liste de fichiers RAW, FITS ou TIFF enregistrés en FITS, XISF ou TIFF, 16 ou 32 bits",
         "RAW-Dateien in FITS umwandeln: Liste von RAW-, FITS- oder TIFF-Dateien als FITS, XISF oder TIFF, 16 oder 32 Bit",
-    ),
-    (
-        "Convert RAW to Sequence",
-        "Converti RAW in sequenza",
-        "Convertir RAW en secuencia",
-        "Convertir les RAW en séquence",
-        "RAW in eine Sequenz umwandeln",
     ),
     (
         "convo/deconvo: Larson-Sekanina rotational gradient about a centre",
@@ -2691,13 +2642,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Coverage: %1 px2", "Copertura: %1 px2", "Cobertura: %1 px2", "Couverture : %1 px2", "Abdeckung: %1 px2"),
     ("cpu", "CPU", "CPU", "CPU", "CPU"),
     ("CPU: --", "CPU: --", "CPU: --", "CPU : --", "CPU: --"),
-    (
-        "Create a new stacking project with organised folder structure:",
-        "Crea un nuovo progetto di stacking con una struttura di cartelle ordinata:",
-        "Crea un nuevo proyecto de apilado con una estructura de carpetas organizada:",
-        "Créer un nouveau projet d'empilement avec une arborescence de dossiers organisée :",
-        "Neues Stacking-Projekt mit geordneter Ordnerstruktur anlegen:",
-    ),
     (
         "Create and edit a table document of named columns and rows, saved as a comma separated file",
         "Crea e modifica un documento tabellare con colonne e righe denominate, salvato come file CSV",
@@ -3723,13 +3667,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Faktoren (K):\nR: %1\nG: %2\nB: %3\n\nHintergrundreferenz (erkannt):\nR: %4\nG: %5\nB: %6\n\nBerechnete Offsets:\nR: %7\nG: %8\nB: %9",
     ),
     ("Failed", "Fallito", "Fallido", "Échec", "Fehlgeschlagen"),
-    (
-        "Failed to create the project: %1",
-        "Creazione del progetto fallita: %1",
-        "Error al crear el proyecto: %1",
-        "Échec de la création du projet : %1",
-        "Projekt konnte nicht erstellt werden: %1",
-    ),
     (
         "Failed to open script: %1",
         "Apertura dello script fallita: %1",
@@ -5196,13 +5133,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Entfernung linearer Defekte",
     ),
     ("Linear Expansion", "Espansione lineare", "Expansión lineal", "Expansion linéaire", "Lineare Expansion"),
-    (
-        "Linear Fit Channels",
-        "Adattamento lineare dei canali",
-        "Ajuste lineal de canales",
-        "Ajustement linéaire des canaux",
-        "Lineare Kanalanpassung",
-    ),
     ("Linear high:", "Lineare alto:", "Lineal alto:", "Linéaire haut :", "Linear oben:"),
     ("Linear low:", "Lineare basso:", "Lineal bajo:", "Linéaire bas :", "Linear unten:"),
     (
@@ -6355,13 +6285,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Keine Sterne im Bild erkannt.",
     ),
     (
-        "No streaks found.",
-        "Nessuna strisciata trovata.",
-        "No se han encontrado trazos.",
-        "Aucune traînée trouvée.",
-        "Keine Streifen gefunden.",
-    ),
-    (
         "No time limit on long operations",
         "Nessun limite di tempo per le operazioni lunghe",
         "Sin límite de tiempo para las operaciones largas",
@@ -7443,7 +7366,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Taille de la PSF de la netteté non stellaire, en pixels.",
         "PSF-Größe der nicht-stellaren Schärfung, in Pixeln.",
     ),
-    ("PSF Viewer", "Visualizzatore PSF", "Visor de PSF", "Visionneuse de PSF", "PSF-Betrachter"),
     (
         "PSF: fit the star of the selection and measure it (aperture photometry)",
         "Adatta la stella selezionata e la misura (fotometria ad apertura)",
@@ -7521,7 +7443,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Rangliste der hellsten stabilen kompakten Quellen",
     ),
     ("RAW Camera Files", "File RAW della fotocamera", "Archivos RAW de cámara", "Fichiers RAW d'appareil photo", "RAW-Kameradateien"),
-    ("RAW conversion", "Conversione RAW", "Conversión RAW", "Conversion RAW", "RAW-Konvertierung"),
     ("RAW Files", "File RAW", "Archivos RAW", "Fichiers RAW", "RAW-Dateien"),
     (
         "RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain",
@@ -7531,13 +7452,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "RawEditor (Licht und Farbe): Tonwert, Weißabgleich, Kalibrierung, HSL, Grading, Detail, Vignettierung und Körnung",
     ),
     ("RCAstro Tools", "Strumenti RCAstro", "Herramientas RCAstro", "Outils RCAstro", "RCAstro-Werkzeuge"),
-    (
-        "RCAstro: BlurX/StarX/NoiseXTerminator through the external RCAstro CLI, with license activation, status, model download and CLI upgrade management",
-        "RCAstro: BlurX/StarX/NoiseXTerminator tramite la CLI esterna RCAstro, con attivazione della licenza, stato, download dei modelli e gestione degli aggiornamenti della CLI",
-        "RCAstro: BlurX/StarX/NoiseXTerminator mediante la CLI externa RCAstro, con activación de licencia, estado, descarga de modelos y gestión de actualizaciones de la CLI",
-        "RCAstro : BlurX/StarX/NoiseXTerminator via la CLI externe RCAstro, avec activation de licence, état, téléchargement des modèles et gestion des mises à jour de la CLI",
-        "RCAstro: BlurX/StarX/NoiseXTerminator über die externe RCAstro-CLI, mit Lizenzaktivierung, Status, Modell-Download und Verwaltung der CLI-Aktualisierungen",
-    ),
     (
         "Read a FITS header value by keyword.",
         "Legge un valore dell'header FITS dalla parola chiave.",
@@ -7987,13 +7901,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Gibt die JSView des fokussierten Bildfensters zurück oder null.",
     ),
     ("RGB / K", "RGB / K", "RGB / K", "RGB / K", "RGB / K"),
-    (
-        "RGB Compose from Files",
-        "Composizione RGB da file",
-        "Composición RGB desde archivos",
-        "Composition RVB depuis des fichiers",
-        "RGB-Komposition aus Dateien",
-    ),
     ("RGB Composition", "Composizione RGB", "Composición RGB", "Composition RVB", "RGB-Komposition"),
     ("RGB/K Curve", "Curva RGB/K", "Curva RGB/K", "Courbe RGB/K", "Kurve RGB/K"),
     (
@@ -9470,13 +9377,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Speichert die aktuellen Pixel als Verlaufsschritt namens label vor direkten Pixeländerungen.",
     ),
     (
-        "Streak detection finished.",
-        "Rilevamento delle strisciate completato.",
-        "Detección de trazos finalizada.",
-        "Détection des traînées terminée.",
-        "Streifenerkennung abgeschlossen.",
-    ),
-    (
         "Strength of HDR compression.",
         "Intensità della compressione HDR.",
         "Intensidad de la compresión HDR.",
@@ -10306,25 +10206,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "dieselbe Transformation und Entrauschung auf jedem ausgewählten Bild der Sequenz, mit dem Präfix wv_ geschrieben",
     ),
     (
-        "The satellite trails of the frame, their photometry and the .streaks CSV",
-        "Tracce satellitari del frame, relativa fotometria e file CSV .streaks",
-        "Trazas de satélites en el fotograma, su fotometría y archivo CSV .streaks",
-        "Traînées de satellites de l'image, leur photométrie et le fichier CSV .streaks",
-        "Satellitenspuren des Bildes, deren Photometrie und die .streaks-CSV",
-    ),
-    (
         "The second plate-solved image (a window or its id).",
         "La seconda immagine risolta astrometricamente (una finestra o il suo id).",
         "La segunda imagen resuelta astrométricamente (una ventana o su id).",
         "La seconde image résolue astrométriquement (une fenêtre ou son id).",
         "Das zweite astrometrisch gelöste Bild (ein Fenster oder seine ID).",
-    ),
-    (
-        "The selected directory is not empty. Press Create Project again to create the project structure anyway.",
-        "La cartella scelta non è vuota. Premi di nuovo Crea progetto per creare comunque la struttura del progetto.",
-        "La carpeta elegida no está vacía. Pulsa de nuevo Crear proyecto para crear la estructura de todos modos.",
-        "Le dossier choisi n'est pas vide. Appuyez à nouveau sur Créer le projet pour créer quand même la structure.",
-        "Der gewählte Ordner ist nicht leer. Erneut „Projekt erstellen“ drücken, um die Struktur trotzdem anzulegen.",
     ),
     (
         "the sentinel model %1 is missing",
@@ -10763,7 +10649,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Transformation traditionnelle de l'histogramme MTF.",
         "Klassische MTF-Histogrammtransformation.",
     ),
-    ("Trail Detection", "Rilevamento delle scie", "Detección de trazas", "Détection des traînées", "Spurerkennung"),
     ("Transformation", "Trasformazione", "Transformación", "Transformation", "Transformation"),
     (
         "translation alignment of the view on a reference frame",
@@ -11127,7 +11012,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Wert von {#} für die erste Datei",
     ),
     ("Variables:", "Variabili:", "Variables:", "Variables :", "Variablen:"),
-    ("VeraLux", "VeraLux", "VeraLux", "VeraLux", "VeraLux"),
     (
         "VeraLux Alchemy (Narrowband)",
         "VeraLux Alchemy (Banda stretta)",
@@ -11820,4 +11704,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2253;
+pub(crate) const EXTRA_LEN: usize = 2233;

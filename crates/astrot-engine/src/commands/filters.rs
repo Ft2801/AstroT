@@ -1071,6 +1071,38 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
         }
         return Ok(());
     }
+    // Eight-bit colour: `cvClahe_ushort` switches on `bitpix == BYTE_IMG` and runs OpenCV's
+    // 8-bit sRGB Lab (`COLOR_BGR2Lab`) with the 256-bin CLAHE on the lightness, then converts
+    // back with `COLOR_Lab2BGR`; the words of the engine hold those bytes unchanged. The float
+    // Lab path below is the sixteen-bit one, which the engine uses for every other image.
+    if eight && !floats {
+        let planes: Vec<Vec<u16>> = crate::parx::collect_range(3, |c| match cfa::plan_plane(img, c) {
+            Samples::Words(v) => v,
+            Samples::Floats(_) => Vec::new(),
+        });
+        if planes.iter().all(|v| v.len() == w * h) {
+            let mut bgr = vec![0u8; w * h * 3];
+            crate::parx::chunks_mut_enum(&mut bgr[..], 3, |i, px| {
+                px[0] = planes[2][i].min(255) as u8;
+                px[1] = planes[1][i].min(255) as u8;
+                px[2] = planes[0][i].min(255) as u8;
+            });
+            let mut lab = astrot_cv::lab::bgr_to_lab_srgb_8u(&bgr);
+            let light: Vec<u8> = lab.as_chunks::<3>().0.iter().map(|px| px[0]).collect();
+            let mut equalised = vec![0u8; w * h];
+            astrot_cv::clahe::clahe_8u(&light, &mut equalised, w, h, clip, size, size)
+                .map_err(|reason| Error::param("tileSize", reason))?;
+            for (px, &e) in lab.as_chunks_mut::<3>().0.iter_mut().zip(equalised.iter()) {
+                px[0] = e;
+            }
+            let out = astrot_cv::lab::lab_to_bgr_srgb_8u(&lab);
+            for c in 0..3 {
+                let plane: Vec<u16> = out.as_chunks::<3>().0.iter().map(|px| u16::from(px[2 - c])).collect();
+                cfa::set_plan_plane(img, c, &Samples::Words(plane));
+            }
+            return Ok(());
+        }
+    }
     // Colour: the three planes go to Lab, the lightness is scaled to the sixteen-bit range OpenCV
     // needs (100 becomes 65535), equalised, and put back before the inverse conversion.
     use rayon::prelude::*;
@@ -1536,11 +1568,13 @@ fn parse_star_points(v: &str) -> Result<Vec<[f64; 2]>> {
 
 /// The engine checks every number of `makepsf manual` against a range and stops on the first that
 /// is out of it.
-fn makepsf_range(v: &str, key: &str, lo: f64, hi: f64, lo_closed: bool) -> Result<f64> {
+fn makepsf_range(v: &str, key: &str, lo: f64, hi: f64, lo_closed: bool, hi_closed: bool) -> Result<f64> {
     let x: f64 = v.parse().map_err(|_| Error::param(key, format!("{v} is not a number, aborting.")))?;
-    let bad = if lo_closed { x < lo || x > hi } else { x <= lo || x > hi };
-    if bad {
+    let bad_lo = if lo_closed { x < lo } else { x <= lo };
+    let bad_hi = if hi_closed { x > hi } else { x >= hi };
+    if bad_lo || bad_hi {
         let (open, close) = if lo_closed { ("[", "]") } else { ("]", "]") };
+        let close = if hi_closed { close } else { "[" };
         return Err(Error::param(key, format!("must be in {open}{lo},{hi}{close}, aborting.")));
     }
     Ok(x)
@@ -1591,23 +1625,23 @@ fn parse_makepsf(args: &[String]) -> Result<Value> {
         } else if let Some(v) = a.strip_prefix("-savepsf=") {
             p.savepsf = v.to_string();
         } else if let Some(v) = a.strip_prefix("-fwhm=") {
-            p.fwhm = Some(makepsf_range(v, "fwhm", 0.0, 100.0, false)?);
+            p.fwhm = Some(makepsf_range(v, "fwhm", 0.0, 100.0, false, true)?);
         } else if let Some(v) = a.strip_prefix("-angle=") {
-            p.angle = Some(makepsf_range(v, "angle", -360.0, 360.0, false)?);
+            p.angle = Some(makepsf_range(v, "angle", -360.0, 360.0, false, true)?);
         } else if let Some(v) = a.strip_prefix("-ratio=") {
-            p.ratio = Some(makepsf_range(v, "ratio", 1.0, 5.0, true)?);
+            p.ratio = Some(makepsf_range(v, "ratio", 1.0, 5.0, true, true)?);
         } else if let Some(v) = a.strip_prefix("-beta=") {
-            p.beta = Some(makepsf_range(v, "beta", 0.0, 10.0, false)?);
+            p.beta = Some(makepsf_range(v, "beta", 0.0, 10.0, false, true)?);
         } else if let Some(v) = a.strip_prefix("-dia=") {
-            p.dia = Some(makepsf_range(v, "dia", 0.0, 5000.0, false)?);
+            p.dia = Some(makepsf_range(v, "dia", 0.0, 5000.0, false, true)?);
         } else if let Some(v) = a.strip_prefix("-fl=") {
-            p.fl = Some(makepsf_range(v, "fl", 0.0, 60000.0, false)?);
+            p.fl = Some(makepsf_range(v, "fl", 0.0, 60000.0, false, true)?);
         } else if let Some(v) = a.strip_prefix("-wl=") {
-            p.wl = Some(makepsf_range(v, "wl", 100.0, 30000.0, true)?);
+            p.wl = Some(makepsf_range(v, "wl", 100.0, 30000.0, true, true)?);
         } else if let Some(v) = a.strip_prefix("-pixelsize=") {
-            p.pixelsize = Some(makepsf_range(v, "pixelsize", 1.0, 30.0, true)?);
+            p.pixelsize = Some(makepsf_range(v, "pixelsize", 1.0, 30.0, true, true)?);
         } else if let Some(v) = a.strip_prefix("-obstruct=") {
-            p.obstruct = Some(makepsf_range(v, "obstruct", 0.0, 100.0, true)?);
+            p.obstruct = Some(makepsf_range(v, "obstruct", 0.0, 100.0, true, false)?);
         } else if a == "-gaussian" {
             p.profile = "gaussian".to_string();
         } else if a == "-moffat" {
@@ -1628,10 +1662,10 @@ fn parse_makepsf(args: &[String]) -> Result<Value> {
             p.blind_multiscale = true;
         } else if let Some(v) = a.strip_prefix("-lambda=") {
             // `process_makepsf`: the range is checked against 1e5 but the message says ]0,10000[.
-            let lambda = makepsf_range(v, "lambda", 0.0, 1e5, true)?;
+            let lambda = makepsf_range(v, "lambda", 0.0, 1e5, true, true)?;
             p.blind_lambda = Some(lambda);
         } else if let Some(v) = a.strip_prefix("-comp=") {
-            p.blind_comp = Some(makepsf_range(v, "compensation factor", 1.0, 1e5, true)?);
+            p.blind_comp = Some(makepsf_range(v, "compensation factor", 1.0, 1e5, true, true)?);
         } else {
             return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
         }
@@ -3160,7 +3194,12 @@ mod makepsf_tests {
         assert!(e.exec_line("makepsf save").is_err(), "no kernel has been computed");
         assert!(e.exec_line("makepsf load").is_err(), "the file is required");
         assert!(e.exec_line("makepsf manual -fwhm=0").is_err(), "the width is in ]0,100]");
+        assert!(e.exec_line("makepsf manual -fwhm=100").is_ok(), "the width includes 100");
         assert!(e.exec_line("makepsf manual -beta=20").is_err(), "beta is in ]0,10]");
+        // The obstruction is in [0,100[, the one range whose upper end is excluded.
+        assert!(e.exec_line("makepsf manual -airy -obstruct=99").is_ok(), "99 per cent is allowed");
+        assert!(e.exec_line("makepsf manual -airy -obstruct=100").is_err(), "100 per cent is out of range");
+        assert!(e.exec_line("makepsf manual -airy -obstruct=-1").is_err(), "a negative obstruction is out of range");
         assert!(e.exec_line("makepsf manual -ks=8").is_err(), "the size is odd");
         assert!(e.exec_line("makepsf manual -ks=3 -airplane").is_err(), "unknown options are refused");
     }
@@ -3414,6 +3453,46 @@ mod synthstar_tests {
         assert!((at(g) - at(b)).abs() < 1e-6, "green and blue agree: {} {}", at(g), at(b));
         let far = |p: &[f32]| p[0];
         assert!(far(r) == 0.0 && far(g) == 0.0 && far(b) == 0.0, "the corner is black");
+    }
+
+    /// The 6x6 eight-bit frame of the Lab tests of `astrot-cv`, run through `clahe 2 2`:
+    /// the output is OpenCV's `cvClahe` on `BYTE_IMG` (`COLOR_BGR2Lab` / 8-bit CLAHE /
+    /// `COLOR_Lab2BGR`), BGR order, one byte per sample.
+    #[test]
+    fn clahe_on_an_eight_bit_colour_image_takes_the_eight_bit_lab_path() {
+        const BGR: [u8; 108] = [
+            171, 206, 5, 206, 120, 131, 161, 73, 250, 13, 71, 98, 146, 104, 33, 11, 0, 12, 38, 255, 48, 167, 192, 60, 72, 111, 67, 249, 45,
+            229, 204, 216, 29, 100, 160, 126, 170, 173, 169, 15, 245, 142, 231, 69, 92, 225, 47, 16, 95, 173, 31, 222, 87, 58, 139, 229,
+            226, 223, 78, 4, 199, 181, 197, 0, 9, 128, 85, 111, 238, 52, 135, 83, 75, 206, 39, 81, 30, 38, 71, 178, 148, 114, 43, 204, 204,
+            60, 15, 81, 37, 204, 133, 129, 74, 129, 247, 60, 196, 3, 80, 238, 223, 21, 215, 216, 116, 94, 250, 243,
+        ];
+        const OUT: [u8; 108] = [
+            181, 216, 29, 177, 94, 104, 156, 67, 244, 0, 36, 60, 143, 102, 29, 34, 27, 36, 81, 255, 101, 157, 181, 46, 58, 96, 53, 243, 36,
+            224, 255, 255, 109, 139, 203, 167, 155, 158, 154, 25, 249, 146, 190, 34, 29, 193, 22, 0, 140, 223, 92, 244, 105, 87, 168, 255,
+            255, 174, 40, 0, 205, 187, 203, 0, 0, 86, 101, 129, 255, 64, 147, 94, 59, 188, 0, 71, 21, 29, 44, 150, 120, 97, 5, 183, 176,
+            38, 0, 62, 0, 178, 117, 113, 58, 135, 254, 72, 173, 0, 46, 243, 228, 41, 208, 208, 108, 108, 255, 255,
+        ];
+        let mut img = Image::new(6, 6, 3).expect("the image");
+        for (i, px) in BGR.as_chunks::<3>().0.iter().enumerate() {
+            // planes are RGB; the frame is BGR
+            img.plane_mut(0).unwrap()[i] = f32::from(px[2]) / 255.0;
+            img.plane_mut(1).unwrap()[i] = f32::from(px[1]) / 255.0;
+            img.plane_mut(2).unwrap()[i] = f32::from(px[0]) / 255.0;
+        }
+        img.meta.source_format = Some(SampleFormat::U8);
+        img.meta.plan_float = false;
+        let mut e = crate::Engine::new();
+        e.image = Some(img);
+        e.exec_line("clahe 2 2").expect("clahe on the eight-bit frame");
+        let out = e.image().unwrap();
+        for (i, px) in OUT.as_chunks::<3>().0.iter().enumerate() {
+            let got = [
+                (out.plane(2).unwrap()[i] * 255.0).round() as u8,
+                (out.plane(1).unwrap()[i] * 255.0).round() as u8,
+                (out.plane(0).unwrap()[i] * 255.0).round() as u8,
+            ];
+            assert_eq!(got, [px[0], px[1], px[2]], "pixel {i}");
+        }
     }
 
     #[test]

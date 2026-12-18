@@ -5,6 +5,14 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.0.5
+
+- Removed Trail Detection and the redundant New Stacking Project window
+- Removed an unused galaxy catalogue
+- Slightly larger UI text for better accessibility
+- Added missing sections in the Help dialog
+- Other minor fixes
+
 ## v1.0.4
 
 - New images created by a tool ask to be saved before closing

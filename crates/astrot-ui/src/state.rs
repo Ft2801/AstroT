@@ -129,14 +129,8 @@ pub enum WindowKind {
         depth_idx: usize,
         burn: bool,
     },
-    /// Channel combination (`ChannelCombinationDialog`).
-    Combine {
-        r: Option<u64>,
-        g: Option<u64>,
-        b: Option<u64>,
-        /// "Linear Fit (Match medians)".
-        fit: bool,
-    },
+    /// Channel combination (`ChannelCombinationDialog`), of open images and files.
+    Combine(Box<crate::combine::CombineForm>),
     /// `StackingDialog` ("Image Stacking").
     Stacking(Box<crate::seqtools::StackingForm>),
     /// `PreprocessingDialog` ("Image Calibration").

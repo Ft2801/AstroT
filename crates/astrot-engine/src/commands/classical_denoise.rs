@@ -378,7 +378,7 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
                         } else {
                             // `pywt.threshold(soft)`: `data * clip(1 - value / |data|, 0)`.
                             let k = 1.0 - t / v.abs();
-                            *v * if k < 0.0 { 0.0 } else { k }
+                            if *v == 0.0 { 0.0 } else { *v * if k < 0.0 { 0.0 } else { k } }
                         };
                     });
                 }
@@ -391,6 +391,10 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
         None => {
             let finest = details.last().map(|d| &d.dd.data[..]).unwrap_or(&[]);
             let mut mags: Vec<f32> = finest.iter().filter(|v| **v != 0.0).map(|v| v.abs()).collect();
+            // nothing in the finest band: there is no noise to remove
+            if mags.is_empty() {
+                return plane.data;
+            }
             let sig = f64::from(median32(&mut mags)) / 0.674_489_750_196_081_7;
             let var = sig * sig;
             let threshold = |band: &[f32]| -> f64 {
@@ -415,7 +419,7 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
                 let t = threshold(&band.data);
                 let data = crate::parx::map_collect(&band.data, |v| {
                     let k = 1.0 - t / f64::from(v.abs());
-                    f64::from(*v) * if k < 0.0 { 0.0 } else { k }
+                    if *v == 0.0 { 0.0 } else { f64::from(*v) * if k < 0.0 { 0.0 } else { k } }
                 });
                 pywt::Plane { w: band.w, h: band.h, data }
             };

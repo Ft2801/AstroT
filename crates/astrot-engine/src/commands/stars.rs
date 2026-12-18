@@ -1404,6 +1404,10 @@ fn exec_psf(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if p.channel.is_none() && nch > 1 {
         return Err(Error::param("channel", "Please display the channel on which you want to compute the PSF or use -channel argument"));
     }
+    // An argument that is not a number is refused on a monochrome frame too.
+    if p.channel_invalid {
+        return Err(Error::param("channel", "Please provide the channel number starting from 0 for red"));
+    }
     // Headless, the channel of the line is the one that is measured, the first one otherwise.
     let channel = match p.channel {
         None => 0,
@@ -2072,9 +2076,10 @@ fn exec_sequnsetmag(e: &mut Engine, _: &Value) -> Result<Outcome> {
     Ok(Outcome::msg("Reference magnitude unset for sequence"))
 }
 
-/// The engine `clearstar`: the star list of the loaded image goes away. AstroT does not keep the
-/// stars that `findstar` found, so there is nothing to clear and nothing to say.
-fn exec_clearstar(_: &mut Engine, _: &Value) -> Result<Outcome> {
+/// The engine `clearstar`: the stars of the last `findstar`, which feed the kernel of the
+/// deconvolution commands, go away. Nothing is printed.
+fn exec_clearstar(e: &mut Engine, _: &Value) -> Result<Outcome> {
+    e.stars.clear();
     Ok(Outcome::default())
 }
 
@@ -2109,70 +2114,64 @@ fn parse_ssr(args: &[String]) -> Result<Value> {
     }
 }
 
-/// The engine `process_ssr` with `simple_star_removal`: the stars are detected on the green layer of
-/// a colour image (the only layer of a mono one) and a disc of the radius the PSF asks for
-/// (`psf_get_star_radius`) is painted with `median + knoise * bgnoise`.
+/// The engine `process_ssr`: the stars are detected on the green layer of a colour image (the only
+/// layer of a mono one) and a disc of the radius the PSF asks for (`psf_get_star_radius`) is
+/// painted with `median + knoise * bgnoise`, in the units of the frame. The stars have display
+/// coordinates, so the row `y` of a disc is the row `h - 1 - y` of the engine.
 fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let knoise = v.get("knoise").and_then(Value::as_f64).unwrap_or(-0.1);
-    let (width, height, channels, top_down) = {
-        let img = e.image()?;
-        (img.width(), img.height(), img.channels(), img.meta.display_top_down)
-    };
+    let img = e.image()?;
+    let (width, height, channels) = (img.width(), img.height(), img.channels());
     let layer = if channels == 3 { 1 } else { 0 };
-    let st = {
-        let img = e.image()?;
-        let threads = e.max_threads();
-        image_statistics(img, layer as i32, None, STATS_BASIC, threads)?.0
-    };
+    let depth = cfa::plan_depth(img);
+    let (mut plane, _) = layer_samples(img, layer);
+    let st = image_statistics(img, layer as i32, None, STATS_BASIC, e.max_threads())?.0;
     let Some(st) = st else { return Err(Error::param("ssr", "statistics computation failed")) };
-    let pixvalue = st.median + knoise * st.bgnoise;
-    let sf = e.starfinder;
-    let stars = {
-        let img = e.image()?;
-        let data = img.plane(layer).map(<[f32]>::to_vec).unwrap_or_default();
-        let lay = astrot_register::Layer {
-            data: &data,
-            width,
-            height,
-            mono: channels == 1,
-            ushort: false,
-            byte: false,
-            median: st.median,
-            bgnoise: st.bgnoise,
-            max: st.max,
-            norm_value: st.norm_value,
-        };
-        astrot_register::find_stars(&lay, layer, &sf, None).stars
+    e.stars.clear();
+    let finder = e.starfinder;
+    let lay = Layer {
+        data: &plane,
+        width,
+        height,
+        mono: channels == 1,
+        ushort: depth != Depth::Float,
+        byte: depth == Depth::Byte,
+        median: st.median,
+        bgnoise: st.bgnoise,
+        max: st.max,
+        norm_value: st.norm_value,
     };
+    let stars = astrot_register::find_stars(&lay, layer, &finder, None).stars;
     if stars.is_empty() {
         return Ok(Outcome::msg("No star found"));
     }
+    let value = st.median + knoise * st.bgnoise;
+    let value = if depth == Depth::Float { value as f32 } else { value.round().clamp(0.0, 65535.0) as f32 };
     let mut written = 0usize;
-    let img = e.image_mut()?;
-    let plane = img.plane_mut(layer).ok_or_else(|| Error::param("ssr", "the layer does not exist"))?;
     for star in &stars {
         let radius = astrot_register::star_radius(star, st.bgnoise, st.median + st.bgnoise);
-        let ymin = 0i64.max((star.ypos - radius - 1.0).round() as i64);
-        let ymax = (height as i64 - 1).min((star.ypos + radius).round() as i64);
-        let xmin = 0i64.max((star.xpos - radius - 1.0).round() as i64);
-        let xmax = (width as i64 - 1).min((star.xpos + radius).round() as i64);
+        let ymin = 0.max(round_to_int(star.ypos - radius - 1.0));
+        let ymax = (height as i32 - 1).min(round_to_int(star.ypos + radius));
+        let xmin = 0.max(round_to_int(star.xpos - radius - 1.0));
+        let xmax = (width as i32 - 1).min(round_to_int(star.xpos + radius));
         for y in ymin..=ymax {
-            let dy = star.ypos - y as f64 - 0.5;
+            let dy = star.ypos - f64::from(y) - 0.5;
+            let row = height - 1 - y as usize;
             for x in xmin..=xmax {
-                let dx = star.xpos - x as f64 - 0.5;
-                if (dx * dx + dy * dy).sqrt() > radius {
-                    continue;
-                }
-                // The star positions are the ones of the engine's display, so the row is flipped
-                // unless the image is already stored top down.
-                let index = if top_down { (y - 1) * width as i64 + x } else { (height as i64 - y) * width as i64 + x };
-                if index >= 0 && (index as usize) < plane.len() {
-                    plane[index as usize] = pixvalue as f32;
+                let dx = star.xpos - f64::from(x) - 0.5;
+                if (dx * dx + dy * dy).sqrt() <= radius {
+                    plane[row * width + x as usize] = value;
                     written += 1;
                 }
             }
         }
     }
+    let samples = if depth == Depth::Float {
+        Samples::Floats(plane)
+    } else {
+        Samples::Words(crate::parx::map_collect(&plane[..], |&x| x.round().clamp(0.0, 65535.0) as u16))
+    };
+    cfa::set_plan_plane(e.image_mut()?, layer, &samples);
     Ok(Outcome::msg(format!("Erased {} stars ({} pixels written).", stars.len(), written)))
 }
 
@@ -2390,6 +2389,80 @@ mod tests {
         assert_eq!(after[size * size - 1], before[size * size - 1]);
     }
 
+    /// `ssr`: the disc is painted on the row the display coordinate of the star names, the plane
+    /// row `h - 1 - ypos` of the row table of `ssr_internal`. The star sits in the middle of a
+    /// frame large enough to hold the whole disc: the centroid of the pixels written is the
+    /// centroid of the star, while the two off-by-one readings `h - y` / `y - 1` of the old inline
+    /// copy put it one row away.
+    #[test]
+    fn ssr_paints_the_star_on_its_own_row() {
+        let (w, h) = (81usize, 81usize);
+        let (cx, cy) = (40.0f64, 40.0f64);
+        let mut img = Image::new(w, h, 1).expect("a frame");
+        {
+            let plane = img.plane_mut(0).expect("the plane");
+            for y in 0..h {
+                for x in 0..w {
+                    let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+                    plane[y * w + x] = (0.1 + 0.8 * (-(dx * dx + dy * dy) / (2.0 * 1.5 * 1.5)).exp()) as f32;
+                }
+            }
+        }
+        let mut e = crate::Engine::new();
+        e.image = Some(img);
+        let before = e.image.as_ref().expect("image").data().to_vec();
+        let out = e.exec_line("ssr").expect("the star removal runs");
+        assert!(out.messages.iter().any(|m| m.starts_with("Erased 1 star")), "{:?}", out.messages);
+        let after = e.image.as_ref().expect("image").data().to_vec();
+        // the centroid of the star as it was drawn, and of the pixels the removal wrote
+        let (mut srow, mut sw) = (0.0f64, 0.0f64);
+        let (mut prow, mut pn) = (0.0f64, 0.0f64);
+        for y in 0..h {
+            for x in 0..w {
+                let v = before[y * w + x];
+                if v > 0.1001 {
+                    srow += y as f64 * f64::from(v - 0.1);
+                    sw += f64::from(v - 0.1);
+                }
+                if (v - after[y * w + x]).abs() > 1e-4 {
+                    prow += y as f64;
+                    pn += 1.0;
+                }
+            }
+        }
+        assert!(pn > 10.0, "the star is painted ({pn} pixels)");
+        let (star, painted) = (srow / sw, prow / pn);
+        assert!((painted - star).abs() < 0.6, "the disc is painted on the row of the star ({star:.2}), not at {painted:.2}");
+    }
+
+    /// `ssr` on a WORD frame: the statistics of the layer are in ADU, so the value painted is
+    /// `round_to_WORD(median + knoise * noise)` in ADU and the samples stay integers. Reading the
+    /// normalised samples with ADU statistics would write a white value over the star.
+    #[test]
+    fn ssr_keeps_the_units_of_a_word_frame() {
+        let (w, h) = (41usize, 41usize);
+        let mut img = Image::new(w, h, 1).expect("a frame");
+        {
+            let plane = img.plane_mut(0).expect("the plane");
+            for y in 0..h {
+                for x in 0..w {
+                    let dx = x as f64 - 20.0;
+                    let dy = y as f64 - 20.0;
+                    let adu = 4096.0 + 60000.0 * (-(dx * dx + dy * dy) / (2.0 * 1.5 * 1.5)).exp();
+                    plane[y * w + x] = (adu.min(65535.0) / 65535.0) as f32;
+                }
+            }
+        }
+        img.meta.source_format = Some(astrot_core::SampleFormat::U16);
+        let mut e = crate::Engine::new();
+        e.image = Some(img);
+        e.exec_line("ssr").expect("the star removal runs");
+        let plane = e.image.as_ref().expect("image").plane(0).expect("plane").to_vec();
+        // the background is 4096 ADU: the star is replaced by a value near it, never by white
+        assert!(plane[20 * w + 20] < 0.08, "{}", plane[20 * w + 20]);
+        assert!((plane[20 * w + 20] - 4096.0 / 65535.0).abs() < 0.01, "{}", plane[20 * w + 20]);
+    }
+
     /// The coefficient is the only argument and may be negative, as the reference takes it.
     #[test]
     fn ssr_parses_the_noise_coefficient() {
@@ -2491,6 +2564,22 @@ mod psf_tests {
         assert!(text.contains("green channel"), "{text}");
         assert!(e.exec_line("psf 3").is_err(), "there is no fourth channel");
         assert!(e.exec_line("psf x").is_err(), "not a number");
+    }
+
+    /// `psf` with an argument that is not a channel number: `process_psf` reads it with
+    /// `g_ascii_strtoull` and refuses the line (`word[1] == next`), on a monochrome frame too,
+    /// where the colour check before it does not run. The parser used to record the bad argument
+    /// and nobody read it, so the fit of the first channel went ahead instead of failing.
+    #[test]
+    fn psf_refuses_an_argument_that_is_not_a_channel() {
+        let mut e = crate::Engine::new();
+        e.image = Some(star_image(1));
+        e.selection = Some(whole(64));
+        let err = e.exec_line("psf x").expect_err("not a channel number");
+        assert!(format!("{err}").contains("starting from 0 for red"), "{err}");
+        assert!(e.exec_line("psf -1").is_err(), "a dash is not a digit either");
+        // a number that is a channel still works
+        assert!(e.exec_line("psf 0").is_ok(), "the only channel of a mono frame");
     }
 
     /// Without a selection, or with one that is too large, there is nothing to fit.
@@ -2983,15 +3072,19 @@ mod psf_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `clearstar`: the star list of the loaded image goes away. AstroT keeps none, so the
-    /// command runs and says nothing, as the engine's does when there is nothing to clear.
+    /// `clearstar`: `clear_stars_list(TRUE)`, the stars the last `findstar` measured go away and
+    /// the command says nothing. The kernel the deconvolution commands build from `Engine::stars`
+    /// is gone after it.
     #[test]
-    fn clearstar_runs_and_says_nothing() {
+    fn clearstar_empties_the_star_list_and_says_nothing() {
         let mut e = crate::Engine::new();
         e.image = Some(star_image(1));
+        e.exec_line("findstar").expect("findstar runs");
+        assert!(!e.stars.is_empty(), "the detector keeps its list");
         let out = e.exec_line("clearstar").expect("clearstar runs");
         assert!(out.messages.is_empty());
         assert!(out.data.is_none());
+        assert!(e.stars.is_empty(), "the list of stars is cleared");
     }
 
     /// `seqsetmag`: the sequence of the session, when the line names none, as in the engine.

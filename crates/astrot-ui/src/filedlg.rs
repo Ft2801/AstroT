@@ -33,6 +33,17 @@ use std::path::{Path, PathBuf};
 
 use crate::state::BrowserMode;
 
+/// Called when a panel of macOS opens (`true`) and when it has answered (`false`): the application
+/// puts the editing keys in its menu bar for that time.
+pub static PANEL_HOOK: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn panel_hook(open: bool) {
+    if let Some(hook) = PANEL_HOOK.get() {
+        hook(open);
+    }
+}
+
 /// The RAW containers the reference lists in the Open dialog when it is built with LibRaw.
 const RAW_EXT: &[&str] = &[
     "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "raf", "pef", "ptx", "raw", "rwl", "mrw", "srw", "erf", "mef",
@@ -126,6 +137,7 @@ impl Spec {
     #[cfg(target_os = "macos")]
     fn show(self) -> Shown {
         use rfd::FileHandle;
+        panel_hook(true);
         let mut d = rfd::AsyncFileDialog::new().set_title(&self.title);
         if let Some(dir) = self.folder() {
             d = d.set_directory(dir);
@@ -185,7 +197,10 @@ impl Waiting {
     pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         match self.future.as_mut().poll(&mut cx) {
-            std::task::Poll::Ready(picked) => Some(self.spec.paths(picked)),
+            std::task::Poll::Ready(picked) => {
+                panel_hook(false);
+                Some(self.spec.paths(picked))
+            }
             std::task::Poll::Pending => None,
         }
     }

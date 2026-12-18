@@ -42,6 +42,20 @@ pub struct ScriptRunnerForm {
     pub file: Option<String>,
 }
 
+/// The folders of the frames that the preprocessing scripts enter.
+const FRAME_FOLDERS: [&str; 4] = ["biases", "darks", "flats", "lights"];
+
+/// The folders of frames that the text enters with `cd`.
+fn frame_folders(text: &str) -> Vec<&'static str> {
+    let entered = |name: &str| {
+        text.lines().any(|l| {
+            let mut words = l.split_whitespace();
+            words.next().is_some_and(|w| w.eq_ignore_ascii_case("cd")) && words.next() == Some(name)
+        })
+    };
+    FRAME_FOLDERS.into_iter().filter(|name| entered(name)).collect()
+}
+
 /// The scripts of the "Predefined" combo.
 const PREDEFINED: &[(&str, &str)] = &[
     ("Auto stretch and save", "autostretch\nsave ${NAME}_stretched"),
@@ -60,6 +74,11 @@ pub struct ScriptBrowserForm {
 }
 
 impl ScriptRunnerForm {
+    /// The folders of frames the script needs that are not in `root`, the working folder.
+    pub fn missing_folders(&self, root: &std::path::Path) -> Vec<&'static str> {
+        frame_folders(&self.text).into_iter().filter(|name| !root.join(name).is_dir()).collect()
+    }
+
     /// `ScriptDialog::onRun`: the text with its variables replaced, one command per line.
     pub fn expanded(&self) -> String {
         let mut text = self.text.clone();
@@ -175,7 +194,12 @@ impl AstroTApp {
                             .max_height(room - 40.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&f.preview).monospace().size(12.0).color(Color32::from_rgb(0xd4, 0xd4, 0xd4)));
+                                ui.label(
+                                    RichText::new(&f.preview)
+                                        .monospace()
+                                        .size(crate::theme::TEXT)
+                                        .color(Color32::from_rgb(0xd4, 0xd4, 0xd4)),
+                                );
                             });
                     });
                 });
@@ -293,11 +317,11 @@ impl AstroTApp {
                                 "warn" => Color32::from_rgb(0xff, 0xa5, 0x00),
                                 _ => t.console_text,
                             };
-                            (format!("{}\n", crate::l10n::t(line)), color)
+                            (format!("{}\n", crate::l10n::t_dyn(line)), color)
                         })
                         .collect();
                     // Selectable as a whole: a drag, Ctrl+A and Ctrl+C copy the output.
-                    crate::qt::log_text(ui, egui::Id::unique(("script_log.text", id)), &runs, egui::FontId::monospace(11.0));
+                    crate::qt::log_text(ui, egui::Id::unique(("script_log.text", id)), &runs, egui::FontId::monospace(crate::theme::TEXT));
                 });
         });
         // The bar of the buttons: one row of fixed height (a layout without a height would take
@@ -335,6 +359,15 @@ impl AstroTApp {
         if run {
             if f.text.trim().is_empty() {
                 f.log.push(("warn".into(), "Please enter or load a script to run.".into()));
+            } else if let missing = f.missing_folders(&self.session.engine.cwd)
+                && !missing.is_empty()
+            {
+                let home = self.session.engine.cwd.display();
+                f.log.push(("error".into(), format!("Missing folders in '{home}': {}", missing.join(", "))));
+                f.log.push((
+                    "warn".into(),
+                    "Choose the folder that holds biases, darks, flats and lights with the house icon at the top left.".into(),
+                ));
             } else {
                 f.log.push(("info".into(), "Running script...".into()));
                 let text = f.expanded();
@@ -409,4 +442,30 @@ fn script_dirs(chosen: std::path::PathBuf) -> Vec<std::path::PathBuf> {
         }
     }
     unique
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_names_the_folders_it_misses() {
+        let dir = std::env::temp_dir().join(format!("astrot script folder {}", std::process::id()));
+        for name in ["lights", "biases"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let text = "# cd flats\ncd biases\nconvert bias -out=../process\ncd ../process\ncd ..\ncd darks\ncd ..\ncd lights\n";
+        let form = ScriptRunnerForm { text: text.into(), ..Default::default() };
+        assert_eq!(form.missing_folders(&dir), ["darks"]);
+        std::fs::create_dir_all(dir.join("darks")).unwrap();
+        assert!(form.missing_folders(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scripts_of_the_application_enter_the_folders_of_the_frames() {
+        assert_eq!(frame_folders(include_str!("../../../scripts/OSC_Preprocessing.atsf")), FRAME_FOLDERS);
+        assert_eq!(frame_folders(include_str!("../../../scripts/OSC_Preprocessing_WithoutDBF.atsf")), ["lights"]);
+    }
 }

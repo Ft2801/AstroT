@@ -76,10 +76,12 @@ pub fn write_config(buf: &mut Vec<u8>, c: &MppConfig) {
     put_i32(buf, c.bitdepth);
     put_i32(buf, c.align_frames_mode as i32);
     put_i32(buf, c.align_frames_search_width);
+    put_pad(buf, 4); // the C struct pads here to 8-align the double (offset 40)
     put_f64(buf, c.align_frames_rectangle_scale_factor);
     put_i32(buf, c.align_frames_border_width);
     put_i32(buf, c.align_frames_rectangle_stride);
     put_i32(buf, c.align_frames_rectangle_black_threshold);
+    put_pad(buf, 4); // pad to 8-align the double (offset 64)
     put_f64(buf, c.align_frames_rectangle_min_fraction);
     put_i32(buf, c.align_frames_average_frame_percent);
     put_bool(buf, c.align_frames_fast_changing_object);
@@ -108,11 +110,11 @@ pub fn write_config(buf: &mut Vec<u8>, c: &MppConfig) {
     put_i32(buf, c.stack_frames_background_patch_size);
     put_bool(buf, c.stack_skip_failed_aps);
     put_bool(buf, c.output_32bit);
-    put_pad(buf, 6);
+    put_pad(buf, 2); // pad to 8-align the double (offset 184)
     put_f64(buf, c.output_scale);
     put_bool(buf, c.alignment_points_zero_mean);
     put_bool(buf, c.alignment_points_refine_reference);
-    put_pad(buf, 6);
+    put_pad(buf, 2); // pad to 4-align the int (offset 196)
     put_i32(buf, c.alignment_points_reference_frames);
     put_f64(buf, c.alignment_points_smooth_radius);
     put_i32(buf, c.alignment_points_step);
@@ -185,10 +187,17 @@ fn read_config(cur: &mut Cursor) -> Result<MppConfig, String> {
         _ => MppAlignMode::Surface,
     };
     c.align_frames_search_width = cur.i32()?;
+    cur.pad(4)?;
     c.align_frames_rectangle_scale_factor = cur.f64()?;
+    // Versions up to 1.0.4 wrote this field four bytes earlier: what is read here is then not a
+    // factor at all, and every field after it would be wrong too.
+    if !(0.01..=1000.0).contains(&c.align_frames_rectangle_scale_factor) {
+        return Err("the sidecar was written with an older layout: register the sequence again".into());
+    }
     c.align_frames_border_width = cur.i32()?;
     c.align_frames_rectangle_stride = cur.i32()?;
     c.align_frames_rectangle_black_threshold = cur.i32()?;
+    cur.pad(4)?;
     c.align_frames_rectangle_min_fraction = cur.f64()?;
     c.align_frames_average_frame_percent = cur.i32()?;
     c.align_frames_fast_changing_object = cur.bool_()?;
@@ -217,11 +226,11 @@ fn read_config(cur: &mut Cursor) -> Result<MppConfig, String> {
     c.stack_frames_background_patch_size = cur.i32()?;
     c.stack_skip_failed_aps = cur.bool_()?;
     c.output_32bit = cur.bool_()?;
-    cur.pad(6)?;
+    cur.pad(2)?;
     c.output_scale = cur.f64()?;
     c.alignment_points_zero_mean = cur.bool_()?;
     c.alignment_points_refine_reference = cur.bool_()?;
-    cur.pad(6)?;
+    cur.pad(2)?;
     c.alignment_points_reference_frames = cur.i32()?;
     c.alignment_points_smooth_radius = cur.f64()?;
     c.alignment_points_step = cur.i32()?;
@@ -565,6 +574,108 @@ mod tests {
         assert!((back.cfg.alignment_points_penalty_factor - run.cfg.alignment_points_penalty_factor).abs() < 1e-15);
         assert_eq!(back.cfg.output_scale, run.cfg.output_scale);
         assert_eq!(back.cfg.stack_method, run.cfg.stack_method);
+    }
+
+    /// The config blob is the raw `mpp_config_t` snapshot: the field offsets must be the
+    /// ones of the 64-bit C struct (`offsetof`), not merely a self-consistent layout.
+    #[test]
+    fn config_blob_matches_the_c_struct_offsets() {
+        // offsets from gcc x86-64 for `struct mpp_config` (v16, 47 fields, sizeof 224)
+        const C: &[(&str, usize)] = &[
+            ("frames_gauss_width", 0),
+            ("align_frames_sampling_stride", 4),
+            ("rank_laplacian_alpha", 8),
+            ("rank_float_precision", 16),
+            ("frames_normalization", 17),
+            ("frames_normalization_threshold", 20),
+            ("bitdepth", 24),
+            ("align_frames_mode", 28),
+            ("align_frames_search_width", 32),
+            ("align_frames_rectangle_scale_factor", 40),
+            ("align_frames_border_width", 48),
+            ("align_frames_rectangle_stride", 52),
+            ("align_frames_rectangle_black_threshold", 56),
+            ("align_frames_rectangle_min_fraction", 64),
+            ("align_frames_average_frame_percent", 72),
+            ("align_frames_fast_changing_object", 76),
+            ("align_frames_best_frames_window_extension", 80),
+            ("align_frames_seed_from_regdata", 84),
+            ("alignment_points_half_box_width", 88),
+            ("alignment_points_search_width", 92),
+            ("alignment_points_brightness_threshold", 96),
+            ("alignment_points_contrast_threshold", 100),
+            ("alignment_points_structure_threshold", 104),
+            ("alignment_points_dim_fraction_threshold", 112),
+            ("alignment_points_local_search_subpixel", 120),
+            ("alignment_points_frame_percent", 124),
+            ("alignment_points_frame_number", 128),
+            ("stack_frame_percent", 132),
+            ("stack_frame_number", 136),
+            ("alignment_points_rank_pixel_stride", 140),
+            ("alignment_points_de_warp", 144),
+            ("alignment_points_penalty_factor", 152),
+            ("stack_frames_background_fraction", 160),
+            ("stack_frames_background_blend_threshold", 168),
+            ("stack_frames_background_patch_size", 176),
+            ("stack_skip_failed_aps", 180),
+            ("output_32bit", 181),
+            ("output_scale", 184),
+            ("alignment_points_zero_mean", 192),
+            ("alignment_points_refine_reference", 193),
+            ("alignment_points_reference_frames", 196),
+            ("alignment_points_smooth_radius", 200),
+            ("alignment_points_step", 208),
+            ("stack_method", 212),
+            ("debayer_method", 216),
+            ("avi_bayer_pattern", 220),
+        ];
+        // Distinctive values so every field is recognisable in the blob.
+        let cfg = MppConfig {
+            frames_gauss_width: 0x1111_1111,
+            align_frames_rectangle_scale_factor: f64::from_bits(0x4045_0000_0000_0000),
+            align_frames_rectangle_min_fraction: f64::from_bits(0x4056_0000_0000_0000),
+            align_frames_average_frame_percent: 0x1222_2222,
+            align_frames_best_frames_window_extension: 0x1333_3333,
+            alignment_points_half_box_width: 0x1444_4444,
+            alignment_points_structure_threshold: f64::from_bits(0x4057_0000_0000_0000),
+            alignment_points_frame_percent: 0x1555_5555,
+            alignment_points_rank_pixel_stride: 0x1666_6666,
+            alignment_points_penalty_factor: f64::from_bits(0x4058_0000_0000_0000),
+            stack_frames_background_patch_size: 0x1777_7777,
+            output_scale: f64::from_bits(0x4060_0000_0000_0000),
+            alignment_points_reference_frames: 0x1888_8888,
+            alignment_points_smooth_radius: f64::from_bits(0x4061_0000_0000_0000),
+            alignment_points_step: 0x1999_9999,
+            stack_method: MppStackMethod::Warp,
+            avi_bayer_pattern: MppAviBayer::Grbg,
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        buf.extend_from_slice(SIDECAR_MAGIC);
+        put_u32(&mut buf, SIDECAR_VERSION);
+        put_u32(&mut buf, 0);
+        let base = buf.len();
+        write_config(&mut buf, &cfg);
+        assert_eq!(buf.len() - base, 224, "sizeof(mpp_config_t)");
+        let at = |off: usize| base + off;
+        assert_eq!(i32::from_le_bytes(buf[at(0)..at(4)].try_into().unwrap()), 0x1111_1111);
+        assert_eq!(f64::from_le_bytes(buf[at(40)..at(48)].try_into().unwrap()), cfg.align_frames_rectangle_scale_factor);
+        assert_eq!(f64::from_le_bytes(buf[at(64)..at(72)].try_into().unwrap()), cfg.align_frames_rectangle_min_fraction);
+        assert_eq!(i32::from_le_bytes(buf[at(72)..at(76)].try_into().unwrap()), 0x1222_2222);
+        assert_eq!(i32::from_le_bytes(buf[at(80)..at(84)].try_into().unwrap()), 0x1333_3333);
+        assert_eq!(i32::from_le_bytes(buf[at(88)..at(92)].try_into().unwrap()), 0x1444_4444);
+        assert_eq!(f64::from_le_bytes(buf[at(104)..at(112)].try_into().unwrap()), cfg.alignment_points_structure_threshold);
+        assert_eq!(i32::from_le_bytes(buf[at(124)..at(128)].try_into().unwrap()), 0x1555_5555);
+        assert_eq!(i32::from_le_bytes(buf[at(140)..at(144)].try_into().unwrap()), 0x1666_6666);
+        assert_eq!(f64::from_le_bytes(buf[at(152)..at(160)].try_into().unwrap()), cfg.alignment_points_penalty_factor);
+        assert_eq!(i32::from_le_bytes(buf[at(176)..at(180)].try_into().unwrap()), 0x1777_7777);
+        assert_eq!(f64::from_le_bytes(buf[at(184)..at(192)].try_into().unwrap()), cfg.output_scale);
+        assert_eq!(i32::from_le_bytes(buf[at(196)..at(200)].try_into().unwrap()), 0x1888_8888);
+        assert_eq!(f64::from_le_bytes(buf[at(200)..at(208)].try_into().unwrap()), cfg.alignment_points_smooth_radius);
+        assert_eq!(i32::from_le_bytes(buf[at(208)..at(212)].try_into().unwrap()), 0x1999_9999);
+        assert_eq!(i32::from_le_bytes(buf[at(212)..at(216)].try_into().unwrap()), 1, "stack_method Warp");
+        assert_eq!(i32::from_le_bytes(buf[at(220)..at(224)].try_into().unwrap()), 5, "avi_bayer Grbg");
+        let _ = C;
     }
 
     #[test]

@@ -242,6 +242,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Anzeigemodi:** Linear, Auto Stretch, Histogramm, ArcSinh, Quadratwurzel und Logarithmisch",
     ),
     (
+        "**Display Snapshot:** saves as PNG, or copies to the clipboard, the image as you see it on the screen; its data does not change.",
+        "**Istantanea della vista:** salva in PNG, o copia negli appunti, l'immagine come la vedi sullo schermo; i suoi dati non cambiano.",
+        "**Captura de la vista:** guarda en PNG, o copia al portapapeles, la imagen tal como la ves en pantalla; sus datos no cambian.",
+        "**Instantané de l'affichage :** enregistre en PNG, ou copie dans le presse-papiers, l'image telle que vous la voyez à l'écran ; ses données ne changent pas.",
+        "**Schnappschuss der Ansicht:** speichert das Bild so, wie Sie es auf dem Bildschirm sehen, als PNG oder kopiert es in die Zwischenablage; seine Daten ändern sich nicht.",
+    ),
+    (
         "**Drag & Drop:** Drag files directly onto the workspace",
         "**Trascina e rilascia:** trascina i file direttamente nell'area di lavoro",
         "**Arrastrar y soltar:** arrastra los archivos directamente al área de trabajo",
@@ -487,11 +494,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Optionale Modelle:** Verwalten Sie herunterladbare KI-Modelle in den Einstellungen und konfigurieren Sie dort erforderliche externe Werkzeuge.",
     ),
     (
-        "**Or run a script:** the scripts of the Script Runner chain these four steps in one click, for color cameras, mono cameras and mosaics.",
-        "**Oppure avvia uno script:** gli script dello Script Runner concatenano questi quattro passaggi con un clic, per camere a colori, monocromatiche e mosaici.",
-        "**O ejecuta un script:** los scripts del Script Runner encadenan estos cuatro pasos con un clic, para cámaras a color, monocromas y mosaicos.",
-        "**Ou lancez un script :** les scripts du Script Runner enchaînent ces quatre étapes en un clic, pour les caméras couleur, monochromes et les mosaïques.",
-        "**Oder starten Sie ein Skript:** Die Skripte des Script Runner verketten diese vier Schritte mit einem Klick, für Farb- und Monochromkameras sowie Mosaike.",
+        "**Or run a script:** put the frames in the folders biases, darks, flats and lights, choose the folder that holds them with the house icon at the top left and run a script such as OSC_Preprocessing (Stacking, Run Script): it does these four steps in one click, for color cameras, mono cameras and mosaics.",
+        "**Oppure avvia uno script:** metti i frame nelle cartelle biases, darks, flats e lights, scegli la cartella che le contiene con l'icona della casa in alto a sinistra e avvia uno script come OSC_Preprocessing (Stacking, Esegui Script): fa questi quattro passaggi con un clic, per camere a colori, monocromatiche e mosaici.",
+        "**O ejecuta un script:** pon los frames en las carpetas biases, darks, flats y lights, elige la carpeta que las contiene con el icono de la casa arriba a la izquierda y ejecuta un script como OSC_Preprocessing (Apilado, Ejecutar Script): hace estos cuatro pasos con un clic, para cámaras a color, monocromas y mosaicos.",
+        "**Ou lancez un script :** placez les images dans les dossiers biases, darks, flats et lights, choisissez le dossier qui les contient avec l'icône de la maison en haut à gauche et lancez un script comme OSC_Preprocessing (Empilement, Exécuter le script) : il réalise ces quatre étapes en un clic, pour les caméras couleur, monochromes et les mosaïques.",
+        "**Oder starten Sie ein Skript:** Legen Sie die Frames in die Ordner biases, darks, flats und lights, wählen Sie den Ordner, der sie enthält, mit dem Haussymbol oben links und starten Sie ein Skript wie OSC_Preprocessing (Stacking, Skript ausführen): Es erledigt diese vier Schritte mit einem Klick, für Farb- und Monochromkameras sowie Mosaike.",
     ),
     (
         "**Overlap Normalization:** Levels the frames of a mosaic by measuring only the areas they share, using the statistics stored in the sequence file.",
@@ -634,6 +641,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**SCNR:** Optionale Entfernung des Grünrauschens während des Stretchings.",
     ),
     (
+        "**Script Console:** opens the JavaScript console in the panel on the right.",
+        "**Console degli script:** apre la console JavaScript nel pannello a destra.",
+        "**Consola de scripts:** abre la consola JavaScript en el panel de la derecha.",
+        "**Console de scripts :** ouvre la console JavaScript dans le panneau de droite.",
+        "**Skriptkonsole:** öffnet die JavaScript-Konsole im rechten Bereich.",
+    ),
+    (
         "**Separate the stars (optional):** create starless and stars-only layers so the background object and stars can be processed separately, then recombine them.",
         "**Separa le stelle (facoltativo):** crea livelli senza stelle e con le sole stelle, così da elaborare separatamente l’oggetto e le stelle, quindi ricomponili.",
         "**Separar las estrellas (opcional):** crea capas sin estrellas y solo con estrellas para procesar por separado el objeto de fondo y las estrellas; después, vuelve a combinarlas.",
@@ -746,6 +760,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Unterstützte Modi:** Normal, Multiplizieren, Negativ multiplizieren, Überlagern, Addieren, Subtrahieren, Differenz, Weiches Licht, Hartes Licht.",
     ),
     (
+        "**Tile Images:** places the open images side by side, in a grid, in columns or in rows.",
+        "**Affianca immagini:** mette le immagini aperte una accanto all'altra, in griglia, in colonne o in righe.",
+        "**Mosaico de imágenes:** coloca las imágenes abiertas una junto a otra, en cuadrícula, en columnas o en filas.",
+        "**Disposer les images :** place les images ouvertes côte à côte, en grille, en colonnes ou en lignes.",
+        "**Bilder anordnen:** legt die geöffneten Bilder nebeneinander, als Raster, in Spalten oder in Zeilen.",
+    ),
+    (
         "**Transformation:** Computes translation, rotation, and optional scale corrections",
         "**Trasformazione:** calcola traslazione, rotazione e, se richiesto, correzioni di scala",
         "**Transformación:** calcula traslación, rotación y, si se pide, correcciones de escala",
@@ -779,6 +800,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Mosaico de vistas:** cuadrícula inteligente, disposición vertical y horizontal",
         "**Mosaïque des vues :** grille intelligente, disposition verticale et horizontale",
         "**Ansichten kacheln:** Intelligentes Raster, vertikale und horizontale Anordnung",
+    ),
+    (
+        "**WCS Grid & Compass:** draws the lines of right ascension and declination and the directions of north and east over a plate-solved image.",
+        "**Griglia WCS e bussola:** disegna le linee di ascensione retta e declinazione e le direzioni nord ed est su un'immagine risolta astrometricamente.",
+        "**Cuadrícula WCS y brújula:** dibuja las líneas de ascensión recta y declinación y las direcciones norte y este sobre una imagen resuelta astrométricamente.",
+        "**Grille WCS et boussole :** trace les lignes d'ascension droite et de déclinaison et les directions nord et est sur une image résolue astrométriquement.",
+        "**WCS-Gitter und Kompass:** zeichnet die Linien von Rektaszension und Deklination sowie die Richtungen Nord und Ost über ein astrometrisch gelöstes Bild.",
     ),
     (
         "**Winsorized Sigma:** Similar to Kappa-Sigma but replaces outliers with clipped values instead of rejecting them completely.",
@@ -950,14 +978,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "D’autres outils colorimétriques permettent la correction sélective de la luminance, la balance des blancs, la gestion des profils ICC, le renforcement des structures sombres et la composition RVB à partir de fichiers séparés. Les références de relevés du ciel en ligne peuvent être récupérées ou supprimées du cache local.",
         "Weitere Farbwerkzeuge ermöglichen selektive Luminanzkorrektur, Weißabgleich, ICC-Profilverwaltung, die Hervorhebung dunkler Strukturen und die RGB-Komposition aus separaten Dateien. Referenzbilder aus Online-Himmelsdurchmusterungen lassen sich abrufen oder aus dem lokalen Zwischenspeicher entfernen.",
     ),
-    ("Additional Filters", "Filtri aggiuntivi", "Filtros adicionales", "Filtres supplémentaires", "Weitere Filter"),
-    (
-        "Additional filters cover deconvolution, denoising, unsharp sharpening, wavelets, frequency separation, edge-preserving filtering, banding and linear-defect removal, cosmetic correction, isophote modeling, negative processing, and dark-structure enhancement.",
-        "I filtri aggiuntivi coprono deconvoluzione, riduzione rumore, maschera di contrasto, wavelet, separazione delle frequenze, filtro che preserva i bordi, riduzione del banding e dei difetti lineari, correzione cosmetica, modellatore di isofote, elaborazione in negativo e miglioramento delle strutture scure.",
-        "Los filtros adicionales incluyen deconvolución, reducción de ruido, máscara de enfoque, wavelets, separación de frecuencias, filtrado que preserva los bordes, eliminación de bandas y defectos lineales, corrección cosmética, modelado de isofotas, procesamiento negativo y realce de estructuras oscuras.",
-        "Les filtres supplémentaires couvrent la déconvolution, la réduction du bruit, le masque flou, les ondelettes, la séparation de fréquences, le filtrage préservant les bords, la réduction des bandes et des défauts linéaires, la correction cosmétique, la modélisation d'isophotes, le traitement négatif et le renforcement des structures sombres.",
-        "Weitere Filter umfassen Dekonvolution, Rauschminderung, Unscharfmaske, Wavelets, Frequenztrennung, kantenerhaltende Filterung, Banding- und Liniendefekt-Entfernung, kosmetische Korrektur, Isophoten-Modellierung, Negativbearbeitung und Verstärkung dunkler Strukturen.",
-    ),
     (
         "Additional filters include deconvolution, denoising, unsharp sharpening, digital development, frequency separation, edge-preserving filtering, threshold operations, banding and line-defect correction, cosmetic correction, isophote modeling, and negative processing.",
         "Gli altri filtri comprendono deconvoluzione, riduzione del rumore, maschera di contrasto, sviluppo digitale, separazione delle frequenze, filtri che preservano i bordi, soglie, correzione del banding e dei difetti lineari, correzione cosmetica, modellazione delle isofote e trattamento in negativo.",
@@ -1008,13 +1028,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "ASTAP löst, wenn installiert, offline mit seiner eigenen Sterndatenbank, auch ohne bekannte Feldmitte",
     ),
     (
-        "Astrometry and Sky Views",
-        "Astrometria e viste celesti",
-        "Astrometría y vistas del cielo",
-        "Astrométrie et cartes du ciel",
-        "Astrometrie und Himmelsansichten",
-    ),
-    (
         "Astrophotography Processing Guide",
         "Guida all’elaborazione di immagini astronomiche",
         "Guía de procesamiento de imágenes astronómicas",
@@ -1037,32 +1050,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "BlurXTerminator, StarXTerminator und NoiseXTerminator laufen über die RCAstro-Befehlszeile, die separat von der RCAstro-Website installiert wird.",
     ),
     (
-        "Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.",
-        "Le operazioni sui canali comprendono anche lo scambio di rosso e blu, la conversione da monocromatico a RGB e l'estrazione in banda stretta.",
-        "Las operaciones de canal también incluyen el intercambio de rojo y azul, la conversión de monocromo a RGB y la extracción de banda estrecha.",
-        "Les opérations sur les canaux comprennent aussi l’inversion du rouge et du bleu, la conversion du monochrome en RVB et l’extraction en bande étroite.",
-        "Zu den Kanaloperationen gehören auch das Vertauschen von Rot und Blau, die Umwandlung von Monochrom nach RGB und die Schmalbandextraktion.",
-    ),
-    (
         "Closing Project: Use Project > Close Workspace Project to deactivate the current project",
         "Chiusura del progetto: usa Progetto > Chiudi progetto di lavoro per disattivare il progetto corrente",
         "Cierre del proyecto: usa Proyecto > Cerrar proyecto de trabajo para desactivar el proyecto actual",
         "Fermeture du projet : utilisez Projet > Fermer le projet de travail pour désactiver le projet courant",
         "Projekt schließen: Verwenden Sie Projekt > Arbeitsprojekt schließen, um das aktuelle Projekt zu deaktivieren",
-    ),
-    (
-        "Color and Reference Tools",
-        "Strumenti per colore e riferimenti",
-        "Herramientas de color y referencias",
-        "Outils de couleur et de référence",
-        "Werkzeuge für Farbe und Referenzen",
-    ),
-    (
-        "Color management also includes selective luminance correction, white balance, Digital Development (DDP), linear matching to a reference, HiPS sky-survey references, ICC-profile tools, and soft proofing.",
-        "La gestione colore include anche correzione selettiva della luminanza, bilanciamento del bianco, Sviluppo digitale (DDP), corrispondenza lineare al riferimento, riferimenti da rilievi HiPS, strumenti per profili ICC e prova colore.",
-        "La gestión del color también incluye corrección selectiva de luminancia, balance de blancos, Desarrollo digital (DDP), coincidencia lineal con una referencia, referencias de sondeos HiPS, herramientas de perfiles ICC y prueba en pantalla.",
-        "La gestion des couleurs inclut également la correction sélective de luminance, la balance des blancs, le Développement numérique (DDP), la correspondance linéaire à une référence, les références de relevés HiPS, les outils de profils ICC et l'épreuvage écran.",
-        "Die Farbverwaltung umfasst außerdem selektive Luminanzkorrektur, Weißabgleich, Digitale Entwicklung (DDP), lineare Anpassung an eine Referenz, HiPS-Himmelsdurchmusterungs-Referenzen, ICC-Profil-Werkzeuge und Softproofing.",
     ),
     (
         "Combine narrowband data, merge exposures, match an image to a reference, and fit channel levels. Planetary tools add solar, lunar, and planetary processing, derotation, wavelets, projections, and solar post-processing.",
@@ -1081,13 +1073,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Commands of the Scripts", "Comandi degli script", "Comandos de los scripts", "Commandes des scripts", "Befehle der Skripte"),
     ("Consoles and Logs", "Console e log", "Consolas y registros", "Consoles et journaux", "Konsolen und Protokolle"),
     (
-        "Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.",
-        "Copia, aggiungi o rimuovi soluzioni astrometriche; esamina o correggi la distorsione del campo, rimuovi quella SIP, crea proiezioni di mappe celesti, esplora le posizioni degli oggetti e calcola la rotazione di campo per montature altazimutali.",
-        "Copia, añade o elimina soluciones astrométricas; inspecciona o corrige la distorsión del campo, elimina la distorsión SIP, crea proyecciones de mapas celestes, explora posiciones de objetos y calcula la rotación de campo para monturas altazimutales.",
-        "Copiez, ajoutez ou supprimez des solutions astrométriques ; examinez ou corrigez la distorsion du champ, supprimez la distorsion SIP, créez des projections cartographiques du ciel, explorez la position des objets et calculez la rotation de champ pour les montures altazimutales.",
-        "Astrometrische Lösungen lassen sich kopieren, hinzufügen oder entfernen; außerdem können Sie Feldverzerrungen prüfen oder korrigieren, SIP-Verzerrungen aufheben, Himmelskarten projizieren, Objektpositionen erkunden und die Feldrotation für Alt-Az-Montierungen berechnen.",
-    ),
-    (
         "Corrects residual optical aberrations of the stars, such as coma and astigmatism, with an ONNX model.",
         "Corregge le aberrazioni ottiche residue delle stelle, come coma e astigmatismo, con un modello ONNX.",
         "Corrige las aberraciones ópticas residuales de las estrellas, como el coma y el astigmatismo, con un modelo ONNX.",
@@ -1100,13 +1085,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Crea una tabla, añade, elimina o vacía filas y enumera las tablas abiertas",
         "Créez une table, ajoutez, supprimez ou videz des lignes et listez les tables ouvertes",
         "Tabelle erstellen, Zeilen hinzufügen, löschen oder leeren und offene Tabellen auflisten",
-    ),
-    (
-        "Create Master Frames: stack multiple bias/dark/flat exposures per filter",
-        "Crea i master: impila più esposizioni di bias/dark/flat per filtro",
-        "Crea los masters: apila varias exposiciones de bias/dark/flat por filtro",
-        "Créez les masters : empilez plusieurs poses de bias/dark/flat par filtre",
-        "Master-Frames erstellen: mehrere Bias-/Dark-/Flat-Aufnahmen pro Filter stapeln",
     ),
     ("Ctrl + | Zoom in", "Ctrl + | Ingrandisci", "Ctrl + | Acercar", "Ctrl + | Zoom avant", "Strg + | Vergrößern"),
     ("Ctrl - | Zoom out", "Ctrl - | Riduci", "Ctrl - | Alejar", "Ctrl - | Zoom arrière", "Strg - | Verkleinern"),
@@ -1179,34 +1157,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Jeder Befehl mit allen Optionen wird von `help` in der Konsole und in der Befehlsreferenz der Dokumentation (docs/commands.md) aufgeführt.",
     ),
     (
-        "Exports and Views",
-        "Esportazione e visualizzazione",
-        "Exportación y visualización",
-        "Exportation et affichage",
-        "Export und Anzeige",
-    ),
-    (
         "Exposure, brightness, contrast, highlights, shadows, whites and blacks",
         "Esposizione, luminosità, contrasto, alte luci, ombre, bianchi e neri",
         "Exposición, brillo, contraste, altas luces, sombras, blancos y negros",
         "Exposition, luminosité, contraste, hautes lumières, ombres, blancs et noirs",
         "Belichtung, Helligkeit, Kontrast, Lichter, Schatten, Weiß und Schwarz",
     ),
-    (
-        "File utilities batch-edit headers or rename files, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.",
-        "Gli strumenti per i file modificano intestazioni o rinominano file in batch e organizzano pacchetti e flussi di lavoro. Gli strumenti di finitura includono prova colore e firme; un ulteriore esportatore prepara le immagini per la condivisione online o l’analisi.",
-        "Las herramientas de archivos modifican encabezados o renombran archivos por lotes y organizan paquetes y flujos de trabajo. Las herramientas finales incluyen prueba de color y firmas; otro exportador prepara imágenes para compartir en línea o analizarlas.",
-        "Les outils de fichiers modifient des en-têtes ou renomment des fichiers par lots et organisent ensembles et flux de travail. Les outils de finition comprennent l’épreuvage et les signatures ; un autre exportateur prépare les images pour le partage en ligne ou l’analyse.",
-        "Die Dateiverwaltung bearbeitet Kopfzeilen oder benennt Dateien stapelweise um und verwaltet Sammlungen und Abläufe. Zur Fertigstellung gibt es Softproof und Signaturen; ein weiterer Export bereitet Bilder zum Teilen oder Analysieren vor.",
-    ),
     ("FITS Bundle Export", "Esportazione pacchetto FITS", "Exportación de paquete FITS", "Export de paquet FITS", "FITS-Paket-Export"),
-    (
-        "Fits the channels of a color image linearly to a reference channel (the brightest, the faintest, or R, G or B), or a mono image to a reference file. Useful before combining separate channels into a color image.",
-        "Adatta linearmente i canali di un'immagine a colori a un canale di riferimento (il più luminoso, il più debole, oppure R, G o B), o un'immagine mono a un file di riferimento. Utile prima di combinare canali separati in un'immagine a colori.",
-        "Ajusta linealmente los canales de una imagen en color a un canal de referencia (el más brillante, el más débil, o R, G o B), o una imagen mono a un archivo de referencia. Útil antes de combinar canales separados en una imagen en color.",
-        "Ajuste linéairement les canaux d'une image couleur sur un canal de référence (le plus lumineux, le plus faible, ou R, V ou B), ou une image mono sur un fichier de référence. Utile avant de combiner des canaux séparés en une image couleur.",
-        "Passt die Kanäle eines Farbbilds linear an einen Referenzkanal an (den hellsten, den schwächsten oder R, G oder B) oder ein Monobild an eine Referenzdatei. Nützlich, bevor getrennte Kanäle zu einem Farbbild kombiniert werden.",
-    ),
     (
         "Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.",
         "Segui questi passaggi in ordine. L'ordine è importante: ogni passaggio prepara i dati per il successivo e alcuni strumenti funzionano solo su dati lineari, prima dello stretch.",
@@ -1255,13 +1212,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Las herramientas de imagen redimensionan el lienzo, recortan un rectángulo ecuatorial y convierten imágenes, capturas RAW o carpetas completas en secuencias.",
         "Les outils d’image redimensionnent la toile, recadrent un rectangle équatorial et convertissent des images, des prises de vue RAW ou des dossiers entiers en séquences.",
         "Bildwerkzeuge ändern die Leinwandgröße, schneiden ein äquatoriales Rechteck aus und wandeln Bilder, RAW-Aufnahmen oder ganze Ordner in Sequenzen um.",
-    ),
-    (
-        "Image utilities resize the canvas, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.",
-        "Gli strumenti per le immagini ridimensionano la tela, ritagliano un rettangolo equatoriale e convertono immagini, acquisizioni RAW o intere cartelle in sequenze. Lo stacking in diretta integra i nuovi frame; un flusso combinato di registrazione e stacking allinea e unisce una sequenza in un’unica operazione.",
-        "Las herramientas de imagen redimensionan el lienzo, recortan un rectángulo ecuatorial y convierten imágenes, capturas RAW o carpetas completas en secuencias. El apilado en directo integra los fotogramas entrantes, mientras que un flujo combinado de registro y apilado alinea y combina una secuencia en una sola operación.",
-        "Les outils d’image redimensionnent la toile, recadrent un rectangle équatorial et convertissent des images, des prises de vue RAW ou des dossiers entiers en séquences. L’empilement en direct intègre les nouvelles images ; un flux combinant alignement et empilement aligne et combine une séquence en une seule opération.",
-        "Bildwerkzeuge ändern die Leinwandgröße, schneiden ein äquatoriales Rechteck aus und wandeln Bilder, RAW-Aufnahmen oder ganze Ordner in Sequenzen um. Live-Stacking fügt eintreffende Frames hinzu; ein kombinierter Ablauf richtet eine Sequenz aus und stapelt sie in einem Schritt.",
     ),
     (
         "Images created by a tool have no file yet: closing them, or AstroT, asks whether to keep them",
@@ -1342,13 +1292,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Weitere Filter umfassen Dekonvolution und Rauschminderung, Unscharfmaskierung und digitale Entwicklung, Frequenztrennung, kantenbewahrende und Schwellwertfilter, Korrekturen von Banding, Linienfehlern und Bildfehlern, Isophotenmodellierung, Negativverarbeitung sowie Leucht-, Bloom- und Vignettierungseffekte.",
     ),
     (
-        "Planetary tools add solar, lunar, and planetary processing (SLaP), derotation, planetary wavelets, projections, and solar post-processing.",
-        "Gli strumenti planetari aggiungono l'elaborazione solare, lunare e planetaria (SLaP), la derotazione, le wavelet planetarie, le proiezioni e la post-elaborazione solare.",
-        "Las herramientas planetarias añaden procesamiento solar, lunar y planetario (SLaP), derrotación, wavelets planetarias, proyecciones y posprocesado solar.",
-        "Les outils planétaires ajoutent le traitement solaire, lunaire et planétaire (SLaP), la dérotation, les ondelettes planétaires, les projections et le post-traitement solaire.",
-        "Planetenwerkzeuge ergänzen Sonnen-, Mond- und Planetenbearbeitung (SLaP), Derotation, Planeten-Wavelets, Projektionen und Sonnennachbearbeitung.",
-    ),
-    (
         "Primary and secondary spikes, halos and rainbow effects with their own sliders",
         "Spike primari e secondari, aloni ed effetti arcobaleno con i propri cursori",
         "Picos primarios y secundarios, halos y efectos de arcoíris con sus propios controles",
@@ -1361,13 +1304,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Proyectos, exportación y visualización",
         "Projets, exportation et affichage",
         "Projekte, Export und Anzeige",
-    ),
-    (
-        "PSF and Optical Diagnostics",
-        "PSF e diagnostica ottica",
-        "PSF y diagnóstico óptico",
-        "PSF et diagnostic optique",
-        "PSF und Optikdiagnose",
     ),
     (
         "RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.",
@@ -1419,13 +1355,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Speichern und Löschen: Speichern Sie das aktuelle Projekt oder legen Sie eine benannte Kopie an; das Löschen eines Projekts entfernt seinen Datenordner und bietet an, die darauf verweisenden Projektdateien zu löschen",
     ),
     (
-        "Save Checkpoint preserves a restorable working state; metadata export records image information as JSON. Save also writes WebP pictures, and FITS files can be gathered into multi-extension bundles.",
-        "Il salvataggio di un checkpoint conserva uno stato di lavoro ripristinabile; l’esportazione dei metadati registra le informazioni dell’immagine in formato JSON. Il salvataggio scrive anche immagini WebP, e i file FITS si possono riunire in pacchetti multi-estensione.",
-        "Guardar un punto de control conserva un estado de trabajo recuperable; la exportación de metadatos registra información de la imagen en formato JSON. Guardar también escribe imágenes WebP, y los archivos FITS se pueden reunir en paquetes de varias extensiones.",
-        "L’enregistrement d’un point de contrôle préserve un état de travail restaurable ; l’export des métadonnées enregistre les informations de l’image au format JSON. L’enregistrement écrit aussi des images WebP, et les fichiers FITS peuvent être réunis en ensembles à extensions multiples.",
-        "Ein Wiederherstellungspunkt bewahrt einen wiederherstellbaren Arbeitsstand; der Metadatenexport hält Bildinformationen im JSON-Format fest. Speichern schreibt auch WebP-Bilder, und FITS-Dateien lassen sich zu mehrteiligen Datensätzen bündeln.",
-    ),
-    (
         "Save Checkpoint preserves a restorable working state; metadata export records image information. Export images or multi-extension bundles in supported formats for further processing or presentation.",
         "Salva checkpoint conserva uno stato di lavoro ripristinabile; l’esportazione dei metadati registra le informazioni dell’immagine. Esporta immagini o pacchetti multi-estensione nei formati supportati per ulteriori elaborazioni o presentazioni.",
         "Guardar un punto de control conserva un estado de trabajo recuperable; la exportación de metadatos registra información de la imagen. Exporta imágenes o paquetes de varias extensiones en formatos compatibles para seguir procesándolos o presentarlos.",
@@ -1445,13 +1374,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Los scripts automatizan flujos de procesamiento repetibles:",
         "Les scripts automatisent les flux de traitement répétables :",
         "Skripte automatisieren wiederholbare Verarbeitungsabläufe:",
-    ),
-    (
-        "Search, query, and export catalogues; manage local catalogue data; compare magnitudes; measure stars, estimate signal-to-noise, screen for transient objects, and export observations.",
-        "Cerca, interroga ed esporta cataloghi; gestisci dati locali; confronta le magnitudini; misura le stelle, stima il rapporto segnale/rumore, cerca oggetti transitori ed esporta osservazioni.",
-        "Busca, consulta y exporta catálogos; gestiona datos locales; compara magnitudes; mide estrellas, estima la relación señal/ruido, busca objetos transitorios y exporta observaciones.",
-        "Recherchez, interrogez et exportez des catalogues ; gérez des données locales ; comparez des magnitudes ; mesurez les étoiles, estimez le rapport signal/bruit, repérez des objets transitoires et exportez les observations.",
-        "Kataloge lassen sich durchsuchen, abfragen und exportieren; lokale Daten können verwaltet, Helligkeiten verglichen, Sterne vermessen, das Signal-Rausch-Verhältnis geschätzt, Transienten gesucht und Beobachtungen exportiert werden.",
     ),
     (
         "Second mode: aligns the R, G and B channels of one colour image on a reference channel",
@@ -1475,13 +1397,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Sequenz- und Dateiverwaltung verarbeitet ganze Sequenzen mit Wavelets, zeigt Frames im Blinkvergleich, bearbeitet Kopfzeilen oder benennt Dateien stapelweise um, liest GPS-Metadaten aus und verwaltet Tabellen, Sammlungen und Abläufe. Für den Abschluss gibt es Softproof, Signaturen und Export zur Veröffentlichung oder Analyse.",
     ),
     (
-        "Sequences, Files and Geometry",
-        "Sequenze, file e geometria",
-        "Secuencias, archivos y geometría",
-        "Séquences, fichiers et géométrie",
-        "Sequenzen, Dateien und Geometrie",
-    ),
-    (
         "Set the degree of the polynomial background model, with an optional radial (RBF) refinement",
         "Imposta il grado del modello polinomiale dello sfondo, con un affinamento radiale (RBF) opzionale",
         "Ajusta el grado del modelo polinómico del fondo, con un refinamiento radial (RBF) opcional",
@@ -1494,13 +1409,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "El procesamiento especializado también incluye mezcla de banda estrecha, ajustes de curvas y stretch, corrección del fondo y los gradientes, realce de estructura, composición de capas estelares y gradación de color.",
         "Les outils spécialisés proposent également le mélange en bande étroite, le réglage des courbes et du stretch, la correction du fond et des gradients, le renforcement de la structure, la recomposition des calques d’étoiles et l’étalonnage des couleurs.",
         "Spezialwerkzeuge bieten außerdem Schmalbandmischung, Kurven- und Stretch-Anpassungen, Hintergrund- und Gradienten-Korrektur, Strukturverstärkung, Sternkomposition und Farbkorrektur.",
-    ),
-    (
-        "Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.",
-        "Gli strumenti per le stelle generano stelle sintetiche, adattano e analizzano funzioni di diffusione del punto, visualizzano kernel e profili e analizzano il dithering. La diagnostica ottica comprende inclinazione del sensore, qualità del piano focale, grafici di intensità, ispezione di regioni dell’immagine e rilevamento di tracce.",
-        "Las herramientas estelares generan estrellas sintéticas, ajustan e inspeccionan funciones de dispersión puntual, muestran kernels y perfiles y analizan el dithering. El diagnóstico óptico incluye inclinación del sensor, calidad del plano focal, gráficos de intensidad, inspección de regiones y detección de trazas.",
-        "Les outils stellaires génèrent des étoiles synthétiques, ajustent et analysent les fonctions d’étalement du point, affichent noyaux et profils et analysent le dithering. Le diagnostic optique couvre l’inclinaison du capteur, la qualité du plan focal, les profils d’intensité, l’inspection de régions et la détection de traînées.",
-        "Sternwerkzeuge erzeugen synthetische Sterne, passen Punktspreizfunktionen an und analysieren sie, zeigen Kerne und Profile an und untersuchen das Dithering. Zur optischen Diagnose gehören Sensorkippung, Bildfeldebene, Intensitätsprofile, Bildausschnittsprüfung und Spurerkennung.",
     ),
     (
         "Stars, Optics and Diagnostics",
@@ -1588,13 +1496,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Der Update-Server ist derzeit nicht erreichbar.",
     ),
     (
-        "The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).",
-        "Il sottomenu VeraLux dentro Utilità raccoglie alchimia banda stretta, curve, stretch HyperMetric, correzione di fondo e gradienti (Nox), miglioramento della struttura (Revela), riduzione del rumore (Silentium), composizione dello strato stellare e gradazione colore (Vectra).",
-        "El submenú VeraLux dentro de Utilidades agrupa alquimia de banda estrecha, curvas, estiramiento HyperMetric, corrección de fondo y gradientes (Nox), mejora de estructuras (Revela), reducción de ruido (Silentium), composición de capa estelar y gradación de color (Vectra).",
-        "Le sous-menu VeraLux dans Utilitaires regroupe l'alchimie en bande étroite, les courbes, l'étirement HyperMetric, la correction du fond et des gradients (Nox), le renforcement des structures (Revela), la réduction du bruit (Silentium), la composition de la couche d'étoiles et l'étalonnage couleur (Vectra).",
-        "Das Untermenü VeraLux unter Werkzeuge bündelt Schmalband-Alchemie, Kurven, HyperMetric-Streckung, Hintergrund- und Gradientenkorrektur (Nox), Strukturverstärkung (Revela), Rauschminderung (Silentium), Sternschicht-Komposition und Farbkorrektur (Vectra).",
-    ),
-    (
         "The View menu also offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console. The full command list helps find tools without a dedicated menu entry.",
         "Il menu Visualizza offre anche griglia e bussola di coordinate, istantanee PNG della sola visualizzazione (da salvare o copiare), un lettore PDF e una console di script. L’elenco completo dei comandi aiuta a trovare gli strumenti senza una voce di menu dedicata.",
         "El menú Ver también ofrece una cuadrícula de coordenadas y brújula, capturas PNG solo de la visualización (para guardar o copiar), un visor de PDF y una consola de scripts. La lista completa de comandos ayuda a encontrar herramientas sin entrada de menú dedicada.",
@@ -1602,11 +1503,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Das Menü Ansicht bietet außerdem Koordinatengitter und Kompass, PNG-Schnappschüsse der Anzeige (zum Speichern oder Kopieren), einen PDF-Viewer und eine Skriptkonsole. Über die vollständige Befehlsliste lassen sich Werkzeuge ohne eigenen Menüeintrag finden.",
     ),
     (
-        "The View menu offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console.",
-        "Il menu Visualizza offre una griglia e una bussola di coordinate, istantanee PNG della sola visualizzazione (da salvare o copiare), un lettore PDF e una console di script.",
-        "El menú Ver ofrece una cuadrícula y una brújula de coordenadas, capturas PNG de solo visualización (para guardar o copiar), un visor de PDF y una consola de scripts.",
-        "Le menu Affichage propose une grille de coordonnées et une boussole, des instantanés PNG de l’affichage (à enregistrer ou copier), un lecteur PDF et une console de scripts.",
-        "Das Menü Ansicht bietet ein Koordinatengitter und einen Kompass, PNG-Schnappschüsse der Anzeige (zum Speichern oder Kopieren), einen PDF-Viewer und eine Skriptkonsole.",
+        "The View menu arranges the image windows and adds what helps to read them:",
+        "Il menu Vista dispone le finestre delle immagini e aggiunge ciò che aiuta a leggerle:",
+        "El menú Vista organiza las ventanas de las imágenes y añade lo que ayuda a leerlas:",
+        "Le menu Affichage dispose les fenêtres des images et ajoute ce qui aide à les lire :",
+        "Das Menü Ansicht ordnet die Bildfenster an und ergänzt, was beim Lesen der Bilder hilft:",
     ),
     (
         "The VizieR servers cannot be reached at the moment: plate solving and the other tools that download catalogues may fail until they are back.",
@@ -1672,6 +1573,7 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Utilisez la recherche d’outils ou la liste complète des commandes pour trouver celles qui ne figurent pas dans les menus principaux. Les résumés suivants présentent d’autres fonctions sans détailler chaque commande.",
         "Verwenden Sie die Werkzeugsuche oder die vollständige Befehlsliste, um Werkzeuge außerhalb der Hauptmenüs zu finden. Die Kurzbeschreibungen ergänzen die Übersicht, ohne einzelne Bedienelemente zu erläutern.",
     ),
+    ("View Menu", "Menu Vista", "Menú Vista", "Menu Affichage", "Menü Ansicht"),
     (
         "Welcome! This guide covers the tools and workflows available in this application.",
         "Benvenuto! Questa guida presenta gli strumenti e i flussi di lavoro disponibili nell’applicazione.",

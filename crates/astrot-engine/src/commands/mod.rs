@@ -48,7 +48,7 @@ mod cbe;
 mod cfa;
 mod classical_denoise;
 mod color_tools;
-mod colour;
+pub mod colour;
 #[cfg(test)]
 mod composite_tests;
 mod continuum;
@@ -69,7 +69,6 @@ mod focal_plane;
 mod freqsep;
 mod gaia_library;
 mod geometry;
-mod gps;
 mod gpu_retry;
 pub(crate) mod gui_process;
 pub(crate) mod gui_stack;
@@ -135,7 +134,6 @@ mod spcc_options;
 mod spectral;
 mod stars;
 mod statistics;
-mod streaks;
 mod stretch;
 mod tilt;
 mod tools_extra;
@@ -178,6 +176,9 @@ pub(crate) const ALIAS_WORDS: &[(&str, &[&str])] = &[
     ("wiener", &["-method=wiener"]),
     ("vancittert", &["-method=vancittert"]),
     ("seqstarnet", &["-method=sequence"]),
+    ("convertraw", &["-raw"]),
+    ("linear_match", &["-method=line"]),
+    ("linearmatch", &["-method=line"]),
     ("atrous", &["-mode=atrous"]),
     ("wavelet", &["-mode=layers"]),
     ("wrecons", &["-mode=reconstruct"]),
@@ -260,7 +261,6 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(continuum::specs());
     v.extend(rgbalign::specs());
     v.extend(hdr::specs());
-    v.extend(streaks::specs());
     v.extend(lightcurve::specs());
     v.extend(measure::specs());
     v.extend(aavso_batch::specs());

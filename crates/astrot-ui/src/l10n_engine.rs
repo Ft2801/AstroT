@@ -1210,13 +1210,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "-radius reicht von 1 bis 900",
     ),
     (
-        "-ref= fits a mono image to a reference",
-        "-ref= adatta un'immagine mono a un riferimento",
-        "-ref= ajusta una imagen mono a una referencia",
-        "-ref= ajuste une image mono sur une référence",
-        "-ref= passt ein Monobild an eine Referenz an",
-    ),
-    (
         "-rotate runs from -180 to 180 degrees",
         "-rotate va da -180 a 180 gradi",
         "-rotate va de -180 a 180 grados",
@@ -3408,13 +3401,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Das Parameterschema von %1 konnte nicht gelesen werden; eingebaute Vorgaben werden verwendet.",
     ),
     (
-        "Could not save the result CSV file %1: %2",
-        "Impossibile salvare il file CSV dei risultati %1: %2",
-        "No se pudo guardar el archivo CSV de resultados %1: %2",
-        "Impossible d'enregistrer le fichier CSV des résultats %1 : %2",
-        "Ergebnis-CSV-Datei %1 konnte nicht gespeichert werden: %2",
-    ),
-    (
         "could not start '%1': %2",
         "impossibile avviare '%1': %2",
         "no se pudo iniciar '%1': %2",
@@ -3739,20 +3725,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Erkannter verfügbarer Speicher: %1 MB",
     ),
     (
-        "Detection threshold %1 is lower than %2 ksigma.",
-        "La soglia di rilevamento %1 è inferiore a %2 ksigma.",
-        "El umbral de detección %1 es menor que %2 ksigma.",
-        "Le seuil de détection %1 est inférieur à %2 ksigma.",
-        "Die Erkennungsschwelle %1 liegt unter %2 ksigma.",
-    ),
-    (
-        "Detection threshold %1 is lower than median value %2.",
-        "La soglia di rilevamento %1 è inferiore alla mediana %2.",
-        "El umbral de detección %1 es menor que la mediana %2.",
-        "Le seuil de détection %1 est inférieur à la médiane %2.",
-        "Die Erkennungsschwelle %1 liegt unter dem Median %2.",
-    ),
-    (
         "Device flag support: %1",
         "Supporto dell'opzione del dispositivo: %1",
         "Compatibilidad con la opción de dispositivo: %1",
@@ -3954,13 +3926,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Error al calcular las estadísticas de la imagen para la extracción Ha-OIII.",
         "Erreur de calcul des statistiques de l'image pour l'extraction Ha-OIII.",
         "Fehler bei der Berechnung der Bildstatistik für die Ha-OIII-Extraktion.",
-    ),
-    (
-        "Error in flux computation (negative)",
-        "Errore nel calcolo del flusso (negativo)",
-        "Error en el cálculo del flujo (negativo)",
-        "Erreur de calcul du flux (négatif)",
-        "Fehler bei der Flussberechnung (negativ)",
     ),
     (
         "Error in pixel math expression '%1' at character %2",
@@ -4415,13 +4380,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Analyse der Photometrie des Veränderlichen fehlgeschlagen (%1)",
     ),
     (
-        "failed to compute flux for streak (%1 background samples)",
-        "impossibile calcolare il flusso della scia (%1 campioni di fondo)",
-        "no se pudo calcular el flujo de la estela (%1 muestras de fondo)",
-        "impossible de calculer le flux de la traînée (%1 échantillons de fond)",
-        "Fluss der Spur konnte nicht berechnet werden (%1 Hintergrundproben)",
-    ),
-    (
         "Failed to create mask from colour",
         "Impossibile creare la maschera dal colore",
         "No se pudo crear la máscara a partir del color",
@@ -4749,7 +4707,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "%1 étoiles trouvées dans le catalogue",
         "%1 Sterne im Katalog gefunden",
     ),
-    ("Found %1 trail(s)", "Trovate %1 scie", "Encontradas %1 estelas", "%1 traînées trouvées", "%1 Spuren gefunden"),
     (
         "Fourier Transform (direct)",
         "Trasformata di Fourier (diretta)",
@@ -4952,13 +4909,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "GPS-Metadaten lassen sich nur aus RAW-Bildern extrahieren",
     ),
     (
-        "GPS timestamp will not be used because it's not locked (flag=%1)",
-        "La marca temporale GPS non sarà usata perché non è agganciata (flag=%1)",
-        "La marca de tiempo GPS no se usará porque no está fijada (flag=%1)",
-        "L'horodatage GPS ne sera pas utilisé car il n'est pas verrouillé (flag=%1)",
-        "Der GPS-Zeitstempel wird nicht verwendet, da er nicht eingerastet ist (flag=%1)",
-    ),
-    (
         "gradient removal in live stacking is not yet implemented",
         "la rimozione del gradiente nel live stacking non è ancora disponibile",
         "la eliminación del gradiente en el apilado en vivo aún no está disponible",
@@ -4971,13 +4921,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Archivo de salida de GraXpert no encontrado.",
         "Fichier de sortie de GraXpert introuvable.",
         "GraXpert-Ausgabedatei nicht gefunden.",
-    ),
-    (
-        "GraXpert path not set.",
-        "Percorso di GraXpert non impostato.",
-        "Ruta de GraXpert no configurada.",
-        "Chemin de GraXpert non défini.",
-        "GraXpert-Pfad nicht festgelegt.",
     ),
     (
         "GraXpert: %1x%2 %3ch",
@@ -5672,13 +5615,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Ungültige Ebene %1: die Sequenz hat %2 Kanäle",
     ),
     (
-        "Invalid length %1: the trail length is 0 to 255 pixels",
-        "Lunghezza non valida %1: la lunghezza della scia va da 0 a 255 pixel",
-        "Longitud no válida %1: la longitud de la estela va de 0 a 255 píxeles",
-        "Longueur non valide %1 : la longueur de la traînée va de 0 à 255 pixels",
-        "Ungültige Länge %1: die Spurlänge reicht von 0 bis 255 Pixel",
-    ),
-    (
         "invalid lower limit %1",
         "limite inferiore non valido %1",
         "límite inferior no válido %1",
@@ -5952,20 +5888,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "línea %1: %2 no es finito",
         "ligne %1 : %2 n'est pas fini",
         "Zeile %1: %2 ist nicht endlich",
-    ),
-    (
-        "Line detection configuration invalid: min length too high",
-        "Configurazione del rilevamento delle linee non valida: lunghezza minima troppo alta",
-        "Configuración de detección de líneas no válida: longitud mínima demasiado alta",
-        "Configuration de détection des lignes non valide : longueur minimale trop élevée",
-        "Ungültige Konfiguration der Linienerkennung: Mindestlänge zu hoch",
-    ),
-    (
-        "Line is outside image",
-        "La linea è fuori dall'immagine",
-        "La línea está fuera de la imagen",
-        "La ligne est hors de l'image",
-        "Die Linie liegt außerhalb des Bildes",
     ),
     (
         "line1 prior: %1  line2 prior: %2",
@@ -6841,13 +6763,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Pas de DATE-OBS dans l'en-tête : donnez la date julienne de mi-pose avec -jd=",
         "Kein DATE-OBS im Header: gib das julianische Datum der Belichtungsmitte mit -jd= an",
     ),
-    (
-        "No detected line segment within length limits (%1)",
-        "Nessun segmento rilevato entro i limiti di lunghezza (%1)",
-        "Ningún segmento detectado dentro de los límites de longitud (%1)",
-        "Aucun segment détecté dans les limites de longueur (%1)",
-        "Kein erkanntes Liniensegment innerhalb der Längengrenzen (%1)",
-    ),
     ("no END card", "scheda END mancante", "falta la tarjeta END", "pas de carte END", "keine END-Karte"),
     (
         "No file selected.",
@@ -7138,13 +7053,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Aucune ligne à écrire.",
         "Keine Zeilen zu schreiben.",
     ),
-    (
-        "No satellite detected",
-        "Nessun satellite rilevato",
-        "No se detectó ningún satélite",
-        "Aucun satellite détecté",
-        "Kein Satellit erkannt",
-    ),
     ("no selection", "nessuna selezione", "ninguna selección", "aucune sélection", "keine Auswahl"),
     (
         "No sequence `%1' found.",
@@ -7382,6 +7290,13 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Normalizar los niveles de brillo",
         "Normaliser les niveaux de luminosité",
         "Helligkeitsstufen normalisieren",
+    ),
+    (
+        "Normalizing on overlaps for more than %1 images can be slow",
+        "La normalizzazione sulle sovrapposizioni con più di %1 immagini può essere lenta",
+        "La normalización en solapamientos con más de %1 imágenes puede ser lenta",
+        "La normalisation sur les recouvrements avec plus de %1 images peut être lente",
+        "Die Normalisierung auf Überlappungen mit mehr als %1 Bildern kann langsam sein",
     ),
     (
         "not a plain FITS file",
@@ -8135,20 +8050,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Radius, Kurtosis und Seitenverhältnis müssen positiv sein, Abbruch.",
     ),
     (
-        "RCAstro executable not configured. Set rcastro.exe_path in Settings or the ASTROT_RCASTRO_EXE environment variable.",
-        "Eseguibile RCAstro non configurato. Impostare rcastro.exe_path nelle Impostazioni o la variabile d'ambiente ASTROT_RCASTRO_EXE.",
-        "Ejecutable de RCAstro no configurado. Configure rcastro.exe_path en Ajustes o la variable de entorno ASTROT_RCASTRO_EXE.",
-        "Exécutable RCAstro non configuré. Réglez rcastro.exe_path dans les Réglages ou la variable d'environnement ASTROT_RCASTRO_EXE.",
-        "RCAstro-Programm nicht eingestellt. rcastro.exe_path in den Einstellungen oder die Umgebungsvariable ASTROT_RCASTRO_EXE setzen.",
-    ),
-    (
-        "RCAstro executable not found at '%1'. Check the Settings path (rcastro.exe_path).",
-        "Eseguibile RCAstro non trovato in '%1'. Controllare il percorso nelle Impostazioni (rcastro.exe_path).",
-        "Ejecutable RCAstro no encontrado en '%1'. Revise la ruta en Ajustes (rcastro.exe_path).",
-        "Exécutable RCAstro introuvable dans '%1'. Vérifiez le chemin dans les Réglages (rcastro.exe_path).",
-        "RCAstro-Programm nicht gefunden unter '%1'. Pfad in den Einstellungen prüfen (rcastro.exe_path).",
-    ),
-    (
         "RCAstro help probe exit code %1",
         "codice di uscita della prova di aiuto di RCAstro %1",
         "código de salida de la prueba de ayuda de RCAstro %1",
@@ -8788,13 +8689,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Guardando los mapas de rechazo",
         "Enregistrement des cartes de rejet",
         "Zurückweisungskarten werden gespeichert",
-    ),
-    (
-        "Saving results to %1",
-        "Salvataggio dei risultati in %1",
-        "Guardando los resultados en %1",
-        "Enregistrement des résultats dans %1",
-        "Ergebnisse werden in %1 gespeichert",
     ),
     (
         "Saving temporary input file...",
@@ -9513,13 +9407,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "StarNet hat keine Ausgabedatei erzeugt.",
     ),
     (
-        "StarNet executable not configured. Please set it in Settings.",
-        "Eseguibile di StarNet non configurato. Impostarlo nelle Impostazioni.",
-        "Ejecutable de StarNet no configurado. Configúrelo en Ajustes.",
-        "Exécutable StarNet non configuré. Réglez-le dans les Réglages.",
-        "StarNet-Programm nicht eingestellt. Bitte in den Einstellungen festlegen.",
-    ),
-    (
         "StarNet: %1x upscaling selected. Upscaling image...",
         "StarNet: ingrandimento %1x selezionato. Ingrandimento dell'immagine...",
         "StarNet: ampliación %1x seleccionada. Ampliando la imagen...",
@@ -9619,13 +9506,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Live-Stacking wird beendet...",
     ),
     ("Store: %1 (%2 bytes)", "Archivio: %1 (%2 byte)", "Almacén: %1 (%2 bytes)", "Stockage : %1 (%2 octets)", "Speicher: %1 (%2 Bytes)"),
-    (
-        "streak mag%1: %2 (%3 corrected) +/- %4, (flux %5 from %6 pixels)",
-        "scia mag%1: %2 (%3 corretta) +/- %4, (flusso %5 da %6 pixel)",
-        "estela mag%1: %2 (%3 corregida) +/- %4, (flujo %5 de %6 píxeles)",
-        "traînée mag%1 : %2 (%3 corrigée) +/- %4, (flux %5 sur %6 pixels)",
-        "Spur mag%1: %2 (%3 korrigiert) +/- %4, (Fluss %5 aus %6 Pixeln)",
-    ),
     ("String in: %1", "Stringa in ingresso: %1", "Cadena de entrada: %1", "Chaîne d'entrée : %1", "Eingabezeichenkette: %1"),
     ("String out: %1", "Stringa in uscita: %1", "Cadena de salida: %1", "Chaîne de sortie : %1", "Ausgabezeichenkette: %1"),
     (
@@ -10573,13 +10453,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "das Bild hat keinen Kanal 0",
     ),
     (
-        "The image has no DATE-OBS, the results will not be saved",
-        "L'immagine non ha DATE-OBS, i risultati non saranno salvati",
-        "La imagen no tiene DATE-OBS, los resultados no se guardarán",
-        "L'image n'a pas de DATE-OBS, les résultats ne seront pas enregistrés",
-        "Das Bild hat kein DATE-OBS, die Ergebnisse werden nicht gespeichert",
-    ),
-    (
         "the image has no such channel",
         "l'immagine non ha questo canale",
         "la imagen no tiene ese canal",
@@ -10650,13 +10523,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "el plano de la imagen contiene muestras no finitas",
         "le plan de l'image contient des échantillons non finis",
         "die Bildebene enthält nicht endliche Werte",
-    ),
-    (
-        "The image was not plate solved, the results will not be saved",
-        "L'immagine non ha soluzione astrometrica, i risultati non saranno salvati",
-        "La imagen no tiene solución astrométrica, los resultados no se guardarán",
-        "L'image n'est pas résolue astrométriquement, les résultats ne seront pas enregistrés",
-        "Das Bild ist nicht astrometrisch gelöst, die Ergebnisse werden nicht gespeichert",
     ),
     (
         "The isophote modeler works on a monochrome frame; extract a channel first, aborting.",
@@ -10798,13 +10664,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Los canales cargados tienen dimensiones distintas, cancelando.",
         "Les canaux chargés ont des dimensions différentes, abandon.",
         "Die geladenen Kanäle haben unterschiedliche Abmessungen, Abbruch.",
-    ),
-    (
-        "The loaded image does not have the expected QHY GPS headers from NINA",
-        "L'immagine caricata non ha le intestazioni GPS QHY attese da NINA",
-        "La imagen cargada no tiene las cabeceras GPS QHY esperadas de NINA",
-        "L'image chargée n'a pas les en-têtes GPS QHY attendus de NINA",
-        "Das geladene Bild hat nicht die erwarteten QHY-GPS-Header von NINA",
     ),
     (
         "the loaded PSF left no kernel",
@@ -11057,13 +10916,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "El número de iteraciones debe ser al menos uno, cancelando.",
         "Le nombre d'itérations doit être au moins un, abandon.",
         "Die Anzahl der Iterationen muss mindestens eins sein, Abbruch.",
-    ),
-    (
-        "The number of pixels above the provided threshold is too high for this image, cannot process",
-        "Il numero di pixel sopra la soglia indicata è troppo alto per questa immagine, impossibile elaborare",
-        "El número de píxeles sobre el umbral indicado es demasiado alto para esta imagen, no se puede procesar",
-        "Le nombre de pixels au-dessus du seuil indiqué est trop élevé pour cette image, traitement impossible",
-        "Die Anzahl der Pixel über der Schwelle ist für dieses Bild zu hoch, Verarbeitung nicht möglich",
     ),
     (
         "The number of stars has capped, readapting threshold and filtering",
@@ -11788,13 +11640,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Die Verkippungsanalyse benötigt mindestens 15 Sterne, das Bild lieferte %1",
     ),
     (
-        "The trails are outside the projection, the results will not be saved",
-        "Le scie sono fuori dalla proiezione, i risultati non saranno salvati",
-        "Las estelas están fuera de la proyección, los resultados no se guardarán",
-        "Les traînées sont hors de la projection, les résultats ne seront pas enregistrés",
-        "Die Spuren liegen außerhalb der Projektion, die Ergebnisse werden nicht gespeichert",
-    ),
-    (
         "The two ends of the defect are required: -p0=x,y -p1=x,y",
         "Servono i due estremi del difetto: -p0=x,y -p1=x,y",
         "Se requieren los dos extremos del defecto: -p0=x,y -p1=x,y",
@@ -12105,13 +11950,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Zu viele Koeffizienten (max. 7).",
     ),
     (
-        "Too many segments detected (%1)",
-        "Troppi segmenti rilevati (%1)",
-        "Demasiados segmentos detectados (%1)",
-        "Trop de segments détectés (%1)",
-        "Zu viele Segmente erkannt (%1)",
-    ),
-    (
         "Total: %1 failed, %2 exported.",
         "Totale: %1 non riuscite, %2 esportate.",
         "Total: %1 fallidas, %2 exportadas.",
@@ -12124,13 +11962,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Total: %1 fallidas, %2 registradas.",
         "Total : %1 en échec, %2 alignées.",
         "Gesamt: %1 fehlgeschlagen, %2 registriert.",
-    ),
-    (
-        "Track found at (%1,%2) -> (%3,%4), length %5, angle %6°",
-        "Traccia trovata in (%1,%2) -> (%3,%4), lunghezza %5, angolo %6°",
-        "Trayectoria encontrada en (%1,%2) -> (%3,%4), longitud %5, ángulo %6°",
-        "Trace trouvée en (%1,%2) -> (%3,%4), longueur %5, angle %6°",
-        "Spur gefunden bei (%1,%2) -> (%3,%4), Länge %5, Winkel %6°",
     ),
     ("Transition width:", "Ampiezza transizione:", "Ancho de transición:", "Largeur de transition :", "Übergangsbreite:"),
     (
@@ -13431,6 +13262,13 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Hay %1 bloques paralelos de tamaño %2 (+%3) para el apilado.",
         "Il y a %1 blocs parallèles de taille %2 (+%3) pour l'empilement.",
         "Es gibt %1 parallele Blöcke der Größe %2 (+%3) für das Stacking.",
+    ),
+    (
+        "Weighting by noise cannot be used with overlap normalization, ignoring weights.",
+        "La pesatura per rumore non si può usare con la normalizzazione sulle sovrapposizioni, pesi ignorati.",
+        "La ponderación por ruido no se puede usar con la normalización en solapamientos, se ignoran los pesos.",
+        "La pondération par le bruit est incompatible avec la normalisation sur les recouvrements, poids ignorés.",
+        "Gewichtung nach Rauschen ist mit der Normalisierung auf Überlappungen nicht möglich, Gewichte werden ignoriert.",
     ),
     (
         "Weighting by noise is allowed only if normalization has been activated, ignoring weights.",

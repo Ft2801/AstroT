@@ -167,7 +167,7 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         let mut local_hit: Option<(String, astrot_ops::catalog::Entry)> = None;
         if let Some(dir) = super::catalogue_folder(None) {
-            for name in astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "pgc") {
+            for name in astrot_ops::catalog::NAMES.iter().copied() {
                 if let Ok(entries) = astrot_ops::catalog::load(name, &dir)
                     && let Some(entry) = astrot_ops::catalog::find(&entries, query)
                 {
@@ -415,7 +415,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if let Some(dir) = super::catalogue_folder(None) {
             let names: Vec<&str> = match kind_filter {
                 Some(k) if astrot_ops::catalog::file_of(k).is_some() => vec![k],
-                _ => astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "pgc").collect(),
+                _ => astrot_ops::catalog::NAMES.to_vec(),
             };
             for cname in names {
                 if let Ok(entries) = astrot_ops::catalog::load(cname, &dir) {
@@ -727,43 +727,6 @@ fn exec_trixel(e: &mut Engine, p: &Value) -> Result<Outcome> {
         position: None,
     });
     Ok(out)
-}
-
-// ------------------------------------------------------------------ convertraw
-fn parse_convertraw(args: &[String]) -> Result<Value> {
-    if args.is_empty() {
-        return Err(words::usage_err(
-            "convertraw basename [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]",
-        ));
-    }
-    // The same words as `convert`, which is the same function of the reference.
-    super::sequence::parse_conv(args, super::sequence::ConvFlags { date: false, debayer: true, container: true, raw_options: true })
-}
-/// `convertraw`: the conversion of the RAW files of the working directory, with the same options
-/// as `convert`. The engine shares `process_convert` between the two and only the list of the files
-/// differs, so AstroT runs the same engine with the RAW filter of the sequence crate.
-fn exec_convertraw(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let mut params: super::sequence::ConvParams =
-        serde_json::from_value(p.clone()).map_err(|err| Error::Internal { op: "exec".into(), message: err.to_string() })?;
-    params.raw_only = true;
-    // `convertraw -ser` on a FujiFilm sensor: the CFA of an X-Trans has no layout in SER v2.
-    if params.ser && !params.debayer {
-        let fuji = std::fs::read_dir(&e.cwd)
-            .map(|rd| {
-                rd.flatten().any(|entry| entry.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("raf")))
-            })
-            .unwrap_or(false);
-        if fuji {
-            return Err(Error::param(
-                "convertraw",
-                "FujiFilm XTRANS sensors are not supported by SER v2 (CFA-style) standard. You may use FITS sequences instead.",
-            ));
-        }
-    }
-    super::sequence::exec_convert(
-        e,
-        &serde_json::to_value(&params).map_err(|err| Error::Internal { op: "exec".into(), message: err.to_string() })?,
-    )
 }
 
 // ------------------------------------------------------------------ denoise (NL-Bayes, DA3D, VST)
@@ -2343,14 +2306,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             true,
         ),
         s("trixel", "trixel [-p]", "HTM trixel", parse_trixel, exec_trixel, true),
-        s(
-            "convertraw",
-            "convertraw basename [-debayer] [-fitseq] [-ser] [-start=index] [-out=]",
-            "RAW conversion",
-            parse_convertraw,
-            exec_convertraw,
-            false,
-        ),
         s(
             "denoise",
             "denoise [-nocosmetic] [-mod=m] [ -vst | -da3d | -sos=n [-rho=r] ] [-indep]",

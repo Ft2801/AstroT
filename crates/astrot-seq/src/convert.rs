@@ -156,6 +156,35 @@ fn list_inputs(cwd: &Path, accept: fn(&str) -> bool) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// What the images of a folder are, for a window that turns them into a sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderImages {
+    /// FITS files, which [`link`] takes; the other images next to them stay out.
+    Fits,
+    /// Camera RAW files and no FITS; the previews next to them stay out.
+    Raw,
+    /// XISF, TIFF or PNG files only.
+    Other,
+    None,
+}
+
+/// The frames of `dir` in the order of the sequence made from them, and their kind.
+pub fn folder_images(dir: &Path) -> (FolderImages, Vec<String>) {
+    for kind in [FolderImages::Fits, FolderImages::Raw, FolderImages::Other] {
+        let accept = match kind {
+            FolderImages::Fits => is_fits_ext,
+            FolderImages::Raw => astrot_io::raw::is_raw_ext,
+            _ => is_convertible_ext,
+        };
+        let files = list_inputs(dir, accept).unwrap_or_default();
+        if !files.is_empty() {
+            let names = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+            return (kind, names);
+        }
+    }
+    (FolderImages::None, Vec::new())
+}
+
 fn date_obs(p: &Path) -> Option<String> {
     let r = astrot_fits::FitsImageReader::open(p).ok()?;
     r.value("DATE-OBS").and_then(|v| v.as_str()).map(|s| s.trim().to_string())

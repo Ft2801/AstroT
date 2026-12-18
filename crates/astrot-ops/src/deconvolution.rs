@@ -1197,6 +1197,10 @@ fn driver(
     let ks = sum(kernel);
     let mut k: Vec<f32> = kernel.iter().map(|&v| v / ks).collect();
     let max = max_fold(image);
+    // a black plane has no maximum to be scaled by, and nothing to restore
+    if scale_zero && max == 0.0 && image.iter().all(|v| *v == 0.0) {
+        return Ok((image.to_vec(), None));
+    }
     // wiener divides only by a maximum other than 0 and 1, the iterative ones by any but 1
     let divide = max != 1.0 && (scale_zero || max != 0.0);
     let source: Vec<f32> = if divide { crate::parx::map_collect(image, |&v| v / max) } else { image.to_vec() };

@@ -36,17 +36,20 @@ use astrot_core::Image;
 /// The interval of the reference's display timer between two images of a batch.
 pub const DISPLAY_INTERVAL: f64 = 0.05;
 
-/// One file read by a worker.
+/// One file read by a worker: every image it holds, as `MainWindow::loadImageFile` lists them.
 pub struct Loaded {
     /// The resolved path of the file.
     pub path: PathBuf,
-    /// The image, or the reason it could not be read.
-    pub result: Result<Image, String>,
+    /// What the file held: one entry per image HDU of a FITS or image of an XISF with its name
+    /// (`Some` when there is more than one, the reference's `file [name]` titles), a single
+    /// unnamed image otherwise, or the reason the file could not be read.
+    pub result: Result<Vec<(Option<String>, Image)>, String>,
 }
 
 impl std::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Loaded").field("path", &self.path).field("ok", &self.result.is_ok()).finish()
+        let n = self.result.as_ref().map(|v| v.len()).unwrap_or(0);
+        f.debug_struct("Loaded").field("path", &self.path).field("ok", &self.result.is_ok()).field("images", &n).finish()
     }
 }
 
@@ -103,7 +106,11 @@ impl Loader {
                 loop {
                     let next = queue.lock().map(|mut q| q.pop_front()).unwrap_or(None);
                     let Some(path) = next else { break };
-                    let result = astrot_core::catch_panic("load", || astrot_io::load(&path)).map_err(|e| e.to_string());
+                    // `MainWindow::loadImageFile`: the image HDUs of a FITS and the images of an
+                    // XISF each become a view of their own, the rest a single image. The engine's
+                    // scaling (`load_plan`) is the one the console and `Session::open_all` use, so
+                    // the same file reads the same whichever door opens it.
+                    let result = astrot_core::catch_panic("load", || astrot_io::load_all_plan(&path)).map_err(|e| e.to_string());
                     if tx.send(Loaded { path, result }).is_err() {
                         break;
                     }
@@ -176,6 +183,36 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!((shown, failed), (3, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `MainWindow::loadImageFile`: what the loader hands over is the list of images the file
+    /// holds (one entry, unnamed, for a single-image file), not a bare image: the views and the
+    /// summary line of the reference are built from that list by `Session::add_opened`.
+    #[test]
+    fn a_file_is_read_as_the_list_of_images_it_holds() {
+        let dir = std::env::temp_dir().join(format!("astrot_loader_list_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = Image::filled(4, 3, 1, 0.25).unwrap();
+        let path = dir.join("one.fit");
+        astrot_io::save(&path, &img, &astrot_io::SaveOptions::default()).unwrap();
+
+        let mut loader = Loader::default();
+        loader.start(vec![path]);
+        let (mut loaded, mut t) = (None, 0.0);
+        while loader.busy() {
+            if let Some((l, _, _)) = loader.next(t) {
+                loaded = Some(l);
+                break;
+            }
+            t += DISPLAY_INTERVAL;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let images = loaded.expect("the file is shown").result.expect("the file reads");
+        assert_eq!(images.len(), 1, "a single-image file is one image");
+        assert!(images[0].0.is_none(), "and it has no extension name to show");
+        assert_eq!(images[0].1.data(), img.data(), "and its pixels are the file's, unscaled: .25 stays .25");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2497,7 +2497,7 @@ fn draw_widget_inner(
             } else {
                 let cur_i = values.get(&wid).copied().unwrap_or_else(|| getn("selectedIndex", w, 0.0)).clamp(0.0, (items.len() - 1) as f64)
                     as usize;
-                let label = items[cur_i].clone();
+                let label = crate::qt::elide(ui, &items[cur_i], (ui.available_width() - 40.0).max(80.0));
                 let mut picked = cur_i;
                 egui::ComboBox::from_id_salt(format!("jscombo:{wid}")).selected_text(label).show_ui(ui, |ui| {
                     for (i, it) in items.iter().enumerate() {
@@ -3701,7 +3701,9 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
                     _ => "hardlight",
                 }
             )),
-            "opacity" => parts.push(format!("-opacity={}", percent(val))),
+            // `JSImageBlendingProcess` carries the opacity as the fraction it is
+            // (`m_opacity = 1.0`) and the command takes the same fraction: no rescaling.
+            "opacity" => flag!("opacity"),
             "lowrange" => flag!("low"),
             "highrange" => flag!("high"),
             "feather" => flag!("feather"),
@@ -4134,6 +4136,23 @@ Console.log('ok children');"#,
             let (_st, out) = run_code(&code);
             assert!(out.iter().any(|(_, t)| t == &format!("OK {}", spec.id)), "process {} failed: {:?}", spec.id, out);
         }
+    }
+
+    /// `ImageBlending.opacity` is the fraction of `JSImageBlendingProcess` (`m_opacity = 1.0`) and
+    /// the command reads the same fraction: the console must not turn it into a percentage.
+    #[test]
+    fn image_blending_opacity_stays_a_fraction() {
+        let mut parts = Vec::new();
+        let mut positional = Vec::new();
+        push_mapped_arg("image_blend", "opacity", "0.5", &mut parts, &mut positional);
+        assert_eq!(parts, vec!["-opacity=0.5".to_string()], "half opacity is sent as 0.5, not 50");
+        parts.clear();
+        push_mapped_arg("image_blend", "opacity", "1.0", &mut parts, &mut positional);
+        assert_eq!(parts, vec!["-opacity=1.0".to_string()], "the default of the process class stays full");
+        // The CLAHE dialog, on the other hand, carries the percentage the command takes.
+        parts.clear();
+        push_mapped_arg("clahe", "opacity", "0.5", &mut parts, &mut positional);
+        assert_eq!(parts, vec!["-opacity=50".to_string()]);
     }
 
     #[test]

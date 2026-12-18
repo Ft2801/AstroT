@@ -442,10 +442,12 @@ pub fn quality_estimate_u16(data: &[u16], w: usize, h: usize) -> f64 {
         let q = gradient_u16(&buf, x_samples, y_samples);
         dval += q * (9.0 / (subsample * subsample) as f64);
         // the engine do { subsample += QSUBSAMPLE_INC; } while (width/subsample == x_samples &&
-        // height/subsample == y_samples); - skip sample counts that change nothing.
+        // height/subsample == y_samples); - skip sample counts that change nothing. The guard
+        // divides the FULL width/height (not the region) while x_samples/y_samples come from the
+        // region: with the region the loop stops one octave early on frames like 15x15.
         loop {
             subsample += QSUBSAMPLE_INC;
-            if region_w / subsample != x_samples || region_h / subsample != y_samples {
+            if w / subsample != x_samples || h / subsample != y_samples {
                 break;
             }
         }

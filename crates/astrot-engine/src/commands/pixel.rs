@@ -485,7 +485,8 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
             if let Some(plane) = img.plane_mut(c) {
                 let words: Vec<u16> = crate::parx::map_collect(&plane[..], |&v| robust::word_of(v));
                 let mn = f64::from(words.iter().copied().min().unwrap_or(0));
-                let wd = f64::from(words.iter().copied().max().unwrap_or(0)) - mn;
+                // a constant plane has no range: every sample is its minimum
+                let wd = (f64::from(words.iter().copied().max().unwrap_or(0)) - mn).max(1.0);
                 for (v, w) in plane.iter_mut().zip(words) {
                     let px = f64::from(f32::from(w));
                     let out = robust::round_to_word(f64::from(astrot_stats::platform::log1pf(((px - mn) / wd) as f32)) * norm);
@@ -505,7 +506,8 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
                     mx = if mx > x { mx } else { x };
                 }
             }
-            let (min, wd) = (f64::from(mn), f64::from(mx) - f64::from(mn));
+            let (min, range) = (f64::from(mn), f64::from(mx) - f64::from(mn));
+            let wd = if range == 0.0 { 1.0 } else { range };
             crate::parx::each_mut(&mut (plane)[..], |v| {
                 *v = astrot_stats::platform::log1pf(((f64::from(*v) - min) / wd) as f32);
             });

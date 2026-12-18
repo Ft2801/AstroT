@@ -157,15 +157,19 @@ const GRID: usize = 11;
 
 fn exec_disto(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: DistoParams = de(v)?;
+    let img = e.image()?;
+    // The engine asks wcslib for the distortion of the solution and draws it; AstroT measures the
+    // same thing on the keywords of the image. `process_disto` refuses a solution that carries no
+    // `lin.dispre`, that is one without the SIP terms, before it even looks at `clear`.
+    let no_disto = || Error::param("disto", "This command only works on plate solved images with distortions included");
+    let wcs = Wcs::from_meta(&img.meta).ok_or_else(no_disto)?;
+    if !wcs.has_distortion() {
+        return Err(no_disto());
+    }
     if p.clear {
         e.disto = false;
         return Ok(Outcome { messages: Vec::new(), data: Some(json!({ "show": false })) });
     }
-    let img = e.image()?;
-    // The engine asks wcslib for the distortion of the solution and draws it; AstroT measures the
-    // same thing on the keywords of the image.
-    let wcs = Wcs::from_meta(&img.meta)
-        .ok_or_else(|| Error::param("disto", "This command only works on plate solved images with distortions included"))?;
     let (width, height) = (img.width(), img.height());
     let mut grid = Vec::new();
     let mut worst = 0.0f64;
@@ -282,7 +286,7 @@ fn parse_show(args: &[String]) -> Result<Value> {
         !b.is_empty() && (b[0].is_ascii_digit() || (b.len() > 1 && (b[0] == b'-' || b[0] == b'+') && b[1].is_ascii_digit()))
     };
     if let Some(first) = rest.first() {
-        if starts_coords(first) {
+        let flags: &[String] = if starts_coords(first) {
             let (ra, dec, used) = if let Some((ra, dec)) = first.split_once(',') {
                 (ra, dec, 1)
             } else if rest.len() > 1 {
@@ -296,8 +300,12 @@ fn parse_show(args: &[String]) -> Result<Value> {
             };
             (p.ra, p.dec) = (Some(ra), Some(dec));
             rest = &rest[used..];
-            p.name = Some(rest.first().cloned().unwrap_or_else(|| "object".to_string()));
+            // The word after the coordinates is the name, when another one follows; the flags
+            // are what is left after it.
+            let named = rest.first().filter(|w| !w.starts_with('-'));
+            p.name = Some(named.cloned().unwrap_or_else(|| "object".to_string()));
             p.mode = Some("object".to_string());
+            &rest[usize::from(named.is_some())..]
         } else if rest.len() > 2 {
             p.name = Some(rest[0].clone());
             let Some((ra, dec)) = parse_ra(&rest[1]).and_then(|r| parse_dec(&rest[2]).map(|d| (r, d))) else {
@@ -305,11 +313,12 @@ fn parse_show(args: &[String]) -> Result<Value> {
             };
             (p.ra, p.dec) = (Some(ra), Some(dec));
             p.mode = Some("object".to_string());
-            rest = &rest[3..];
+            // Here the name came first, so everything past the coordinates is a flag.
+            &rest[3..]
         } else {
             return Err(Error::param("show", format!("Invalid argument {}, aborting.", rest[0])));
-        }
-        for w in rest.iter().skip(1) {
+        };
+        for w in flags {
             match w.to_ascii_lowercase().as_str() {
                 "-nolog" => p.log = false,
                 "-notag" => p.tag = false,
@@ -715,11 +724,22 @@ mod tests {
 
     #[test]
     fn the_distortion_of_the_solution() {
+        // A solution without the SIP terms has no `lin.dispre`, and `process_disto` refuses it
+        // with the same words it uses for an image that is not plate solved at all: `clear`
+        // included, as the reference tests the distortion before it reads the argument.
         let mut e = crate::Engine::new();
         e.image = Some(solved_image());
+        let err = e.exec_line("disto").expect_err("a plain solution has no distortion to show");
+        assert!(err.to_string().contains("This command only works on plate solved images with distortions included"), "{err}");
+        assert!(e.exec_line("disto clear").is_err());
+        assert!(!e.disto);
+        let mut img = solved_image();
+        img.meta.set("A_2_0", CardValue::Real(1e-5), "sip");
+        img.meta.set("B_0_2", CardValue::Real(1e-5), "sip");
+        let mut e = crate::Engine::new();
+        e.image = Some(img);
         let out = e.exec_line("disto").expect("the disto runs");
         let text = out.messages.join("\n");
-        assert!(text.contains("Distortion: 0.00 pixels at the most"), "{text}");
         assert!(text.contains("scale 1.000 x 1.000 arcsec/px"), "{text}");
         assert!(e.disto);
         let data = out.data.expect("the data");
@@ -778,6 +798,29 @@ mod tests {
         let out = e.exec_line("show -clear").expect("the show runs");
         assert_eq!(e.annotations.len(), 0);
         assert!(out.messages.join("\n").ends_with("0 objects found in the image (mag limit 0.00) using input catalogue"));
+    }
+
+    /// `show name RA Dec -nolog -notag`: the flags come after the three words of the object, and
+    /// are the words past the coordinates when the name came first.
+    #[test]
+    fn the_flags_of_a_named_object_are_read() {
+        let mut e = crate::Engine::new();
+        e.image = Some(solved_image());
+        let out = e.exec_line("show M31 10.0 20.0 -nolog").expect("the show runs");
+        let text = out.messages.join("\n");
+        assert!(!text.contains("M31, RA:"), "{text}");
+        assert!(text.ends_with("1 objects found in the image (mag limit 0.00) using input catalogue"), "{text}");
+        let data = out.data.expect("the data");
+        assert_eq!(data["log"], false);
+        assert_eq!(data["tag"], true);
+        assert_eq!(data["objects"][0]["name"], "M31");
+        let out = e.exec_line("show M31 10.0 20.0 -notag").expect("the show runs");
+        let data = out.data.expect("the data");
+        assert_eq!(data["log"], true);
+        assert_eq!(data["tag"], false);
+        assert!(out.messages.join("\n").contains("M31, RA: 00 40 00.0"), "{:?}", out.messages);
+        // A word that is neither is refused, in this form as in the others.
+        assert!(e.exec_line("show M31 10.0 20.0 -nope").is_err());
     }
 
     /// `show -list=`: a comma separated file whose first line names its columns.

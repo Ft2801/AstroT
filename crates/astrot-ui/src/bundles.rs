@@ -215,7 +215,12 @@ impl AstroTApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for line in f.log.iter().rev().take(50).rev() {
-                        ui.label(egui::RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(egui::Color32::from_gray(200)));
+                        ui.label(
+                            egui::RichText::new(crate::l10n::t(line))
+                                .monospace()
+                                .size(crate::theme::TEXT)
+                                .color(egui::Color32::from_gray(200)),
+                        );
                     }
                 });
         });
@@ -267,7 +272,7 @@ impl AstroTApp {
                     }
                     qt::row(ui, |ui| {
                         ui.add_sized(
-                            [ui.available_width() - 60.0, qt::ROW_H],
+                            [ui.available_width() - qt::button_width(ui, crate::l10n::t("Add")), qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.name).hint_text(crate::l10n::t("New bundle name")),
                         );
                         if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
@@ -311,7 +316,10 @@ impl AstroTApp {
                                         qt::check(ui, &mut step.enabled, "");
                                         let label = step.label();
                                         if ui
-                                            .selectable_label(f.step == Some(si), egui::RichText::new(label).monospace().size(11.5))
+                                            .selectable_label(
+                                                f.step == Some(si),
+                                                egui::RichText::new(label).monospace().size(crate::theme::TEXT),
+                                            )
                                             .clicked()
                                         {
                                             f.step = Some(si);
@@ -416,7 +424,7 @@ impl AstroTApp {
                     }
                     qt::row(ui, |ui| {
                         ui.add_sized(
-                            [ui.available_width() - 60.0, qt::ROW_H],
+                            [ui.available_width() - qt::button_width(ui, crate::l10n::t("Add")), qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.name).hint_text(crate::l10n::t("New View Bundle")),
                         );
                         if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
@@ -516,7 +524,7 @@ impl AstroTApp {
                             ui.horizontal(|ui| {
                                 ui.add_sized(
                                     [40.0, 18.0],
-                                    egui::Label::new(egui::RichText::new(crate::l10n::t(mark)).color(color).size(11.0)),
+                                    egui::Label::new(egui::RichText::new(crate::l10n::t(mark)).color(color).size(crate::theme::TEXT)),
                                 );
                                 ui.label(egui::RichText::new(format!("{}. {}", i + 1, s.label())).color(if s.enabled {
                                     color
@@ -528,7 +536,7 @@ impl AstroTApp {
                                 ui.label(
                                     egui::RichText::new(format!("        {}", s.note))
                                         .italics()
-                                        .size(11.5)
+                                        .size(crate::theme::TEXT)
                                         .color(egui::Color32::from_gray(180)),
                                 );
                             }

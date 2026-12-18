@@ -287,17 +287,24 @@ fn add_boundary(src: &[f32], src_size: NlbImageSize, dst_size: NlbImageSize) -> 
         crate::parx::simd(|| {
             for i in 0..height {
                 for j in width..w {
-                    out[dc2 + i * w + j] = out[dc2 + i * w + 2 * width - j - 1];
+                    out[dc2 + i * w + j] = out[dc2 + i * w + mirrored(j, width)];
                 }
             }
         });
         for i in height..h {
             for j in 0..w {
-                out[dc2 + i * w + j] = out[dc2 + (2 * height - i - 1) * w + j];
+                out[dc2 + i * w + j] = out[dc2 + mirrored(i, height) * w + j];
             }
         }
     }
     out
+}
+
+/// Position `i` past the end of a side of `n` samples, mirrored back into it; a border wider than
+/// the side is mirrored as many times as it takes.
+fn mirrored(i: usize, n: usize) -> usize {
+    let k = i % (2 * n);
+    if k < n { k } else { 2 * n - k - 1 }
 }
 
 /// `removeBoundary` of LibImages.cpp.
@@ -1242,7 +1249,7 @@ pub fn do_nlbayes(
         sos = 1;
     }
     // Sanitized [0,1]
-    let bgr_f: Vec<f32> = crate::parx::map_collect(data, |&v| v.clamp(0.0, 1.0));
+    let bgr_f: Vec<f32> = crate::parx::map_collect(data, |&v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
     let planes: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_f[c * size.wh()..(c + 1) * size.wh()]);
     let last_sigma = sos_update_noise(&planes, size.width, size.height, &noise_of_channel) as f32;
     let sigma_in = last_sigma;
@@ -1319,7 +1326,7 @@ pub fn do_nlbayes(
     let sigma_out = sos_update_noise(&pfinal, size.width, size.height, &noise_of_channel) as f32;
     let mut out = vec![0.0f32; np];
     crate::parx::each_mut_enum(&mut out[..np], |i, out_at| {
-        (*out_at) = (1.0 - modulation) * data[i] + modulation * bgr_out[i];
+        (*out_at) = if data[i].is_nan() { bgr_out[i] } else { (1.0 - modulation) * data[i] + modulation * bgr_out[i] };
     });
     Some((out, NlbReport { sigma_in, sigma_out, sos_converged, sos_iterations_done: done, da3d_monochrome, da3d_patches }))
 }
@@ -1457,5 +1464,19 @@ mod tests {
         assert!(do_nlbayes(&plane, size, 1.0, 1, false, 0.2, true, 1, fake_noise).is_some());
         assert!(do_nlbayes(&plane, size, 1.0, 2, false, 0.2, true, 1, fake_noise).is_none());
         assert!(do_nlbayes(&plane, size, 1.0, 1, true, 0.2, true, 1, fake_noise).is_none());
+    }
+
+    #[test]
+    fn tiny_and_broken_frames_are_denoised_without_a_crash() {
+        for (w, h, c) in [(1, 1, 1), (2, 2, 3), (3, 5, 3), (1, 40, 3)] {
+            let size = NlbImageSize { width: w, height: h, channels: c };
+            let data: Vec<f32> = (0..size.whc()).map(|i| 0.1 + (i % 7) as f32 * 0.05).collect();
+            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 4, |_, _, _| 0.01).unwrap();
+            assert!(out.iter().all(|v| v.is_finite()), "{w}x{h}x{c}");
+        }
+        let size = NlbImageSize { width: 40, height: 32, channels: 3 };
+        let data: Vec<f32> = (0..size.whc()).map(|i| if i % 5 == 0 { f32::NAN } else { (i % 11) as f32 * 0.05 }).collect();
+        let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 4, |_, _, _| 0.01).unwrap();
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 }

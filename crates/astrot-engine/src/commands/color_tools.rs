@@ -72,7 +72,25 @@ fn load_aux(e: &Engine, f: &str) -> Result<Image> {
 
 // ---- linear_fit --------------------------------------------------------------------
 
+/// The fit of the levels, in its three forms: the channels of the image to one another by their
+/// medians (`channels`), a mono image to a reference by the median (`median`), and the straight
+/// line fitted against a reference over a range of its values (`line`, the positional form). The
+/// positional form with two file names matches the second file to the first.
 fn parse_linear_fit(args: &[String]) -> Result<Value> {
+    let method = words::opt(args, "method").map(str::to_ascii_lowercase);
+    if let Some(m) = method.as_deref()
+        && !matches!(m, "channels" | "median" | "line")
+    {
+        return Err(Error::param("method", format!("unknown {m} (channels|median|line)")));
+    }
+    let positional = args.iter().any(|a| !a.starts_with('-'));
+    if positional || method.as_deref() == Some("line") {
+        let rest: Vec<String> = args.iter().filter(|a| !a.starts_with("-method=")).cloned().collect();
+        let mut v =
+            if positional { super::misc::parse_linear_match(&rest)? } else { json!({ "reference": null, "low": 0.0, "high": 0.92 }) };
+        v["method"] = json!("line");
+        return Ok(v);
+    }
     let rescale = match words::opt(args, "rescale").unwrap_or("clip").to_ascii_lowercase().as_str() {
         "clip" | "0" => 0,
         "normalize" | "1" => 1,
@@ -88,19 +106,38 @@ fn parse_linear_fit(args: &[String]) -> Result<Value> {
         "blue" | "b" | "4" => 4,
         other => return Err(Error::param("channel", format!("unknown {other} (highest|lowest|red|green|blue)"))),
     };
-    Ok(json!({ "rescale": rescale, "ref": reference, "channel": mode }))
+    let method = method.unwrap_or_else(|| if reference.is_some() { "median".into() } else { "channels".into() });
+    Ok(json!({ "method": method, "rescale": rescale, "reference": reference, "channel": mode, "low": 0.0, "high": 0.92 }))
 }
 
 fn exec_linear_fit(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let rescale = p.get("rescale").and_then(Value::as_i64).unwrap_or(0) as i32;
-    let refimg = match p.get("ref").and_then(Value::as_str) {
+    let named = |key: &str| p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let reference = named("reference").or_else(|| named("ref"));
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    // Without a method the parameters say it: a range or a second file is the line fit.
+    let method = p.get("method").and_then(Value::as_str).unwrap_or(match reference {
+        Some(_) if given("low") || given("high") || given("target") => "line",
+        Some(_) => "median",
+        None => "channels",
+    });
+    if method != "channels" && reference.is_none() {
+        return Err(Error::param("reference", "Please choose the reference image."));
+    }
+    if method == "line" {
+        return super::misc::exec_linear_match(e, p);
+    }
+    let refimg = match reference.filter(|_| method == "median") {
         Some(f) => Some(load_aux(e, f)?),
         None => None,
     };
     let img = e.image_mut()?;
     if let Some(r) = refimg {
         if img.channels() != 1 {
-            return Err(Error::unsupported("linear_fit", "-ref= fits a mono image to a reference"));
+            return Err(Error::unsupported(
+                "linear_fit",
+                "the median fit to a reference works on a mono image; fit a line over a range for a colour one",
+            ));
         }
         if r.pixel_count() != img.pixel_count() {
             return Err(Error::param("ref", "image dimensions differ"));
@@ -732,13 +769,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_selective_lum,
             exec_selective_lum,
         ),
-        s(
-            "linear_fit",
-            "linear_fit [-channel=highest|lowest|red|green|blue] [-rescale=clip|normalize|none] [-ref=file]",
-            "Linear Fit",
-            parse_linear_fit,
-            exec_linear_fit,
-        ),
+        CommandSpec {
+            aliases: &["linear_match", "linearmatch"],
+            // the form with two file names works without a loaded image
+            needs_image: false,
+            ..s(
+                "linear_fit",
+                "linear_fit [-channel=highest|lowest|red|green|blue] [-rescale=clip|normalize|none] [-ref=file] | linear_fit reference low high | linear_fit reference target [-out=]",
+                "Fit the levels of the channels to one another, or of the image to a reference, by the median or with a line over a range",
+                parse_linear_fit,
+                exec_linear_fit,
+            )
+        },
         s(
             "wavescale_dark_enhance",
             "wavescale_dark_enhance [-scales=6] [-boost=5] [-mask_gamma=1] [-iterations=2] [-mask=file]",

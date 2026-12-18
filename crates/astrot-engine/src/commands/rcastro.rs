@@ -53,19 +53,10 @@ const RUN_TIMEOUT: u64 = 10 * MINUTE;
 /// `rcastro.exe_path`, the `ASTROT_RCASTRO_EXE` override, or nothing.
 fn exe_path(e: &Engine) -> Result<String> {
     let from_pref = pref_value(e, "rcastro.exe_path").filter(|s| !s.trim().is_empty());
-    let exe = from_pref
-        .or_else(|| std::env::var("ASTROT_RCASTRO_EXE").ok().filter(|s| !s.trim().is_empty()))
-        .or_else(|| super::external_tools::rcastro().map(|p| p.to_string_lossy().into_owned()));
-    match exe {
-        Some(x) if Path::new(&x).is_file() => Ok(x),
-        Some(x) => {
-            Err(Error::param("rcastro", format!("RCAstro executable not found at '{x}'. Check the Settings path (rcastro.exe_path).")))
-        }
-        None => Err(Error::param(
-            "rcastro",
-            "RCAstro executable not configured. Set rcastro.exe_path in Settings or the ASTROT_RCASTRO_EXE environment variable.",
-        )),
-    }
+    let configured = from_pref.or_else(|| std::env::var("ASTROT_RCASTRO_EXE").ok().filter(|s| !s.trim().is_empty()));
+    super::external_tools::resolve_program(configured.as_deref(), super::external_tools::Program::RcAstro)
+        .map(|(exe, _)| exe)
+        .map_err(|problem| Error::param("rcastro", problem))
 }
 
 fn pref_bool(e: &Engine, key: &str, default: bool) -> bool {

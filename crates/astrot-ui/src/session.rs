@@ -416,18 +416,31 @@ impl Session {
     pub fn open_all(&mut self, path: &Path) -> Result<Vec<u64>> {
         let full = self.engine.resolve(&path.to_string_lossy());
         let images = astrot_core::catch_panic("load", || astrot_io::load_all_plan(&full))?;
+        Ok(self.add_opened(&full, images))
+    }
+
+    /// The documents a file's images become, whichever door opened it (`Session::open_all` for
+    /// the console, the browser and the tools, `App::pump_loader` for a drag and drop or the
+    /// Open dialog): one view per image, `file [name]` when the file held more than one, the file
+    /// name alone otherwise, and the reference's summary line - `Opened FITS: %1 (%2 extensions)`
+    /// or `Opened XISF: %1 (%2 images)` for a multi-image file
+    /// and a single `Opened <file>` line otherwise. `full` is the resolved path.
+    pub fn add_opened(&mut self, full: &Path, images: Vec<(Option<String>, Image)>) -> Vec<u64> {
         if images.len() <= 1 {
-            return self.open(path).map(|id| vec![id]);
+            let Some((_, img)) = images.into_iter().next() else { return Vec::new() };
+            let id = self.add_image(title_of(full), img, Some(full.to_path_buf()));
+            self.log(LogLevel::Success, format!("Opened {}", full.display()));
+            return vec![id];
         }
         let n = images.len();
         let ids: Vec<u64> = images
             .into_iter()
             .map(|(name, img)| {
                 let title = match name {
-                    Some(name) => format!("{} [{name}]", title_of(&full)),
-                    None => title_of(&full),
+                    Some(name) => format!("{} [{name}]", title_of(full)),
+                    None => title_of(full),
                 };
-                self.add_image(title, img, Some(full.clone()))
+                self.add_image(title, img, Some(full.to_path_buf()))
             })
             .collect();
         let is_xisf = full.extension().is_some_and(|e| e.eq_ignore_ascii_case("xisf"));
@@ -437,7 +450,7 @@ impl Session {
             format!("Opened FITS: {} ({n} extensions)", full.display())
         };
         self.log(LogLevel::Success, line);
-        Ok(ids)
+        ids
     }
 
     /// Open an image file (any format of `astrot-io`) as a new document.
@@ -620,11 +633,14 @@ impl Session {
         let full = self.engine.resolve(&path.to_string_lossy());
         let img = astrot_core::catch_panic("load", || astrot_io::load_plan(&full))?;
         let d = self.doc_mut(doc)?;
+        // The snapshot of the undo step holds the mask of the state being left behind, as in
+        // `finish_apply`: taken before the load may drop it, so undo brings it back with the pixels.
+        let mask_before = d.mask.clone();
         if d.mask.as_ref().is_some_and(|m| m.len() != img.pixel_count()) {
             d.mask = None;
         }
         let before = std::mem::replace(&mut d.image, img);
-        d.undo.push(Snapshot { label: "load".into(), image: before, mask: d.mask.clone() });
+        d.undo.push(Snapshot { label: "load".into(), image: before, mask: mask_before });
         trim_undo(&mut d.undo);
         d.redo.clear();
         d.history.push(format!("load {}", full.display()));
@@ -1111,6 +1127,24 @@ mod tests {
         assert_eq!(s.doc(id).unwrap().image, before);
         s.redo(id).unwrap();
         assert_ne!(s.doc(id).unwrap().image, before);
+    }
+
+    /// `view.image.load(path)` on a document that carries a mask: the undo step holds the state
+    /// it left, mask included, even when the new pixels no longer fit that mask.
+    #[test]
+    fn load_into_undo_brings_the_mask_back() {
+        let dir = std::env::temp_dir().join(format!("astrot_load_mask_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("other.fit");
+        astrot_io::save(&path, &Image::filled(6, 5, 1, 0.25).unwrap(), &astrot_io::SaveOptions::default()).unwrap();
+        let (mut s, id) = session_with_image();
+        let mask: Vec<f32> = (0..12).map(|i| i as f32 / 12.0).collect();
+        s.doc_mut(id).unwrap().mask = Some(mask.clone());
+        s.load_into(id, &path).unwrap();
+        assert!(s.doc(id).unwrap().mask.is_none(), "the mask no longer covers the pixels the file brings");
+        s.undo(id).unwrap();
+        assert_eq!(s.doc(id).unwrap().mask.as_ref(), Some(&mask), "undo restores the mask with the pixels");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

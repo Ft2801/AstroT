@@ -39,8 +39,7 @@ The header of every file names the projects that file carries, with the same nam
   * Astronomical catalogues and spectral data, bundled in release packages for offline use and
     refreshed by `cargo xtask data` from the sources pinned in data.lock, under the terms of those
     sources
-    (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files, VizieR VII/237
-    for the PGC catalogue).
+    (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files).
   * AI model files, which the suite does not redistribute either: `models` downloads them from
     the project release endpoint or the pinned mirror of the manifest. The GraXpert networks belong
     to the GraXpert project

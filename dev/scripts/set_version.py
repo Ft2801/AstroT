@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         if count != 1:
             raise SystemExit("error: the workspace version is not a single line of Cargo.toml")
         if not args.dry_run:
-            cargo.write_text(updated, encoding="utf-8")
+            cargo.write_text(updated, encoding="utf-8", newline="\n")
             # The lock carries the versions of the workspace members: `cargo` regenerates it.
             print(f"{CARGO}: {old} -> {new} (run `cargo update -w` to refresh Cargo.lock)")
 
@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         text = path.read_text(encoding="utf-8")
         updated, changes = rewrite_document(text, old, new)
         if changes and not args.dry_run:
-            path.write_text(updated, encoding="utf-8")
+            path.write_text(updated, encoding="utf-8", newline="\n")
         if changes:
             print(f"{name}: {changes} occurrence(s) {old} -> {new}")
         total += changes

@@ -107,15 +107,31 @@ pub struct Headless {
     last_ppp: f32,
     /// Every text the last frame painted (labels, buttons, menus, tooltips), in paint order.
     last_texts: Vec<String>,
+    /// The smallest font of each of those texts, in points.
+    last_sizes: Vec<f32>,
+    /// Where each of those texts was painted, and the area it was clipped to.
+    last_places: Vec<(Rect, Rect)>,
+}
+
+/// The places of the texts [`shape_texts`] collects, in the same order.
+fn shape_places(shape: &egui::Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+    match shape {
+        egui::Shape::Text(t) => out.push((t.visual_bounding_rect(), clip)),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| shape_places(s, clip, out)),
+        _ => {}
+    }
 }
 
 /// The texts of `shape` and of the shapes it groups.
-fn shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+fn shape_texts(shape: &egui::Shape, out: &mut Vec<String>, sizes: &mut Vec<f32>) {
     match shape {
-        egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+        egui::Shape::Text(t) => {
+            out.push(t.galley.text().to_string());
+            sizes.push(t.galley.job.sections.iter().map(|s| s.format.font_id.size).fold(f32::MAX, f32::min));
+        }
         egui::Shape::Vec(v) => {
             for s in v {
-                shape_texts(s, out);
+                shape_texts(s, out, sizes);
             }
         }
         _ => {}
@@ -145,12 +161,32 @@ impl Headless {
             last_primitives: Vec::new(),
             last_ppp: pixels_per_point,
             last_texts: Vec::new(),
+            last_sizes: Vec::new(),
+            last_places: Vec::new(),
         }
     }
 
     /// The texts the last frame painted.
     pub fn texts(&self) -> &[String] {
         &self.last_texts
+    }
+
+    /// The texts of the window `area`, from the first one of its `title` bar on, with their
+    /// place and their clip area.
+    pub fn texts_in(&self, area: Rect, title: Rect) -> Vec<(&str, Rect, Rect)> {
+        let all = self.last_texts.iter().zip(&self.last_places);
+        let from = self.last_places.iter().rposition(|(r, _)| title.contains(r.center())).unwrap_or(0);
+        let from = (0..from).rev().take_while(|i| title.contains(self.last_places[*i].0.center())).last().unwrap_or(from);
+        all.skip(from)
+            .filter(|(t, (r, c))| !t.trim().is_empty() && c.intersect(area).intersects(*r))
+            .map(|(t, (r, c))| (t.as_str(), *r, *c))
+            .collect()
+    }
+
+    /// The texts of the last frame smaller than `points`, with their size.
+    pub fn texts_under(&self, points: f32) -> Vec<(String, f32)> {
+        let all = self.last_texts.iter().zip(&self.last_sizes);
+        all.filter(|(t, s)| **s < points && !t.trim().is_empty()).map(|(t, s)| (t.clone(), *s)).collect()
     }
 
     /// Queue input events for the next frame.
@@ -190,8 +226,11 @@ impl Headless {
         }
         self.last_ppp = out.pixels_per_point;
         self.last_texts.clear();
+        self.last_sizes.clear();
+        self.last_places.clear();
         for clipped in &out.shapes {
-            shape_texts(&clipped.shape, &mut self.last_texts);
+            shape_texts(&clipped.shape, &mut self.last_texts, &mut self.last_sizes);
+            shape_places(&clipped.shape, clipped.clip_rect, &mut self.last_places);
         }
         self.last_primitives = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
         for id in std::mem::take(&mut out.textures_delta.free) {
@@ -1009,7 +1048,7 @@ pub(crate) fn paint_wcs_grid(painter: &egui::Painter, image_rect: Rect, zoom: f3
     }
     let label_color = Color32::from_rgb(204, 204, 204);
     for label in &geometry.labels {
-        let galley = painter.layout_no_wrap(label.text.clone(), egui::FontId::proportional(12.0), label_color);
+        let galley = painter.layout_no_wrap(label.text.clone(), egui::FontId::proportional(crate::theme::TEXT), label_color);
         painter.add(
             egui::epaint::TextShape::new(screen(label.position), galley, label_color)
                 .with_angle_and_anchor(label.angle, egui::Align2::CENTER_CENTER),

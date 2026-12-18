@@ -171,8 +171,7 @@ platforms. There is no automatic dependency update: every bump is a commit revie
 with the locks regenerated and the suite rerun.
 
 The catalogues are downloaded and compared with the checksums already in `data.lock`; the
-lockfile is not modified. If the main VizieR service does not respond, the script tries the CfA
-mirror and accepts the result only if the checksum matches. The `pgc_bright` catalogue is
+lockfile is not modified. The `pgc_bright` catalogue is
 converted to CRLF only if that representation matches the checksum already registered. Data that
 is unavailable or does not match fails the gate, it is not ignored. Idle HTTP connections and
 Git fetches have a default timeout of 180 seconds; for slow networks

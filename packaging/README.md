@@ -53,8 +53,8 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT_Setup_1.0.0.msi`, `AstroT_Setup_1.0.0_arm64.msi`, `AstroT-1.0.0-macos-arm64.dmg`,
-`AstroT-1.0.0-macos-x86_64.dmg`, `AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb` and the ARM64
+The results land in `dist/`: `AstroT_Setup_1.0.5.msi`, `AstroT_Setup_1.0.5_arm64.msi`, `AstroT-1.0.5-macos-arm64.dmg`,
+`AstroT-1.0.5-macos-x86_64.dmg`, `AstroT-1.0.5-x86_64.AppImage`, `astrot_1.0.5_amd64.deb` and the ARM64
 packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does

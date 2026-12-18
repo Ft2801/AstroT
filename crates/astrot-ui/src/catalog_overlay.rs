@@ -252,7 +252,7 @@ pub(crate) fn draw_screen(
     widget: Rect,
     to_screen: &dyn Fn(f64, f64) -> Pos2,
 ) {
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(crate::theme::TEXT);
     let image_rect = Rect::from_two_pos(to_screen(0.0, 0.0), to_screen(width as f64, height as f64));
     let mut occupied: Vec<Rect> = Vec::new();
     for obj in objects {

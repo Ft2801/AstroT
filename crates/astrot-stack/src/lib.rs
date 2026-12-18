@@ -367,9 +367,15 @@ struct FrameInfo {
 
 fn frame_info(f: &Frame) -> FrameInfo {
     let Some(r) = f.fits_reader() else {
-        // SER frames carry no FITS header: no exposure/date cards (the engine's generic fits
-        // exposed the SER timestamps elsewhere).
-        return FrameInfo { exposure: 0.0, livetime: 0.0, stackcnt: 1, date: None };
+        // A SER frame has no FITS header: the engine takes the exposure from the frame rate of
+        // the container (`import_metadata_from_serfile`: `exposure = 1 / fps`) and the date of
+        // the frame from the timestamp trailer (`ser_read_frame_date`). `stackcnt` stays 1 and
+        // the lifetime equals the exposure, as for a FITS frame without its own `LIVETIME`
+        // (the stack then writes `livetime = exposure * nb_frames`).
+        let Some(meta) = f.ser_stack_meta() else {
+            return FrameInfo { exposure: 0.0, livetime: 0.0, stackcnt: 1, date: None };
+        };
+        return FrameInfo { exposure: meta.exposure, livetime: meta.exposure, stackcnt: 1, date: f.ser_frame_date() };
     };
     let num = |k: &str| r.value(k).and_then(CardValue::as_f64);
     let exposure = num("EXPTIME").or_else(|| num("EXPOSURE")).unwrap_or(0.0);
@@ -448,6 +454,13 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         log.push("Weighting by noise is allowed only if normalization has been activated, ignoring weights.".into());
         weighting = Weighting::None;
     }
+    // The overlap statistics of a mosaic do not carry the
+    // per-pixel noise estimator the noise weights need, so the engine drops them as well.
+    if overlap_norm && weighting == Weighting::Noise {
+        log.push("Weighting by noise cannot be used with overlap normalization, ignoring weights.".into());
+        weighting = Weighting::None;
+    }
+    const MAX_IMAGES_FOR_OVERLAP: usize = 30;
     let indices: Vec<usize> = match &cfg.filter {
         Filter::All => (0..seq.imgparam.len()).collect(),
         Filter::Included => (0..seq.imgparam.len()).filter(|&i| seq.imgparam[i].incl).collect(),
@@ -464,6 +477,9 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     }
     if indices.len() < 2 {
         return Err(Error::param("filter", "Provided filtering options do not allow at least two images to be processed."));
+    }
+    if overlap_norm && indices.len() > MAX_IMAGES_FOR_OVERLAP {
+        log.push(format!("Normalizing on overlaps for more than {MAX_IMAGES_FOR_OVERLAP} images can be slow"));
     }
     let lane = seq.lane();
     if cfg.force_16bit_pref && seq.bitpix == -32 {
@@ -784,6 +800,25 @@ fn result_metadata(img: &mut Image, ref_frame: &Frame, infos: &[FrameInfo], stac
     }
     meta.set("STACKCNT", CardValue::Int(i64::from(stackcnt)), "Stack frames");
     meta.set("LIVETIME", CardValue::Real(livetime), "[s] Exposure time after deadtime correction");
+    // `import_metadata_from_serfile`: a SER reference carries no FITS cards, so the three
+    // strings of the container header and the exposure of the frame rate are copied in; the
+    // engine saves a string only when it is not empty. Without timestamps there is no
+    // exposure to write.
+    if let Some(sm) = ref_frame.ser_stack_meta() {
+        let pair = [
+            ("INSTRUME", &sm.instrument, "Instrument name"),
+            ("OBSERVER", &sm.observer, "Observer name"),
+            ("TELESCOP", &sm.telescope, "Telescope used to acquire this image"),
+        ];
+        for (key, text, comment) in pair {
+            if !text.is_empty() {
+                meta.set(key, CardValue::Str(text.clone()), comment);
+            }
+        }
+        if sm.exposure > 0.0 {
+            meta.set("EXPTIME", CardValue::Real(sm.exposure), "[s] Exposure time duration");
+        }
+    }
     let dated: Vec<(f64, f64, &str)> = infos
         .iter()
         .filter_map(|f| f.date.as_deref().and_then(|d| dates::parse_fits_date(d).map(|dt| (dates::julian(&dt), f.exposure, d))))
@@ -2303,6 +2338,101 @@ mod tests {
         // The masks found in the cache give the same stack.
         let again = stack(&mut seq, &cfg).expect("the feathered stack runs again");
         assert_eq!(again.image.data(), img.data());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Noise weights are dropped when the normalisation is
+    /// computed on the overlaps, since the overlap statistics carry no per-pixel noise.
+    #[test]
+    fn overlap_normalisation_drops_the_noise_weights() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_ovnoise_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        u16_frame(&dir, "s_00001.fit", 32, 32, |_, _| 1000);
+        u16_frame(&dir, "s_00002.fit", 32, 32, |_, _| 1200);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(1.0, 1.0)])];
+        let cfg = StackConfig {
+            method: Method::Mean,
+            norm: Normalization::Additive,
+            weighting: Weighting::Noise,
+            maximize: true,
+            overlap_norm: true,
+            ..Default::default()
+        };
+        let out = stack(&mut seq, &cfg).expect("the overlap stack runs");
+        assert!(
+            out.log.iter().any(|l| l == "Weighting by noise cannot be used with overlap normalization, ignoring weights."),
+            "the engine warning is missing: {:?}",
+            out.log
+        );
+        assert!(out.log.iter().all(|l| !l.starts_with("Computing weights based on noise")), "noise weights were computed");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A minimal SER capture written by hand: 4x3 mono 16-bit frames, the three header strings
+    /// and one timestamp per frame, exactly as `ser_create_file` + `ser_write_frame_from_fit`
+    /// lay the container out.
+    fn ser_capture(dir: &std::path::Path, name: &str, times: &[u64]) {
+        const HDR: usize = 178;
+        let (w, h) = (4usize, 3usize);
+        let mut b = vec![0u8; HDR];
+        b[..14].copy_from_slice(b"LUCAM-RECORDER");
+        b[18..22].copy_from_slice(&0i32.to_le_bytes()); // SER_MONO
+        b[22..26].copy_from_slice(&0i32.to_le_bytes()); // little endian
+        b[26..30].copy_from_slice(&(w as i32).to_le_bytes());
+        b[30..34].copy_from_slice(&(h as i32).to_le_bytes());
+        b[34..38].copy_from_slice(&16i32.to_le_bytes());
+        b[38..42].copy_from_slice(&(times.len() as u32).to_le_bytes());
+        for (off, text) in [(42usize, "Observer One"), (82, "CamX"), (122, "ScopeY")] {
+            b[off..off + text.len()].copy_from_slice(text.as_bytes());
+        }
+        for t in times {
+            b[162..170].copy_from_slice(&t.to_le_bytes());
+            for i in 0..w * h {
+                b.extend_from_slice(&((1000 + i) as u16).to_le_bytes());
+            }
+        }
+        for t in times {
+            b.extend_from_slice(&t.to_le_bytes());
+        }
+        std::fs::write(dir.join(name), b).expect("the capture is written");
+    }
+
+    /// `import_metadata_from_serfile` + `ser_read_frame_date`: a SER sequence gives the stacked
+    /// result the container strings, `EXPTIME = 1 / fps` from the timestamp trailer, `LIVETIME`
+    /// from that exposure and the Julian `EXPSTART`/`EXPEND` of the first and last frames.
+    #[test]
+    fn ser_stack_takes_its_metadata_from_the_container() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_sermeta_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        // 4 frames one second apart, starting at 2024-05-01T22:10:30 UTC (the SER epoch is
+        // 0001-01-01, 621355968000000000 ticks before 1970).
+        let t0 = 638_501_982_300_000_000u64;
+        let times: Vec<u64> = (0..4).map(|i| t0 + i * 10_000_000).collect();
+        ser_capture(&dir, "cap_.ser", &times);
+        let mut seq = Sequence::new_regular(dir.clone(), "cap_", 0, 4, 0);
+        seq.seq_type = astrot_seq::SeqType::Ser;
+        let cfg = StackConfig { method: Method::Median, force_no_norm: true, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the SER stack runs");
+        let m = &out.image.meta;
+        assert_eq!(m.get_str("INSTRUME"), Some("CamX"), "the instrument is copied from the container");
+        assert_eq!(m.get_str("OBSERVER"), Some("Observer One"));
+        assert_eq!(m.get_str("TELESCOP"), Some("ScopeY"));
+        // fps = (4 - 1) * 10000 / (3 s in units of 100 us = 30000) = 1 -> EXPTIME = 1 s.
+        assert_eq!(m.get_f64("EXPTIME"), Some(1.0), "EXPTIME is 1 / fps");
+        assert_eq!(m.get_f64("LIVETIME"), Some(4.0), "LIVETIME is exposure * frames");
+        assert_eq!(m.get_f64("STACKCNT"), Some(4.0));
+        // EXPSTART = the Julian date of 2024-05-01T22:10:30, EXPEND = the last frame's
+        // (22:10:33) plus its exposure of 1 s (`compute_date_time_keywords`).
+        let start = dates::julian(&dates::parse_fits_date("2024-05-01T22:10:30").expect("the date parses"));
+        let end = dates::julian(&dates::parse_fits_date("2024-05-01T22:10:34").expect("the date parses"));
+        assert!((m.get_f64("EXPSTART").expect("EXPSTART") - start).abs() < 1e-9, "{:?}", m.get_f64("EXPSTART"));
+        assert!((m.get_f64("EXPEND").expect("EXPEND") - end).abs() < 1e-9, "{:?}", m.get_f64("EXPEND"));
+        // `import_metadata_from_serfile` leaves `date_obs` unset, so the saved card is absent:
+        // only EXPSTART/EXPEND carry the dates of the frames.
+        assert_eq!(m.get_str("DATE-OBS"), None, "a SER stack has no DATE-OBS card");
         std::fs::remove_dir_all(&dir).ok();
     }
 

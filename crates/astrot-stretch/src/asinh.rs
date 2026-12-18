@@ -144,7 +144,7 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
             b,
         ),
         ClipMode::Rescale => each(
-            // the engine behaviour (ASINH-003): the input is pre-clamped and never rescaled.
+            // Negative values become 0; a triple whose brightest channel exceeds 1 is divided by it.
             &|pix| {
                 let (pr, k) = prime_k(pix);
                 let sf = [(pr[0] * k).max(0.0), (pr[1] * k).max(0.0), (pr[2] * k).max(0.0)];

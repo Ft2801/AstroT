@@ -491,7 +491,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     };
     vec![s(
         "planetarystacker",
-        "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-quality={lapl|classic}] [-noise=N] [-global] [-debayer=method] [-32b] [-derot ...]",
+        "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={warp|patch}] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...] [-profile={planet|solar}] [-ap-select={auto|disc|prominences|roi}] [-roi=x,y,w,h] [-prom-margin=F] [-prom-ratio=F] [-keeps=5,10,20,40] [-ap-map=file] [-ap-only] [-exhaustive]",
         "planetary stacker: Lucky Imaging selection of the sharpest frames, combined by the stacking engine with the working-directory sequence",
         &[Toolkit],
         parse_planetarystacker,

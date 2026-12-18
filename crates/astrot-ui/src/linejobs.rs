@@ -85,6 +85,8 @@ pub(crate) struct LineJob {
     started: std::time::Instant,
     out: Vec<String>,
     failed: bool,
+    /// The working folder at the start: a script that stops halfway goes back to it.
+    home: std::path::PathBuf,
     done: Option<JobDone>,
 }
 
@@ -179,6 +181,7 @@ impl AstroTApp {
             started: std::time::Instant::now(),
             out: Vec::new(),
             failed: false,
+            home: self.session.engine.cwd.clone(),
             done,
         });
         self.next_line();
@@ -341,6 +344,9 @@ impl AstroTApp {
         let Some(mut job) = self.line_job.take() else { return };
         self.pump_live_log();
         self.live_progress = None;
+        if job.script && job.failed {
+            self.session.engine.cwd = job.home.clone();
+        }
         if job.script && !job.failed {
             let total = live::format_time_diff(job.started.elapsed().as_secs_f64());
             if job.window.is_some() {

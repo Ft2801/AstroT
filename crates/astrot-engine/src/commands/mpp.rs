@@ -1486,6 +1486,18 @@ fn channels_of(out: &StackOutput) -> usize {
 // Executors - flow mirrors process_mpp / process_register_mpp / process_stack_mpp.
 // ---------------------------------------------------------------------------
 
+/// The alignment points live on one grid: every frame must be as large as the first.
+fn same_size(seq: &Sequence) -> Result<()> {
+    let differs = |i: usize| {
+        seq.imgparam[i].incl && astrot_seq::frames::Frame::open_sequence(seq, i).is_ok_and(|f| (f.width(), f.height()) != (seq.rx, seq.ry))
+    };
+    let frames = if seq.seq_type == SeqType::Regular { seq.imgparam.len() } else { 0 };
+    if seq.is_variable || crate::parx::collect_range(frames, differs).contains(&true) {
+        return Err(Error::param("sequencename", "Images must have same dimensions."));
+    }
+    Ok(())
+}
+
 fn exec_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MppArgs = de(v)?;
     run_mpp_with(e, &p, "mpp")
@@ -1498,6 +1510,7 @@ fn exec_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
 pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<Outcome> {
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
+    same_size(&seq)?;
     let ser = SerSource::open(&seq);
     // The share of the frames every point registers stays the one of the reference (100 % unless
     // -register-percent says otherwise): cutting it to the largest stacked share saved 15 % of the
@@ -1635,6 +1648,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MppArgs = de(v)?;
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
+    same_size(&seq)?;
     let ser = SerSource::open(&seq);
     let cfg = build_cfg(&seq, &p, true, false);
     let mut messages: Vec<String> = Vec::new();
@@ -1665,6 +1679,7 @@ fn exec_stack_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MppArgs = de(v)?;
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
+    same_size(&seq)?;
     let ser = SerSource::open(&seq);
     let sidecar_path = e.cwd.join(format!("{}.mpp", seq.name));
     let bytes = std::fs::read(&sidecar_path).map_err(|_| {

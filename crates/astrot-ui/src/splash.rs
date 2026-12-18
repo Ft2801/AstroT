@@ -321,14 +321,14 @@ impl Splash {
             at(margin, bar_y + 20.0),
             Align2::LEFT_CENTER,
             crate::l10n::t(&self.message),
-            FontId::proportional(12.0),
+            FontId::proportional(crate::theme::TEXT),
             faded(Color32::from_rgb(150, 150, 180), alpha),
         );
         p.text(
             at(w / 2.0, h - 15.0),
             Align2::CENTER_CENTER,
             "\u{a9} 2026 Fabio Tempera",
-            FontId::proportional(10.7),
+            FontId::proportional(crate::theme::TEXT),
             faded(Color32::from_rgb(160, 160, 160), alpha),
         );
     }

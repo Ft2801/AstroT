@@ -186,8 +186,8 @@ fn draw_profile(
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, Color32::from_rgb(0x15, 0x17, 0x1c));
     p.rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3d, 0x46)), egui::StrokeKind::Inside);
-    p.text(rect.min + Vec2::new(56.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(11.0), color);
-    let axes = Rect::from_min_max(rect.min + Vec2::new(56.0, 18.0), rect.max - Vec2::new(14.0, 30.0));
+    p.text(rect.min + Vec2::new(56.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(crate::theme::TEXT), color);
+    let axes = Rect::from_min_max(rect.min + Vec2::new(56.0, 23.0), rect.max - Vec2::new(14.0, 38.0));
     if axes.width() <= 20.0 || axes.height() <= 20.0 {
         return;
     }
@@ -216,17 +216,35 @@ fn draw_profile(
         let wx = x_min + x_span * (f64::from(step) / 5.0);
         let x = to_screen(wx, y_lo).x;
         p.line_segment([Pos2::new(x, axes.min.y), Pos2::new(x, axes.max.y)], grid);
-        p.text(Pos2::new(x, axes.max.y + 3.0), egui::Align2::CENTER_TOP, format!("{wx:.0}"), egui::FontId::proportional(9.0), tick);
+        p.text(
+            Pos2::new(x, axes.max.y + 3.0),
+            egui::Align2::CENTER_TOP,
+            format!("{wx:.0}"),
+            egui::FontId::proportional(crate::theme::TEXT),
+            tick,
+        );
     }
     for step in 0..=4 {
         let wy = y_lo + (y_hi - y_lo) * (f64::from(step) / 4.0);
         let y = to_screen(x_min, wy).y;
         p.line_segment([Pos2::new(axes.min.x, y), Pos2::new(axes.max.x, y)], grid);
-        p.text(Pos2::new(axes.min.x - 5.0, y), egui::Align2::RIGHT_CENTER, format!("{wy:.2}"), egui::FontId::proportional(9.0), tick);
+        p.text(
+            Pos2::new(axes.min.x - 5.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{wy:.2}"),
+            egui::FontId::proportional(crate::theme::TEXT),
+            tick,
+        );
     }
     p.rect_stroke(axes, 0.0, axis, egui::StrokeKind::Inside);
     let x_label = crate::l10n::t("Semi-major axis (px)");
-    p.text(Pos2::new(axes.center().x, rect.max.y - 2.0), egui::Align2::CENTER_BOTTOM, x_label, egui::FontId::proportional(9.0), tick);
+    p.text(
+        Pos2::new(axes.center().x, rect.max.y - 2.0),
+        egui::Align2::CENTER_BOTTOM,
+        x_label,
+        egui::FontId::proportional(crate::theme::TEXT),
+        tick,
+    );
     let clipped = ui.painter_at(axes);
     let pts: Vec<Pos2> = rows.iter().filter(|r| r.sma.is_finite() && y_of(r).is_finite()).map(|r| to_screen(r.sma, y_of(r))).collect();
     if pts.len() >= 2 {

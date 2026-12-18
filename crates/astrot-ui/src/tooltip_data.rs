@@ -18,7 +18,7 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 913;
+pub(crate) const TOOLTIP_COUNT: usize = 908;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -2951,7 +2951,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip269
     (
-        "linear_match",
+        "linear_fit",
         "reference",
         [
             "The open image whose brightness and colours this image will be matched to.",
@@ -2962,7 +2962,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip270
     (
-        "linear_match",
+        "linear_fit",
         "low",
         [
             "Pixels darker than this are ignored when comparing the two images.",
@@ -2973,7 +2973,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip271
     (
-        "linear_match",
+        "linear_fit",
         "high",
         [
             "Pixels brighter than this (bright stars) are ignored when comparing the two images.",
@@ -3678,13 +3678,13 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip335
     (
         "linear_fit",
-        "ref",
+        "method",
         [
-            "An image file to match to. Leave empty to use one of the colours of this image.",
-            "Un file immagine a cui adattarsi. Lascia vuoto per usare uno dei colori di questa immagine.",
-            "Un archivo de imagen al que igualar. Déjalo vacío para usar uno de los colores de esta imagen.",
-            "Un fichier image de référence. Laissez vide pour utiliser une des couleurs de cette image.",
-            "Eine Bilddatei als Vorlage. Leer lassen, um eine Farbe dieses Bildes zu nehmen.",
+            "What is fitted: the colours of this image to one of them, or this image to another open image.",
+            "Che cosa viene adattato: i colori di questa immagine a uno di essi, oppure questa immagine a un'altra immagine aperta.",
+            "Qué se ajusta: los colores de esta imagen a uno de ellos, o esta imagen a otra imagen abierta.",
+            "Ce qui est ajusté : les couleurs de cette image sur l'une d'elles, ou cette image sur une autre image ouverte.",
+            "Was angepasst wird: die Farben dieses Bildes an eine davon oder dieses Bild an ein anderes geöffnetes Bild.",
         ],
     ), // tip336
     (
@@ -6053,28 +6053,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip551
     (
-        "detect_streaks",
-        "bright",
-        [
-            "Looks only for bright trails, such as satellites and planes.",
-            "Cerca solo le scie luminose, come satelliti e aerei.",
-            "Busca solo rastros brillantes, como satélites y aviones.",
-            "Ne cherche que les traînées brillantes, comme satellites et avions.",
-            "Sucht nur helle Spuren wie Satelliten und Flugzeuge.",
-        ],
-    ), // tip552
-    (
-        "detect_streaks",
-        "length",
-        [
-            "Shortest trail to report, in pixels. 0 chooses by itself.",
-            "Scia più corta da segnalare, in pixel. 0 sceglie da solo.",
-            "Rastro más corto que se informa, en píxeles. 0 elige solo.",
-            "Traînée la plus courte signalée, en pixels. 0 choisit seul.",
-            "Kürzeste gemeldete Spur in Pixeln. 0 wählt selbst.",
-        ],
-    ), // tip553
-    (
         "platesolve",
         "ra",
         [
@@ -7280,6 +7258,17 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip663
     (
         "convert",
+        "raw_only",
+        [
+            "Takes only the camera RAW files of the folder and leaves the other images out.",
+            "Prende solo i file RAW della fotocamera presenti nella cartella e lascia fuori le altre immagini.",
+            "Toma solo los archivos RAW de la cámara de la carpeta y deja fuera las demás imágenes.",
+            "Ne prend que les fichiers RAW de l'appareil dans le dossier et laisse les autres images.",
+            "Nimmt nur die RAW-Dateien der Kamera im Ordner und lässt die anderen Bilder weg.",
+        ],
+    ),
+    (
+        "convert",
         "start",
         [
             "Number given to the first image of the sequence.",
@@ -7323,29 +7312,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip667
     (
-        "convertraw",
-        "start",
-        [
-            "Number given to the first image of the sequence.",
-            "Numero dato alla prima immagine della sequenza.",
-            "Número dado a la primera imagen de la secuencia.",
-            "Numéro donné à la première image de la séquence.",
-            "Nummer des ersten Bildes der Sequenz.",
-        ],
-    ), // tip668
-    (
-        "convertraw",
-        "debayer",
-        [
-            "Converts the camera raw images to full colour.",
-            "Converte i file raw della fotocamera in immagini a colori.",
-            "Convierte los raw de la cámara a color completo.",
-            "Convertit les fichiers raw de l'appareil en couleur.",
-            "Wandelt die Kamera-Rohdateien in Farbbilder um.",
-        ],
-    ), // tip669
-    (
-        "convertraw",
+        "convert",
         "wb",
         [
             "Applies the camera's white balance (needs the colour conversion).",
@@ -7356,7 +7323,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip670
     (
-        "convertraw",
+        "convert",
         "black",
         [
             "Removes the camera's base dark level, or keeps the raw values.",
@@ -7367,7 +7334,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip671
     (
-        "convertraw",
+        "convert",
         "fix_xtrans",
         [
             "Repairs the focus pixels of Fujifilm cameras that show as a faint pattern.",
@@ -7377,28 +7344,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Repariert die Fokuspixel von Fujifilm-Kameras, die als schwaches Muster erscheinen.",
         ],
     ), // tip672
-    (
-        "convertraw",
-        "fitseq",
-        [
-            "Saves all images in one single file instead of one file each.",
-            "Salva tutte le immagini in un unico file invece di un file ciascuna.",
-            "Guarda todas las imágenes en un solo archivo en lugar de uno por imagen.",
-            "Enregistre toutes les images dans un seul fichier au lieu d'un fichier chacune.",
-            "Speichert alle Bilder in einer Datei statt je einer Datei.",
-        ],
-    ), // tip673
-    (
-        "convertraw",
-        "ser",
-        [
-            "Saves all images in one SER video file instead of one file each.",
-            "Salva tutte le immagini in un unico file video SER invece di un file ciascuna.",
-            "Guarda todas las imágenes en un solo archivo de vídeo SER en lugar de uno por imagen.",
-            "Enregistre toutes les images dans un seul fichier vidéo SER au lieu d'un fichier chacune.",
-            "Speichert alle Bilder in einer SER-Videodatei statt je einer Datei.",
-        ],
-    ), // tip674
     (
         "create_mask",
         "lo",

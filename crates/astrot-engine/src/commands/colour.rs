@@ -27,7 +27,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Result};
+use astrot_core::{Error, Image, Result};
 use astrot_io::SaveOptions;
 use astrot_ops::{ScnrChannel, ScnrParams, ScnrType};
 use serde_json::{Value, json};
@@ -469,14 +469,15 @@ fn rgb_to_hsv(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
 
 /// One layer of the layered form of `rgbcomp`: file, colour, weight and pixel shift.
 #[derive(Debug, Clone)]
-struct RgbLayer {
-    file: String,
+pub struct RgbLayer {
+    /// The file of the layer, or the name of the view it comes from.
+    pub file: String,
     /// Colour of the layer, one weight per channel. Absent: the colour of the position (red,
     /// green, blue for the first three layers, white for the ones after).
-    tint: Option<[f64; 3]>,
-    weight: f64,
-    dx: i64,
-    dy: i64,
+    pub tint: Option<[f64; 3]>,
+    pub weight: f64,
+    pub dx: i64,
+    pub dy: i64,
 }
 
 impl RgbLayer {
@@ -524,25 +525,25 @@ impl RgbLayer {
     }
 }
 
-/// The layered form of `rgbcomp`: up to eight mono frames, each one tinted, weighted and shifted
+/// The file of a frame of the composition, with or without the FITS extension.
+fn load_frame(e: &Engine, name: &str) -> Result<Image> {
+    let mut path = e.resolve(name);
+    if !path.is_file() {
+        path = e.resolve(&format!("{name}.{}", e.fits_ext));
+    }
+    astrot_io::load(&path)
+}
+
+/// The layered form of `rgbcomp`: one to eight mono frames, each one tinted, weighted and shifted
 /// by whole pixels before the three channels are summed. A positive shift moves the frame right
 /// and down; the pixels a shift leaves uncovered stay at zero, so the composition keeps the size
 /// of the first layer.
-fn compose_layers(e: &Engine, layers: &[RgbLayer]) -> Result<astrot_core::Image> {
-    if layers.is_empty() || layers.len() > 8 {
+pub fn compose_rgb_layers(layers: &[RgbLayer], imgs: &[Image]) -> Result<Image> {
+    if layers.is_empty() || layers.len() > 8 || layers.len() != imgs.len() {
         return Err(Error::param("rgbcomp", "the layered composition takes one to eight layers"));
     }
-    let mut imgs = Vec::with_capacity(layers.len());
-    for l in layers {
-        let mut path = e.resolve(&l.file);
-        if !path.is_file() {
-            path = e.resolve(&format!("{}.{}", l.file, e.fits_ext));
-        }
-        let img = astrot_io::load(&path)?;
-        if img.channels() != 1 {
-            return Err(Error::param("rgbcomp", format!("the layer {} is not a mono image", l.file)));
-        }
-        imgs.push(img);
+    if let Some((l, _)) = layers.iter().zip(imgs).find(|(_, i)| i.channels() != 1) {
+        return Err(Error::param("rgbcomp", format!("the layer {} is not a mono image", l.file)));
     }
     let (w, h) = (imgs[0].width(), imgs[0].height());
     if imgs.iter().any(|i| i.width() != w || i.height() != h) {
@@ -586,41 +587,21 @@ fn compose_layers(e: &Engine, layers: &[RgbLayer]) -> Result<astrot_core::Image>
     Ok(img)
 }
 
-/// the engine LRGB composition: each pixel of the colour frames goes to HSL and comes back with
-/// the lightness of the luminance frame (`rgb_to_hsl`, `hsl_to_rgb` in double, stored as float).
-fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let load = |e: &Engine, f: &str| -> Result<astrot_core::Image> {
-        let mut path = e.resolve(f);
-        if !path.is_file() {
-            path = e.resolve(&format!("{f}.{}", e.fits_ext));
-        }
-        astrot_io::load(&path)
-    };
-    let lum_name = p.get("lum").and_then(Value::as_str).unwrap_or_default();
-    let colours: Vec<String> = p
-        .get("colours")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let lum = load(e, lum_name)?;
-    let first = load(e, colours.first().map(String::as_str).unwrap_or_default())?;
-    let planes: Vec<Vec<f32>> = if first.channels() == 3 {
-        first.planes().map(<[f32]>::to_vec).collect()
-    } else {
-        let mut v = vec![first.plane(0).unwrap_or_default().to_vec()];
-        for f in colours.iter().skip(1).take(2) {
-            let img = load(e, f)?;
-            if img.channels() != 1 || img.width() != first.width() || img.height() != first.height() {
-                return Err(Error::param("rgbcomp", "Image must all have the same dimensions and be monochrome"));
-            }
-            v.push(img.plane(0).unwrap_or_default().to_vec());
-        }
-        v
-    };
-    if planes.len() != 3 || lum.channels() != 1 || lum.width() != first.width() || lum.height() != first.height() {
-        return Err(Error::param("rgbcomp", "Image must all have the same dimensions and be monochrome"));
-    }
+/// The LRGB composition: each pixel of the colour frames (three mono ones, or one of three
+/// channels) goes to HSL and comes back with the lightness of the luminance frame (`rgb_to_hsl`,
+/// `hsl_to_rgb` in double, stored as float).
+pub fn compose_lrgb(lum: &Image, colours: &[Image]) -> Result<Image> {
+    let refuse = || Error::param("rgbcomp", "Image must all have the same dimensions and be monochrome");
     let (w, h) = (lum.width(), lum.height());
+    let same = |i: &Image| i.width() == w && i.height() == h;
+    let planes: Vec<&[f32]> = match colours {
+        [rgb] if rgb.channels() == 3 => rgb.planes().collect(),
+        mono if mono.iter().all(|i| i.channels() == 1) => mono.iter().filter_map(|i| i.plane(0)).collect(),
+        _ => return Err(refuse()),
+    };
+    if planes.len() != 3 || lum.channels() != 1 || !colours.iter().all(same) {
+        return Err(refuse());
+    }
     let n = w * h;
     let l = lum.plane(0).unwrap_or_default();
     let px: Vec<[f32; 3]> = crate::parx::collect_range(n, |i| {
@@ -634,9 +615,24 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
         out[n + i] = c[1];
         out[2 * n + i] = c[2];
     }
-    let mut img = astrot_core::Image::from_planar(w, h, 3, out)?;
+    let mut img = Image::from_planar(w, h, 3, out)?;
     img.meta = lum.meta.clone();
     img.meta.push_history("LRGB composition");
+    Ok(img)
+}
+
+fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let lum = load_frame(e, p.get("lum").and_then(Value::as_str).unwrap_or_default())?;
+    let names: Vec<&str> =
+        p.get("colours").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let first = load_frame(e, names.first().copied().unwrap_or_default())?;
+    let mut colours = vec![first];
+    if colours[0].channels() != 3 {
+        for name in names.iter().skip(1).take(2) {
+            colours.push(load_frame(e, name)?);
+        }
+    }
+    let img = compose_lrgb(&lum, &colours)?;
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_lrgb");
     let path = if std::path::Path::new(out_name).extension().is_some() {
         e.resolve(out_name)
@@ -654,14 +650,15 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if p.get("lum").is_some_and(|v| !v.is_null()) {
         return exec_lrgbcomp(e, p);
     }
-    // The layered form (up to eight tinted layers with their own shift) is what the window
-    // writes; the three positional files keep the plain merge of the reference.
+    // The layered form: up to eight tinted layers with their own shift. The three positional
+    // files keep the plain merge of the reference.
     let layers: Vec<RgbLayer> = match p.get("layers").and_then(Value::as_array) {
         Some(a) => a.iter().map(RgbLayer::from_value).collect::<Result<Vec<_>>>()?,
         None => Vec::new(),
     };
     if !layers.is_empty() {
-        let composed = compose_layers(e, &layers)?;
+        let imgs = layers.iter().map(|l| load_frame(e, &l.file)).collect::<Result<Vec<_>>>()?;
+        let composed = compose_rgb_layers(&layers, &imgs)?;
         let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
         let path = if std::path::Path::new(out_name).extension().is_some() {
             e.resolve(out_name)
@@ -674,8 +671,8 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
             data: Some(json!({ "layers": layers.len(), "file": path.display().to_string() })),
         });
     }
-    // The window writes the three file rows of the dialog; the command line keeps the positional
-    // files (`files`, built by the parser). A row left empty falls back to the positional list.
+    // The parameters name the three files; the command line keeps the positional files (`files`,
+    // built by the parser). A name left empty falls back to the positional list.
     let mut rows: Vec<String> = Vec::with_capacity(3);
     let mut rows_complete = true;
     for k in ["red", "green", "blue"] {
@@ -698,15 +695,8 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if files.len() != 3 {
         return Err(Error::param("rgbcomp", "the composition needs three mono frames: red, green and blue"));
     }
-    let mut imgs = Vec::with_capacity(3);
-    for f in &files {
-        let mut path = e.resolve(f);
-        if !path.is_file() {
-            path = e.resolve(&format!("{f}.{}", e.fits_ext));
-        }
-        imgs.push(astrot_io::load(&path)?);
-    }
-    let refs: Vec<&astrot_core::Image> = imgs.iter().collect();
+    let imgs = files.iter().map(|f| load_frame(e, f)).collect::<Result<Vec<_>>>()?;
+    let refs: Vec<&Image> = imgs.iter().collect();
     let merged = astrot_ops::merge_channels(&refs)?;
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
     let path = if std::path::Path::new(out_name).extension().is_some() {

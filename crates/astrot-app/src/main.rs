@@ -41,6 +41,8 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod console;
+#[cfg(target_os = "macos")]
+mod macmenu;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -380,6 +382,8 @@ fn main() -> eframe::Result {
             // channel can drive (a dialog of the system would hold the window until a person
             // closed it).
             app.native_dialogs = port.is_none();
+            #[cfg(target_os = "macos")]
+            let _ = astrot_ui::filedlg::PANEL_HOOK.set(macmenu::panel);
             // The tools run on a worker thread, so the window keeps answering while they work.
             app.background_jobs = true;
             // The preferences the commands save outlive the run, and win over the defaults.

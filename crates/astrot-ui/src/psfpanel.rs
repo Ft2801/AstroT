@@ -21,7 +21,7 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-//! The PSF Viewer: the histogram of the sizes or of the fluxes of the stars, the median star
+//! Star Analysis: the histogram of the sizes or of the fluxes of the stars, the median star
 //! (smooth, or at its true pixels) and the table of the statistics.
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
@@ -45,7 +45,7 @@ fn flag(ui: &Ui, id: u64, name: &str) -> bool {
     ui.data(|d| d.get_temp::<bool>(flag_id(id, name))).unwrap_or(false)
 }
 
-/// `PSF Viewer`.
+/// `Star Analysis`.
 pub(crate) fn psf_viewer_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     let h = (ui.available_height() - 4.0 * qt::ROW_H - 8.0 * qt::SPACING - 100.0 - ctx.reserve).max(170.0);
@@ -179,7 +179,7 @@ impl crate::app::AstroTApp {
         }
         let top = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
         let axes = Rect::from_min_max(rect.min + Vec2::new(12.0, 28.0), rect.max - Vec2::new(12.0, 24.0));
-        let font = egui::FontId::proportional(12.0);
+        let font = egui::FontId::proportional(crate::theme::TEXT);
         let title = format!(
             "{}: {}",
             crate::l10n::t(if flux { "Flux" } else { "Half flux radius (px)" }),
@@ -283,9 +283,9 @@ impl crate::app::AstroTApp {
         let minor = Vec2::new(-dir.y, dir.x) * b as f32 * scale * arm;
         p.line_segment([c - major, c + major], Stroke::new(2.0, MAJOR));
         p.line_segment([c - minor, c + minor], Stroke::new(2.0, MINOR));
-        let font = egui::FontId::proportional(12.0);
+        let font = egui::FontId::proportional(crate::theme::TEXT);
         for (k, (name, colour)) in [("Major axis", MAJOR), ("Minor axis", MINOR), ("FWHM", FWHM), ("HFR", HFR)].iter().enumerate() {
-            p.text(rect.min + Vec2::new(8.0, 8.0 + 15.0 * k as f32), egui::Align2::LEFT_TOP, crate::l10n::t(name), font.clone(), *colour);
+            p.text(rect.min + Vec2::new(8.0, 8.0 + 17.0 * k as f32), egui::Align2::LEFT_TOP, crate::l10n::t(name), font.clone(), *colour);
         }
         let foot = if pixels {
             format!("{side} x {side} px, FWHM {fwhm:.2} px")

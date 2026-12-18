@@ -420,3 +420,41 @@ pub fn encode(pixels: &[u8], width: usize, height: usize, channels: usize, quali
     out.extend_from_slice(&[0xFF, 0xD9]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Byte-for-byte comparison against libjpeg-turbo (Pillow, quality 100) on an 11x7 image
+    /// whose width and height are not multiples of the sampling factors: the padding of the
+    /// edge blocks and the colour conversion are exercised together.
+    #[test]
+    fn the_stream_matches_libjpeg_turbo_byte_for_byte() {
+        let text = include_str!("../tests/data/jpeg_turbo_q100.txt");
+        let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+        let size: Vec<&str> = lines.next().expect("size line").split_whitespace().collect();
+        let (w, h, c): (usize, usize, usize) = (size[1].parse().expect("w"), size[2].parse().expect("h"), size[3].parse().expect("c"));
+        let mut pixels = Vec::with_capacity(w * h * c);
+        for _ in 0..h {
+            for field in lines.next().expect("pixel row").split_whitespace() {
+                pixels.push(field.parse::<u8>().expect("sample"));
+            }
+        }
+        assert_eq!(pixels.len(), w * h * c, "the fixture holds the whole frame");
+        let head: Vec<&str> = lines.next().expect("jpeg line").split_whitespace().collect();
+        let len: usize = head[1].parse().expect("jpeg length");
+        let mut hex = String::new();
+        while hex.len() < len * 2 {
+            hex.push_str(lines.next().expect("hex row").trim());
+        }
+        let mut expect = Vec::with_capacity(len);
+        for pair in hex.as_bytes().as_chunks::<2>().0 {
+            expect.push(u8::from_str_radix(std::str::from_utf8(pair).expect("ascii"), 16).expect("hex"));
+        }
+        let got = encode(&pixels, w, h, c, 100);
+        assert_eq!(got.len(), expect.len(), "encoded length: ours {} against libjpeg-turbo {}", got.len(), expect.len());
+        for (i, (&a, &b)) in got.iter().zip(&expect).enumerate() {
+            assert_eq!(a, b, "byte {i}: ours {a:#04x} against libjpeg-turbo {b:#04x}");
+        }
+    }
+}

@@ -685,6 +685,10 @@ pub fn normalize(planes: &mut [Vec<f32>], min: f32, max: f32) {
             }
         }
     }
+    // a constant frame has no range to spread
+    if lmax <= lmin {
+        return;
+    }
     let a = (max - min) / (lmax - lmin);
     let b = max - a * lmax;
     for p in planes.iter_mut() {

@@ -603,6 +603,13 @@ fn parse_autoghs(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
+/// The symmetry point measured on the image can fall outside the protected range (a bright frame,
+/// many sigmas): the curve is defined for `LP <= SP <= HP` only, so the limit it passed follows it.
+fn ordered_points(sp: f32, lp: f32, hp: f32) -> (f32, f32, f32) {
+    let sp = sp.clamp(0.0, 1.0);
+    (sp, lp.min(sp), hp.max(sp))
+}
+
 fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let a: AutoGhsParams = de(p)?;
     let threads = e.max_threads();
@@ -623,12 +630,13 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let (med, sig) = (med / n, sig / n);
         let sp = (med + f64::from(a.shadows_clipping) * sig) as f32 * if ushort { norm } else { 1.0 };
         out.messages.push(format!("Symmetry point SP={sp:.6}"));
+        let (sp, lp, hp) = ordered_points(sp, a.lp, a.hp);
         let g = GhtParams {
             d: a.amount,
             b: a.b,
             sp,
-            lp: a.lp,
-            hp: a.hp,
+            lp,
+            hp,
             bp: 0.0,
             stretch: StretchType::PayneNormal,
             colour: ColourModel::Independent,
@@ -646,14 +654,15 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
             let sp = (st.median + f64::from(a.shadows_clipping) * st.sigma) as f32 * if ushort { norm } else { 1.0 };
             out.messages.push(format!("Symmetry point for channel {c}: SP={sp:.6}"));
+            let (sp, lp, hp) = ordered_points(sp, a.lp, a.hp);
             // The engine leaves the clip mode of the structure at zero here: CLIP, whatever
             // `-clipmode=` said, since only the linked branch forwards it.
             let g = GhtParams {
                 d: a.amount,
                 b: a.b,
                 sp,
-                lp: a.lp,
-                hp: a.hp,
+                lp,
+                hp,
                 bp: 0.0,
                 stretch: StretchType::PayneNormal,
                 colour: ColourModel::Independent,

@@ -404,6 +404,10 @@ pub fn grey_flat(m: &mut Master) {
     }
     let coeff1 = (ch_mean[guessed][0] / ch_mean[guessed][1]) as f32;
     let coeff2 = (ch_mean[guessed][2] / ch_mean[guessed][1]) as f32;
+    // a black frame, or one too small to hold the pattern, has no levels to equalise
+    if !(coeff1.is_finite() && coeff1 > 0.0 && coeff2.is_finite() && coeff2 > 0.0) {
+        return;
+    }
     let cfa = FILTER_PATTERNS[guessed].as_bytes();
     let pat_width = ((cfa.len() as f64).sqrt() + 0.1) as usize;
     let words = m.words;

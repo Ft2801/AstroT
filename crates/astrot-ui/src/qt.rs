@@ -410,19 +410,151 @@ pub fn combo_with_response(
     options: &[(String, String)],
     width: f32,
 ) -> (bool, Response) {
+    combo_within(ui, id, current, options, width, COMBO_GROW)
+}
+
+/// A box narrower than its choice grows up to this width before the text is cut.
+const COMBO_GROW: f32 = 240.0;
+
+/// The combo in a row that holds other things after it: it takes exactly `width`.
+pub fn combo_fixed(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut String,
+    options: &[(String, String)],
+    width: f32,
+) -> (bool, Response) {
+    combo_within(ui, id, current, options, width, 0.0)
+}
+
+/// `text` without its middle part when it is wider than `width`: the names of the frames of a
+/// session differ at the end. For the choice of a box, the rows of a list and the labels that show
+/// the name of a file, which would otherwise widen their window.
+pub fn elide(ui: &Ui, text: &str, width: f32) -> String {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let wide = |s: String| ui.painter().layout_no_wrap(s, font.clone(), Color32::WHITE).size().x > width;
+    if !wide(text.to_string()) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| -> String {
+        let tail = keep / 2;
+        chars[..keep - tail].iter().chain(['\u{2026}'].iter()).chain(chars[chars.len() - tail..].iter()).collect()
+    };
+    let (mut low, mut high) = (2.min(chars.len()), chars.len());
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        if wide(cut(mid)) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    cut(low)
+}
+
+/// A row of a list with the name of a file, cut to the room left and shown whole on hover.
+pub fn name_row(ui: &mut Ui, selected: bool, name: &str, color: Option<Color32>, width: f32) -> Response {
+    let shown = elide(ui, name, width - 2.0 * ui.spacing().button_padding.x - 2.0);
+    let cut = shown != name;
+    let mut text = egui::RichText::new(shown);
+    if let Some(c) = color {
+        text = text.color(c);
+    }
+    let r = ui.selectable_label(selected, text);
+    if cut { r.on_hover_text(name) } else { r }
+}
+
+/// A label with the name of a file, cut to the room left and shown whole on hover.
+pub fn name_label(ui: &mut Ui, text: &str) -> Response {
+    let shown = elide(ui, text, ui.available_width() - 2.0);
+    let cut = shown != text;
+    let r = ui.label(shown);
+    if cut { r.on_hover_text(text) } else { r }
+}
+
+fn combo_within(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut String,
+    options: &[(String, String)],
+    width: f32,
+    grow: f32,
+) -> (bool, Response) {
     let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
     let mut changed = false;
     // The list shows every option up to 400 px (egui stops at 200 and scrolls the rest).
     let list_h = (options.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
-    let response = egui::ComboBox::from_id_salt(id).width(width).height(list_h).selected_text(shown).show_ui(ui, |ui| {
+    // A choice longer than the box (a file name) is cut with an ellipsis and shown whole on hover:
+    // without it the box grows past the window and pushes the buttons of the last row out.
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_w = ui.painter().layout_no_wrap(shown.clone(), font, Color32::WHITE).size().x;
+    let need = text_w + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let room = width.max(need.min(grow));
+    let full = (need > room).then(|| shown.clone());
+    let list = |ui: &mut Ui| {
         for (v, l) in options {
             if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
                 *current = v.clone();
                 changed = true;
             }
         }
+    };
+    let combo = egui::ComboBox::from_id_salt(id).width(width).height(list_h);
+    let response = if full.is_some() {
+        // What is left is cut at the room of the interface around the box, which is the row.
+        let shown = elide(ui, &shown, room - (need - text_w) - 4.0);
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            combo.truncate().selected_text(shown).show_ui(ui, list)
+        })
+        .inner
+    } else {
+        combo.selected_text(shown).show_ui(ui, list)
+    };
+    let response = match full {
+        Some(text) => response.response.on_hover_text(text),
+        None => response.response,
+    };
+    (changed, response)
+}
+
+/// The width of the column of a table that takes the room the others leave, so that the table
+/// reaches the right edge: what [`fill_column_end`] learned in the frame before.
+pub fn fill_column(ui: &Ui, key: egui::Id) -> f32 {
+    ui.data(|d| d.get_temp(key)).unwrap_or(FILL_COLUMN_MIN)
+}
+
+const FILL_COLUMN_MIN: f32 = 40.0;
+
+/// After the table: `room` is the width of its area less the one it took (negative when wider).
+pub fn fill_column_end(ui: &Ui, key: egui::Id, width: f32, room: f32) {
+    let next = (width + room.floor()).max(FILL_COLUMN_MIN);
+    if (next - width).abs() >= 1.0 {
+        ui.data_mut(|d| d.insert_temp(key, next));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The head of the last column of a table, as wide as the room left: the rows reach the edge.
+/// The grid must know its number of columns.
+pub fn last_head(ui: &mut Ui, text: egui::RichText) {
+    ui.horizontal(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(text);
     });
-    (changed, response.response)
+}
+
+/// The height of a bar of one row of text with `margin` above and below it.
+pub fn text_bar(ui: &Ui, margin: f32) -> f32 {
+    let font = egui::FontId::proportional(crate::theme::TEXT);
+    (ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * margin).ceil()
+}
+
+/// The width of `text` in the font of the rows.
+pub fn text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }
 
 /// The width a button with `text` takes in a row, its spacing included: a field that fills the
@@ -431,6 +563,11 @@ pub fn button_width(ui: &Ui, text: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
     galley.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// The room [`button`] with `text` takes at the end of a row, the space before it included.
+pub fn button_room(ui: &Ui, text: &str) -> f32 {
+    button_width(ui, crate::l10n::t(text)).max(75.0 + ui.spacing().item_spacing.x)
 }
 
 /// The height of a table, a list or a log that fills what a window has left, so that the last

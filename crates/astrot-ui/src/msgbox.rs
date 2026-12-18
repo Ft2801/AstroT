@@ -382,6 +382,7 @@ impl AstroTApp {
             if let Topic::ProjectDeletePick(names) = &mb.topic {
                 ui.add_space(6.0);
                 let shown = names.get(self.project_pick).cloned().unwrap_or_default();
+                let shown = crate::qt::elide(ui, &shown, ui.available_width() - 40.0);
                 egui::ComboBox::from_id_salt("astrot.project_pick").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
                     for (i, n) in names.iter().enumerate() {
                         ui.selectable_value(&mut self.project_pick, i, n);

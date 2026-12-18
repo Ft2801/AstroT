@@ -381,7 +381,7 @@ def toolchain(report: Report, github: bool, target: str, components: bool = True
 def prepare_data(report: Report, network_optional: bool = False) -> Path:
     """Fetch and verify the data of data.lock.
 
-    The checks pass `network_optional`: a data server that is down (an outage of VizieR) only
+    The checks pass `network_optional`: a data server that is down only
     warns, so it cannot fail a run whose code is fine. The release packages need every file, so
     they keep the strict default.
     """

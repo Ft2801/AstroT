@@ -30,7 +30,7 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
 /// Marker at the root of a reference stacking project (`StackingProject::resolveProjectFilePath`).
-const PROJECT_FILE: &str = ".astrot_project.json";
+pub(super) const PROJECT_FILE: &str = ".astrot_project.json";
 
 /// The subfolders of the reference project, in creation order.
 const PROJECT_DIRS: [&str; 6] = ["biases", "darks", "flats", "lights", "process", "output"];

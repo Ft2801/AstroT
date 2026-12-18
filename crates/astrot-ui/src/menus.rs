@@ -93,8 +93,6 @@ pub enum UiAction {
     /// The Image Annotator and the ICC Profile Tool, from the quick links of the About window.
     Annotation,
     ColorProfile,
-    StackingNew,
-    StackingOpen,
     ConvertRaw,
     Registration,
     /// The panel that lists every command of the registry with a filter, so that a command
@@ -181,14 +179,12 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Color Management/Background Neutralization", Tool("background_neutralization")),
     m("Process/Color Management/SCNR (Remove Green)", Tool("scnr")),
     m("Process/Color Management/Magenta Correction", Tool("magenta_correction")),
-    m("Process/Color Management/PCC Distribution", Tool("pcc_distribution")),
     m("Process/Color Management/Saturation", Tool("saturation")),
     m("Process/Color Management/Selective Color Correction", Tool("selective_color")),
     m("Process/Color Management/Selective Luminance Correction", Tool("selective_lum")),
     m("Process/Color Management/Temperature & Tint", Tool("temperature_tint")),
     m("Process/Color Management/White Balance", Tool("whitebalance")),
     m("Process/Color Management/Digital Development (DDP)", Tool("ddp")),
-    sep("Process/Color Management/Linear Match to Reference", Tool("linear_match")),
     sep("Process/Color Management/HiPS Survey Reference...", Tool("hips_fetch")),
     sep("Process/Color Management/ICC Profile Tool", Tool("icctool")),
     m("Process/Color Management/Soft Proofing...", Tool("soft_proof")),
@@ -201,9 +197,8 @@ pub const MENU: &[MenuItem] = &[
     // --- Process/Channel Operations: the reference entries in the reference order, then the other tools ---
     m("Process/Channel Operations/Extract Channels", Ui(UiAction::ExtractChannels)),
     m("Process/Channel Operations/Combine Channels", Ui(UiAction::CombineChannels)),
-    m("Process/Channel Operations/RGB Compose from Files", Tool("rgbcomp")),
     m("Process/Channel Operations/Align Channels", Tool("align_views")),
-    m("Process/Channel Operations/Linear Fit Channels...", Tool("linear_fit")),
+    m("Process/Channel Operations/Linear Fit", Tool("linear_fit")),
     m("Process/Channel Operations/Extract Luminance", Tool("extract_luminance")),
     m("Process/Channel Operations/Recombine Luminance", Tool("recombine_luminance")),
     m("Process/Channel Operations/Remove Pedestal (Auto)", Action::Run("pedestal")),
@@ -237,16 +232,14 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Filters & Enhancement/Morphology", Tool("morphology")),
     m("Process/Filters & Enhancement/Multiscale Decomposition", Tool("multiscale_decomp")),
     // --- Process/Stars, PSF & Optics ---
-    m("Process/Stars, PSF & Optics/Star Analysis", Tool("star_analysis")),
+    m("Process/Stars, PSF & Optics/Star Analysis", Tool("psf_viewer")),
     m("Process/Stars, PSF & Optics/Aberration Inspector (9-Points)", Tool("aberration_inspector")),
     sep("Process/Stars, PSF & Optics/Star Synthesis", Action::Run("synthstar")),
     m("Process/Stars, PSF & Optics/PSF Kernel...", Tool("psf_kernel")),
-    m("Process/Stars, PSF & Optics/PSF Viewer...", Tool("psf_viewer")),
     m("Process/Stars, PSF & Optics/Dynamic PSF", Tool("dynpsf")),
     m("Process/Stars, PSF & Optics/Dither Analysis...", Tool("dither_analysis")),
     sep("Process/Stars, PSF & Optics/Focal Plane and Sensor Tilt Analysis...", Tool("focal_plane")),
     m("Process/Stars, PSF & Optics/Intensity Plot...", Tool("plot")),
-    m("Process/Stars, PSF & Optics/Trail Detection...", Tool("detect_streaks")),
     // --- Process/Astrometry & Photometry ---
     m("Process/Astrometry & Photometry/Plate Solving", Tool("platesolve")),
     m("Process/Astrometry & Photometry/Image Annotator", Tool("annotate")),
@@ -297,9 +290,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Effects/AstroSpike (Diffraction Spikes)", Tool("astrospike")),
     m("Process/Effects/Signature Insert...", Tool("signature_insert")),
     // --- Stacking: the reference entries in the reference order, then the other tools ---
-    m("Stacking/New Project...", Ui(UiAction::StackingNew)),
-    m("Stacking/Open Project...", Ui(UiAction::StackingOpen)),
-    sep("Stacking/Convert RAW to FITS...", Ui(UiAction::ConvertRaw)),
+    m("Stacking/Convert RAW to FITS...", Ui(UiAction::ConvertRaw)),
     sep("Stacking/Preprocessing (Calibration)...", Ui(UiAction::Preprocessing)),
     m("Stacking/Registration (Star Alignment)...", Ui(UiAction::Registration)),
     m("Stacking/Stacking...", Ui(UiAction::Stacking)),
@@ -307,7 +298,6 @@ pub const MENU: &[MenuItem] = &[
     sep("Stacking/Planet Stacking...", Ui(UiAction::PlanetStacking)),
     m("Stacking/Live Stacking...", Ui(UiAction::LiveStacking)),
     sep("Stacking/Convert Images to Sequence", Tool("convert")),
-    m("Stacking/Convert RAW to Sequence", Tool("convertraw")),
     // --- Mask: the reference entries in the reference order, then the other tools ---
     // The reference MainWindow mask menu: Create / Apply, Remove / Invert, the checkable Show Overlay.
     m("Mask/Create Mask...", Tool("create_mask")),

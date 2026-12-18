@@ -201,10 +201,14 @@ pub const PALETTE: Tokens = Tokens {
     sub_icon_size: 16.0,
 };
 
+/// Size of the text of the interface, in points: no label, value, table or chart is smaller.
+pub const TEXT: f32 = 13.0;
+
 /// Apply the reference look to an egui context (Fusion dark palette + the reference stylesheet).
 pub fn apply(ctx: &egui::Context) {
     let t = PALETTE;
     ctx.all_styles_mut(|style| {
+        style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(TEXT));
         let v = &mut style.visuals;
         v.dark_mode = true;
         v.override_text_color = None;

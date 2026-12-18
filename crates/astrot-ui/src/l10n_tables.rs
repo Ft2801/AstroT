@@ -980,13 +980,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Amount:", "Quantità:", "Cantidad:", "Quantité :", "Menge:"),
     ("Analysis", "Analisi", "Análisis", "Analyse", "Analyse"),
     (
-        "Analyzes star quality metrics (FWHM, roundness, etc.)",
-        "Analizza metriche di qualità delle stelle (FWHM, rotondità, ecc.)",
-        "Analiza métricas de calidad de estrellas (FWHM, redondez, etc.)",
-        "Analyse les métriques de qualité des étoiles (FWHM, rondeur, etc.)",
-        "Analysiert Sternqualitätsmetriken (FWHM, Rundheit, etc.)",
-    ),
-    (
         "Analyzes the difference between your image and the reference to build a highly accurate gradient model",
         "Analizza la differenza tra la tua immagine e il riferimento per costruire un modello di gradiente altamente accurato",
         "Analiza la diferencia entre su imagen y la referencia para construir un modelo de gradiente altamente preciso",
@@ -2774,13 +2767,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Combina imágenes registradas para reducir el ruido y aumentar la relación señal-ruido (SNR). Diferentes modos de apilado ofrecen varios compromisos entre reducción de ruido y rechazo de artefactos:",
         "Combine les images alignées pour réduire le bruit et augmenter le rapport signal sur bruit (RSB). Différents modes d'empilement offrent divers compromis entre réduction du bruit et rejet d'artefacts :",
         "Kombiniert registrierte Bilder, um das Rauschen zu reduzieren und das Signal-Rausch-Verhältnis (SNR) zu erhöhen. Verschiedene Stacking-Modi bieten unterschiedliche Kompromisse zwischen Rauschreduzierung und Artefaktunterdrückung:",
-    ),
-    (
-        "Combines separate channel images into one RGB image.",
-        "Combina immagini di canali separati in un'unica immagine RGB.",
-        "Combina imágenes de canales separados en una imagen RGB.",
-        "Combine les images de canaux séparés en une seule image RGB.",
-        "Kombiniert separate Kanalbilder zu einem RGB-Bild.",
     ),
     ("Comet", "Cometa", "Cometa", "Comète", "Komet"),
     (
@@ -5324,7 +5310,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("flipped", "riflesso", "volteado", "inversé", "gespiegelt"),
     ("floor=", "floor=", "floor=", "floor=", "floor="),
     ("Flux", "Flusso", "Flujo", "Flux", "Fluss"),
-    ("Flux Distribution", "Distribuzione Flusso", "Distribución Flujo", "Distribution Flux", "Flussverteilung"),
     ("Focal Length (mm)", "Lunghezza Focale (mm)", "Distancia Focal (mm)", "Longueur Focale (mm)", "Brennweite (mm)"),
     ("Focal Length (mm):", "Lunghezza Focale (mm):", "Distancia Focal (mm):", "Longueur Focale (mm) :", "Brennweite (mm):"),
     (
@@ -5631,7 +5616,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Ha from HaO3 [R]", "Ha da HaO3 [R]", "Ha de HaO3 [R]", "Ha de HaO3 [R]", "Ha aus HaO3 [R]"),
     ("Ha:OIII ratio = %1", "Rapporto Ha:OIII = %1", "Relación Ha:OIII = %1", "Ratio Ha:OIII = %1", "Ha:OIII-Verhältnis = %1"),
     ("Ha:OIII ratio = 0.30", "Rapporto Ha:OIII = 0.30", "Relación Ha:OIII = 0.30", "Ratio Ha:OIII = 0.30", "Ha:OIII-Verhältnis = 0,30"),
-    ("Half Flux Radius Distribution", "Distribuzione HFR", "Distribución HFR", "Distribution HFR", "HFR-Verteilung"),
     ("Half-Width (px):", "Mezza Larghezza (px):", "Media Anchura (px):", "Demi-largeur (px) :", "Halbe Breite (px):"),
     ("Halo", "Alone", "Halo", "Halo", "Halo"),
     ("Halo B Gon", "Halo B Gon", "Halo B Gon", "Halo B Gon", "Halo B Gon"),
@@ -6176,7 +6160,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Importa vista RGB mappata",
         "Importar vista RGB asignada",
         "Importer vue RVB mappée",
-        "Zugeordnete RGB-Ansicht importieren",
+        "RGB-Ansicht importieren",
     ),
     (
         "Import requires an RGB mapped composite (3-channel).",
@@ -6607,20 +6591,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ajuste Lineal (Ajustar medianas)",
         "Ajustement Linéaire (Ajuster médianes)",
         "Linearer Abgleich (Mediane anpassen)",
-    ),
-    (
-        "Linear Fit Channels...",
-        "Adattamento lineare dei canali...",
-        "Ajuste lineal de canales...",
-        "Ajustement linéaire des canaux...",
-        "Lineare Kanalanpassung...",
-    ),
-    (
-        "Linear Match to Reference",
-        "Corrispondenza lineare al riferimento",
-        "Ajuste lineal a la referencia",
-        "Correspondance linéaire à la référence",
-        "Lineare Angleichung an die Referenz",
     ),
     (
         "Linear Match to Reference (linear_match)",
@@ -7539,7 +7509,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Multiskalen-HDR-Transformation zur Enthüllung von Details in Lichtern und Schatten:",
     ),
     ("Multiscale Result", "Risultato multiscala", "Resultado multiscala", "Résultat multéchelle", "Multiskalares Ergebnis"),
-    ("My Stacking Project", "Il mio Progetto di Stacking", "Mi Proyecto de Apilado", "Mon projet d'empilement", "Mein Stacking-Projekt"),
     ("N/A", "N/A", "N/D", "N/A", "N/V"),
     ("Name", "Nome", "Nombre", "Nom", "Name"),
     ("Narrowband channels", "Canali banda stretta", "Canales de banda estrecha", "Canaux bande étroite", "Schmalbandkanäle"),
@@ -7627,13 +7596,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "New Sequence Project (newproject)",
         "New Sequence Project (newproject)",
         "New Sequence Project (newproject)",
-    ),
-    (
-        "New Stacking Project",
-        "Nuovo Progetto Stacking",
-        "Nuevo Proyecto de Apilado",
-        "Nouveau projet d'empilement",
-        "Neues Stacking-Projekt",
     ),
     (
         "New version found: %1",
@@ -10420,7 +10382,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Select a mask to preview",
         "Seleziona una maschera per l'anteprima",
-        "Seleccione una máscara para previsualizar",
+        "Seleccione una máscara para verla",
         "Sélectionnez un masque pour l'aperçu",
         "Wählen Sie eine Maske zur Vorschau aus",
     ),
@@ -10597,13 +10559,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Select Project Files Root Folder",
         "Select Project Files Root Folder",
         "Select Project Files Root Folder",
-    ),
-    (
-        "Select Project Location",
-        "Seleziona Posizione Progetto",
-        "Seleccionar Ubicación Proyecto",
-        "Sélectionner emplacement projet",
-        "Projektort wählen",
     ),
     ("Select RAW Files", "Seleziona File RAW", "Seleccionar Archivos RAW", "Sélectionner fichiers RAW", "RAW-Dateien wählen"),
     (
@@ -11096,21 +11051,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Shift X", "Shift X", "Desplazamiento X", "Décalage X", "Verschiebung X"),
     ("Shift Y", "Shift Y", "Desplazamiento Y", "Décalage Y", "Verschiebung Y"),
     ("Shortcuts", "Scorciatoie", "Atajos", "Raccourcis", "Tastenkombinationen"),
-    (
-        "Show Flux Distribution",
-        "Mostra Distribuzione Flusso",
-        "Mostrar Distribución Flujo",
-        "Afficher Distribution Flux",
-        "Flussverteilung anzeigen",
-    ),
     ("Show grid overlay", "Mostra griglia", "Mostrar cuadrícula", "Afficher grille", "Gitter anzeigen"),
-    (
-        "Show HFR Distribution",
-        "Mostra Distribuzione HFR",
-        "Mostrar Distribución HFR",
-        "Afficher Distribution HFR",
-        "HFR-Verteilung anzeigen",
-    ),
     ("Show Mask", "Mostra Maschera", "Mostrar Máscara", "Afficher Masque", "Maske anzeigen"),
     (
         "Show Object Catalogue Overlay (show)",
@@ -13495,4 +13436,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3334;
+pub(crate) const TABLE_LEN: usize = 3323;

@@ -223,11 +223,13 @@ pub fn jxl_bytes(img: &Image, quality: f64, effort: u8, lossless: bool, reverse_
         }
     });
     let layout = if c == 1 { jxl_encoder::PixelLayout::Gray8 } else { jxl_encoder::PixelLayout::Rgb8 };
-    let bytes = if lossless {
+    let distance = jxl_encoder::quality_to_distance(quality.clamp(0.0, 100.0) as f32);
+    // The highest quality is a distance of zero, which is the lossless form of the format.
+    let bytes = if lossless || distance <= 0.0 {
         jxl_encoder::LosslessConfig::new().with_effort(effort).encode(&buf, w as u32, h as u32, layout)
     } else {
-        let distance = jxl_encoder::quality_to_distance(quality.clamp(0.0, 100.0) as f32);
-        jxl_encoder::LossyConfig::new(distance).with_effort(effort).encode(&buf, w as u32, h as u32, layout)
+        // distances under a hundredth are written as a hundredth, the smallest of the format
+        jxl_encoder::LossyConfig::new(distance.max(0.01)).with_effort(effort).encode(&buf, w as u32, h as u32, layout)
     };
     bytes.map_err(|e| Error::Internal { op: "savejxl".to_string(), message: e.to_string() })
 }
@@ -273,6 +275,20 @@ mod tests {
         assert!(lossy.len() < bytes.len(), "{} vs {}", lossy.len(), bytes.len());
         let parsed = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&lossy[..])).unwrap();
         assert_eq!((parsed.image_header().size.width, parsed.image_header().size.height), (w as u32, h as u32));
+    }
+
+    #[test]
+    fn every_jxl_quality_is_written() {
+        let data: Vec<f32> = (0..48 * 40 * 3).map(|i| (i % 253) as f32 / 252.0).collect();
+        let img = Image::from_planar(48, 40, 3, data).unwrap();
+        for quality in [0.0, 1.0, 50.0, 90.0, 94.0, 97.0, 99.0, 99.5, 99.9, 99.99, 99.9999, 100.0] {
+            for effort in [1, 7] {
+                let bytes = jxl_bytes(&img, quality, effort, false, false).unwrap();
+                let read = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&bytes[..])).unwrap();
+                assert!(read.render_frame(0).is_ok(), "quality {quality}, effort {effort}");
+            }
+        }
+        assert_eq!(jxl_bytes(&img, 100.0, 7, false, false).unwrap(), jxl_bytes(&img, 100.0, 7, true, false).unwrap());
     }
 
     #[test]

@@ -621,43 +621,10 @@ class DataFetchTests(QuietTests):
         cls.fetch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.fetch)
 
-    def test_vizier_fallback_keeps_query_and_digest_is_checked_later(self):
-        url = "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc"
-        with patch.object(self.fetch, "http_get", side_effect=[OSError("offline"), b"mirror"]) as get, \
-             patch.object(self.fetch, "vizier_to_siril_csv", lambda tsv: tsv):
-            self.assertEqual(self.fetch.fetch_vizier(url), b"mirror")
-        self.assertEqual(get.call_args_list[1].args[0], url.replace("vizier.cds.unistra.fr", "vizier.cfa.harvard.edu"))
-
-    def test_vizier_tries_every_mirror_and_then_retries(self):
-        url = "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc"
-        answers = [OSError("404"), OSError("504"), OSError("down"), OSError("404"), OSError("504"), b"idia"]
-        with patch.object(self.fetch, "http_get", side_effect=answers) as get, patch.object(self.fetch.time, "sleep") as pause, \
-             patch.object(self.fetch, "vizier_to_siril_csv", lambda tsv: tsv):
-            self.assertEqual(self.fetch.fetch_vizier(url), b"idia")
-        hosts = [c.args[0].split("/viz-bin")[0] for c in get.call_args_list]
-        self.assertEqual(hosts[:3], ["https://vizier.cds.unistra.fr", "https://vizier.cfa.harvard.edu", "https://vizier.idia.ac.za"])
-        self.assertEqual(hosts[3:], hosts[:3])
-        pause.assert_called_once()
-        with patch.object(self.fetch, "http_get", side_effect=OSError("down")), patch.object(self.fetch.time, "sleep"):
-            with self.assertRaises(OSError):
-                self.fetch.fetch_vizier(url)
-
-    def test_vizier_moves_on_when_a_server_sends_a_different_table(self):
-        url = "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc"
-        pin = self.fetch.sha256_bytes(b"full")
-        with patch.object(self.fetch, "http_get", side_effect=[OSError("404"), b"cut", b"full"]) as get, \
-             patch.object(self.fetch, "vizier_to_siril_csv", lambda tsv: tsv):
-            self.assertEqual(self.fetch.fetch_vizier(url, pin), b"full")
-        self.assertEqual(get.call_count, 3)
-        answers = [OSError("404"), b"cut", b"cut", OSError("404"), b"cut", b"cut"]
-        with patch.object(self.fetch, "http_get", side_effect=answers), patch.object(self.fetch.time, "sleep"), \
-             patch.object(self.fetch, "vizier_to_siril_csv", lambda tsv: tsv):
-            self.assertEqual(self.fetch.fetch_vizier(url, pin), b"cut")
-
     def test_an_unreachable_source_only_warns_when_the_network_is_optional(self):
-        row = {"name": "pgc", "kind": "vizier", "source": "https://vizier.cds.unistra.fr/x", "rev": "-", "sha256": "0" * 64, "dest": "pgc.csv", "licence": "-"}
+        row = {"name": "ngc", "kind": "gitfile", "source": "https://example.invalid/x", "rev": "-", "sha256": "0" * 64, "dest": "ngc.csv", "licence": "-"}
         with tempfile.TemporaryDirectory() as tmp, patch.object(self.fetch, "read_lock", return_value=[row]), \
-             patch.object(self.fetch, "fetch_vizier", side_effect=OSError("HTTP Error 504")):
+             patch.object(self.fetch, "fetch_gitfile", side_effect=OSError("HTTP Error 504")):
             with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]):
                 self.fetch.main()
             with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp]), self.assertRaises(SystemExit):

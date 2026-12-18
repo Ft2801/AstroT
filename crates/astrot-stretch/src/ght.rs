@@ -412,7 +412,12 @@ pub fn eval(x: f32, c: &Coeffs, p: &GhtParams) -> f32 {
         StretchType::PayneInverse => {
             let (r1, r2) = match bcat {
                 0 => (c.a2 + c.b2 * expf(c.c2 + c.d2 * x), c.a3 + c.b3 * expf(c.c3 + c.d3 * x)),
-                1 => (c.a2 + c.b2 * logf(c.c2 + c.d2 * x), c.a3 + c.b3 * logf(c.c3 + c.d3 * x)),
+                1 => {
+                    // With a very strong stretch the exponential underflows at the two ends of the
+                    // range: the argument reaches zero there and the value is the end itself.
+                    let (u, v) = (c.c2 + c.d2 * x, c.c3 + c.d3 * x);
+                    (if u <= 0.0 { lp } else { c.a2 + c.b2 * logf(u) }, if v <= 0.0 { hp } else { c.a3 + c.b3 * logf(v) })
+                }
                 _ => (c.a2 + c.b2 * powf(c.c2 + c.d2 * x, c.e2), c.a3 + c.b3 * powf(c.c3 + c.d3 * x, c.e3)),
             };
             if x < c.lpt {
@@ -422,7 +427,8 @@ pub fn eval(x: f32, c: &Coeffs, p: &GhtParams) -> f32 {
             } else if x < c.hpt {
                 r2
             } else {
-                c.a4 + c.b4 * x
+                let end = c.a4 + c.b4 * x;
+                if end.is_finite() { end } else { hp }
             }
         }
         StretchType::Asinh => {
@@ -701,7 +707,12 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 let s = stretch_factor(f);
                 gmax = gmax.max((f[0] * s).max(f[1] * s).max(f[2] * s));
             }
-            // Second pass: `sf = f * stretch_factor; sf /= globalmax` (two roundings).
+            // The engine `apply_linked_ght_to_fbuf_lum` RESCALEGLOBAL: `globalmax` starts at
+            // `-FLT_MAX` and the second pass multiplies by
+            // `inv_globalmax = (globalmax > 0) ? 1 / globalmax : 1`. A black frame leaves
+            // `globalmax` at 0 and stays black; the division `(f * s) / gmax` this replaces
+            // turned every pixel into NaN.
+            let inv_globalmax = if gmax > 0.0 { 1.0 / gmax } else { 1.0 };
             {
                 // Every pixel is its own: the blocks run on every core with the same body.
                 use rayon::prelude::*;
@@ -709,10 +720,12 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                     crate::parx::simd(|| {
                         for i in 0..r.len() {
                             let f = [r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)];
-                            let s = stretch_factor(f);
-                            r[i] = if mask[0] { (f[0] * s) / gmax } else { f[0] };
-                            g[i] = if mask[1] { (f[1] * s) / gmax } else { f[1] };
-                            b[i] = if mask[2] { (f[2] * s) / gmax } else { f[2] };
+                            // `stretch_factor = sfbar / fbar * inv_globalmax` first, then the
+                            // channel is scaled, as in the engine.
+                            let s = stretch_factor(f) * inv_globalmax;
+                            r[i] = if mask[0] { f[0] * s } else { f[0] };
+                            g[i] = if mask[1] { f[1] * s } else { f[1] };
+                            b[i] = if mask[2] { f[2] * s } else { f[2] };
                         }
                     })
                 });
@@ -938,6 +951,21 @@ mod tests {
                 let back = transform(y, &ci, &pi);
                 assert!((back - x).abs() < 2e-3, "{fwd:?} b={b} x={x} y={y} back={back}");
             }
+        }
+    }
+
+    /// A black frame under `rescaleglobal`: the engine `inv_globalmax = (globalmax > 0) ? 1 /
+    /// globalmax : 1` leaves the zeros alone, the old `(f * s) / gmax` produced NaN everywhere.
+    #[test]
+    fn rescale_global_keeps_a_black_frame_black() {
+        for colour in [ColourModel::HumanLuminance, ColourModel::EvenLuminance] {
+            let mut img = Image::from_planar(1, 1, 3, vec![0.0, 0.0, 0.0]).unwrap();
+            let p = GhtParams { clip: ClipMode::RescaleGlobal, colour, ..params(StretchType::PayneNormal, 0.0) };
+            apply(&mut img, &p).unwrap();
+            assert_eq!(img.data(), &[0.0, 0.0, 0.0], "{colour:?}");
+            let mut img = Image::from_planar(1, 1, 3, vec![0.0, 0.0, 0.0]).unwrap();
+            apply_u16(&mut img, &p).unwrap();
+            assert_eq!(img.data(), &[0.0, 0.0, 0.0], "{colour:?} u16");
         }
     }
 

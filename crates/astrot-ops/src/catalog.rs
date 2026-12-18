@@ -66,7 +66,7 @@ pub struct Entry {
 }
 
 /// The bundled lists, by the names `conesearch` and `catsearch` read them.
-pub const NAMES: &[&str] = &["messier", "ngc", "ic", "ldn", "sh2", "stars", "constellations", "constellationsnames", "pgc", "celestial"];
+pub const NAMES: &[&str] = &["messier", "ngc", "ic", "ldn", "sh2", "stars", "constellations", "constellationsnames", "celestial"];
 
 /// File of a bundled list inside the data folder.
 pub fn file_of(name: &str) -> Option<&'static str> {
@@ -79,7 +79,6 @@ pub fn file_of(name: &str) -> Option<&'static str> {
         "stars" => Some("stars.csv"),
         "constellations" => Some("constellations.csv"),
         "constellationsnames" => Some("constellationsnames.csv"),
-        "pgc" => Some("pgc.csv"),
         "celestial" => Some("celestial/celestial_catalog.csv"),
         _ => None,
     }
@@ -91,7 +90,6 @@ fn kind_of_file(file: &str) -> Kind {
         "stars.csv" => Kind::Star,
         "constellations.csv" => Kind::ConstellationLine,
         "constellationsnames.csv" => Kind::ConstellationName,
-        "pgc.csv" => Kind::Galaxy,
         _ => Kind::Object,
     }
 }

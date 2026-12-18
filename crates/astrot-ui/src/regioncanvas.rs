@@ -217,11 +217,14 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 ui,
                 &["Object region:", "Background:", "Background box:", "Detection sigma:", "Zero point clip:", "Systematic floor (mag):"],
             );
-            // the form scrolls; Measure and the report stay in view
+            // the form scrolls; Measure and the report stay in view (a line of hint before a measure)
+            let measured = ui.data(|d| d.get_temp::<String>(line_id(id))).is_some();
             let mut asked = String::new();
-            egui::ScrollArea::vertical().id_salt(("mag.form", id)).max_height((h - 190.0).max(220.0)).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("mag.form", id))
+                .max_height((h - if measured { 190.0 } else { 90.0 }).max(220.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
                     ui.set_width(ui.available_width() - 10.0);
                     qt::group(ui, crate::l10n::t("Zero point"), |ui| {
                         f.form_combo(ui, lw, "Band:", "band");
@@ -309,8 +312,7 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                             aavso_batch(f, ui);
                         }
                     });
-                },
-            );
+                });
             if wide_button(ui, "Measure", ctx.target.is_some()) || !asked.is_empty() {
                 let line = format!(
                     "magnitude_measure -band={} -sigma={} -clip={} -sys={} \"-cat={}\" \"-region={}\" \"-bg={}\" -bgbox={}{}{asked}",
@@ -348,11 +350,20 @@ fn aavso_batch(f: &mut Form, ui: &mut Ui) {
         .unwrap_or_default();
     sel.resize(rows.len(), false);
     let cols = ["NAME", "DATE (JD)", "MAG", "MERR", "FILT", "KNAME", "KMAG", "AMASS"];
-    egui::ScrollArea::both().id_salt(("aavso.rows", f.id)).min_scrolled_height(110.0).max_height(150.0).show(ui, |ui| {
-        egui::Grid::new(("aavso.grid", f.id)).striped(true).show(ui, |ui| {
+    let rows_area = egui::ScrollArea::both().id_salt(("aavso.rows", f.id)).auto_shrink([false, true]);
+    rows_area.min_scrolled_height(110.0).max_height(150.0).show(ui, |ui| {
+        let width = ui.available_width();
+        let name_key = egui::Id::unique(("aavso.name_w", f.id));
+        let name_w = qt::fill_column(ui, name_key);
+        let grid = egui::Grid::new(("aavso.grid", f.id)).striped(true).show(ui, |ui| {
             ui.label("");
-            for c in cols {
-                ui.label(egui::RichText::new(c).strong());
+            for (i, c) in cols.into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if i == 0 {
+                        ui.set_min_width(name_w);
+                    }
+                    ui.label(egui::RichText::new(c).strong());
+                });
             }
             ui.end_row();
             let n = |v: &Value, d: usize| v.as_f64().map_or("na".to_string(), |x| format!("{x:.d$}"));
@@ -373,6 +384,7 @@ fn aavso_batch(f: &mut Form, ui: &mut Ui) {
                 ui.end_row();
             }
         });
+        qt::fill_column_end(ui, name_key, name_w, width - grid.response.rect.width());
     });
     f.set("av_sel", Value::Array(sel.iter().map(|b| Value::Bool(*b)).collect()));
     for (label, key, hint) in [("Observer code:", "av_obscode", "AAVSO observer code"), ("File:", "av_out", "target_aavso.txt")] {
@@ -668,10 +680,10 @@ fn distribution(ui: &mut Ui, c: &Value) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, 2.0, Color32::from_rgb(28, 28, 32));
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(crate::theme::TEXT);
     let title = format!("{} ({})", crate::l10n::t("Distributions"), c["name"].as_str().unwrap_or(""));
     p.text(egui::pos2(rect.center().x, rect.min.y + 4.0), egui::Align2::CENTER_TOP, title, font.clone(), Color32::WHITE);
-    let axes = Rect::from_min_max(rect.min + egui::vec2(8.0, 22.0), rect.max - egui::vec2(8.0, 18.0));
+    let axes = Rect::from_min_max(rect.min + egui::vec2(8.0, 24.0), rect.max - egui::vec2(8.0, 21.0));
     let of = |k: &str| -> Vec<f64> { c[k].as_array().into_iter().flatten().map(num).collect() };
     let (bg, obj) = (of("background_density"), of("object_density"));
     let top = bg.iter().chain(&obj).copied().fold(0.0, f64::max).max(1e-12);

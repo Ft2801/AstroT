@@ -226,7 +226,7 @@ impl AstroTApp {
                 let pad_l = 48.0;
                 let pad_r = 16.0;
                 let pad_t = 14.0;
-                let pad_b = 30.0;
+                let pad_b = 34.0;
                 let axes = Rect::from_min_max(rect.min + Vec2::new(pad_l, pad_t), rect.max - Vec2::new(pad_r, pad_b));
                 if axes.width() > 20.0 && axes.height() > 20.0 {
                     let visible_curves: Vec<&SpccPlotCurve> = curves.iter().filter(|c| !st.hidden.iter().any(|h| h == &c.label)).collect();
@@ -265,7 +265,7 @@ impl AstroTApp {
                             Pos2::new(x, axes.max.y + 4.0),
                             egui::Align2::CENTER_TOP,
                             format!("{wl:.0} nm"),
-                            egui::FontId::proportional(10.0),
+                            egui::FontId::proportional(crate::theme::TEXT),
                             Color32::from_rgb(0xa0, 0xa5, 0xb2),
                         );
                         wl += 100.0;
@@ -278,7 +278,7 @@ impl AstroTApp {
                             Pos2::new(axes.min.x - 6.0, y),
                             egui::Align2::RIGHT_CENTER,
                             format!("{wy:.2}"),
-                            egui::FontId::proportional(10.0),
+                            egui::FontId::proportional(crate::theme::TEXT),
                             Color32::from_rgb(0xa0, 0xa5, 0xb2),
                         );
                     }

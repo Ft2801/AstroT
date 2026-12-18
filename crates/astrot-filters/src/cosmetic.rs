@@ -269,6 +269,9 @@ pub fn deviant_pixels(
     sig: [f64; 2],
     is_float: bool,
 ) -> Vec<(usize, usize, Defect)> {
+    if sig[0] == -1.0 && sig[1] == -1.0 {
+        return Vec::new();
+    }
     let thres_cold = if sig[0] == -1.0 { -1.0 } else { cmax((median - sig[0] * sigma) as f32, 0.0) };
     let thres_hot =
         if sig[1] == -1.0 { 65535.0 + 1.0 } else { cmin((median + sig[1] * sigma) as f32, if is_float { 1.0 } else { 65535.0 }) };
@@ -510,6 +513,14 @@ mod tests {
         assert!(!file_sanity("P 10 20\n\n"));
         assert!(!file_sanity("P\t10 20\n"));
         assert!(!file_sanity("X junk\n"));
+    }
+
+    #[test]
+    fn both_sentinels_detect_nothing() {
+        // `find_deviant_pixels` bails out when both sigmas are -1 (no hot, no cold)
+        let v = vec![0.5f32; 16];
+        assert!(deviant_pixels(&v, 4, 4, 0.5, 0.0, [-1.0, -1.0], true).is_empty());
+        assert!(!deviant_pixels(&v, 4, 4, 0.5, 0.0, [3.0, 3.0], true).is_empty());
     }
 
     #[test]

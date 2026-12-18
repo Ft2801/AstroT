@@ -38,7 +38,7 @@ pub mod parallel;
 use astrot_par as parx;
 pub mod seqfile;
 
-pub use frames::{Frame, Lane, StatsLevel, frame_stats};
+pub use frames::{Frame, Lane, SerStackMeta, StatsLevel, frame_stats};
 pub use seqfile::{ImgParam, NULL_OVERLAP_STAT, OverlapStats, RegParam, SeqStats, SeqType, Sequence, pair_index};
 
 use std::collections::BTreeMap;

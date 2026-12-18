@@ -108,7 +108,7 @@ fn crosshair(p: &Painter, axes: Rect, half: f64) {
     p.line_segment([Pos2::new(axes.min.x, c.y), Pos2::new(axes.max.x, c.y)], line);
     p.line_segment([Pos2::new(c.x, axes.min.y), Pos2::new(c.x, axes.max.y)], line);
     let r = axes.width().min(axes.height()) / 2.0;
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(crate::theme::TEXT);
     p.text(Pos2::new(c.x + r, axes.max.y + 4.0), egui::Align2::RIGHT_TOP, format!("{half:.1} px"), font.clone(), Color32::LIGHT_GRAY);
     p.text(Pos2::new(c.x - r, axes.max.y + 4.0), egui::Align2::LEFT_TOP, format!("{:.1} px", -half), font, Color32::LIGHT_GRAY);
 }
@@ -211,22 +211,22 @@ impl crate::app::AstroTApp {
         let size = Vec2::new((rect.width() - gap) / 2.0, (rect.height() - gap) / 2.0);
         let cell =
             |c: usize, r: usize| Rect::from_min_size(rect.min + Vec2::new(c as f32 * (size.x + gap), r as f32 * (size.y + gap)), size);
-        let font = egui::FontId::proportional(11.0);
+        let font = egui::FontId::proportional(crate::theme::TEXT);
         // the offsets, from the first frame (dark) to the last
         let axes = pane(&p, cell(0, 0), "Offsets of the centre");
         let (at, half) = cloud(axes, &x, &y);
         crosshair(&p, axes, half);
+        // a number is written where it covers no other number
+        let mut written: Vec<Rect> = Vec::new();
         for k in 0..n {
             p.circle_filled(at(x[k], y[k]), 3.5, in_time(k, n));
-            if n <= 80 {
-                let number = d["index"][k].as_u64().unwrap_or(0) + 1;
-                p.text(
-                    at(x[k], y[k]) - Vec2::new(0.0, 4.0),
-                    egui::Align2::CENTER_BOTTOM,
-                    format!("{number}"),
-                    egui::FontId::proportional(8.0),
-                    Color32::from_rgb(150, 150, 160),
-                );
+            let number = (d["index"][k].as_u64().unwrap_or(0) + 1).to_string();
+            let colour = Color32::from_rgb(150, 150, 160);
+            let galley = p.layout_no_wrap(number, font.clone(), colour);
+            let place = egui::Align2::CENTER_BOTTOM.anchor_size(at(x[k], y[k]) - Vec2::new(0.0, 4.0), galley.size());
+            if !written.iter().any(|r| r.intersects(place)) {
+                p.galley(place.min, galley, colour);
+                written.push(place);
             }
         }
         // the path

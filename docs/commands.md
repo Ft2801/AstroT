@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-339 commands.
+336 commands.
 
 ## aavso_batch
 
@@ -459,10 +459,12 @@ Needs a loaded image.
 ## convert
 
 ```text
-convert basename [-start=index] [-out=]
+convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]
 ```
 
-Convert the images of the working directory (FITS, XISF, TIFF, PNG) to a FITS sequence
+Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG), or its RAW files only, to a sequence
+
+Also: `convertraw`.
 
 ## convert_raw_fits
 
@@ -471,14 +473,6 @@ convert_raw_fits file... [-outdir=dir] [-format=fits|xisf|tiff] [-bits=32] [-deb
 ```
 
 Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits
-
-## convertraw
-
-```text
-convertraw basename [-debayer] [-fitseq] [-ser] [-start=index] [-out=]
-```
-
-RAW conversion
 
 ## convo
 
@@ -635,16 +629,6 @@ derotate -cx=X -cy=Y -r=R [-dlon=deg] [-pole=deg] [-sublat=deg] [-border=0]
 ```
 
 planetary derotation: turn a planet or lunar disc about its own axis by a longitude shift
-
-Needs a loaded image.
-
-## detect_streaks
-
-```text
-detect_streaks [-bright] [length]
-```
-
-The satellite trails of the frame, their photometry and the .streaks CSV
 
 Needs a loaded image.
 
@@ -1355,22 +1339,12 @@ Needs a loaded image.
 ## linear_fit
 
 ```text
-linear_fit [-channel=highest|lowest|red|green|blue] [-rescale=clip|normalize|none] [-ref=file]
+linear_fit [-channel=highest|lowest|red|green|blue] [-rescale=clip|normalize|none] [-ref=file] | linear_fit reference low high | linear_fit reference target [-out=]
 ```
 
-Linear Fit
+Fit the levels of the channels to one another, or of the image to a reference, by the median or with a line over a range
 
-Needs a loaded image.
-
-## linear_match
-
-```text
-linear_match reference target [-out=] | linear_match reference low high
-```
-
-Match a file to the median and MAD of a reference, or fit the loaded image to a reference over a pixel range
-
-Also: `linearmatch`.
+Also: `linear_match`, `linearmatch`.
 
 ## link
 
@@ -1877,7 +1851,7 @@ Needs a loaded image.
 ## planetarystacker
 
 ```text
-planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-quality={lapl|classic}] [-noise=N] [-global] [-debayer=method] [-32b] [-derot ...]
+planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={warp|patch}] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...] [-profile={planet|solar}] [-ap-select={auto|disc|prominences|roi}] [-roi=x,y,w,h] [-prom-margin=F] [-prom-ratio=F] [-keeps=5,10,20,40] [-ap-map=file] [-ap-only] [-exhaustive]
 ```
 
 planetary stacker: Lucky Imaging selection of the sharpest frames, combined by the stacking engine with the working-directory sequence
@@ -2267,7 +2241,7 @@ Include images from..to (1-based) in the sequence selection
 ## selective_color
 
 ```text
-selective_color [-huestart=0] [-hueend=360] [-smoothness=0] [-minchroma=0] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]
+selective_color [-huestart=0] [-hueend=360] [-smoothness=10] [-minchroma=0.05] [-intensity=1] [-invert] [-cyan=0] [-magenta=0] [-yellow=0] [-red=0] [-green=0] [-blue=0] [-luminance=0] [-saturation=0] [-contrast=0]
 ```
 
 Selective Color: nine adjustments under a mask of the hues of the image

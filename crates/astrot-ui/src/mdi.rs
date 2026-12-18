@@ -228,7 +228,7 @@ const GROW_PASSES: u8 = 12;
 
 /// The dialogs of a few rows and their buttons, which open as tall as their content.
 fn is_compact(kind: &WindowKind) -> bool {
-    matches!(kind, WindowKind::SaveOptions { .. } | WindowKind::Combine { .. } | WindowKind::About)
+    matches!(kind, WindowKind::SaveOptions { .. } | WindowKind::Combine(_) | WindowKind::About)
 }
 
 /// A dialog whose size is always the size of its rows: it has no resize handles, it follows its
@@ -448,7 +448,7 @@ pub(crate) fn window_shown(ctx: &egui::Context, id: u64) -> Option<u32> {
 fn manual_section(heading: &str) -> Option<Vec<&'static str>> {
     let mut lines = crate::help_manual::MANUAL.lines();
     lines.find(|l| l.strip_prefix("### ").or_else(|| l.strip_prefix("## ")) == Some(heading))?;
-    let body: Vec<&str> = lines.take_while(|l| !l.starts_with('#')).filter(|l| !l.trim().is_empty()).collect();
+    let body: Vec<&str> = lines.take_while(|l| !l.starts_with(['#', '@'])).filter(|l| !l.trim().is_empty()).collect();
     (!body.is_empty()).then_some(body)
 }
 
@@ -458,30 +458,12 @@ const WINDOW_HELP_SAVE: [&str; 3] = [
     "- **Bit Depth:** the depths the format can store; keep 32-bit float for the master of the work and 8 or 16 bits for publication.",
     "- **Format options:** the quality and the lossless choice of WebP, and the annotations burned into the picture when the Image Annotator is open.",
 ];
-const WINDOW_HELP_LIVE_STACK: [&str; 4] = [
-    "Stacks the frames of a watched folder while they are captured: every new frame is calibrated, registered on the first one and added to the running stack.",
-    "- **Folder:** the folder the capture software writes into; a frame is read only once it has been written completely.",
-    "- **Masters:** the master dark and the master flat that calibrate every frame.",
-    "- **Start / Stop:** begins or ends the session; the stack shows in its own image window and grows with every frame.",
-];
-const WINDOW_HELP_BUNDLES: [&str; 4] = [
-    "Saves sequences of commands and groups of images, and runs them in one go.",
-    "- **Function Bundles:** named lists of commands with their settings, typed as command lines or taken from the history of the active image.",
-    "- **View Bundles:** named groups of open images that a bundle or a command is applied to at once.",
-    "- **Workflow Assistant:** runs the steps of a bundle one at a time, with their notes.",
-];
 const WINDOW_HELP_SPECTRAL: [&str; 2] = [
     "Plots against the wavelength (nm) the curves used by SPCC: the spectrum of the white reference, the quantum efficiency of the sensor and the transmission of the filters.",
     "Choose the curves in the lists to compare them before running the calibration.",
 ];
 const WINDOW_HELP_ISOPHOTE: [&str; 1] = [
     "Shows the profiles of the ellipses fitted by the Isophote Modeler against the semi-major axis: intensity, ellipticity and position angle, each on its own panel.",
-];
-const WINDOW_HELP_PLANET: [&str; 4] = [
-    "Stacks a planetary, lunar or solar video with multiple alignment points: the best frames of the sequence are aligned piece by piece and combined.",
-    "- **Frames:** the frames of the sequence, with their quality.",
-    "- **Alignment points:** where the disc is measured; their size and number decide how local the alignment is.",
-    "- **Rotation:** the rotation of the disc during the capture, corrected before stacking.",
 ];
 const WINDOW_HELP_BROWSER: [&str; 2] = [
     "Browses the folders of the computer to open or save a file.",
@@ -490,10 +472,6 @@ const WINDOW_HELP_BROWSER: [&str; 2] = [
 const WINDOW_HELP_SETTINGS: [&str; 2] = [
     "The preferences of the application: general options, display, paths and integrations on the left; updates, models and engine options on the right.",
     "The changes take effect only when you press OK; Cancel discards them.",
-];
-const WINDOW_HELP_PDF: [&str; 2] = [
-    "Reads a PDF document inside the application, one page at a time.",
-    "- **Open / < Prev / Next > / Fit:** choose the file, turn the pages and fit the page to the window; the mouse wheel zooms.",
 ];
 const WINDOW_HELP_MASK_PREVIEW: [&str; 2] = [
     "Shows in grayscale the mask that Create Mask is building, and updates it as soon as a control of that window changes.",
@@ -602,7 +580,16 @@ impl AstroTApp {
 
     fn tool_help_text(&self, command: &str, title: &str) -> Option<String> {
         let spec = self.session.engine.find(command)?;
-        let mut help = format!("## {}\n\n{}", self.tr(title), self.tr(spec.summary));
+        let mut help = format!("## {}\n", self.tr(title));
+        // what the guide says of the tool; a command without a place in the menus has its summary
+        let section = crate::tool_guide::section(command).and_then(manual_section);
+        if let Some(text) = crate::tool_guide::describe(command, self.settings.language) {
+            help.push_str(&format!("\n{text}\n"));
+        } else if let Some(lines) = section {
+            self.push_lines(&mut help, &lines);
+        } else {
+            help.push_str(&format!("\n{}\n", self.tr(spec.summary)));
+        }
         let mut fields = Vec::new();
         for param in spec.params {
             if let Some(text) = crate::tooltips::for_param(command, param) {
@@ -611,12 +598,26 @@ impl AstroTApp {
             }
         }
         if !fields.is_empty() {
-            help.push_str("\n\n### ");
+            help.push_str("\n### ");
             help.push_str(self.tr("Parameters"));
             help.push_str("\n\n");
             help.push_str(&fields.join("\n"));
         }
         Some(help)
+    }
+
+    /// Appends lines of the guide, in the language of the interface: a paragraph stands apart, the
+    /// bullets follow one another.
+    fn push_lines(&self, help: &mut String, lines: &[&str]) {
+        for line in lines {
+            let (prefix, text) = match line.strip_prefix("- ") {
+                Some(t) => ("- ", t),
+                None => ("\n", *line),
+            };
+            help.push_str(prefix);
+            help.push_str(self.tr(text));
+            help.push('\n');
+        }
     }
 
     /// The help of the windows that are not a command of the registry: the section of the guide
@@ -628,24 +629,24 @@ impl AstroTApp {
             WindowKind::Stacking(_) => "Image Stacking",
             WindowKind::Preprocessing(_) => "Image Calibration",
             WindowKind::Registration(_) => "Image Registration",
-            WindowKind::Combine { .. } => "Combine Channels",
+            WindowKind::Combine(_) => "Combine Channels",
             WindowKind::ScriptRunner(_) => "Script Runner",
             WindowKind::ScriptBrowser(_) => "Scripts",
+            WindowKind::LiveStack(_) => "Live Stacking",
+            WindowKind::Bundles(_) => "Bundles and Workflows",
+            WindowKind::PlanetStacking(_) => "Planet Stacking",
+            WindowKind::Pdf { .. } => "PDF Viewer",
             WindowKind::Palette { .. } => "Tool Search & Discovery",
             _ => "",
         };
         let lines: Vec<&str> = if section.is_empty() {
             let own: &[&str] = match kind {
                 WindowKind::SaveOptions { .. } => &WINDOW_HELP_SAVE,
-                WindowKind::LiveStack(_) => &WINDOW_HELP_LIVE_STACK,
-                WindowKind::Bundles(_) => &WINDOW_HELP_BUNDLES,
                 WindowKind::SpectralViewer(_) => &WINDOW_HELP_SPECTRAL,
                 WindowKind::IsophoteViewer(_) => &WINDOW_HELP_ISOPHOTE,
-                WindowKind::PlanetStacking(_) => &WINDOW_HELP_PLANET,
                 WindowKind::Browser { .. } => &WINDOW_HELP_BROWSER,
                 WindowKind::Settings { .. } => &WINDOW_HELP_SETTINGS,
                 WindowKind::MaskPreview { .. } => &WINDOW_HELP_MASK_PREVIEW,
-                WindowKind::Pdf { .. } => &WINDOW_HELP_PDF,
                 _ => return None,
             };
             own.to_vec()
@@ -653,16 +654,7 @@ impl AstroTApp {
             manual_section(section)?
         };
         let mut help = format!("## {}\n", self.tr(title));
-        for line in lines {
-            // a paragraph stands apart, the bullets follow one another
-            let (prefix, text) = match line.strip_prefix("- ") {
-                Some(t) => ("- ", t),
-                None => ("\n", line),
-            };
-            help.push_str(prefix);
-            help.push_str(self.tr(text));
-            help.push('\n');
-        }
+        self.push_lines(&mut help, &lines);
         Some(help)
     }
 
@@ -814,17 +806,25 @@ impl AstroTApp {
             crate::widgets::elide(
                 &tp,
                 &full_title,
-                FontId::proportional(11.0),
+                FontId::proportional(crate::theme::TEXT),
                 (crate::state::SHADED_WIDTH - (3.0 * bs + 20.0) - 16.0 - left_overhang).max(20.0),
             )
         } else {
             full_title
         };
-        let galley = tp.layout_no_wrap(shown_title, FontId::proportional(11.0), t.title_text);
+        let galley = tp.layout_no_wrap(shown_title, FontId::proportional(crate::theme::TEXT), t.title_text);
         let gw = galley.size().x;
+        let is_dialog = !matches!(w.kind, WindowKind::Image { .. }) && !w.shaded;
+        let title_lack = if is_dialog { (gw - title_clip.width()).max(0.0) } else { 0.0 };
         tp.galley(Pos2::new(title_text_x, title.center().y - galley.size().y / 2.0), galley, t.title_text);
         if let Some(z) = zoom_text {
-            tp.text(Pos2::new(title_text_x + gw + 4.0, title.center().y), Align2::LEFT_CENTER, z, FontId::proportional(10.0), t.zoom_text);
+            tp.text(
+                Pos2::new(title_text_x + gw + 4.0, title.center().y),
+                Align2::LEFT_CENTER,
+                z,
+                FontId::proportional(crate::theme::TEXT),
+                t.zoom_text,
+            );
         }
         if self.window_button(
             ui,
@@ -924,7 +924,8 @@ impl AstroTApp {
                     (inner, view)
                 }
             };
-            if self.learn_min_size(id, view, used) | self.fit_to_content(id, view, used, mdi) {
+            let lack = title_lack.max(used.width() - view.width());
+            if self.learn_min_size(id, view, used) | self.fit_to_content(id, view, used, mdi) | self.fit_width(ui.ctx(), id, lack, mdi) {
                 ui.ctx().request_repaint();
             }
         }
@@ -1022,6 +1023,27 @@ impl AstroTApp {
             .inner;
         ui.data_mut(|d| d.insert_temp(key, shown));
         self.note_rect(&format!("window.{id}.help.pinned"), shown);
+    }
+
+    /// In its first frames a dialog grows by the width its title or its rows lack (a longer
+    /// language, a larger text), within the workspace. True when it changed.
+    fn fit_width(&mut self, ctx: &egui::Context, id: u64, lack: f32, mdi: Rect) -> bool {
+        let key = egui::Id::unique(("window.fit_width", id));
+        let (frames, last): (u32, f32) = ctx.data(|d| d.get_temp(key)).unwrap_or((0, f32::MAX));
+        // Rows that lack as much after a widening sit in a column of their own width: it stops.
+        if frames >= u32::from(GROW_PASSES) || self.user_sized.contains(&id) || lack > 1.0 && lack >= last {
+            return false;
+        }
+        ctx.data_mut(|d| d.insert_temp(key, (frames + 1, if lack > 1.0 { lack } else { last })));
+        let Some(w) = self.state.window_mut(id).filter(|w| !w.maximized && !w.shaded && lack > 1.0) else { return false };
+        let before = w.rect;
+        w.rect[2] = (before[2] + lack.ceil()).min((mdi.width() * 0.9).floor().max(before[2]));
+        w.rect[0] = w.rect[0].min((mdi.width() - 10.0 - w.rect[2]).max(0.0)).floor();
+        let grown = w.rect != before;
+        if grown {
+            self.state.keep_centred(id, before);
+        }
+        grown
     }
 
     /// Qt `QWidget::adjustSize` for the dialog windows: a window whose content needs more room
@@ -1157,7 +1179,7 @@ impl AstroTApp {
             WindowKind::Tool { .. } => self.tool_ui(ui, id),
             WindowKind::Browser { .. } => self.browser_ui(ui, id),
             WindowKind::SaveOptions { .. } => self.save_options_ui(ui, id),
-            WindowKind::Combine { .. } => self.combine_ui(ui, id),
+            WindowKind::Combine(_) => self.combine_ui(ui, id),
             WindowKind::Stacking(_) => self.stacking_ui(ui, id),
             WindowKind::PlanetStacking(_) => self.planet_ui(ui, id),
             WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
@@ -1242,7 +1264,7 @@ impl AstroTApp {
     fn image_strip(&mut self, ui: &mut egui::Ui, id: u64, strip: Rect) {
         let t = PALETTE;
         let p = ui.painter_at(strip);
-        let font = FontId::proportional(12.0);
+        let font = FontId::proportional(crate::theme::TEXT);
         let linked = self.state.window(id).is_some_and(|w| w.linked);
         let labels =
             [self.tr("NAME").to_string(), self.tr("LINK").to_string(), self.tr("LINKED").to_string(), self.tr("ADAPT").to_string()];
@@ -1862,17 +1884,6 @@ impl AstroTApp {
                 for segment in points.windows(2) {
                     p.line_segment([Pos2::new(segment[0].0, segment[0].1), Pos2::new(segment[1].0, segment[1].1)], stroke);
                 }
-            }
-        }
-        if self.streak_overlay_doc == Some(doc) {
-            let color = Color32::from_rgba_unmultiplied(0, 220, 255, 230);
-            let stroke = Stroke::new(2.0, color);
-            for seg in &self.streak_overlays {
-                let a = to_view(seg.x1 as f32, seg.y1 as f32);
-                let b = to_view(seg.x2 as f32, seg.y2 as f32);
-                p.line_segment([a, b], stroke);
-                p.circle_filled(a, 3.0, color);
-                p.circle_filled(b, 3.0, color);
             }
         }
         if self.wcs_grid_visible

@@ -40,7 +40,6 @@ pub mod da3d;
 pub mod distance;
 pub mod fops;
 pub mod guided;
-pub mod hough;
 pub mod hsv;
 pub mod lab;
 pub mod levmarq;
@@ -62,7 +61,6 @@ pub mod sasstretch;
 pub mod selfadjoint;
 pub mod skcolor;
 pub mod smooth;
-pub mod streakmask;
 pub mod warp;
 
 pub use ptsetreg::{RansacResult, estimate_affine_2d, estimate_affine_partial_2d, estimate_translation_3d, find_homography};

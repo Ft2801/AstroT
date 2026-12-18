@@ -72,6 +72,16 @@ enum FrameSource {
     Ser { reader: astrot_io::ser::SerReader, index: usize },
 }
 
+/// What a SER container contributes to the header of a stacked result
+/// (`import_metadata_from_serfile`, plus the exposure derived from the frame rate).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SerStackMeta {
+    pub instrument: String,
+    pub observer: String,
+    pub telescope: String,
+    pub exposure: f64,
+}
+
 /// An open frame of a sequence.
 #[derive(Debug)]
 pub struct Frame {
@@ -170,6 +180,49 @@ impl Frame {
     /// Kept for source compatibility: callers moved to [`Frame::fits_reader`].
     pub fn reader(&self) -> Option<&FitsImageReader> {
         self.fits_reader()
+    }
+    /// The header facts `import_metadata_from_serfile` copies into the header of the stacked
+    /// result (`INSTRUME`, `OBSERVER`, `TELESCOP`) and the exposure `1 / fps` the container's
+    /// timestamp trailer gives (`exposure` stays 0 when the frame rate cannot be derived).
+    /// `None` for a FITS-backed frame.
+    pub fn ser_stack_meta(&self) -> Option<SerStackMeta> {
+        let h = self.ser_header()?;
+        let fps = h.fps();
+        Some(SerStackMeta {
+            instrument: h.instrument.clone(),
+            observer: h.observer.clone(),
+            telescope: h.telescope.clone(),
+            exposure: if fps > 0.0 { 1.0 / fps } else { 0.0 },
+        })
+    }
+
+    /// The FITS date of a SER-backed frame's timestamp (`ser_read_frame_date` followed by
+    /// `date_time_to_FITS_date`); `None` without a timestamp trailer or for a FITS frame.
+    pub fn ser_frame_date(&self) -> Option<String> {
+        match &self.source {
+            FrameSource::Ser { reader, index } => {
+                let h = reader.header();
+                h.timestamps.get(*index).and_then(|&ts| astrot_io::ser::ser_timestamp_to_fits_date(ts))
+            }
+            FrameSource::Fits(_) => None,
+        }
+    }
+
+    /// The header of the SER container of a SER-backed frame (`None` for FITS frames).
+    /// The engine reads these fields from the open `ser_struct` of the sequence
+    /// (`import_metadata_from_serfile`, `ser_read_frame_date`).
+    pub fn ser_header(&self) -> Option<&astrot_io::ser::SerHeader> {
+        match &self.source {
+            FrameSource::Ser { reader, .. } => Some(reader.header()),
+            FrameSource::Fits(_) => None,
+        }
+    }
+    /// The frame number inside its SER container (`None` for FITS frames).
+    pub fn ser_index(&self) -> Option<usize> {
+        match &self.source {
+            FrameSource::Ser { index, .. } => Some(*index),
+            FrameSource::Fits(_) => None,
+        }
     }
 
     /// The Bayer pattern of a CFA frame: the FITS `BAYERPAT` card, or the SER colour id.

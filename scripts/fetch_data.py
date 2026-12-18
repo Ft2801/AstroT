@@ -33,13 +33,12 @@ Usage:
           A recorded hash is never overwritten: a mismatch is an error to investigate.
 
 The layout is that of data/: the annotation catalogues at the top level, the spectral
-database as spcc-database/, the object and filter lists under celestial/, and pgc.csv built from
-VizieR VII/237.
+database as spcc-database/, the object and filter lists under celestial/.
 Only the Python standard library is used.
 """
 from __future__ import annotations
 
-import argparse, hashlib, io, math, os, posixpath, shutil, subprocess, sys, tempfile, tarfile, time, urllib.request
+import argparse, hashlib, io, math, os, posixpath, shutil, subprocess, sys, tempfile, tarfile, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,45 +78,6 @@ def http_get(url: str, timeout: float | None = None) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "astrot-fetch-data/1"})
     with urllib.request.urlopen(req, timeout=network_timeout() if timeout is None else timeout) as r:
         return r.read()
-
-
-VIZIER_CDS = "https://vizier.cds.unistra.fr/"
-# The VizieR mirrors that serve the same ASU queries, tried in this order when CDS cannot answer.
-VIZIER_MIRRORS = ("https://vizier.cfa.harvard.edu/", "https://vizier.idia.ac.za/")
-
-
-def fetch_vizier(url: str, want: str = "-", rounds: int = 2, pause: float = 20.0) -> bytes:
-    """Use the VizieR mirrors only if the pinned CDS endpoint cannot be reached.
-
-    Every server is tried in turn, and the whole list again after a pause, because a busy server
-    answers with a temporary error (404 during a CDS outage, 504 from an overloaded mirror) or
-    with a cut-short table. Returns the converted catalogue: the first one whose digest is the
-    data.lock pin, else the last one received, which the caller then reports as a mismatch.
-    """
-    if not url.startswith(VIZIER_CDS):
-        return vizier_to_siril_csv(http_get(url))
-    path = url[len(VIZIER_CDS) :]
-    hosts = (VIZIER_CDS,) + VIZIER_MIRRORS
-    last: Exception | None = None
-    got: bytes | None = None
-    for attempt in range(rounds):
-        if attempt:
-            time.sleep(pause)
-        for host in hosts:
-            try:
-                data = vizier_to_siril_csv(http_get(host + path))
-            except (OSError, TimeoutError) as exc:
-                last = exc
-                print(f"warning: VizieR at {host} unavailable ({exc})", flush=True)
-                continue
-            if want == "-" or sha256_bytes(data) == want:
-                return data
-            got = data
-            print(f"warning: VizieR at {host} sent a different table, trying the next server", flush=True)
-    if got is not None:
-        return got
-    assert last is not None
-    raise last
 
 
 def read_lock():
@@ -249,38 +209,6 @@ def fetch_gittree(row, dest: Path):
         prune_tree(dest)
 
 
-def vizier_to_siril_csv(tsv: bytes) -> bytes:
-    """VizieR VII/237 ASU-TSV -> Pipeline annotation CSV (name,ra,dec,diameter,mag,alias).
-
-    diameter is D25 in arcmin = 0.1 * 10**logD25 (empty when unknown), mag is empty (VII/237
-    has none), alias is the first alternate name.
-    """
-    # The mirrors of VizieR do not guarantee the same row order for a live query. Sort the
-    # converted records so the digest pins the catalogue content, not the answering server.
-    rows: list[str] = []
-    header = None
-    for raw in tsv.decode("utf-8", "replace").splitlines():
-        if not raw or raw.startswith("#"):
-            continue
-        cols = raw.split("\t")
-        if header is None:
-            header = cols
-            continue
-        if cols[0].startswith("---") or cols[0] == "deg":
-            continue
-        rec = dict(zip(header, cols))
-        try:
-            ra, dec, pgc = float(rec["_RAJ2000"]), float(rec["_DEJ2000"]), int(rec["PGC"])
-        except (KeyError, ValueError):
-            continue
-        d = rec.get("logD25", "").strip()
-        diam = f"{0.1 * 10 ** float(d):.2f}" if d else ""
-        alias = rec.get("ANames", "").strip().split("  ")[0].replace(",", " ").strip()
-        rows.append(f"PGC {pgc},{ra:.6f},{dec:.6f},{diam},,{alias}\n")
-    rows.sort()
-    return ("name,ra,dec,diameter,mag,alias\n" + "".join(rows)).encode()
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dest", default=os.environ.get("ASTROT_DATA_DIR", str(Path.home() / ".cache" / "astrot-data")))
@@ -311,8 +239,6 @@ def main():
                     continue
                 if row["kind"] == "gitfile":
                     data = fetch_gitfile(row)
-                elif row["kind"] == "vizier":
-                    data = fetch_vizier(row["source"], want)
                 else:
                     raise ValueError(f"unknown kind {row['kind']}")
                 have = sha256_bytes(data)

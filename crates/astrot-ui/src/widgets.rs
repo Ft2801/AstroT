@@ -81,7 +81,7 @@ pub fn fallback_icon(p: &egui::Painter, name: &str, r: Rect, tint: Color32) {
             );
         }
         _ => {
-            p.text(r.center(), Align2::CENTER_CENTER, "1:1", FontId::proportional(11.0), tint);
+            p.text(r.center(), Align2::CENTER_CENTER, "1:1", FontId::proportional(crate::theme::TEXT), tint);
         }
     }
 }

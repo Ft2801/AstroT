@@ -269,6 +269,10 @@ pub fn guided_filter_color_32f(image: &[f32], guide: &[f32], out: &mut [f32], wi
             *o0 = i00[i] * c0[i] + i01[i] * c1[i] + i02[i] * c2[i];
             *o1 = i01[i] * c0[i] + i11[i] * c1[i] + i12[i] * c2[i];
             *o2 = i02[i] * c0[i] + i12[i] * c1[i] + i22[i] * c2[i];
+            // a patch whose matrix cannot be inverted has no slope: it takes its mean
+            if !(*o0 + *o1 + *o2).is_finite() {
+                (*o0, *o1, *o2) = (0.0, 0.0, 0.0);
+            }
         });
         crate::parx::each_mut_enum(&mut b[..], |i, slot| {
             *slot = mean_p[i] - a0[i] * mean[0][i] - a1[i] * mean[1][i] - a2[i] * mean[2][i];

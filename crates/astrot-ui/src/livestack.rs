@@ -113,7 +113,7 @@ impl AstroTApp {
         use crate::qt;
         qt::row(ui, |ui| {
             ui.add_sized([96.0, qt::ROW_H], egui::Label::new(crate::l10n::t(label)));
-            let w = (ui.available_width() - 90.0).max(80.0);
+            let w = (ui.available_width() - qt::button_room(ui, "Browse...") - 4.0).max(80.0);
             ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(4, 3)));
             if qt::button(ui, "Browse...", false).clicked() {
                 self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
@@ -157,7 +157,7 @@ impl AstroTApp {
                 }));
             });
             if !f.last.is_empty() {
-                qt::label(ui, &format!("Last frame: {}", f.last));
+                qt::name_label(ui, &crate::l10n::t_dyn(&format!("Last frame: {}", f.last)));
             }
             egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -167,7 +167,12 @@ impl AstroTApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for line in &f.log {
-                            ui.label(egui::RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(egui::Color32::from_gray(200)));
+                            ui.label(
+                                egui::RichText::new(crate::l10n::t(line))
+                                    .monospace()
+                                    .size(crate::theme::TEXT)
+                                    .color(egui::Color32::from_gray(200)),
+                            );
                         }
                     });
             });

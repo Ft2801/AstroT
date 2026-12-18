@@ -51,8 +51,9 @@ pub mod words;
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::astrospike::spike_stars as astrospike_stars;
+pub use commands::colour::{RgbLayer, compose_lrgb, compose_rgb_layers};
 pub use commands::debayer::detect_pattern_from_header;
-pub use commands::external_tools::{ToolPaths, discover_tools};
+pub use commands::external_tools::{Program, ProgramPath, ToolPaths, check_program, discover_tools};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
@@ -535,11 +536,13 @@ impl Engine {
     }
 
     /// Whether the command, with these parameters, works on the current image: the commands that
-    /// need one, and the RCAstro tools unless they only manage the CLI (probe, devices, models,
+    /// need one, the linear fit unless it is given two files, and the RCAstro tools unless they only manage the CLI (probe, devices, models,
     /// upgrade, license status).
     pub fn works_on_image(&self, canon: &str, params: &serde_json::Value) -> bool {
         match self.find(canon) {
             Some(s) if s.name == "rcastro" => !commands::rcastro_is_management(params),
+            // the levels of the image are fitted, unless two files are named
+            Some(s) if s.name == "linear_fit" => params.get("target").is_none_or(serde_json::Value::is_null),
             Some(s) => s.needs_image,
             None => false,
         }

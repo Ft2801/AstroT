@@ -97,9 +97,11 @@ fn spectra(plane: &[C32]) -> (Vec<f32>, Vec<f32>, f32) {
     }
     let pi = std::f32::consts::PI;
     let two_pi = 2.0f32 * pi;
+    // the spectrum of a black plane is zero everywhere and has nothing to be divided by
+    let scale = if maxi == 0.0 { 1.0 } else { maxi };
     for i in 0..modulus.len() {
         phase[i] = (phase[i] + pi) / two_pi;
-        modulus[i] /= maxi;
+        modulus[i] /= scale;
     }
     (modulus, phase, maxi)
 }

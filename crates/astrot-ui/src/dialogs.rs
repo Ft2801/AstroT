@@ -21,7 +21,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_engine::{InfoSource, Param, ParamKind};
+use astrot_engine::{InfoSource, Param, ParamKind, Program, ProgramPath};
 use egui::{Color32, Layout, RichText, Vec2};
 use serde_json::{Value, json};
 
@@ -65,6 +65,17 @@ pub(crate) fn param_visible(command: &str, key: &str, values: &Value) -> bool {
     if command == "fx" {
         let effect = values.get("effect").and_then(Value::as_str).unwrap_or("orton_glow");
         return fx_rows(effect).contains(&key) || matches!(key, "effect");
+    }
+    // Linear Fit: the rows of the fit picked.
+    if command == "linear_fit" {
+        let method = values.get("method").and_then(Value::as_str).unwrap_or("channels");
+        return match key {
+            "channel" => method == "channels",
+            "reference" => method != "channels",
+            "low" | "high" => method == "line",
+            "rescale" => method != "line",
+            _ => true,
+        };
     }
     // RCAstro: the product is picked with the three tabs at the top, and each tab shows the rows
     // of its product only.
@@ -259,7 +270,6 @@ pub fn tool_title(command: &str) -> String {
         // RegistrationDialog.cpp: DialogBase(this, "Registration (Star Alignment)").
         "register" => "Registration (Star Alignment)",
         "recombine_luminance" => "Recombine Luminance",
-        "rgbcomp" => "RGB Composition",
         "blend" => "Image Blending",
         "nb_normalization" => "Narrowband Normalization",
         "nb_rgb_stars" => "NB \u{2192} RGB Stars",
@@ -355,8 +365,6 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "saturation" => [500.0, 330.0],
         "temperature_tint" => [420.0, 220.0],
         "extract_luminance" => [400.0, 350.0],
-        // RGB composition: the three file rows, the output and the editor of the layered form.
-        "rgbcomp" => [560.0, 520.0],
         "star_stretch" => [456.0, 236.0],
         // CBEDialog.cpp: minimum width 380, four form rows and the Apply row.
         "cbe" => [420.0, 300.0],
@@ -379,7 +387,7 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "pm" => [720.0, 520.0],
         "recombine_luminance" => [450.0, 200.0],
         // the canvas and its row of buttons
-        "dynpsf" => [640.0, 520.0],
+        "dynpsf" => [640.0, 540.0],
         // The point toolbar (Start, End, Mid, Undo, Clear All, Zoom In, Zoom Out, Fit) on one row.
         "linear_defect" => [940.0, 720.0],
         "veralux_hms" => [470.0, 490.0],
@@ -646,7 +654,9 @@ pub(crate) fn completion_notice(command: &str, data: Option<&Value>) -> Option<(
             let g = num(k, 1);
             let (r, b) = if g != 0.0 { (num(k, 0) / g, num(k, 2) / g) } else { (num(k, 0), num(k, 2)) };
             let sigma = |key: &str| d.get(key).and_then(|f| f.get("sigma")).and_then(Value::as_f64).unwrap_or(0.0);
-            let rms = (sigma("rg") + sigma("bg")) / 2.0;
+            // The same formula as the Results group of the window.
+            let (rg, bg) = (sigma("rg"), sigma("bg"));
+            let rms = ((rg * rg + bg * bg) / 2.0).sqrt();
             let model = d.get("model").and_then(Value::as_str).unwrap_or("affine");
             let text =
                 crate::l10n::t("Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5")
@@ -1208,43 +1218,6 @@ impl AstroTApp {
                     }
                 });
             });
-        // detect_streaks keeps its window open with the trails it found: the summary counts them
-        // and the grid lists each segment (the same segments are drawn on the image).
-        let streaks = self.tool_results.get(&id).and_then(|r| r.data.as_ref()).and_then(|d| d.get("list")).and_then(Value::as_array);
-        if command == "detect_streaks"
-            && let Some(list) = streaks
-        {
-            // A new run with another count of trails fits the window again, so the list is in view.
-            let count_key = egui::Id::unique(("streak.count", id));
-            if ui.data(|d| d.get_temp::<usize>(count_key)) != Some(list.len()) {
-                ui.data_mut(|d| {
-                    d.insert_temp(count_key, list.len());
-                    // The generic tool form fits its height in `tool.autofit` frames (see below).
-                    d.remove::<u32>(egui::Id::unique(("tool.autofit", id)));
-                });
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("{}: {}", self.tr("Trails"), list.len())).strong().color(t.title_text));
-            if !list.is_empty() {
-                egui::ScrollArea::vertical().id_salt(("streak.list", id)).max_height(140.0).show(ui, |ui| {
-                    egui::Grid::new(("streak.grid", id)).num_columns(5).spacing([10.0, 2.0]).striped(true).show(ui, |ui| {
-                        for h in ["#", "Angle", "Length", "Mag", "SNR"] {
-                            ui.label(RichText::new(self.tr(h)).size(9.0).strong().color(t.status_text));
-                        }
-                        ui.end_row();
-                        for (i, s) in list.iter().enumerate() {
-                            let num = |k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-                            ui.label(RichText::new((i + 1).to_string()).size(10.0).monospace());
-                            ui.label(RichText::new(format!("{:.1}", num("angle"))).size(10.0).monospace());
-                            ui.label(RichText::new(format!("{:.1}", num("length"))).size(10.0).monospace());
-                            ui.label(RichText::new(format!("{:.2}", num("mag"))).size(10.0).monospace());
-                            ui.label(RichText::new(format!("{:.1}", num("snr"))).size(10.0).monospace());
-                            ui.end_row();
-                        }
-                    });
-                });
-            }
-        }
         // The window takes over from the command line as soon as one of its controls changes: the
         // structured fields then build the words of the command.
         if matches!(command.as_str(), "subsky" | "seqsubsky")
@@ -1453,9 +1426,6 @@ impl AstroTApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
-        if command == "star_analysis" {
-            self.star_analysis_sync(ui, id, target, &values);
-        }
         let spike_count = if command == "astrospike" {
             let threshold = values.get("threshold").and_then(Value::as_f64).unwrap_or(80.0) as f32;
             target
@@ -1500,6 +1470,7 @@ impl AstroTApp {
             wcs_center,
             icc_name,
             spike_count,
+            pcc_chart: self.session.engine.prefs.contains_key("pcc.last_distribution"),
             header_cards: if command == "header_edit" {
                 target
                     .and_then(|d| self.session.doc(d))
@@ -1531,18 +1502,29 @@ impl AstroTApp {
         // The body scrolls above the bar of the buttons, which stays on the bottom edge of the
         // window whatever its size: Apply, Cancel and the other buttons are always in view.
         let bar_key = egui::Id::unique(("tstar.bar", id));
-        let bar_guess = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING;
+        // The windows that draw their buttons in the body have no bar.
+        let no_bar = layout.buttons.is_empty() && layout.footer.is_none();
+        let bar_guess = if no_bar { 0.0 } else { crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING };
         let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(bar_guess);
         let body_max = (ui.available_height() - bar_h).max(60.0);
+        // The windows of a fixed size fill the height they are told: what their content took
+        // beyond it (the spacing between its parts) is taken off, so it ends on the bottom edge
+        // of the window and nothing scrolls.
+        let fills = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
+        let over_key = egui::Id::unique(("tstar.over", id));
+        let over: f32 = if fills { ui.data(|d| d.get_temp(over_key)).unwrap_or(0.0) } else { 0.0 };
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), 0.0_f32));
         let body =
             egui::ScrollArea::vertical().id_salt(("tstar.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
+                if over > 0.0 {
+                    ui.set_max_height((ui.available_height() - over).max(60.0));
+                }
                 let mut changed;
                 let rest: Vec<&'static astrot_engine::Param>;
                 let slots: Vec<(&'static str, egui::Rect)>;
                 let mut annot_action: Option<&'static str> = None;
                 let nb_action;
-                let open_spectral;
+                let (open_spectral, open_chart);
                 let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
                 {
                     let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
@@ -1652,12 +1634,16 @@ impl AstroTApp {
                         _ => {}
                     }
                     open_spectral = form.action == Some("spectral_viewer");
+                    open_chart = form.action == Some("pcc_distribution");
                     rest = form.rest();
                     slots = form.notes.clone();
                     inner_clicked = form.inner_clicked.take();
                 }
                 if open_spectral {
                     self.open_spectral_viewer(&values, ctx.spcc.as_deref());
+                }
+                if open_chart {
+                    self.pending.push(Pending::OpenTool("pcc_distribution".into()));
                 }
                 // The viewer shows the result while Preview is on (always, for the dialogs without the box).
                 let live = preview || !layout.preview;
@@ -1714,14 +1700,24 @@ impl AstroTApp {
             });
         let (mut changed, inner_clicked) = body.inner;
         // Rows the body scrolls ask for room too, as the rows of the options do.
-        let body_hidden = (body.content_size.y - body.inner_rect.height()).max(0.0);
+        let mut body_hidden = (body.content_size.y - body.inner_rect.height()).max(0.0);
+        if fills {
+            let next = (over + (body.content_size.y - body_max).ceil()).clamp(0.0, FILL_SLACK);
+            if next != over {
+                ui.data_mut(|d| d.insert_temp(over_key, next));
+                ui.ctx().request_repaint();
+            }
+            if next < FILL_SLACK {
+                body_hidden = 0.0;
+            }
+        }
         ui.data_mut(|d| {
             let key = egui::Id::unique(("tool.hidden", id));
             let hidden: f32 = d.get_temp(key).unwrap_or(0.0);
             d.insert_temp(key, hidden.max(body_hidden));
         });
         let footer_h = layout.footer.map_or(0.0, |(_, h)| h);
-        let room = ui.available_height() - crate::qt::ROW_H - 2.0 - footer_h;
+        let room = ui.available_height() - if no_bar { 0.0 } else { crate::qt::ROW_H + 2.0 + footer_h };
         // A window opens as tall as its content: the space left under the last row is taken off
         // and a content that does not fit grows it, in the first frames only, so a window the
         // user resizes keeps the size chosen.
@@ -1771,10 +1767,21 @@ impl AstroTApp {
             let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             form.preview = preview;
             let ready = match command.as_str() {
-                "newproject" => self.new_project_ready(&form),
                 "convert_raw_fits" => form.values.get("raw_files").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+                "wcs_mosaic_builder" => form.values.get("selected").and_then(Value::as_array).is_some_and(|a| a.len() >= 2),
                 _ => true,
             };
+            // Undo and Redo of the brush are grey while there is nothing to undo or redo.
+            if command == "correction_brush"
+                && let Some(w) = self.brush.get(&id)
+            {
+                if w.undo.is_empty() {
+                    form.disabled.push("brush_undo");
+                }
+                if w.redo.is_empty() {
+                    form.disabled.push("brush_redo");
+                }
+            }
             let c = form.buttons(ui, layout.buttons, (target.is_some() || !needs_image) && ready);
             changed |= form.changed;
             preview = form.preview;
@@ -1791,14 +1798,12 @@ impl AstroTApp {
             footer(&mut form, ui, &ctx);
         }
         // What the buttons and the footer take, for the room of the body in the next frame.
-        let bar = (ui.cursor().min.y - bar_top).max(crate::qt::ROW_H);
+        let bar = if no_bar { 0.0 } else { (ui.cursor().min.y - bar_top).max(crate::qt::ROW_H) };
         if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
             ui.data_mut(|d| d.insert_temp(bar_key, bar));
             ui.ctx().request_repaint();
         }
-        if clicked.apply && command == "newproject" {
-            self.new_project_create(ui, id, &values);
-        } else if clicked.apply && command == "convert_raw_fits" {
+        if clicked.apply && command == "convert_raw_fits" {
             self.convert_raw_run(ui, id, &mut values);
             changed = true;
         } else if clicked.apply && command == "crop_rotate" && !crop_drawn(&values) {
@@ -1875,147 +1880,6 @@ impl AstroTApp {
         }
     }
 
-    /// The layered form of the RGB composition: one to eight mono frames, each one tinted,
-    /// weighted and shifted by whole pixels, summed into the three channels. The rows write the
-    /// `layers` list the command composes; an empty list composes the three file rows instead.
-    fn rgb_layers_ui(&mut self, ui: &mut egui::Ui, id: u64, values: &mut Value) -> bool {
-        let t = PALETTE;
-        let mut changed = false;
-        let mut layers: Vec<Value> = values.get("layers").and_then(Value::as_array).cloned().unwrap_or_default();
-        const TINTS: [(&str, [f64; 3]); 8] = [
-            ("Red", [1.0, 0.0, 0.0]),
-            ("Green", [0.0, 1.0, 0.0]),
-            ("Blue", [0.0, 0.0, 1.0]),
-            ("White", [1.0, 1.0, 1.0]),
-            ("Cyan", [0.0, 1.0, 1.0]),
-            ("Magenta", [1.0, 0.0, 1.0]),
-            ("Yellow", [1.0, 1.0, 0.0]),
-            ("Orange", [1.0, 0.5, 0.0]),
-        ];
-        ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new(self.tr("Layers (one to eight frames)")).strong().color(t.title_text))
-            .id_salt(("rgbcomp.layers", id))
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(
-                        self.tr(
-                            "Empty: the three rows above are composed. A layer takes the colour of its position unless it has its own.",
-                        ),
-                    )
-                    .size(10.0)
-                    .color(t.status_text),
-                );
-                let mut remove: Option<usize> = None;
-                let mut swap: Option<(usize, usize)> = None;
-                for i in 0..layers.len() {
-                    let tint = layers[i].get("tint").and_then(Value::as_array).map(|a| {
-                        let g = |k: usize| a.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-                        [g(0), g(1), g(2)]
-                    });
-                    let default_tint = match i {
-                        0 => TINTS[0].1,
-                        1 => TINTS[1].1,
-                        2 => TINTS[2].1,
-                        _ => TINTS[3].1,
-                    };
-                    let cur = tint.unwrap_or(default_tint);
-                    let cur_label = TINTS
-                        .iter()
-                        .find(|(_, c)| (c[0] - cur[0]).abs() < 1e-6 && (c[1] - cur[1]).abs() < 1e-6 && (c[2] - cur[2]).abs() < 1e-6)
-                        .map(|(l, _)| *l)
-                        .unwrap_or("Custom");
-                    ui.horizontal(|ui| {
-                        let swatch = Color32::from_rgb((cur[0] * 255.0) as u8, (cur[1] * 255.0) as u8, (cur[2] * 255.0) as u8);
-                        let (resp, painter) = ui.allocate_painter(Vec2::new(14.0, 14.0), egui::Sense::hover());
-                        painter.rect_filled(egui::Rect::from_min_size(resp.rect.min, Vec2::new(14.0, 14.0)), 2.0, swatch);
-                        egui::ComboBox::from_id_salt(("rgbcomp.tint", id, i)).width(74.0).selected_text(crate::l10n::t(cur_label)).show_ui(
-                            ui,
-                            |ui| {
-                                for (label, c) in TINTS {
-                                    if ui.selectable_label(cur_label == label, crate::l10n::t(label)).clicked() {
-                                        if let Some(o) = layers[i].as_object_mut() {
-                                            o.insert("tint".into(), json!(c));
-                                        }
-                                        changed = true;
-                                    }
-                                }
-                                if ui.selectable_label(cur_label == "Custom", crate::l10n::t("Colour of the position")).clicked() {
-                                    if let Some(o) = layers[i].as_object_mut() {
-                                        o.remove("tint");
-                                    }
-                                    changed = true;
-                                }
-                            },
-                        );
-                        let mut file = layers[i].get("file").and_then(Value::as_str).unwrap_or_default().to_string();
-                        let r = ui.add(egui::TextEdit::singleline(&mut file).desired_width((ui.available_width() - 220.0).max(60.0)));
-                        if r.changed() {
-                            if let Some(o) = layers[i].as_object_mut() {
-                                o.insert("file".into(), json!(file));
-                            }
-                            changed = true;
-                        }
-                        if ui.small_button("...").clicked() {
-                            self.pending.push(Pending::PickToolFile { window: id, key: format!("layers.{i}.file") });
-                        }
-                        let mut weight = layers[i].get("weight").and_then(Value::as_f64).unwrap_or(1.0);
-                        if ui.add(egui::DragValue::new(&mut weight).speed(0.01).range(-8.0..=8.0).prefix("w=")).changed() {
-                            if let Some(o) = layers[i].as_object_mut() {
-                                o.insert("weight".into(), json!(weight));
-                            }
-                            changed = true;
-                        }
-                        let mut dxy = [
-                            layers[i].get("dx").and_then(Value::as_i64).unwrap_or(0),
-                            layers[i].get("dy").and_then(Value::as_i64).unwrap_or(0),
-                        ];
-                        let mut moved = false;
-                        moved |= ui.add(egui::DragValue::new(&mut dxy[0]).speed(0.2).range(-4096..=4096).prefix("dx ")).changed();
-                        moved |= ui.add(egui::DragValue::new(&mut dxy[1]).speed(0.2).range(-4096..=4096).prefix("dy ")).changed();
-                        if moved {
-                            if let Some(o) = layers[i].as_object_mut() {
-                                o.insert("dx".into(), json!(dxy[0]));
-                                o.insert("dy".into(), json!(dxy[1]));
-                            }
-                            changed = true;
-                        }
-                        if ui.add_enabled(i > 0, egui::Button::new("^")).clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                        if ui.add_enabled(i + 1 < layers.len(), egui::Button::new("v")).clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        if ui.small_button("X").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-                if let Some((a, b)) = swap {
-                    layers.swap(a, b);
-                    changed = true;
-                }
-                if let Some(i) = remove {
-                    layers.remove(i);
-                    changed = true;
-                }
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(layers.len() < 8, egui::Button::new(self.tr("Add Layer"))).clicked() {
-                        layers.push(json!({ "file": "", "weight": 1.0, "dx": 0, "dy": 0 }));
-                        changed = true;
-                    }
-                    if ui.add_enabled(!layers.is_empty(), egui::Button::new(self.tr("Clear Layers"))).clicked() {
-                        layers.clear();
-                        changed = true;
-                    }
-                });
-            });
-        if changed {
-            values["layers"] = Value::Array(layers);
-        }
-        changed
-    }
-
     /// A file row of a tool window: the path as typed, and Browse which opens the file browser in
     /// pick mode (the chosen file lands in this row of this window).
     pub(crate) fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
@@ -2024,7 +1888,7 @@ impl AstroTApp {
         crate::qt::row(ui, |ui| {
             crate::qt::label(ui, &form_label(p.label));
             let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
-            let width = (ui.available_width() - 90.0).max(80.0);
+            let width = (ui.available_width() - crate::qt::button_room(ui, "Browse...") - 4.0).max(80.0);
             let r = ui.add_sized([width, crate::qt::ROW_H], egui::TextEdit::singleline(&mut text).margin(egui::Margin::symmetric(4, 3)));
             self.note_rect(&format!("window.{id}.{}", p.key), r.rect);
             if r.changed() {
@@ -2043,10 +1907,6 @@ impl AstroTApp {
                 crate::tooltips::attach(browse, text);
             }
         });
-        // The composition window edits its layers under the three file rows.
-        if command == "rgbcomp" && p.key == "blue" {
-            changed |= self.rgb_layers_ui(ui, id, values);
-        }
         changed
     }
 
@@ -2251,11 +2111,11 @@ impl AstroTApp {
     fn pcc_distribution_ui(&mut self, ui: &mut egui::Ui, id: u64, values: &Value) {
         let t = PALETTE;
         let name = values.get("dist").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        // A file named by the window wins; otherwise the pairs the last calibration left in the engine.
+        // The file of the window when there is one; otherwise the pairs the last calibration left in the engine.
         let last = self.session.engine.prefs.get("pcc.last_distribution").cloned();
         let path = self.session.engine.resolve(&name);
         let cache = self.dist_plots.entry(id).or_default();
-        let shown = if !name.is_empty() {
+        let shown = if !name.is_empty() && path.is_file() {
             cache.load(&path)
         } else if let Some(text) = last.as_deref() {
             cache.load_text(text)
@@ -2274,7 +2134,7 @@ impl AstroTApp {
                         "No valid PCC result found for this image. Please run Photometric Color Calibration first.",
                     ))
                     .color(t.status_text)
-                    .size(12.0),
+                    .size(crate::theme::TEXT),
                 );
             }
         }
@@ -2330,13 +2190,13 @@ impl AstroTApp {
             values["sp"] = json!(f64::from(sp));
             changed = true;
         }
-        let stats = ui.label(RichText::new(crate::ghsdialog::statistics_text(&data)).color(t.status_text).size(11.0));
+        let stats = ui.label(RichText::new(crate::ghsdialog::statistics_text(&data)).color(t.status_text).size(crate::theme::TEXT));
         self.note_rect(&format!("window.{id}.histstats"), stats.rect);
         let sp = values.get("sp").and_then(Value::as_f64).unwrap_or(f64::from(params.sp));
         ui.label(
             RichText::new(format!("LP {:.4}   SP {sp:.4}   HP {:.4}", f64::from(params.lp), f64::from(params.hp)))
                 .color(t.status_text)
-                .size(11.0),
+                .size(crate::theme::TEXT),
         );
         changed
     }
@@ -2530,7 +2390,7 @@ impl AstroTApp {
                 rect.left_top() + Vec2::new(8.0, 8.0),
                 egui::Align2::LEFT_TOP,
                 crate::l10n::t("Updating preview..."),
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(crate::theme::TEXT),
                 Color32::WHITE,
             );
         }
@@ -2703,49 +2563,6 @@ impl AstroTApp {
         }
     }
 
-    /// `StarAnalysisDialog::onRunClicked`: the stars of the target are measured again when the
-    /// image or the threshold changed, half a second after the last change of the slider.
-    fn star_analysis_sync(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &Value) {
-        let sigma = values.get("sigma").and_then(Value::as_f64).unwrap_or(5.0).round().clamp(1.0, 20.0);
-        let Some(doc) = target.and_then(|d| self.session.doc(d)).map(|d| (d.id, d.revision, d.image.clone())) else {
-            let r = self.tool_results.entry(id).or_default();
-            r.data = None;
-            r.status = "No Image".into();
-            return;
-        };
-        let key = format!("{}:{}:{sigma}", doc.0, doc.1);
-        if self.tool_results.get(&id).is_some_and(|r| r.key == key) {
-            return;
-        }
-        let first = self.tool_results.get(&id).is_none_or(|r| r.key.is_empty());
-        let wait = match self.preview_debounce.get(&id) {
-            Some((pending, since)) if *pending == key => 0.5 - (self.time - since),
-            _ => {
-                self.preview_debounce.insert(id, (key.clone(), self.time));
-                0.5
-            }
-        };
-        if !first && wait > 0.0 {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            self.tool_results.entry(id).or_default().status = "Processing...".into();
-            return;
-        }
-        self.preview_debounce.remove(&id);
-        let result = self.session.run_on_with(doc.2, "star_stats", &json!({ "sigma": sigma, "minarea": 5 }));
-        let entry = self.tool_results.entry(id).or_default();
-        entry.key = key;
-        match result {
-            Ok((_, out)) => {
-                entry.status = out.messages.first().cloned().unwrap_or_default();
-                entry.data = out.data;
-            }
-            Err(e) => {
-                entry.status = e.to_string();
-                entry.data = None;
-            }
-        }
-    }
-
     /// `ConversionDialog::onConvert`: every listed file is written in the output folder; the list
     /// shows the ones that worked in green and the ones that failed in red.
     fn convert_raw_run(&mut self, ui: &egui::Ui, id: u64, values: &mut Value) {
@@ -2788,53 +2605,6 @@ impl AstroTApp {
         self.session.log(level, format!("Convert RAW Files to FITS: {converted} of {} files", files.len()));
     }
 
-    /// `NewProjectDialog::validateInputs`: Create Project needs a folder and a name.
-    fn new_project_ready(&self, form: &crate::tstar_dialogs::Form) -> bool {
-        !form.s("path_dir").trim().is_empty() && !form.s("name").trim().is_empty()
-    }
-
-    /// `NewProjectDialog::projectPath`: the folder, with the name added when it is not the name of
-    /// the folder itself.
-    fn new_project_path(values: &Value) -> String {
-        let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        let (base, name) = (text("path_dir"), text("name"));
-        let last = std::path::Path::new(&base).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !base.is_empty() && !name.is_empty() && last != name { format!("{}/{name}", base.trim_end_matches(['/', '\\'])) } else { base }
-    }
-
-    /// `NewProjectDialog::onAccept` and `createProject`: a folder that holds a project already is
-    /// refused, a folder that is not empty is created in on the second click.
-    fn new_project_create(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
-        let status = egui::Id::unique(("tstar.slot.status", id));
-        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status, text));
-        let path = Self::new_project_path(values);
-        let dir = std::path::Path::new(&path);
-        let confirmed =
-            ui.data(|d| d.get_temp::<String>(egui::Id::unique(("tstar.newproject.confirm", id)))).as_deref() == Some(path.as_str());
-        if dir.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
-            if dir.join(".astrot_project.json").is_file() {
-                say(ui, "A project already exists at this location.".into());
-                return;
-            }
-            if !confirmed {
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.newproject.confirm", id)), path));
-                say(ui, "The selected directory is not empty. Press Create Project again to create the project structure anyway.".into());
-                return;
-            }
-        }
-        match self.session.exec_line(None, &format!("newproject -mode=project \"{path}\"")) {
-            Ok((_, out)) => {
-                let text = out.messages.last().cloned().unwrap_or_default();
-                self.session.log(LogLevel::Success, text);
-                let now = self.time;
-                self.closing.entry(id).or_insert(now);
-            }
-            Err(e) => {
-                say(ui, format!("Failed to create the project: {e}"));
-            }
-        }
-    }
-
     /// `AlignChannelsDialog::onApply`: every checked row is registered against the reference view
     /// and its view takes the warped image (one undo step each).
     /// The buttons of the Header Editor: Set and Delete Selected change the card on the image,
@@ -2867,6 +2637,10 @@ impl AstroTApp {
                     return;
                 }
                 self.session.apply(doc, "header_edit", &json!({ "key": key, "value": "", "comment": "", "delete": true }))
+            }
+            _ if values.get("from").and_then(Value::as_u64).is_none() => {
+                self.session.log(LogLevel::Warning, "No other open images to import from.");
+                return;
             }
             _ => match self.resolve_views("header_import", json!({ "from": values.get("from").cloned().unwrap_or(Value::Null) })) {
                 Ok(v) => self.session.apply(doc, "header_import", &v),
@@ -3659,7 +3433,7 @@ impl AstroTApp {
         let counts: Vec<f64> = d["counts"].as_array().into_iter().flatten().map(num).collect();
         let axes = egui::Rect::from_min_max(right.min + egui::vec2(62.0, 34.0), right.max - egui::vec2(16.0, 48.0));
         let black = Color32::BLACK;
-        let tick_font = egui::FontId::proportional(11.0);
+        let tick_font = egui::FontId::proportional(crate::theme::TEXT);
         p.text(
             egui::pos2(axes.center().x, right.min.y + 16.0),
             egui::Align2::CENTER_CENTER,
@@ -3671,11 +3445,11 @@ impl AstroTApp {
             egui::pos2(axes.center().x, right.max.y - 14.0),
             egui::Align2::CENTER_CENTER,
             crate::l10n::t("Distortion (\u{2033})"),
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(crate::theme::TEXT),
             black,
         );
         let ylabel = crate::l10n::t("Number of stars");
-        let galley = p.layout_no_wrap(ylabel.to_string(), egui::FontId::proportional(12.0), black);
+        let galley = p.layout_no_wrap(ylabel.to_string(), egui::FontId::proportional(crate::theme::TEXT), black);
         let gs = galley.size();
         p.add(
             egui::epaint::TextShape::new(egui::pos2(right.min.x + 6.0, axes.center().y + gs.x / 2.0), galley, black)
@@ -4661,30 +4435,6 @@ impl AstroTApp {
         if command == "wcs_mosaic_builder" {
             return self.wcs_mosaic_apply(id, &values);
         }
-        // The RGB composition writes a file instead of changing the target: the rows and the
-        // layers go straight to the engine, and the composed frame opens as its own document.
-        if command == "rgbcomp" {
-            return match self.session.engine.exec_json("rgbcomp", &values) {
-                Ok(out) => {
-                    for m in out.messages {
-                        self.session.log(LogLevel::Info, m);
-                    }
-                    let file = out.data.as_ref().and_then(|d| d.get("file")).and_then(Value::as_str).map(str::to_string);
-                    self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.show_console_temporarily(2.0);
-                    self.close_window(id);
-                    if let Some(path) = file {
-                        let _ = self.open_path(&path);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
-                    Err(msg)
-                }
-            };
-        }
         // `StarRecompositionDialog::onApply`: the starless view of the combo is the image the
         // command works on, and the result is the new view "<starless>_recomposed".
         let mut values = values;
@@ -4867,10 +4617,8 @@ impl AstroTApp {
                     });
                 }
                 self.after_geometry_change(doc);
-                // The trail overlay of the tool window: the console path draws it through
-                // run_on_doc, the Apply button reaches the same overlay here. The isophote fit
-                // opens its profile window through the same path.
-                if matches!(command.to_ascii_lowercase().as_str(), "detect_streaks" | "isophote") {
+                // The isophote fit opens its profile window through the same path as the console.
+                if command.eq_ignore_ascii_case("isophote") {
                     self.update_display_overlays(doc, &command, false, out.data.as_ref());
                 }
                 if let Some(mut values) = next_ghs_values.take() {
@@ -4900,9 +4648,6 @@ impl AstroTApp {
                         if let Some([a, b]) = crval {
                             entry.log.push(format!("CRVAL: {a:.5}, {b:.5}"));
                         }
-                    } else if command == "detect_streaks" {
-                        let n = out.data.as_ref().and_then(|d| d.get("streaks")).and_then(Value::as_u64).unwrap_or(0);
-                        entry.status = format!("Found {n} trail(s)");
                     } else {
                         entry.status = "Calibration complete.".into();
                     }
@@ -5301,48 +5046,6 @@ impl AstroTApp {
         }
     }
 
-    pub(crate) fn combine_ui(&mut self, ui: &mut egui::Ui, id: u64) {
-        let Some(WindowKind::Combine { mut r, mut g, mut b, mut fit }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
-        let monos: Vec<(u64, String)> =
-            self.session.docs.iter().filter(|d| d.image.channels() == 1).map(|d| (d.id, d.title.clone())).collect();
-        // `QHBoxLayout { QLabel, QComboBox }` x 3: "None" first, then the views.
-        let mut options: Vec<(String, String)> = vec![("none".into(), "None".into())];
-        options.extend(monos.iter().map(|(i, t)| (i.to_string(), t.trim_end_matches('*').to_string())));
-        for (label, slot) in [("Red:", &mut r), ("Green:", &mut g), ("Blue:", &mut b)] {
-            crate::qt::row(ui, |ui| {
-                crate::qt::label(ui, label);
-                let mut cur = slot.map_or("none".to_string(), |d| d.to_string());
-                let w = ui.available_width() - 8.0;
-                if crate::qt::combo(ui, (id, label), &mut cur, &options, w) {
-                    *slot = cur.parse::<u64>().ok();
-                }
-            });
-        }
-        crate::qt::check(ui, &mut fit, "Linear Fit (Match medians)");
-        crate::qt::row(ui, |ui| {
-            crate::qt::right(ui, |ui| {
-                let ok = ui.add(
-                    egui::Button::new(RichText::new(crate::l10n::t("Apply")).color(Color32::WHITE))
-                        .min_size(Vec2::new(75.0, crate::qt::ROW_H)),
-                );
-                self.note_rect(&format!("window.{id}.ok"), ok.rect);
-                if ok.clicked() {
-                    self.pending.push(Pending::CombineRun(id));
-                }
-                let cancel = ui.add(
-                    egui::Button::new(RichText::new(crate::l10n::t("Cancel")).color(Color32::WHITE))
-                        .min_size(Vec2::new(75.0, crate::qt::ROW_H)),
-                );
-                if cancel.clicked() {
-                    self.pending.push(Pending::CloseWindow(id));
-                }
-            });
-        });
-        if let Some(w) = self.state.window_mut(id) {
-            w.kind = WindowKind::Combine { r, g, b, fit };
-        }
-    }
-
     /// The Settings dialog (`SettingsDialog`): same two-column layout and the same
     /// groups (General, Display, Paths and Integrations on the left; Updates, Cosmic Clarity
     /// Models and the AstroT engine/stacking additions on the right). Changes are edited in a
@@ -5415,14 +5118,14 @@ impl AstroTApp {
                         });
                     ui.end_row();
                     ui.label(self.tr("Workspace Color Profile:"));
-                    egui::ComboBox::from_id_salt(("settings.wsp", id)).selected_text(d.workspace_profile.clone()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.wsp", id)).selected_text(crate::qt::elide(ui, &d.workspace_profile, 220.0)).show_ui(ui, |ui| {
                         for v in ["sRGB", "AdobeRGB", "ProPhotoRGB", "LinearRGB"] {
                             ui.selectable_label(d.workspace_profile == v, crate::l10n::t(v)).clicked().then(|| d.workspace_profile = v.to_string());
                         }
                     });
                     ui.end_row();
                     ui.label(self.tr("Auto-Convert Color Profiles:"));
-                    egui::ComboBox::from_id_salt(("settings.acp", id)).selected_text(self.tr(d.auto_conversion.as_str())).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.acp", id)).selected_text(crate::qt::elide(ui, self.tr(d.auto_conversion.as_str()), 220.0)).show_ui(ui, |ui| {
                         for v in ["Ask", "Never", "Always"] {
                             ui.selectable_label(d.auto_conversion == v, self.tr(v)).clicked().then(|| d.auto_conversion = v.to_string());
                         }
@@ -5479,15 +5182,26 @@ impl AstroTApp {
                         };
                         let download_url = match field {
                             "graxpert_path" => Some("https://github.com/Steffenhir/GraXpert/releases"),
-                            "starnet_path" => Some("https://www.starnetastro.com/download/"),
+                            "starnet_path" => Some("https://starnetastro.com/cli-tools/starnet/"),
                             "astap_exe" => Some("https://www.hnsky.org/astap.htm"),
                             _ => None,
                         };
                         ui.horizontal(|ui| {
                             let hint = if field == "project_root" { "Default: inside each project folder" } else { "" };
                             ui.add_sized([155.0, 18.0], egui::TextEdit::singleline(value).hint_text(crate::l10n::t(hint)));
-                            ui.label(path_mark(value, want_dir))
-                                .on_hover_text(crate::l10n::t("Type a full path, or paste it: green means the path exists on disk."));
+                            let program = match field {
+                                "graxpert_path" => Some(Program::GraXpert),
+                                "starnet_path" | "starnet_cpu_path" => Some(Program::StarNet),
+                                "astap_exe" => Some(Program::Astap),
+                                _ => None,
+                            };
+                            match program {
+                                Some(program) => program_mark(ui, value, program),
+                                None => {
+                                    ui.label(path_mark(value, want_dir))
+                                        .on_hover_text(crate::l10n::t("Type a full path, or paste it: green means the path exists on disk."));
+                                }
+                            }
                             if ui.button(crate::l10n::t("Browse...")).clicked() {
                                 let key = format!("settings_{field}{}", if want_dir { "_dir" } else { "" });
                                 self.pending.push(Pending::PickToolFile { window: id, key });
@@ -5575,7 +5289,7 @@ impl AstroTApp {
                         ui.label(crate::l10n::t("Executable:"));
                         ui.horizontal(|ui| {
                             ui.add_sized([300.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
-                            ui.label(path_mark(&d.rcastro_exe, false));
+                            program_mark(ui, &d.rcastro_exe, Program::RcAstro);
                             if ui.button(crate::l10n::t("Browse...")).clicked() {
                                 self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
                             }
@@ -5586,7 +5300,7 @@ impl AstroTApp {
                         });
                         ui.end_row();
                         ui.label(crate::l10n::t("Compute Device:"));
-                        egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(d.rcastro_engine.clone()).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(crate::qt::elide(ui, &d.rcastro_engine, 220.0)).show_ui(ui, |ui| {
                             for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
                                 ui.selectable_label(d.rcastro_engine == v, crate::l10n::t(v)).clicked().then(|| d.rcastro_engine = v.to_string());
                             }
@@ -5626,14 +5340,14 @@ impl AstroTApp {
                 crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
                 egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Rejection:"));
-                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(crate::l10n::t(&d.stack_rejection).to_string()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(crate::qt::elide(ui, crate::l10n::t(&d.stack_rejection), 220.0)).show_ui(ui, |ui| {
                         for v in ["none", "percentile", "sigma", "mad", "median", "winsorized", "linear", "gesd"] {
                             ui.selectable_label(d.stack_rejection == v, crate::l10n::t(v)).clicked().then(|| d.stack_rejection = v.to_string());
                         }
                     });
                     ui.end_row();
                     ui.label(self.tr("Normalisation:"));
-                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(crate::l10n::t(&d.stack_norm).to_string()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(crate::qt::elide(ui, crate::l10n::t(&d.stack_norm), 220.0)).show_ui(ui, |ui| {
                         for v in ["none", "additive", "multiplicative", "additive+scaling", "multiplicative+scaling"] {
                             ui.selectable_label(d.stack_norm == v, crate::l10n::t(v)).clicked().then(|| d.stack_norm = v.to_string());
                         }
@@ -5768,6 +5482,10 @@ fn spin_width(min: f64, max: f64, decimals: usize) -> f32 {
     (chars as f32 * 8.5 + 30.0).max(80.0)
 }
 
+/// The most the body of a window that fills its height may take beyond it and still be fitted
+/// by lowering it; past this the rows really do not fit and the window grows or scrolls.
+const FILL_SLACK: f32 = 60.0;
+
 /// What the Browse button of a text row chooses: a file to read, where to write, or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileRole {
@@ -5872,6 +5590,31 @@ pub(crate) fn path_mark(value: &str, want_dir: bool) -> RichText {
     }
 }
 
+/// The marker of the row of an external program: green only when the path is the program itself,
+/// with what is wrong and what to do when the pointer is over it.
+fn program_mark(ui: &mut egui::Ui, value: &str, program: Program) {
+    let t = PALETTE;
+    let (text, color, tip) = if value.trim().is_empty() {
+        ("none", t.status_text, "Type a full path, or paste it: green means the program is there.")
+    } else {
+        match astrot_engine::check_program(value, program) {
+            ProgramPath::Ready(_) => ("ok", t.log_success, "Type a full path, or paste it: green means the program is there."),
+            ProgramPath::Installer => (
+                "installer",
+                t.log_error,
+                "This file is the installer, not the program. Open it to install the program, then press Search Again.",
+            ),
+            ProgramPath::NotExecutable => {
+                ("not a program", t.log_error, "This computer cannot start this file. Choose the executable of the program.")
+            }
+            ProgramPath::Missing => {
+                ("missing", t.log_error, "The program is not at this path. Choose its executable, or press Search Again.")
+            }
+        }
+    };
+    ui.label(RichText::new(crate::l10n::t(text)).small().color(color)).on_hover_text(crate::l10n::t(tip));
+}
+
 /// The first lines of the log of `PlateSolvingDialog::onSolve`, which clears it.
 fn solve_log_head(values: &Value) -> Vec<String> {
     let g = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
@@ -5942,7 +5685,7 @@ mod tests {
         let data = json!({ "k": [1.2, 1.0, 0.8], "stars": 42, "rg": {"sigma": 0.02}, "bg": {"sigma": 0.04} });
         let (title, text) = completion_notice("spcc", Some(&data)).expect("the SPCC box");
         assert_eq!(title, t("SPCC Complete"));
-        assert!(text.contains("42") && text.contains("affine") && text.contains("1.2000") && text.contains("0.0300"), "{text}");
+        assert!(text.contains("42") && text.contains("affine") && text.contains("1.2000") && text.contains("0.0316"), "{text}");
         let data_diag = json!({ "k": [1.2, 1.0, 0.8], "model": "diagonal", "stars": 42, "rg": {"sigma": 0.02}, "bg": {"sigma": 0.04} });
         let (_, text_diag) = completion_notice("spcc", Some(&data_diag)).expect("the diagonal SPCC box");
         assert!(text_diag.contains("diagonal") && !text_diag.contains("affine"), "{text_diag}");
@@ -6214,16 +5957,18 @@ impl CanvasStyle {
     }
 }
 
-/// The paths of the Settings still empty, filled with the programs found on this computer.
+/// The paths of the Settings that are empty or do not lead to the program (an installer, a file
+/// that is gone), filled with the programs found on this computer.
 fn fill_found_tools(d: &mut crate::settings::AppSettings, found: &astrot_engine::ToolPaths) {
-    for (field, value) in [
-        (&mut d.graxpert_path, &found.graxpert),
-        (&mut d.starnet_path, &found.starnet),
-        (&mut d.astap_exe, &found.astap_exe),
-        (&mut d.astap_database, &found.astap_db),
-        (&mut d.rcastro_exe, &found.rcastro),
+    for (field, value, program) in [
+        (&mut d.graxpert_path, &found.graxpert, Some(Program::GraXpert)),
+        (&mut d.starnet_path, &found.starnet, Some(Program::StarNet)),
+        (&mut d.astap_exe, &found.astap_exe, Some(Program::Astap)),
+        (&mut d.astap_database, &found.astap_db, None),
+        (&mut d.rcastro_exe, &found.rcastro, Some(Program::RcAstro)),
     ] {
-        if field.trim().is_empty()
+        let unusable = program.is_some_and(|p| !matches!(astrot_engine::check_program(field, p), ProgramPath::Ready(_)));
+        if (field.trim().is_empty() || unusable)
             && let Some(v) = value
         {
             *field = v.clone();

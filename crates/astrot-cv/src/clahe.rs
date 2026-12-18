@@ -90,6 +90,27 @@ fn tile_lut(src: &[u16], width: usize, x0: usize, y0: usize, tw: usize, th: usiz
     }
 }
 
+/// `CLAHE_Impl::apply` on `CV_8UC1`: the same filter on the 256-bin table. OpenCV runs it on
+/// 8-bit planes (`CLAHE_CalcLut_Body<uchar, 256, 0>`), so an eight-bit frame of the engine is
+/// equalised through this table and not through the 65536-bin one.
+pub fn clahe_8u(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    clip_limit: f64,
+    tiles_x: usize,
+    tiles_y: usize,
+) -> std::result::Result<(), &'static str> {
+    let src16: Vec<u16> = src.iter().map(|&v| u16::from(v)).collect();
+    let mut dst16 = vec![0u16; dst.len()];
+    clahe_16u(&src16, &mut dst16, width, height, clip_limit, tiles_x, tiles_y, 256)?;
+    for (d, s) in dst.iter_mut().zip(dst16.iter()) {
+        *d = (*s).min(255) as u8;
+    }
+    Ok(())
+}
+
 /// `CLAHE_Impl::apply` on `CV_16UC1`: adaptive histogram equalisation of `src` into `dst`.
 ///
 /// `clip_limit` is the contrast limit OpenCV is built with (the engine passes the command argument

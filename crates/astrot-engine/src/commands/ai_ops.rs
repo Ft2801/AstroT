@@ -31,6 +31,7 @@ use astrot_core::{Error, Image, Result};
 use astrot_ops::ai_tools::{self, MtfParams};
 use serde_json::{Value, json};
 
+use super::external_tools::{Program, ProgramPath, check_program, resolve_program};
 use super::settings::pref_value;
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
@@ -167,8 +168,16 @@ fn now_millis() -> u128 {
 /// `QProcess::MergedChannels`: every line reaches the console while the tool runs, with no window
 /// of its own, and the lines are returned so that the caller can put them in the log.
 fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Result<Vec<String>> {
+    run_tool_in(None, program, args, timeout_ms, label)
+}
+
+/// [`run_tool`] with the folder the program starts in.
+fn run_tool_in(folder: Option<&Path>, program: &str, args: &[String], timeout_ms: u64, label: &str) -> Result<Vec<String>> {
     let mut cmd = Command::new(program);
     cmd.args(args);
+    if let Some(folder) = folder {
+        cmd.current_dir(folder);
+    }
     // no deadline when the time limits of the long operations are removed (core.no_time_limits)
     let deadline = crate::limits::process_limit(Duration::from_millis(timeout_ms)).map(|d| Instant::now() + d);
     let (status, lines) = super::proc::run_live(cmd, program, label, deadline, || {
@@ -286,19 +295,29 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if !(upsample.is_finite() && (MIN_UPSAMPLE..=MAX_UPSAMPLE).contains(&upsample)) {
         return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
     }
-    let gpu = get_b(p, "gpu", true);
-    let gpu_exe = tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE")
-        .or_else(|| super::external_tools::starnet().map(|p| p.to_string_lossy().into_owned()))
-        .filter(|x| Path::new(x).is_file());
-    let cpu_exe = tool_path(e, "core.starnet_cpu_exe", "ASTROT_STARNET_CPU_EXE").filter(|x| Path::new(x).is_file());
+    let cpu_exe = tool_path(e, "core.starnet_cpu_exe", "ASTROT_STARNET_CPU_EXE").and_then(|x| match check_program(&x, Program::StarNet) {
+        ProgramPath::Ready(p) => Some(p.to_string_lossy().into_owned()),
+        _ => None,
+    });
+    let mut messages: Vec<String> = Vec::new();
+    let mut gpu = get_b(p, "gpu", true);
+    let mut gpu_exe = None;
+    if gpu {
+        match resolve_program(tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE").as_deref(), Program::StarNet) {
+            Ok((exe, note)) => {
+                messages.extend(note);
+                gpu_exe = Some(exe);
+            }
+            // the CPU-only program, when it is the one configured, does the work
+            Err(_) if cpu_exe.is_some() => gpu = false,
+            Err(problem) => return Err(Error::param("starnet", problem)),
+        }
+    }
     if !gpu && cpu_exe.is_none() {
         return Err(Error::param(
             "starnet",
             "A CPU-only StarNet executable is required for -cpu. Configure it in Settings or ASTROT_STARNET_CPU_EXE.",
         ));
-    }
-    if gpu && gpu_exe.is_none() && cpu_exe.is_none() {
-        return Err(Error::param("starnet", "StarNet executable not configured. Please set it in Settings."));
     }
 
     let img = e.image()?;
@@ -307,7 +326,6 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("starnet", "Unsupported channel count for StarNet++."));
     }
     let interleaved = img.to_interleaved();
-    let mut messages: Vec<String> = Vec::new();
 
     // Pad to a multiple of 32 pixels, at least 512 x 512, replicating the border.
     let (pad_w, pad_h) = ai_tools::starnet_pad(ow, oh);
@@ -372,7 +390,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let python = python_exe(e)?;
     let expected_rgb = run_w * run_h * 3 * 4;
     let expected_mono = run_w * run_h * 4;
-    let ((log, bytes), warning) = run_with_cpu_retry(gpu, "StarNet", |use_gpu| {
+    let run = |use_gpu: bool| {
         remove_partial(&output_file)?;
         remove_partial(&raw_output)?;
         let program = if use_gpu {
@@ -386,7 +404,9 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             })?
         };
         let args = ai_tools::starnet_args_for_executable(program, &input_file.to_string_lossy(), &output_file.to_string_lossy(), stride);
-        let mut log = run_tool(program, &args, 10 * MINUTE, "StarNet")?;
+        // the older StarNet reads its weights from the current folder: it starts from its own
+        let home = Path::new(program).parent().filter(|d| d.is_dir());
+        let mut log = run_tool_in(home, program, &args, 10 * MINUTE, "StarNet")?;
         if !output_file.is_file() {
             return Err(Error::param("starnet", "StarNet did not produce an output file."));
         }
@@ -407,7 +427,10 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             return Err(Error::param("starnet", "Output contains NaN or infinite samples."));
         }
         Ok((log, bytes))
-    })?;
+    };
+    // A second attempt on the CPU only when there is a program for it: its absence would cover
+    // the error of the first one.
+    let ((log, bytes), warning) = if gpu && cpu_exe.is_none() { (run(true)?, None) } else { run_with_cpu_retry(gpu, "StarNet", run)? };
     if let Some(warning) = warning {
         messages.push(warning);
     }
@@ -505,14 +528,13 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let strength = get_f(p, "strength", 0.5) as f64;
     let ai_version = p.get("ai_version").and_then(Value::as_str).unwrap_or("Latest (auto)").to_string();
     let gpu = get_b(p, "gpu", true);
-    let exe = tool_path(e, "core.graxpert_path", "ASTROT_GRAXPERT_EXE")
-        .or_else(|| super::external_tools::graxpert().map(|p| p.to_string_lossy().into_owned()))
-        .ok_or_else(|| Error::param("graxpert", "GraXpert path not set."))?;
+    let (exe, note) = resolve_program(tool_path(e, "core.graxpert_path", "ASTROT_GRAXPERT_EXE").as_deref(), Program::GraXpert)
+        .map_err(|problem| Error::param("graxpert", problem))?;
 
     let img = e.image()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let interleaved = img.to_interleaved();
-    let mut messages: Vec<String> = Vec::new();
+    let mut messages: Vec<String> = note.into_iter().collect();
 
     let python = python_exe(e)?;
     let bridge = bridge_script("graxpert_bridge.py")
@@ -1280,15 +1302,12 @@ fn app_dir() -> Option<PathBuf> {
 /// variant next to a configured GUI binary is preferred), else the copy shipped next to the
 /// application, else the usual installations of each system.
 pub(crate) fn astap_executable(e: &Engine) -> Option<String> {
-    if let Some(p) = tool_path(e, "core.astap_exe", "ASTROT_ASTAP_EXE") {
-        let path = PathBuf::from(&p);
-        // a macOS application bundle: the binary inside it
-        if p.trim_end_matches('/').ends_with(".app") {
-            let inner = path.join("Contents/MacOS/astap");
-            if inner.is_file() {
-                return Some(inner.to_string_lossy().into_owned());
-            }
-        }
+    // The program of the Settings, or the one inside the folder or the macOS bundle they name. An
+    // installer or a file that is gone does not hide the installed program.
+    if let Some(p) = tool_path(e, "core.astap_exe", "ASTROT_ASTAP_EXE")
+        && let ProgramPath::Ready(path) = check_program(&p, Program::Astap)
+    {
+        let p = path.to_string_lossy().into_owned();
         if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("astap.exe")) {
             let cli = path.with_file_name("astap_cli.exe");
             if cli.is_file() {

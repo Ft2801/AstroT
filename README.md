@@ -68,6 +68,13 @@ solar videos: it keeps the sharpest frames, aligns them on multiple points, comp
 rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
 every step can be replayed from a script or the CLI.
 
+To run a preprocessing script, put the frames in folders named `biases`, `darks`, `flats` and
+`lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
+Run Script and pick a script such as `OSC_Preprocessing` (colour cameras) or `Mono_Preprocessing`.
+The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
+Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
+masters go to a `masters` folder beside the frames and the result to `astrot_result`.
+
 ### Process menu
 
 The Process menu is grouped into the areas below. Each area gathers the commands for one kind of
@@ -87,7 +94,7 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   or gradients, refines them with blur, feathering and inversion, and confines adjustments and
   restorations to the selected structures.
 - **Stars, PSF & Optics**: measures stars and PSFs and inspects aberrations, sensor tilt, focal
-  plane, dithering and trails.
+  plane and dithering.
 - **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
   catalogues, measures magnitudes, SNR and light curves, and exports results.
 - **Planetary & Solar**: provides SLaP recipes, derotation, planetary wavelets, solar
@@ -137,7 +144,7 @@ it, and look at the result. See [Control protocol](docs/control-protocol.md).
 
 - FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
   workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
-- Offline Messier/NGC/IC catalogues, PGC galaxies, the SPCC spectral database and local Gaia data;
+- Offline Messier/NGC/IC catalogues, bright PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
 - Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
 
@@ -157,7 +164,8 @@ with the commands shown.
   to the external executable.
 - **StarNet++**: star removal through the external engine, used by the `starnet` command. Configure
   `core.starnet_exe` or `ASTROT_STARNET_EXE`; a CPU-only executable can be set with
-  `core.starnet_cpu_exe` or `ASTROT_STARNET_CPU_EXE`.
+  `core.starnet_cpu_exe` or `ASTROT_STARNET_CPU_EXE`. On macOS open the `.pkg` to install StarNet
+  first, then press Search Again in the Settings: the path is the installed program, not the package.
 - **Cosmic Clarity**: sharpening, denoise, super-resolution, satellite and star removal and
   aberration correction. Its unmodified package ships in the bundled Python; the first time the
   tool runs, the package's own installer sets up its AI runtime (PyTorch) and downloads the

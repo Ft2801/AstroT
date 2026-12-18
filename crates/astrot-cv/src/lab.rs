@@ -492,3 +492,142 @@ pub fn lab_to_lbgr_8u(lab: &[u8]) -> Vec<u8> {
     });
     out
 }
+
+// ---- 8 bit sRGB Lab (OpenCV `RGB2Lab_b` / `Lab2RGBinteger` with `srgb = true`) -----------
+
+/// The two tables of the sRGB 8 bit path: the sRGB transfer function on the 256 input levels
+/// (`sRGBGammaTab_b`, scaled by `255 * 8`) and its inverse on the 4096 steps of `inv_gamma_shift`.
+/// Everything else (`LabCbrtTab_b`, `LabToYF_b`, `abToXZ_b`, the coefficients) is the same as the
+/// linear path of [`tabs8`].
+struct Tabs8Srgb {
+    gamma: Vec<u16>,
+    inv_gamma: Vec<u16>,
+}
+
+/// `inv_gamma_shift` of the source.
+const INV_GAMMA_SHIFT: usize = 12;
+/// `INV_GAMMA_TAB_SIZE`.
+const INV_GAMMA_TAB_SIZE: usize = 1 << INV_GAMMA_SHIFT;
+/// `gamma_shift` of the source.
+const GAMMA_SHIFT: usize = 3;
+
+fn tabs8_srgb() -> &'static Tabs8Srgb {
+    static TABS: std::sync::OnceLock<Tabs8Srgb> = std::sync::OnceLock::new();
+    TABS.get_or_init(|| {
+        let int_scale = (255 * (1 << GAMMA_SHIFT)) as f32;
+        let gamma = (0..256)
+            .map(|i| {
+                let x = i as f32 / 255.0_f32;
+                (int_scale * apply_gamma(x)).round_ties_even() as u16
+            })
+            .collect();
+        let inv_gamma = (0..INV_GAMMA_TAB_SIZE)
+            .map(|i| {
+                let x = i as f32 / INV_GAMMA_TAB_SIZE as f32;
+                (255.0_f32 * apply_inv_gamma(x)).round_ties_even() as u16
+            })
+            .collect();
+        Tabs8Srgb { gamma, inv_gamma }
+    })
+}
+
+/// `cvtColor(COLOR_BGR2Lab)` of an interleaved 8 bit frame: the sRGB transfer function, the
+/// integer XYZ matrix, the cube root table and the integer Lab scales of `RGB2Lab_b`.
+pub fn bgr_to_lab_srgb_8u(bgr: &[u8]) -> Vec<u8> {
+    let t = tabs8();
+    let gamma = &tabs8_srgb().gamma;
+    let cbrt = &t.cbrt;
+    let descale = |v: i32, n: i32| (v + (1 << (n - 1))) >> n;
+    let (lscale, lshift) = ((116 * 255 + 50) / 100, -((16 * 255 * (1 << LAB_SHIFT2) + 50) / 100));
+    let mut out = vec![0u8; bgr.len()];
+    crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
+        for (p, o) in bgr[k * 3 * 4096..].as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
+            let (r, g, b) = (i32::from(gamma[usize::from(p[2])]), i32::from(gamma[usize::from(p[1])]), i32::from(gamma[usize::from(p[0])]));
+            let f = |k: usize| i32::from(cbrt[descale(r * t.fwd[k] + g * t.fwd[k + 1] + b * t.fwd[k + 2], XYZ_SHIFT) as usize]);
+            let (fx, fy, fz) = (f(0), f(3), f(6));
+            o[0] = descale(lscale * fy + lshift, LAB_SHIFT2).clamp(0, 255) as u8;
+            o[1] = descale(500 * (fx - fy) + 128 * (1 << LAB_SHIFT2), LAB_SHIFT2).clamp(0, 255) as u8;
+            o[2] = descale(200 * (fy - fz) + 128 * (1 << LAB_SHIFT2), LAB_SHIFT2).clamp(0, 255) as u8;
+        }
+    });
+    out
+}
+
+/// `cvtColor(COLOR_Lab2BGR)` of an interleaved 8 bit frame: `Lab2RGBinteger` with the sRGB
+/// inverse transfer function (`sRGBInvGammaTab_b`).
+pub fn lab_to_bgr_srgb_8u(lab: &[u8]) -> Vec<u8> {
+    const SHIFT: i32 = XYZ_SHIFT + (14 - 12);
+    let t = tabs8();
+    let inv_gamma = &tabs8_srgb().inv_gamma;
+    let mut out = vec![0u8; lab.len()];
+    crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
+        for (p, o) in lab[k * 3 * 4096..].as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
+            let [y, ify] = t.to_yf[usize::from(p[0])];
+            let adiv = ((5 * i32::from(p[1]) * 53687 + (1 << 7)) >> 13) - 128 * LUT_BASE / 500;
+            let bdiv = ((i32::from(p[2]) * 41943 + (1 << 4)) >> 9) - 128 * LUT_BASE / 200 + 1;
+            let x = t.ab_to_xz[(ify + adiv - MIN_AB) as usize];
+            let z = t.ab_to_xz[(ify - bdiv - MIN_AB) as usize];
+            let c = |k: usize| {
+                let v = t.inv[k].wrapping_mul(x).wrapping_add(t.inv[k + 1].wrapping_mul(y)).wrapping_add(t.inv[k + 2].wrapping_mul(z));
+                let v = (v.wrapping_add(1 << (SHIFT - 1)) >> SHIFT).clamp(0, INV_GAMMA_TAB_SIZE as i32 - 1);
+                inv_gamma[v as usize].min(255) as u8
+            };
+            o[0] = c(6);
+            o[1] = c(3);
+            o[2] = c(0);
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A 6x6 frame: `np.random.default_rng(5).integers(0, 256, (6, 6, 3))`.
+    const BGR: [u8; 108] = [
+        171, 206, 5, 206, 120, 131, 161, 73, 250, 13, 71, 98, 146, 104, 33, 11, 0, 12, 38, 255, 48, 167, 192, 60, 72, 111, 67, 249, 45,
+        229, 204, 216, 29, 100, 160, 126, 170, 173, 169, 15, 245, 142, 231, 69, 92, 225, 47, 16, 95, 173, 31, 222, 87, 58, 139, 229, 226,
+        223, 78, 4, 199, 181, 197, 0, 9, 128, 85, 111, 238, 52, 135, 83, 75, 206, 39, 81, 30, 38, 71, 178, 148, 114, 43, 204, 204, 60, 15,
+        81, 37, 204, 133, 129, 74, 129, 247, 60, 196, 3, 80, 238, 223, 21, 215, 216, 116, 94, 250, 243,
+    ];
+    // `cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab)` of the same frame.
+    const LAB_SRGB: [u8; 108] = [
+        190, 77, 133, 140, 153, 85, 152, 201, 119, 82, 134, 164, 106, 121, 99, 2, 134, 125, 225, 45, 207, 180, 87, 130, 109, 104, 145, 147,
+        216, 66, 200, 83, 122, 158, 105, 156, 180, 126, 129, 223, 68, 211, 106, 181, 49, 85, 185, 39, 159, 74, 158, 109, 164, 56, 227, 114,
+        172, 100, 167, 50, 193, 137, 121, 67, 174, 167, 158, 175, 166, 131, 95, 166, 186, 62, 180, 38, 148, 98, 175, 102, 178, 119, 194,
+        127, 85, 171, 51, 116, 193, 146, 129, 111, 120, 221, 58, 172, 74, 194, 48, 208, 90, 108, 206, 99, 119, 243, 107, 199,
+    ];
+    // `cv2.cvtColor(lab, cv2.COLOR_Lab2BGR)` of that Lab frame.
+    const BACK_SRGB: [u8; 108] = [
+        173, 207, 0, 206, 120, 133, 162, 73, 250, 14, 71, 98, 145, 104, 32, 10, 0, 15, 38, 255, 45, 168, 192, 61, 72, 111, 67, 249, 46,
+        230, 204, 216, 31, 99, 160, 126, 171, 174, 170, 13, 245, 141, 231, 69, 89, 225, 48, 20, 95, 173, 26, 222, 87, 59, 138, 229, 226,
+        223, 77, 16, 199, 182, 198, 0, 11, 128, 85, 112, 238, 53, 136, 83, 75, 206, 43, 80, 29, 39, 72, 178, 149, 115, 42, 204, 204, 60,
+        15, 81, 37, 205, 133, 129, 74, 129, 247, 62, 197, 7, 79, 239, 223, 29, 216, 216, 117, 95, 250, 244,
+    ];
+    // `cv2.cvtColor(bgr, cv2.COLOR_LBGR2Lab)` and `COLOR_Lab2LBGR`: the linear variant.
+    const LAB_LIN: [u8; 108] = [
+        213, 79, 124, 195, 141, 104, 187, 176, 114, 154, 127, 173, 170, 114, 107, 29, 162, 108, 230, 64, 186, 214, 97, 126, 175, 109, 140,
+        175, 195, 82, 220, 89, 119, 206, 114, 145, 219, 127, 129, 235, 87, 204, 165, 158, 79, 135, 152, 62, 200, 83, 143, 169, 140, 84,
+        242, 120, 151, 154, 129, 74, 226, 132, 124, 110, 180, 183, 199, 151, 149, 188, 103, 158, 213, 75, 159, 112, 146, 99, 215, 110, 162,
+        162, 181, 115, 143, 139, 72, 157, 181, 126, 188, 115, 122, 232, 81, 148, 109, 204, 54, 223, 90, 113, 230, 110, 122, 248, 114, 170,
+    ];
+    const BACK_LIN: [u8; 108] = [
+        171, 206, 3, 207, 120, 132, 159, 72, 249, 12, 71, 98, 145, 104, 34, 10, 0, 11, 38, 254, 48, 167, 193, 59, 72, 111, 65, 247, 44,
+        231, 204, 215, 28, 100, 159, 125, 169, 173, 170, 15, 245, 141, 232, 69, 91, 224, 47, 16, 95, 173, 30, 222, 87, 58, 140, 229, 227,
+        223, 78, 3, 201, 183, 195, 0, 9, 127, 83, 111, 236, 52, 135, 82, 74, 206, 38, 80, 29, 38, 72, 179, 147, 113, 42, 204, 205, 60, 13,
+        82, 37, 204, 133, 129, 74, 129, 248, 61, 194, 2, 80, 235, 222, 23, 217, 217, 116, 95, 250, 242,
+    ];
+
+    #[test]
+    fn eight_bit_linear_lab_matches_opencv() {
+        assert_eq!(lbgr_to_lab_8u(&BGR), LAB_LIN);
+        assert_eq!(lab_to_lbgr_8u(&LAB_LIN), BACK_LIN);
+    }
+
+    #[test]
+    fn eight_bit_srgb_lab_matches_opencv() {
+        assert_eq!(bgr_to_lab_srgb_8u(&BGR), LAB_SRGB);
+        assert_eq!(lab_to_bgr_srgb_8u(&LAB_SRGB), BACK_SRGB);
+    }
+}

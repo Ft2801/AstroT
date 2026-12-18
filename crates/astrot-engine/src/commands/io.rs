@@ -513,6 +513,12 @@ fn parse_savejxl(args: &[String]) -> Result<Value> {
 
 fn exec_savejxl(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: JxlParams = de(p)?;
+    if !(0.0..=100.0).contains(&pp.quality) {
+        return Err(Error::param("savejxl", "Error: quality must be >= 0.0 and <= 100.0."));
+    }
+    if !(1..=9).contains(&pp.effort) {
+        return Err(Error::param("savejxl", "Error: effort must be an integer between 1 and 9."));
+    }
     let img = e.image()?.clone();
     // Validate path parsing like the engine does
     let raw = format!("{}.jxl", pp.path);

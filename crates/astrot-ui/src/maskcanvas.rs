@@ -331,13 +331,13 @@ impl crate::app::AstroTApp {
                         egui::StrokeKind::Inside,
                     );
                     if sel.is_empty() {
-                        painter.text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            self.tr("Select a mask to preview"),
-                            egui::FontId::default(),
-                            Color32::from_gray(0xaa),
-                        );
+                        // Two lines in the languages where the hint is longer than the square.
+                        let hint = self.tr("Select a mask to preview").to_string();
+                        let mut job = egui::text::LayoutJob::simple(hint, egui::FontId::default(), Color32::from_gray(0xaa), side - 16.0);
+                        job.halign = egui::Align::Center;
+                        let galley = painter.layout_job(job);
+                        let top = rect.center() - egui::vec2(0.0, galley.size().y / 2.0);
+                        painter.galley(top, galley, Color32::from_gray(0xaa));
                     } else if let Some((data, mw, mh)) =
                         rows.iter().find(|(d, _, _)| *d == sel).and_then(|(_, key, is_view)| self.apply_mask_data(key, *is_view, target))
                     {

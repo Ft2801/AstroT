@@ -43,7 +43,7 @@ use crate::{Engine, Outcome, words};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ConvParams {
-    /// `convertraw`: the RAW files only.
+    /// `convert -raw` (`convertraw`): the RAW files only.
     #[serde(default)]
     pub(crate) raw_only: bool,
     pub(crate) name: String,
@@ -166,8 +166,17 @@ fn parse_link(args: &[String]) -> Result<Value> {
     // FITS files into one container: both were checkboxes of the window that did nothing.
     parse_conv(args, ConvFlags { date: true, debayer: false, container: true, raw_options: false })
 }
+/// `-raw` takes the RAW files only, which is what the name `convertraw` stands for.
 fn parse_convert(args: &[String]) -> Result<Value> {
-    parse_conv(args, ConvFlags { date: false, debayer: true, container: true, raw_options: true })
+    let raw_only = args.iter().any(|a| a.eq_ignore_ascii_case("-raw"));
+    let rest: Vec<String> = args.iter().filter(|a| !a.eq_ignore_ascii_case("-raw")).cloned().collect();
+    if rest.is_empty() && raw_only {
+        // the settings of the alias alone, for the callers that give the parameters by name
+        return Ok(json!({ "raw_only": true }));
+    }
+    let mut v = parse_conv(&rest, ConvFlags { date: false, debayer: true, container: true, raw_options: true })?;
+    v["raw_only"] = json!(raw_only);
+    Ok(v)
 }
 
 fn conv_opts(p: &ConvParams, e: &Engine) -> ConvertOptions {
@@ -237,6 +246,18 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "-black",
             "-black=camera decodes the frames of a FITS sequence: write one with -fitseq after the conversion, or drop the option",
         ));
+    }
+    // The CFA of an X-Trans sensor has no layout in SER v2.
+    if p.raw_only && p.ser && !p.debayer {
+        let fuji = std::fs::read_dir(&e.cwd).is_ok_and(|rd| {
+            rd.flatten().any(|entry| entry.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("raf")))
+        });
+        if fuji {
+            return Err(Error::param(
+                "convert",
+                "FujiFilm XTRANS sensors are not supported by SER v2 (CFA-style) standard. You may use FITS sequences instead.",
+            ));
+        }
     }
     let prefs = super::debayer::DebayerPrefs::from_engine(e);
     let fix_xtrans = p.fix_xtrans;
@@ -1035,10 +1056,11 @@ fn project_root(cwd: &std::path::Path, path: &str) -> std::path::PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
 }
 
-/// The file the reference writes to describe a project, named after the directory that holds it.
+/// The file that marks a stacking project: the hidden one the reference writes at the root
+/// (`StackingProject::resolveProjectFilePath`), the same one `project::exec_new_project` writes
+/// and `project::exec_open_project` and the New Project window look for.
 fn project_file(root: &std::path::Path) -> std::path::PathBuf {
-    let name = root.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
-    root.join(format!("{name}.astrot_project.json"))
+    root.join(super::project::PROJECT_FILE)
 }
 
 /// The one "new" tool. Three things used to answer to this word: a blank image of a given size
@@ -1165,9 +1187,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "convert",
-            &[],
-            "convert basename [-start=index] [-out=]",
-            "Convert the images of the working directory (FITS, XISF, TIFF, PNG) to a FITS sequence",
+            &["convertraw"],
+            "convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]",
+            "Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG), or its RAW files only, to a sequence",
             &[Engine, Application],
             parse_convert,
             exec_convert,
@@ -1487,6 +1509,9 @@ mod tests {
                 e.prefs.insert(format!("gui_prepro.{prefix}_{suffix}"), value.to_string());
             }
         }
+        e.exec_json("convertraw", &json!({ "name": "named" })).expect("the old name with parameters by name");
+        assert!(dir.join("named_00001.fit").is_file());
+        assert!(!dir.join("named_00002.fit").exists(), "the FITS files of the folder stay out");
         e.exec_line("convertraw xt -fix_xtrans").expect("the X-Trans repair runs before the conversion");
         assert!(dir.join("xt_00001.fit").is_file());
         // `convert` reads the same RAW files, so it accepts the same decoder options; `link`,
