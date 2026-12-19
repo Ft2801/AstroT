@@ -48,7 +48,16 @@ os.environ.pop("GITHUB_STEP_SUMMARY", None)
 os.environ.pop("ASTROT_CI_REPORT_DIR", None)
 
 from build_release import clean_previous_outputs, expected_files
-from common import Report, TARGETS, check_windows_crt_environment, host_details, require_native_rust, require_native_target, rosetta_translated, workspace_version
+from common import (
+    Report,
+    TARGETS,
+    check_windows_crt_environment,
+    host_details,
+    require_native_rust,
+    require_native_target,
+    rosetta_translated,
+    workspace_version,
+)
 from publish import GitHub, changelog_notes, publish, verify_local_assets, write_checksums
 
 
@@ -72,8 +81,10 @@ class ReportTests(QuietTests):
     def test_unexpected_exception_does_not_prevent_independent_work(self):
         report = Report("test")
         called = []
+
         def unexpected():
             raise KeyError("simulated missing field")
+
         with contextlib.redirect_stderr(io.StringIO()):
             report.call("first", unexpected)
         report.call("dependent", lambda: called.append("dependent"), ("first",))
@@ -100,7 +111,10 @@ class ReportTests(QuietTests):
         self.assertIn("Cargo.lock SHA-256: unavailable", self.output.getvalue())
 
     def test_failed_step_errors_reach_the_text_report(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}),
+        ):
             report = Report("errors")
             # A coloured rustc error between other lines, as cargo prints it.
             script = "import sys; e = chr(27); print('compiling'); print(e + '[31merror[E0382]: use of moved value' + e + '[0m'); print('  --> lib.rs:617:10'); print(''); print('done'); sys.exit(101)"
@@ -121,7 +135,10 @@ class ReportTests(QuietTests):
         self.assertNotIn(chr(27), text)
 
     def test_failed_step_full_output_is_complete_even_without_error_markers(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}),
+        ):
             report = Report("errors")
             # 5000 plain lines with one WiX-style error in the middle: the excerpt is capped,
             # the full output must keep every line, from the first to the last.
@@ -164,7 +181,9 @@ class ReportTests(QuietTests):
 
 class WorkflowSafetyTests(unittest.TestCase):
     def test_pinned_rust_action_explicitly_installs_stable(self):
-        pattern = re.compile(r"(?m)^\s*uses: dtolnay/rust-toolchain@([0-9a-f]{40})[^\n]*\n\s*with:\n\s*toolchain: stable\s*$")
+        pattern = re.compile(
+            r"(?m)^\s*uses: dtolnay/rust-toolchain@([0-9a-f]{40})[^\n]*\n\s*with:\n\s*toolchain: stable\s*$"
+        )
         for filename, expected in (("ci.yml", 2), ("release.yml", 2)):
             text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertEqual(len(pattern.findall(text)), expected, filename)
@@ -179,7 +198,7 @@ class WorkflowSafetyTests(unittest.TestCase):
             text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertEqual(text.count(expression), expected, filename)
             self.assertEqual(text.count('python-version: "3.14"'), expected, filename)
-            self.assertEqual(text.count('check-latest: true'), expected, filename)
+            self.assertEqual(text.count("check-latest: true"), expected, filename)
 
     def test_release_packaging_tools_are_hash_locked_and_yaml_safe(self):
         text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -198,16 +217,26 @@ class WorkflowSafetyTests(unittest.TestCase):
 
 class NativeTargetTests(QuietTests):
     def test_windows_arm_rejects_emulated_x64_python(self):
-        with patch("common.machine", return_value=("windows", "aarch64")), patch("common.sysconfig.get_platform", return_value="win-amd64"):
+        with (
+            patch("common.machine", return_value=("windows", "aarch64")),
+            patch("common.sysconfig.get_platform", return_value="win-amd64"),
+        ):
             with self.assertRaisesRegex(ValueError, "native.*Python"):
                 require_native_target("aarch64-pc-windows-msvc")
-        with patch("common.machine", return_value=("windows", "aarch64")), patch("common.sysconfig.get_platform", return_value="win-arm64"):
+        with (
+            patch("common.machine", return_value=("windows", "aarch64")),
+            patch("common.sysconfig.get_platform", return_value="win-arm64"),
+        ):
             require_native_target("aarch64-pc-windows-msvc")
 
     def test_windows_crt_flags_are_preserved_and_unsafe_overrides_fail(self):
         target = "x86_64-pc-windows-msvc"
         key = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
-        clean = {name: value for name, value in os.environ.items() if name not in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", key}}
+        clean = {
+            name: value
+            for name, value in os.environ.items()
+            if name not in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", key}
+        }
         with patch.dict(os.environ, clean, clear=True):
             before = dict(os.environ)
             check_windows_crt_environment(target)
@@ -219,9 +248,9 @@ class NativeTargetTests(QuietTests):
         config = (ROOT / ".cargo/config.toml").read_text(encoding="utf-8")
         self.assertIn('LCMS2_STATIC = "1"', config)
         self.assertIn('linker = "rust-lld"', config)
-        self.assertEqual(config.count('/NODEFAULTLIB:libucrt.lib'), 2)
-        self.assertEqual(config.count('/DEFAULTLIB:ucrt.lib'), 2)
-        self.assertIn('run --quiet --locked -p xtask --', config)
+        self.assertEqual(config.count("/NODEFAULTLIB:libucrt.lib"), 2)
+        self.assertEqual(config.count("/DEFAULTLIB:ucrt.lib"), 2)
+        self.assertIn("run --quiet --locked -p xtask --", config)
 
     def test_compiler_host_must_match_the_native_target(self):
         good = subprocess.CompletedProcess([], 0, stdout="rustc 1.0\nhost: aarch64-pc-windows-msvc\n")
@@ -233,7 +262,10 @@ class NativeTargetTests(QuietTests):
                 require_native_rust("aarch64-pc-windows-msvc")
 
     def test_macos_rosetta_is_rejected(self):
-        with patch("common.machine", return_value=("macos", "x86_64")), patch("common.rosetta_translated", return_value=True):
+        with (
+            patch("common.machine", return_value=("macos", "x86_64")),
+            patch("common.rosetta_translated", return_value=True),
+        ):
             with self.assertRaisesRegex(ValueError, "Rosetta"):
                 require_native_target("x86_64-apple-darwin")
 
@@ -241,15 +273,22 @@ class NativeTargetTests(QuietTests):
         def translated(_name, output, _size, _new, _newlen):
             ctypes.cast(output, ctypes.POINTER(ctypes.c_int)).contents.value = 1
             return 0
+
         library = Mock()
         library.sysctlbyname.side_effect = translated
         with patch("common.ctypes.CDLL", return_value=library):
             self.assertTrue(rosetta_translated())
         library.sysctlbyname.side_effect = None
         library.sysctlbyname.return_value = -1
-        with patch("common.ctypes.CDLL", return_value=library), patch("common.ctypes.get_errno", return_value=errno.ENOENT):
+        with (
+            patch("common.ctypes.CDLL", return_value=library),
+            patch("common.ctypes.get_errno", return_value=errno.ENOENT),
+        ):
             self.assertFalse(rosetta_translated())
-        with patch("common.ctypes.CDLL", return_value=library), patch("common.ctypes.get_errno", return_value=errno.EPERM):
+        with (
+            patch("common.ctypes.CDLL", return_value=library),
+            patch("common.ctypes.get_errno", return_value=errno.EPERM),
+        ):
             with self.assertRaises(OSError):
                 rosetta_translated()
 
@@ -259,8 +298,12 @@ class RuntimeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("setup_python_fixture", ROOT / "packaging/python/setup_python.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        imports = {alias.name for node in ast.walk(ast.parse(module.SELF_TEST))
-                   if isinstance(node, ast.Import) for alias in node.names}
+        imports = {
+            alias.name
+            for node in ast.walk(ast.parse(module.SELF_TEST))
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
         self.assertTrue(set(module.SELF_TEST_MODULES).issubset(imports), imports)
 
 
@@ -322,13 +365,13 @@ class VersionAndAssetsTests(QuietTests):
                 lines.append(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
             (folder / f"release-{target}.SHA256SUMS.txt").write_text("".join(lines), encoding="ascii")
 
-    def test_all_eight_packages_and_checksum(self):
+    def test_all_twelve_packages_and_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             self.make_assets(folder)
             paths = verify_local_assets(folder, "1.0.0")
-            self.assertEqual(len(paths), 6)
-            self.assertEqual(len({path.name for path in paths}), 6)
+            self.assertEqual(len(paths), 12)
+            self.assertEqual(len({path.name for path in paths}), 12)
 
     def test_corrupted_or_missing_asset_blocks_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -376,13 +419,21 @@ class FakeGitHub:
                 self.is_draft = False
                 return {"draft": False, "prerelease": False}
             self.is_draft = True
-            return {"id": 42, "draft": True, "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}"}
+            return {
+                "id": 42,
+                "draft": True,
+                "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}",
+            }
         if method == "DELETE" and path == "/releases/41":
             self.old_deleted = True
             return None
         if method == "POST" and path == "/releases":
             self.is_draft = True
-            return {"id": 42, "draft": True, "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}"}
+            return {
+                "id": 42,
+                "draft": True,
+                "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}",
+            }
         return {}
 
     def assert_not_stale(self, commit, tag):
@@ -423,7 +474,7 @@ class FakeGitHub:
 
 class PublicationTests(QuietTests):
     commit = "b" * 40
-    assets = [Path(f"package-{n}") for n in range(6)] + [Path("SHA256SUMS.txt")]
+    assets = [Path(f"package-{n}") for n in range(12)] + [Path("SHA256SUMS.txt")]
 
     def test_the_checksums_are_published_with_the_packages(self):
         with self.assertRaises(ValueError):
@@ -442,9 +493,13 @@ class PublicationTests(QuietTests):
         publish(api, "1.0.0", self.commit, "123", self.assets)
         tag_index = next(i for i, event in enumerate(api.events) if event[0] == "tag")
         delete_index = api.events.index(("DELETE", "/releases/41", None))
-        draft_index = next(i for i, event in enumerate(api.events) if event[0] == "POST" and event[2].get("draft") is True)
+        draft_index = next(
+            i for i, event in enumerate(api.events) if event[0] == "POST" and event[2].get("draft") is True
+        )
         self.assertLess(delete_index, draft_index)
-        publish_index = next(i for i, event in enumerate(api.events) if event[0] == "PATCH" and event[2].get("draft") is False)
+        publish_index = next(
+            i for i, event in enumerate(api.events) if event[0] == "PATCH" and event[2].get("draft") is False
+        )
         verify_index = next(i for i, event in enumerate(api.events) if event[0] == "verify")
         self.assertLess(draft_index, tag_index)
         self.assertLess(verify_index, publish_index)
@@ -461,8 +516,10 @@ class PublicationTests(QuietTests):
 
     def test_invalid_draft_upload_url_prevents_tag_move_and_deletion(self):
         api = FakeGitHub()
+
         def reject_url(_release_id, _url):
             raise ValueError("unsafe upload URL")
+
         api.checked_upload_url = reject_url
         with self.assertRaisesRegex(ValueError, "unsafe upload URL"):
             publish(api, "1.0.0", self.commit, "123", self.assets)
@@ -485,11 +542,13 @@ class PublicationTests(QuietTests):
     def test_no_confirmed_draft_means_no_tag_move_or_asset_deletion(self):
         api = FakeGitHub()
         original = api.request
+
         def request(method, path, data=None, missing_ok=False):
             result = original(method, path, data, missing_ok)
             if method == "POST" and data.get("draft") is True:
                 return {"draft": False}
             return result
+
         api.request = request
         with self.assertRaisesRegex(ValueError, "did not confirm"):
             publish(api, "1.0.0", self.commit, "123", self.assets)
@@ -498,11 +557,17 @@ class PublicationTests(QuietTests):
 
     def test_every_upload_is_attempted_after_independent_failures(self):
         api = GitHub("owner/repository", "fixture-token", "https://api.github.com")
-        results = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+        results = [
+            subprocess.CompletedProcess([], 1),
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1),
+        ]
         assets = [Path("first.zip"), Path("second.zip"), Path("third.zip")]
         with patch("publish.subprocess.run", side_effect=results) as upload:
             with self.assertRaisesRegex(RuntimeError, "first.zip.*third.zip"):
-                api.upload(42, "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}", assets)
+                api.upload(
+                    42, "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}", assets
+                )
         self.assertEqual(upload.call_count, 3)
         self.assertTrue(all(call.kwargs["timeout"] == 900 for call in upload.call_args_list))
         command = upload.call_args_list[0].args[0]
@@ -514,10 +579,16 @@ class PublicationTests(QuietTests):
     def test_upload_timeout_still_attempts_other_assets(self):
         api = GitHub("owner/repository", "fixture-token", "https://api.github.com")
         assets = [Path("first.zip"), Path("second.zip"), Path("third.zip")]
-        outcomes = [subprocess.TimeoutExpired(["gh", "api"], 900), subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+        outcomes = [
+            subprocess.TimeoutExpired(["gh", "api"], 900),
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1),
+        ]
         with patch("publish.subprocess.run", side_effect=outcomes) as upload, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, "first.zip.*third.zip"):
-                api.upload(42, "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}", assets)
+                api.upload(
+                    42, "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}", assets
+                )
         self.assertEqual(upload.call_count, 3)
 
     def test_untrusted_upload_url_is_rejected_before_any_subprocess(self):
@@ -538,7 +609,7 @@ class PublicationTests(QuietTests):
     def test_enterprise_upload_url_is_restricted_to_its_api_host_and_release(self):
         api = GitHub("owner/repository", "fixture-token", "https://github.example.invalid/api/v3")
         valid = "https://github.example.invalid/api/uploads/repos/owner/repository/releases/42/assets{?name,label}"
-        self.assertEqual(api.checked_upload_url(42, valid), valid[:-len("{?name,label}")])
+        self.assertEqual(api.checked_upload_url(42, valid), valid[: -len("{?name,label}")])
         with self.assertRaises(ValueError):
             api.checked_upload_url(42, valid.replace("github.example.invalid", "evil.invalid"))
 
@@ -564,7 +635,11 @@ class PublicationTests(QuietTests):
         api = FakeGitHub()
         api.release_for_tag = lambda *_: None
         publish(api, "1.0.0", self.commit, "123", self.assets, "- Only the notes")
-        bodies = [event[2]["body"] for event in api.events if event[0] in {"POST", "PATCH"} and isinstance(event[2], dict) and "body" in event[2]]
+        bodies = [
+            event[2]["body"]
+            for event in api.events
+            if event[0] in {"POST", "PATCH"} and isinstance(event[2], dict) and "body" in event[2]
+        ]
         self.assertEqual(bodies, ["- Only the notes", "- Only the notes"])
 
     def test_remote_assets_require_matching_digests(self):
@@ -572,7 +647,12 @@ class PublicationTests(QuietTests):
             asset = Path(tmp) / "asset.bin"
             asset.write_bytes(b"release")
             api = object.__new__(GitHub)
-            item = {"name": asset.name, "state": "uploaded", "size": asset.stat().st_size, "digest": "sha256:" + hashlib.sha256(b"release").hexdigest()}
+            item = {
+                "name": asset.name,
+                "state": "uploaded",
+                "size": asset.stat().st_size,
+                "digest": "sha256:" + hashlib.sha256(b"release").hexdigest(),
+            }
             api.pages = lambda _path: [item]
             api.verify_remote(42, [asset])
             item["digest"] = None
@@ -602,17 +682,28 @@ class PublicationTests(QuietTests):
 
     def test_the_publication_is_tried_again_after_a_failure(self):
         import publish as module
+
         calls = []
+
         def flaky(*_args):
             calls.append(1)
             if len(calls) < 3:
                 raise RuntimeError("GitHub 502")
-        with patch.object(module, "publish", flaky), patch.object(module.time, "sleep"), \
-                patch.object(module, "verify_local_assets", lambda *_a: []), patch.object(module, "write_checksums", lambda *_a: Path("SHA256SUMS.txt")), \
-                patch.object(module.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout="b" * 40)), \
-                patch.dict(os.environ, {"ASTROT_RELEASE_SHA": "b" * 40, "GITHUB_REPOSITORY": "owner/repository", "GH_TOKEN": "fixture-token"}):
+
+        with (
+            patch.object(module, "publish", flaky),
+            patch.object(module.time, "sleep"),
+            patch.object(module, "verify_local_assets", lambda *_a: []),
+            patch.object(module, "write_checksums", lambda *_a: Path("SHA256SUMS.txt")),
+            patch.object(module.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout="b" * 40)),
+            patch.dict(
+                os.environ,
+                {"ASTROT_RELEASE_SHA": "b" * 40, "GITHUB_REPOSITORY": "owner/repository", "GH_TOKEN": "fixture-token"},
+            ),
+        ):
             self.assertEqual(module.main(), 0)
         self.assertEqual(len(calls), 3)
+
 
 class DataFetchTests(QuietTests):
     @classmethod
@@ -622,16 +713,30 @@ class DataFetchTests(QuietTests):
         spec.loader.exec_module(cls.fetch)
 
     def test_an_unreachable_source_only_warns_when_the_network_is_optional(self):
-        row = {"name": "ngc", "kind": "gitfile", "source": "https://example.invalid/x", "rev": "-", "sha256": "0" * 64, "dest": "ngc.csv", "licence": "-"}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(self.fetch, "read_lock", return_value=[row]), \
-             patch.object(self.fetch, "fetch_gitfile", side_effect=OSError("HTTP Error 504")):
+        row = {
+            "name": "ngc",
+            "kind": "gitfile",
+            "source": "https://example.invalid/x",
+            "rev": "-",
+            "sha256": "0" * 64,
+            "dest": "ngc.csv",
+            "licence": "-",
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(self.fetch, "read_lock", return_value=[row]),
+            patch.object(self.fetch, "fetch_gitfile", side_effect=OSError("HTTP Error 504")),
+        ):
             with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]):
                 self.fetch.main()
             with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp]), self.assertRaises(SystemExit):
                 self.fetch.main()
         bad = dict(row, kind="unknown")
         with tempfile.TemporaryDirectory() as tmp, patch.object(self.fetch, "read_lock", return_value=[bad]):
-            with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]), self.assertRaises(SystemExit):
+            with (
+                patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]),
+                self.assertRaises(SystemExit),
+            ):
                 self.fetch.main()
 
     def test_network_timeout_is_bounded_and_configurable(self):
@@ -647,8 +752,9 @@ class DataFetchTests(QuietTests):
             root = Path(tmp)
             (root / "beta.json").write_bytes(b"b")
             (root / "Alpha.json").write_bytes(b"a")
-            manifest = (f"{hashlib.sha256(b'a').hexdigest()}  Alpha.json\n"
-                        f"{hashlib.sha256(b'b').hexdigest()}  beta.json\n").encode()
+            manifest = (
+                f"{hashlib.sha256(b'a').hexdigest()}  Alpha.json\n{hashlib.sha256(b'b').hexdigest()}  beta.json\n"
+            ).encode()
             self.assertEqual(self.fetch.tree_hash(root), hashlib.sha256(manifest).hexdigest())
 
     def test_git_data_checkout_ignores_global_autocrlf(self):
@@ -659,8 +765,24 @@ class DataFetchTests(QuietTests):
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             (repo / "curve.json").write_bytes(b'{"value": 1}\n')
             subprocess.run(["git", "-C", str(repo), "-c", "core.autocrlf=false", "add", "curve.json"], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=AstroT Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
-            commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "-c",
+                    "user.name=AstroT Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "fixture",
+                ],
+                check=True,
+            )
+            commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True, capture_output=True, check=True
+            ).stdout.strip()
             config = root / "global-gitconfig"
             config.write_text("[core]\n  autocrlf = true\n", encoding="utf-8")
             with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config), "ASTROT_DATA_TIMEOUT_SECONDS": "30"}):
@@ -680,9 +802,16 @@ class DataFetchTests(QuietTests):
             lock = root / "data.lock"
             good = b"verified"
             digest = hashlib.sha256(good).hexdigest()
-            lock.write_text(f"bad\tunknown\thttps://example.invalid/a\tx\t{digest}\tbad.txt\tGPL\n"
-                            f"good\tgitfile\thttps://example.invalid/b\tx\t{digest}\tgood.txt\tGPL\n", encoding="utf-8")
-            with patch.object(self.fetch, "LOCK", lock), patch.object(self.fetch, "fetch_gitfile", return_value=good), patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]):
+            lock.write_text(
+                f"bad\tunknown\thttps://example.invalid/a\tx\t{digest}\tbad.txt\tGPL\n"
+                f"good\tgitfile\thttps://example.invalid/b\tx\t{digest}\tgood.txt\tGPL\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(self.fetch, "LOCK", lock),
+                patch.object(self.fetch, "fetch_gitfile", return_value=good),
+                patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]),
+            ):
                 with self.assertRaises(SystemExit):
                     self.fetch.main()
             self.assertEqual((root / "out/good.txt").read_bytes(), good)
@@ -693,9 +822,17 @@ class DataFetchTests(QuietTests):
             lock = root / "data.lock"
             good = b"good after timeout"
             digest = hashlib.sha256(good).hexdigest()
-            lock.write_text(f"bad\tgittree\thttps://example.invalid/repo\tx\t{digest}\tbad-tree\tGPL\n"
-                            f"good\tgitfile\thttps://example.invalid/good\tx\t{digest}\tgood.txt\tGPL\n", encoding="utf-8")
-            with patch.object(self.fetch, "LOCK", lock), patch.object(self.fetch, "fetch_gittree", side_effect=subprocess.TimeoutExpired(["git", "fetch"], 1)), patch.object(self.fetch, "fetch_gitfile", return_value=good), patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]):
+            lock.write_text(
+                f"bad\tgittree\thttps://example.invalid/repo\tx\t{digest}\tbad-tree\tGPL\n"
+                f"good\tgitfile\thttps://example.invalid/good\tx\t{digest}\tgood.txt\tGPL\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(self.fetch, "LOCK", lock),
+                patch.object(self.fetch, "fetch_gittree", side_effect=subprocess.TimeoutExpired(["git", "fetch"], 1)),
+                patch.object(self.fetch, "fetch_gitfile", return_value=good),
+                patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]),
+            ):
                 with self.assertRaises(SystemExit) as error:
                     self.fetch.main()
             self.assertIn("1 artefact(s) failed", str(error.exception))
@@ -707,9 +844,16 @@ class DataFetchTests(QuietTests):
             lock = root / "data.lock"
             good = b"good data"
             digest = hashlib.sha256(good).hexdigest()
-            lock.write_text(f"bad\tgitfile\thttps://example.invalid/a\tx\t{digest}\tbad.txt\tGPL\n"
-                            f"good\tgitfile\thttps://example.invalid/b\tx\t{digest}\tgood.txt\tGPL\n", encoding="utf-8")
-            with patch.object(self.fetch, "LOCK", lock), patch.object(self.fetch, "fetch_gitfile", side_effect=[OSError("offline"), good]), patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]):
+            lock.write_text(
+                f"bad\tgitfile\thttps://example.invalid/a\tx\t{digest}\tbad.txt\tGPL\n"
+                f"good\tgitfile\thttps://example.invalid/b\tx\t{digest}\tgood.txt\tGPL\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(self.fetch, "LOCK", lock),
+                patch.object(self.fetch, "fetch_gitfile", side_effect=[OSError("offline"), good]),
+                patch.object(sys, "argv", ["fetch", "--dest", str(root / "out")]),
+            ):
                 with self.assertRaises(SystemExit):
                     self.fetch.main()
             self.assertEqual((root / "out/good.txt").read_bytes(), good)

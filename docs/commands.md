@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-336 commands.
+337 commands.
 
 ## aavso_batch
 
@@ -135,6 +135,16 @@ astrospike [-threshold=1..100] [-star_amount=] [-min_star_size=] [-max_star_size
 AstroSpike: detect the stars and draw diffraction spikes, glow, halo and rainbow over the image
 
 Also: `spikes`, `diffraction`. Needs a loaded image.
+
+## autocrop
+
+```text
+autocrop [-margin=px]
+```
+
+Crop to the largest rectangle with data on every side (the empty borders of a stack)
+
+Also: `auto_crop`. Needs a loaded image.
 
 ## autoghs
 
@@ -2429,7 +2439,7 @@ mtf on every selected image of a sequence (prefix mtf_)
 ## seqplatesolve
 
 ```text
-seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]
+seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=] [-order=] [-disto=] [-catalog=] [-nocache] [-noflip] [-downscale] [-nocrop] [-blindpos] [-blindres] [-localasnet]
 ```
 
 Solve every frame of a sequence with the ASTAP solver and write its WCS
@@ -2749,7 +2759,7 @@ Needs a loaded image.
 ## stack
 
 ```text
-stack seqfilename [ sum | min | max | med | rej [type] sigma_low sigma_high ] [-nonorm, -norm=] [-fastnorm] [-output_norm] [-rgb_equal] [-weight=] [-rejmap[s]] [-filter-incl] [-32b] [-out=]
+stack seqfilename [ sum | min | max | med | rej [type] sigma_low sigma_high ] [-nonorm, -norm=] [-fastnorm] [-overlap_norm] [-output_norm] [-rgb_equal] [-weight=] [-feather=] [-maximize] [-upscale] [-rejmap[s]] [-filter-*=value[%|k]] [-filter-incl] [-32b] [-out=]
 ```
 
 Stack a sequence with the algorithms of the engine
@@ -2833,7 +2843,7 @@ Also: `removestars`, `seqstarnet`, `starremoval`, `star_removal`.
 ## start_ls
 
 ```text
-start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files]
+start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files] [-maxfwhm=px] [-minround=r] [-minstars=n] [-weighted] [-filters] [-palette=natural|sho|hoo]
 ```
 
 Start a live stacking session

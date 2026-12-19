@@ -71,10 +71,12 @@ fi
 [ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo +stable build --locked --profile dist first" >&2; exit 1; }
 DATA_DIR="${ASTROT_PACKAGE_DATA_DIR:-data}"
 [ -d "${DATA_DIR}/spcc-database" ] || { echo "error: ${DATA_DIR}/spcc-database is missing" >&2; exit 1; }
-# The glibc the packages require is the one of the machine that built them.
-# Consume all of ldd's output: `head` can provoke SIGPIPE under `set -o pipefail`.
-GLIBC="$(ldd --version | sed -n '1s/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
-[ -n "$GLIBC" ] || { echo "error: could not determine the glibc version" >&2; exit 1; }
+# The binaries link only the C library and libgcc_s; the window system and OpenGL libraries are
+# opened at run time. The glibc the packages require is the newest symbol version the binaries
+# use (2.31 for the release built on Debian 11), not the glibc of the machine that built them.
+GLIBC="$(objdump -T "${RELEASE}/astrot" "${RELEASE}/astrot-cli" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1 || true)"
+[ -n "$GLIBC" ] || { echo "error: could not read the glibc symbol versions of the binaries (objdump)" >&2; exit 1; }
+echo "The binaries need glibc ${GLIBC} or later"
 
 # --- the AppDir shared by both packages ---------------------------------------
 rm -rf "packaging/stage/linux"
@@ -116,6 +118,8 @@ for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "packaging/assets/astrot-${size}.png" "${APPDIR}/${PREFIX}/share/icons/hicolor/${size}x${size}/apps/astrot.png"
 done
 install -Dm644 packaging/linux/astrot.desktop "${APPDIR}/${PREFIX}/share/applications/astrot.desktop"
+# The XISF, project and script types the desktop entry names (FITS is in the database already).
+install -Dm644 packaging/linux/astrot.mime.xml "${APPDIR}/${PREFIX}/share/mime/packages/astrot.xml"
 # The AppStream entry software centres read: the name, the developer and the version.
 mkdir -p "${APPDIR}/${PREFIX}/share/metainfo"
 sed -e "s/__VERSION__/${VERSION}/g" -e "s/__DATE__/$(date -u +%Y-%m-%d)/g" packaging/linux/astrot.metainfo.xml.in \
@@ -163,8 +167,8 @@ Section: graphics
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libgl1, libegl1
-Recommends: xdg-desktop-portal | zenity, xdg-utils, libvulkan1
+Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libegl1 | libgl1, libxkbcommon0
+Recommends: libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal | zenity, xdg-utils, libvulkan1
 Maintainer: Fabio Tempera <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite
@@ -181,10 +185,13 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
+if command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database /usr/share/mime || true
+fi
 exit 0
 POSTINST
     chmod 755 "${DEB_ROOT}/DEBIAN/postinst"
-    # the menus and the icon cache forget AstroT once it is removed, as they learned it on install
+    # the menus, the icon cache and the file types forget AstroT once it is removed, as they learned it on install
     cat > "${DEB_ROOT}/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
 set -e
@@ -193,6 +200,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+if command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database /usr/share/mime || true
 fi
 exit 0
 POSTRM
@@ -211,5 +221,5 @@ if [ "$made_any" -eq 0 ]; then
 fi
 
 cd dist
-sha256sum AstroT-*.AppImage astrot_*.deb > "linux-${ARCH}.SHA256SUMS.txt" 2>/dev/null || true
+sha256sum AstroT-*.AppImage AstroT-*.deb > "linux-${ARCH}.SHA256SUMS.txt" 2>/dev/null || true
 cat "linux-${ARCH}.SHA256SUMS.txt"

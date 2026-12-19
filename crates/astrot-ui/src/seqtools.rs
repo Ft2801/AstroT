@@ -297,6 +297,9 @@ pub struct StackingForm {
     /// (drizzle framing; `apply_registration` supports it, REG-001 installed).
     #[serde(default)]
     pub maximize: bool,
+    /// `autocrop` on the result: the empty borders the frames left are cut away.
+    #[serde(default)]
+    pub autocrop: bool,
     /// `register -drizzle -scale=2`: the registration keeps the drizzle weight maps the stack
     /// integrates (the reference window's "Enable Drizzle 2x").
     #[serde(default)]
@@ -410,6 +413,7 @@ impl StackingForm {
             fastnorm: false,
             overlap_norm: false,
             maximize: false,
+            autocrop: false,
             drizzle: false,
             drizzle_pixfrac: 1.0,
             drizzle_scale: 1.0,
@@ -1504,7 +1508,7 @@ fn axis_label(v: f64) -> String {
 /// a (0,120,215) polyline, white radius-2 dots, red radius-4 dots on selected images. Clicking a
 /// dot (nearest within 100 px, the reference's pick radius) mirrors `pointSelected` into the images-table
 /// row selection.
-fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool], table_sel: &mut Option<usize>) {
+pub(crate) fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool], table_sel: &mut Option<usize>) {
     let bg = Color32::from_rgb(30, 30, 30);
     let gridc = Color32::from_rgb(60, 60, 60);
     let linec = Color32::from_rgb(0, 120, 215);
@@ -1630,7 +1634,7 @@ impl AstroTApp {
         let t = PALETTE;
         group(ui, crate::l10n::t("Comet Alignment"), |ui| {
             ui.label(
-                "1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet.",
+                crate::l10n::t("1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet."),
             );
             let frames = f.files.len().max(1);
             f.comet_view = f.comet_view.clamp(1, frames);
@@ -1645,10 +1649,12 @@ impl AstroTApp {
                 }
             });
             let status = match f.comet_set {
-                [false, false] => "Status: No comet positions set.".to_string(),
-                [true, false] => format!("Status: First position set (frame {}).", f.comet_a.frame),
-                [false, true] => format!("Status: Last position set (frame {}).", f.comet_b.frame),
-                [true, true] => format!("Status: First (frame {}) and Last (frame {}) positions set.", f.comet_a.frame, f.comet_b.frame),
+                [false, false] => crate::l10n::t("Status: No comet positions set.").to_string(),
+                [true, false] => crate::l10n::t("Status: First position set (frame %1).").replace("%1", &f.comet_a.frame.to_string()),
+                [false, true] => crate::l10n::t("Status: Last position set (frame %1).").replace("%1", &f.comet_b.frame.to_string()),
+                [true, true] => crate::l10n::t("Status: First (frame %1) and Last (frame %2) positions set.")
+                    .replace("%1", &f.comet_a.frame.to_string())
+                    .replace("%2", &f.comet_b.frame.to_string()),
             };
             ui.label(RichText::new(status).color(t.status_text));
             if let Some(name) = f.files.get(f.comet_view - 1).map(|x| x.0.clone()) {
@@ -1769,6 +1775,28 @@ fn combo(ui: &mut egui::Ui, id: (&str, u64), label: &str, items: &[&str], sel: &
             },
         );
     });
+}
+
+/// The file a stack wrote: `path`, or `path.fz` when the FITS compression was on.
+fn written_stack(path: &str) -> String {
+    let fz = format!("{path}.fz");
+    if !std::path::Path::new(path).is_file() && std::path::Path::new(&fz).is_file() { fz } else { path.to_string() }
+}
+
+/// `autocrop` on a stacked file: it is cropped where it is, in its own sample format, with the
+/// preferences of the session (the compression of the saved file among them).
+fn autocrop_file(path: &str, prefs: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
+    let mut e = astrot_engine::Engine::new();
+    e.prefs = prefs.clone();
+    let file = std::path::Path::new(path);
+    if let Some(dir) = file.parent().filter(|d| d.is_dir()) {
+        e.cwd = dir.to_path_buf();
+    }
+    let mut run = |line: String| e.exec_line(&line).map_err(|err| err.to_string());
+    run(format!("load {}", q(path)))?;
+    let out = run("autocrop".to_string())?;
+    run(format!("save {}", q(path)))?;
+    Ok(out.messages.join(" "))
 }
 
 pub(crate) fn run_lines(app: &mut AstroTApp, lines: &[String]) -> Vec<String> {
@@ -1901,6 +1929,9 @@ impl AstroTApp {
                         ui.checkbox(&mut f.output_norm, crate::l10n::t("Normalize output to [0,1]"));
                         ui.checkbox(&mut f.equalize_rgb, crate::l10n::t("Equalize RGB channels"));
                         ui.checkbox(&mut f.maximize, crate::l10n::t("Maximize framing"));
+                        ui.checkbox(&mut f.autocrop, crate::l10n::t("Crop the empty borders")).on_hover_text(crate::l10n::t(
+                            "After the stack, cut away the empty borders and keep the largest rectangle with data on every side",
+                        ));
                         ui.checkbox(&mut f.rejmaps, crate::l10n::t("Create rejection maps"));
                         ui.checkbox(&mut f.fastnorm, crate::l10n::t("Fast normalization"));
                         ui.add_enabled_ui(f.method == 0, |ui| {
@@ -2040,13 +2071,17 @@ impl AstroTApp {
                 w.kind = WindowKind::Stacking(f.clone());
             }
             self.run_lines_then(id, lines, move |app, out| {
+                let prefs = app.session.engine.prefs.clone();
                 let Some(w) = app.state.window_mut(id) else { return };
                 let WindowKind::Stacking(f) = &mut w.kind else { return };
                 let folder = f.folder.clone();
                 f.done = !out.iter().any(|l| l.starts_with("error"));
                 f.log.extend(out);
                 if f.done {
-                    let path = f.output_path();
+                    let path = written_stack(&f.output_path());
+                    if f.autocrop {
+                        f.log.push(autocrop_file(&path, &prefs).unwrap_or_else(|e| format!("error: {e}")));
+                    }
                     app.pending.push(Pending::OpenPath(path));
                 } else {
                     app.back_to(&folder);

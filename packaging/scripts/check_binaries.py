@@ -122,7 +122,9 @@ def check_windows(folder: Path) -> None:
         bad = [d for d in imports if WINDOWS_FORBIDDEN.match(d)]
         if bad:
             fail(f"{exe.name} imports {', '.join(bad)}: build with the static C runtime (.cargo/config.toml)")
-        print(f"{exe.name}: {PE_MACHINES[arch][1]}, {len(imports)} direct DLL imports, no VC redistributable ({', '.join(sorted(d.lower() for d in imports))})")
+        print(
+            f"{exe.name}: {PE_MACHINES[arch][1]}, {len(imports)} direct DLL imports, no VC redistributable ({', '.join(sorted(d.lower() for d in imports))})"
+        )
 
 
 def tool(*args: str) -> str:
@@ -176,7 +178,9 @@ def main() -> int:
     parser.add_argument("--min-macos", default="14.0")
     args = parser.parse_args()
     if args.folder.name != "dist":
-        fail(f"{args.folder} is not a dist profile folder: the packages carry only `cargo +stable build --locked --profile dist` binaries")
+        fail(
+            f"{args.folder} is not a dist profile folder: the packages carry only `cargo +stable build --locked --profile dist` binaries"
+        )
     if args.system == "windows":
         check_windows(args.folder)
     elif args.system == "linux":

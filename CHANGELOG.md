@@ -5,6 +5,16 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.0.6
+
+- New OSC and Mono mosaic scripts; the Seestar mosaic script stacks now in 32 bits
+- New Auto Crop tool, also as an option of the Stacking window
+- Calibration finds masters saved with FITS compression
+- Portable packages for Windows, MacOS and Linux
+- Linux: lighter dependencies of the Debian package
+- Windows: readable progress texts in the installer
+- Other minor fixes
+
 ## v1.0.5
 
 - Removed Trail Detection and the redundant New Stacking Project window

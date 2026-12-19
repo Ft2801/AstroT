@@ -54,6 +54,7 @@ pub use commands::astrospike::spike_stars as astrospike_stars;
 pub use commands::colour::{RgbLayer, compose_lrgb, compose_rgb_layers};
 pub use commands::debayer::detect_pattern_from_header;
 pub use commands::external_tools::{Program, ProgramPath, ToolPaths, check_program, discover_tools};
+pub use commands::live_filters::{LiveFrame, LiveFrameStatus};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
@@ -293,7 +294,7 @@ pub struct Engine {
 pub struct LiveStackState {
     /// Frames in the stack (`number_of_images_stacked`, the first frame counts as one).
     pub count: usize,
-    /// Frames refused because the registration failed.
+    /// Frames refused: the registration failed or the quality limits refused them.
     pub rejected: usize,
     /// `start_ls -dark=`: resolved master path, width, height and channels.
     pub dark: Option<(std::path::PathBuf, usize, usize, usize)>,
@@ -313,8 +314,20 @@ pub struct LiveStackState {
     pub use_32b: bool,
     /// `start_ls -rotate`: a similarity registration (with the registered files) instead of a shift.
     pub rotate: bool,
-    /// The number of the next `live_stack_` file (`index`, starts at 1).
-    pub index: u32,
+    /// The running stacks: one (`live_stack_`), or one per filter with `-filters`.
+    pub stacks: Vec<commands::live_filters::LiveStack>,
+    /// `start_ls -maxfwhm= -minround= -minstars=`: the limits a frame must meet to be stacked.
+    pub cull: commands::live_filters::LiveCull,
+    /// `start_ls -weighted`: every frame weighs by its quality against the first one.
+    pub weighted: bool,
+    /// `start_ls -filters`: one stack per FILTER of the mono frames, composed in colour.
+    pub by_filter: bool,
+    /// `start_ls -palette=`: how the stacks of the filters are composed.
+    pub palette: commands::live_filters::LivePalette,
+    /// The frames of the session in the order they came, with their measures.
+    pub history: Vec<LiveFrame>,
+    /// The weighted FWHM of the first frame: the reference of the weights.
+    pub ref_wfwhm: Option<f32>,
     /// The first frame is a CFA image (`use_demosaicing`), unknown before it.
     pub cfa: Option<bool>,
     /// The size of the frames (`seq_rx`, `seq_ry`), known from the first pair.
@@ -325,8 +338,6 @@ pub struct LiveStackState {
     pub input_pattern: Option<String>,
     /// The stars of the first frame, the reference of every registration.
     pub ref_stars: Option<Vec<astrot_register::PsfStar>>,
-    /// The statistics of the first frame (`refimage_stats`), the reference of the normalisation.
-    pub ref_stats: Option<Vec<astrot_seq::SeqStats>>,
 }
 
 /// See [`Engine::live_reg`].
@@ -806,7 +817,19 @@ impl Engine {
                 Ok(Some(out))
             }
             Err(err) => {
-                st.rejected += 1;
+                // `livestack` counted the frame and kept it in the history when it was read;
+                // a frame refused before that (unreadable, another size) is added here.
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if st.history.last().is_none_or(|f| f.file != name || f.status != LiveFrameStatus::Failed) {
+                    st.rejected += 1;
+                    st.history.push(LiveFrame {
+                        number: st.history.len() + 1,
+                        file: name,
+                        status: LiveFrameStatus::Failed,
+                        reason: err.to_string(),
+                        ..LiveFrame::default()
+                    });
+                }
                 Ok(Some(Outcome {
                     messages: vec![format!("Rejected watched frame {}: {err}", path.display())],
                     data: Some(json!({ "stacked": st.count, "rejected": st.rejected, "error": err.to_string() })),

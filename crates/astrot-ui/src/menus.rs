@@ -267,6 +267,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Utilities/Binning", Tool("binning")),
     m("Process/Utilities/Upscale", Tool("resample")),
     m("Process/Utilities/Resize Canvas...", Tool("resizecanvas")),
+    m("Process/Utilities/Auto Crop", Tool("autocrop")),
     m("Process/Utilities/Exposure Merge...", Tool("hdr")),
     m("Process/Utilities/Correction Brush", Tool("correction_brush")),
     sep("Process/Utilities/FITS Header Editor", Ui(UiAction::ShowHeader)),

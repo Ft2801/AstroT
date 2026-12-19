@@ -516,6 +516,16 @@ pub const TOOL_GUIDE: &[(&str, [&str; 5])] = &[
         ],
     ),
     (
+        "autocrop",
+        [
+            "Cuts away the empty borders of a stack: the black or empty bands that frames shifted, turned or placed side by side in a mosaic leave around the image. It keeps the largest rectangle with data on every side and the astrometric solution. A margin removes a few more pixels where the edges are covered by fewer frames.",
+            "Taglia i bordi vuoti di uno stacking: le fasce nere o vuote che i fotogrammi spostati, ruotati o affiancati in un mosaico lasciano attorno all'immagine. Tiene il rettangolo più grande con dati su ogni lato e la soluzione astrometrica. Un margine toglie qualche pixel in più dove i bordi sono coperti da meno fotogrammi.",
+            "Recorta los bordes vacíos de un apilado: las bandas negras o vacías que los fotogramas desplazados, girados o colocados uno junto a otro en un mosaico dejan alrededor de la imagen. Conserva el rectángulo más grande con datos en todos los lados y la solución astrométrica. Un margen quita algunos píxeles más donde los bordes están cubiertos por menos fotogramas.",
+            "Coupe les bords vides d'un empilement : les bandes noires ou vides que les images décalées, tournées ou juxtaposées dans une mosaïque laissent autour de l'image. Il garde le plus grand rectangle avec des données de chaque côté et la solution astrométrique. Une marge retire quelques pixels de plus là où les bords sont couverts par moins d'images.",
+            "Schneidet die leeren Ränder eines Stacks ab: die schwarzen oder leeren Streifen, die verschobene, gedrehte oder in einem Mosaik nebeneinander gelegte Bilder um das Bild lassen. Es behält das größte Rechteck mit Daten auf jeder Seite und die astrometrische Lösung. Ein Rand entfernt ein paar Pixel mehr, wo die Kanten von weniger Bildern abgedeckt sind.",
+        ],
+    ),
+    (
         "resizecanvas",
         [
             "Makes the frame around the image larger or smaller without touching its pixels: the new area is filled with one brightness, the excess is cut. Choose which side or corner stays in place. To enlarge the picture itself use Upscale.",

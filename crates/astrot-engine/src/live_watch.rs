@@ -45,7 +45,11 @@ fn absolute(path: &Path) -> PathBuf {
 fn candidate_name(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with('.') || ["live_stack_", "r_live_stack_", "live_pp_", "live_input_"].iter().any(|p| lower.starts_with(p)) {
+    // The files the session writes itself: the stacks (one per filter: `live_ha_stack_`), the
+    // frames it registers and their registered copies.
+    let own = ["live_stack_", "r_live_", "live_pp_", "live_input_", "live_ref_"].iter().any(|p| lower.starts_with(p))
+        || lower.starts_with("live_") && lower.contains("_stack_");
+    if lower.starts_with('.') || own {
         return false;
     }
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| FRAME_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
@@ -124,6 +128,25 @@ impl LiveWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files a session writes in the folder it watches are never taken as new frames.
+    #[test]
+    fn the_files_of_the_session_are_not_frames() {
+        let own = [
+            "live_stack_00001.fit",
+            "live_Ha_stack_00001.fit",
+            "live_OIII_stack_00002.fits",
+            "live_ref_00002.fit",
+            "r_live_ref_00002.fit",
+            "r_live_SII_stack_00003.fit",
+        ];
+        for name in own {
+            assert!(!candidate_name(Path::new(name)), "{name}");
+        }
+        for name in ["Light_Ha_0001.fit", "live.fit", "frame_live_stack.fits", "M42_live_00001.fit"] {
+            assert!(candidate_name(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn waits_for_stability_excludes_masters_and_outputs_and_never_repeats_success() {

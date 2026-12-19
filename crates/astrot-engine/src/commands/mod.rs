@@ -86,6 +86,7 @@ mod inspect;
 mod io;
 mod isophote;
 mod lightcurve;
+pub(crate) mod live_filters;
 pub(crate) mod live_run;
 mod masks;
 pub(crate) mod measure;

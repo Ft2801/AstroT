@@ -79,7 +79,9 @@ def decode_rgba_png(path: pathlib.Path) -> tuple[int, int, bytes]:
     if width is None or height is None:
         raise AssertionError(f"{path}: missing PNG IHDR")
     if bit_depth != 8 or color_type != 6 or interlace != 0:
-        raise AssertionError(f"{path}: expected non-interlaced 8-bit RGBA PNG, got bit_depth={bit_depth}, color_type={color_type}, interlace={interlace}")
+        raise AssertionError(
+            f"{path}: expected non-interlaced 8-bit RGBA PNG, got bit_depth={bit_depth}, color_type={color_type}, interlace={interlace}"
+        )
 
     row_bytes = width * 4
     raw = zlib.decompress(compressed)
@@ -156,7 +158,9 @@ def main() -> None:
         env.pop("WAYLAND_DISPLAY", None)
         env["WINIT_UNIX_BACKEND"] = "x11"
         app_log = (temp / "astrot.log").open("wb")
-        process = subprocess.Popen([str(APP), "--control", str(port)], cwd=temp, env=env, stdout=app_log, stderr=app_log)
+        process = subprocess.Popen(
+            [str(APP), "--control", str(port)], cwd=temp, env=env, stdout=app_log, stderr=app_log
+        )
         try:
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline and not token_file.exists() and process.poll() is None:
@@ -164,7 +168,9 @@ def main() -> None:
             if not token_file.exists():
                 app_log.flush()
                 details = (temp / "astrot.log").read_text(errors="replace")
-                raise AssertionError(f"AstroT did not start the desktop control channel (exit={process.poll()}):\n{details}")
+                raise AssertionError(
+                    f"AstroT did not start the desktop control channel (exit={process.poll()}):\n{details}"
+                )
             token = token_file.read_text()
 
             request(port, token, "doc.synthetic", {"width": 96, "height": 64, "channels": 3, "seed": 7})
@@ -212,14 +218,18 @@ def main() -> None:
                     timeout=20,
                 )
             if readback.returncode:
-                raise AssertionError(f"failed to read image/png back from X11 clipboard: {readback.stderr.decode(errors='replace')}")
+                raise AssertionError(
+                    f"failed to read image/png back from X11 clipboard: {readback.stderr.decode(errors='replace')}"
+                )
             actual = decode_rgba_png(copied_path)
             if actual != expected:
                 raise AssertionError(
                     f"clipboard differs from saved Snapshot: saved={expected[0]}x{expected[1]}, "
                     f"clipboard={actual[0]}x{actual[1]}, RGBA pixel buffers match={actual[2] == expected[2]}"
                 )
-            print(f"PASS: X11 clipboard image/png round-trip is pixel-identical to Snapshot ({actual[0]}x{actual[1]} RGBA)")
+            print(
+                f"PASS: X11 clipboard image/png round-trip is pixel-identical to Snapshot ({actual[0]}x{actual[1]} RGBA)"
+            )
         finally:
             process.terminate()
             try:

@@ -32,6 +32,7 @@ model store, whose SHA-256 the host verifies before starting the bridge
 (`require_pinned_model`), and it is never given a model from another folder;
 without a trusted folder the bridge refuses to run instead of guessing.
 """
+
 from __future__ import annotations
 
 import gc
@@ -115,8 +116,7 @@ def require_pinned_model(path, trusted_folder) -> None:
     real = os.path.realpath(os.fspath(path))
     if os.path.commonpath([root, real]) != root:
         raise RuntimeError(
-            f"The model {path!s} is outside the AstroT model store; this ONNX Runtime build "
-            "is not allowed to load it."
+            f"The model {path!s} is outside the AstroT model store; this ONNX Runtime build is not allowed to load it."
         )
     if not os.path.isfile(real) or os.path.islink(os.fspath(path)):
         raise RuntimeError(f"The model {path!s} is not a regular file of the model store.")
@@ -309,6 +309,5 @@ def run_with_cpu_fallback(ort, requested, work, log=_log):
             return work(cpu)
         except Exception as cpu_error:
             raise RuntimeError(
-                f"GPU attempt failed: {detail}; CPU retry also failed: "
-                f"{type(cpu_error).__name__}: {cpu_error}"
+                f"GPU attempt failed: {detail}; CPU retry also failed: {type(cpu_error).__name__}: {cpu_error}"
             ) from cpu_error

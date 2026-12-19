@@ -27,7 +27,8 @@
 #   packaging/macos/package_macos.sh 1.0.0 x86_64-apple-darwin aarch64-apple-darwin
 #
 # Two triples are merged into one universal application with `lipo`. Set CODESIGN_IDENTITY to
-# sign with a Developer ID and NOTARIZE_PROFILE to notarise and staple the image.
+# sign with a Developer ID and NOTARIZE_PROFILE to notarise and staple the image. Next to the disk
+# image the script writes the portable package: the same signed bundle in a zip archive.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -57,6 +58,7 @@ else
     esac
 fi
 DMG_NAME="${APP_NAME}-${VERSION}-macos-${DMG_ARCH}.dmg"
+PORTABLE_NAME="${APP_NAME}-${VERSION}-macos-${DMG_ARCH}-portable.zip"
 
 echo "Building the ${APP_NAME} ${VERSION} application bundle"
 
@@ -229,6 +231,12 @@ if [ -n "${NOTARIZE_PROFILE:-}" ]; then
     xcrun stapler staple "dist/${DMG_NAME}"
 fi
 
+# The portable package: the bundle as it is, runnable from any folder or drive. `ditto` keeps the
+# signature, the links of the Python framework and the extended attributes of the bundle.
+rm -f "dist/${PORTABLE_NAME}"
+ditto -c -k --sequesterRsrc --keepParent "$BUNDLE" "dist/${PORTABLE_NAME}"
+
 shasum -a 256 "dist/${DMG_NAME}" > "dist/${DMG_NAME}.sha256"
 echo
 echo "dist/${DMG_NAME}"
+echo "dist/${PORTABLE_NAME}"

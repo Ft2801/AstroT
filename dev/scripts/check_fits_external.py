@@ -150,7 +150,7 @@ def check_read_direction(cli: Path, work: Path, problems: list[str]) -> int:
             # The plain FITS is float32: the integers come back as `value / 65535`.
             expected = expected / 65535.0
         diff = np.abs(got - expected)
-        limit = (max(1.0 / 65535.0, 2.0 * NOISE / q) if kind == "float" else 1.5 / 65535.0)
+        limit = max(1.0 / 65535.0, 2.0 * NOISE / q) if kind == "float" else 1.5 / 65535.0
         worst = float(diff.max()) if diff.size else 0.0
         if worst > limit:
             problems.append(f"{name}: worst difference {worst:.3g} > {limit:.3g} (AstroT reader)")
@@ -173,7 +173,10 @@ def check_write_direction(cli: Path, work: Path, problems: list[str]) -> int:
         script = folder / "session.ssf"
         script.write_text("setcompress 1 -type=hcompress 16\nload in.fit\nsave out\n", encoding="utf-8")
         result = run(cli, "script", str(script), "-d", str(folder))
-        written = next((p for p in (folder / "out.fz", folder / "out.fit.fz", folder / "out.fits.fz") if p.is_file()), folder / "out.fz")
+        written = next(
+            (p for p in (folder / "out.fz", folder / "out.fit.fz", folder / "out.fits.fz") if p.is_file()),
+            folder / "out.fz",
+        )
         if result.returncode != 0 or not written.is_file():
             problems.append(f"{name}: the scripted save failed: {result.stdout[-300:]} {result.stderr[-300:]}")
             continue

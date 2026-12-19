@@ -23,6 +23,7 @@
 This smoke test does not replace testing the real, separately distributed AI models,
 GPU execution providers, full application UI or platform-specific installers.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -88,7 +89,10 @@ def main() -> None:
         raise AssertionError("ONNX Runtime 1.24.3 must not be treated as the legacy Intel build")
     if onnx_policy._version_tuple("1.23.2") >= onnx_policy._version_tuple("1.24.3"):
         raise AssertionError("the version comparison of the ONNX policy is wrong")
-    with tempfile.TemporaryDirectory(prefix="astrot-store-") as store_dir, tempfile.TemporaryDirectory(prefix="astrot-other-") as other_dir:
+    with (
+        tempfile.TemporaryDirectory(prefix="astrot-store-") as store_dir,
+        tempfile.TemporaryDirectory(prefix="astrot-other-") as other_dir,
+    ):
         inside = Path(store_dir) / "rar" / "model.onnx"
         inside.parent.mkdir(parents=True)
         inside.write_bytes(b"onnx")
@@ -174,12 +178,32 @@ def main() -> None:
         options.inter_op_num_threads = 1
         session = ort.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
         managed = onnx_policy.SessionManager(ort, "CPU").create_session(str(model))
-        np.testing.assert_allclose(managed.run(None, {"input": mono[None, None, ...]})[0][0, 0], mono, atol=1e-6, rtol=0)
+        np.testing.assert_allclose(
+            managed.run(None, {"input": mono[None, None, ...]})[0][0, 0], mono, atol=1e-6, rtol=0
+        )
         np.testing.assert_allclose(rar.run_onnx_tiled(session, mono, patch_size=16, overlap=4), mono, atol=1e-6, rtol=0)
-        subprocess.run([sys.executable, "-I", "-B", str(BRIDGES / "rar_worker.py"),
-                        "--input", str(compressed), "--output", str(temp / "rar.tif"),
-                        "--model", str(model), "--patch", "16", "--overlap", "4",
-                        "--provider", "CPU", f"--models-dir={temp}"], check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(BRIDGES / "rar_worker.py"),
+                "--input",
+                str(compressed),
+                "--output",
+                str(temp / "rar.tif"),
+                "--model",
+                str(model),
+                "--patch",
+                "16",
+                "--overlap",
+                "4",
+                "--provider",
+                "CPU",
+                f"--models-dir={temp}",
+            ],
+            check=True,
+        )
         np.testing.assert_allclose(tifffile.imread(temp / "rar.tif"), rgb, atol=1e-6, rtol=0)
     print("Bridge smoke: NumPy, TIFF/imagecodecs, FITS/Astropy/ERFA, OpenCV, SEP and CPU ONNX inference OK")
 

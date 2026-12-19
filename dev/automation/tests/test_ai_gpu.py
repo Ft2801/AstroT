@@ -19,6 +19,7 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 """Provider policy and retry tests; no ONNX runtime or graphics hardware needed."""
+
 from __future__ import annotations
 
 import os
@@ -124,7 +125,9 @@ class GpuPolicyTests(unittest.TestCase):
         self.logs = []
 
     def fake_plugin(self):
-        return SimpleNamespace(get_library_path=lambda: "/opt/astrot/webgpu.so", get_ep_name=lambda: "WebGpuExecutionProvider")
+        return SimpleNamespace(
+            get_library_path=lambda: "/opt/astrot/webgpu.so", get_ep_name=lambda: "WebGpuExecutionProvider"
+        )
 
     def device(self, kind="gpu"):
         return SimpleNamespace(ep_name="WebGpuExecutionProvider", device=SimpleNamespace(type=kind))
@@ -132,7 +135,9 @@ class GpuPolicyTests(unittest.TestCase):
     def test_cpu_explicit_never_requests_gpu(self):
         ort = FakeOrt([policy.CPU, "DmlExecutionProvider"])
         with patch.object(policy, "_plugin", side_effect=AssertionError("must not load plugin")):
-            result = policy.run_with_cpu_fallback(ort, "CPU", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append)
+            result = policy.run_with_cpu_fallback(
+                ort, "CPU", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append
+            )
         self.assertEqual(result, "cpu")
         self.assertEqual(len(ort.created), 1)
         self.assertEqual(ort.created[0][2], [policy.CPU])
@@ -159,7 +164,10 @@ class GpuPolicyTests(unittest.TestCase):
     def test_linux_webgpu_is_registered_as_plugin_device_not_provider_string(self):
         ort = FakeOrt()
         ort.devices = [self.device()]
-        with patch.object(policy.sys, "platform", "linux"), patch.object(policy, "_plugin", return_value=self.fake_plugin()):
+        with (
+            patch.object(policy.sys, "platform", "linux"),
+            patch.object(policy, "_plugin", return_value=self.fake_plugin()),
+        ):
             manager = policy.SessionManager(ort, "Auto", self.logs.append)
             a = manager.create_session("a")
             b = manager.create_session("b")
@@ -173,9 +181,14 @@ class GpuPolicyTests(unittest.TestCase):
     def test_no_physical_webgpu_device_falls_back_with_warning(self):
         ort = FakeOrt()
         ort.devices = [self.device("cpu")]
-        with patch.object(policy.sys, "platform", "linux"), patch.object(policy, "_plugin", return_value=self.fake_plugin()), \
-             patch.dict(os.environ, {"ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER": "0"}):
-            result = policy.run_with_cpu_fallback(ort, "Auto", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append)
+        with (
+            patch.object(policy.sys, "platform", "linux"),
+            patch.object(policy, "_plugin", return_value=self.fake_plugin()),
+            patch.dict(os.environ, {"ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER": "0"}),
+        ):
+            result = policy.run_with_cpu_fallback(
+                ort, "Auto", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append
+            )
         self.assertEqual(result, "cpu")
         self.assertTrue(any("WARNING" in line and "restarting" in line for line in self.logs))
         self.assertEqual(ort.created[-1][2], [policy.CPU])
@@ -187,14 +200,18 @@ class GpuPolicyTests(unittest.TestCase):
                 ort = FakeOrt()
                 ort.enumeration_fails = fail
                 with patch.object(policy, "_plugin", side_effect=ImportError("missing")):
-                    result = policy.run_with_cpu_fallback(ort, "Auto", lambda mgr: mgr.create_session("m").run(None, {})[0], logs.append)
+                    result = policy.run_with_cpu_fallback(
+                        ort, "Auto", lambda mgr: mgr.create_session("m").run(None, {})[0], logs.append
+                    )
                 self.assertEqual(result, "cpu")
                 self.assertTrue(any("WARNING" in line and "CPU" in line for line in logs))
 
     def test_creation_error_retries_cpu_and_keeps_both_errors(self):
         ort = FakeOrt([policy.CPU, "DmlExecutionProvider"])
         ort.gpu_init_fails = True
-        result = policy.run_with_cpu_fallback(ort, "DirectML", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append)
+        result = policy.run_with_cpu_fallback(
+            ort, "DirectML", lambda mgr: mgr.create_session("m").run(None, {})[0], self.logs.append
+        )
         self.assertEqual(result, "cpu")
         self.assertTrue(any("GPU initialization failed" in line and "CPU" in line for line in self.logs))
         ort.cpu_init_fails = True
@@ -205,9 +222,11 @@ class GpuPolicyTests(unittest.TestCase):
         ort = FakeOrt([policy.CPU, "DmlExecutionProvider"])
         ort.silent_cpu_init = True
         calls = []
+
         def work(manager):
             calls.append(manager.provider)
             return manager.create_session("m").run(None, {})[0]
+
         self.assertEqual(policy.run_with_cpu_fallback(ort, "DirectML", work, self.logs.append), "cpu")
         self.assertEqual(calls, ["DirectML", "CPU"])
         self.assertTrue(any("did not initialize" in s and "CPU" in s for s in self.logs))
@@ -216,10 +235,12 @@ class GpuPolicyTests(unittest.TestCase):
         ort = FakeOrt([policy.CPU, "DmlExecutionProvider"])
         ort.gpu_run_fails_at = 2
         attempts = []
+
         def work(manager):
             session = manager.create_session("m")
             attempts.append(manager.provider)
             return [session.run(None, {})[0] for _ in range(3)]
+
         result = policy.run_with_cpu_fallback(ort, "DirectML", work, self.logs.append)
         self.assertEqual(result, ["cpu", "cpu", "cpu"])
         self.assertEqual(attempts, ["DirectML", "CPU"])
@@ -230,14 +251,18 @@ class GpuPolicyTests(unittest.TestCase):
         ort.gpu_run_fails_at = 1
         ort.cpu_run_fails = True
         with self.assertRaisesRegex(RuntimeError, "device lost.*CPU retry also failed.*bad input shape"):
-            policy.run_with_cpu_fallback(ort, "DirectML", lambda mgr: mgr.create_session("m").run(None, {}), self.logs.append)
+            policy.run_with_cpu_fallback(
+                ort, "DirectML", lambda mgr: mgr.create_session("m").run(None, {}), self.logs.append
+            )
         self.assertEqual(len(ort.created), 2)
 
     def test_cpu_error_does_not_request_gpu_or_retry_again(self):
         ort = FakeOrt([policy.CPU, "DmlExecutionProvider"])
         ort.cpu_run_fails = True
         with self.assertRaisesRegex(ValueError, "bad input shape"):
-            policy.run_with_cpu_fallback(ort, "CPU", lambda mgr: mgr.create_session("m").run(None, {}), self.logs.append)
+            policy.run_with_cpu_fallback(
+                ort, "CPU", lambda mgr: mgr.create_session("m").run(None, {}), self.logs.append
+            )
         self.assertEqual(len(ort.created), 1)
 
     def test_invalid_provider_is_never_silently_treated_as_cpu(self):

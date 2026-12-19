@@ -35,7 +35,8 @@
 // The release build of Windows is a window application; its console (the terminal it was started
 // from, or the window of the setting) is managed by the `console` module.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-// The console functions of Windows are the only unsafe calls (`console::platform`).
+// The console functions of Windows (`console::platform`) and the calls of AppKit (`macmenu`,
+// `macopen`) are the only unsafe code.
 #![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -43,6 +44,8 @@
 mod console;
 #[cfg(target_os = "macos")]
 mod macmenu;
+#[cfg(target_os = "macos")]
+mod macopen;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -263,6 +266,10 @@ fn fade_painted_layers(ctx: &egui::Context, opacity: f32) {
 impl eframe::App for AstroTWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        for f in macopen::take() {
+            self.app.open_file(&f);
+        }
         self.console.sync(self.app.settings.console_window);
         for line in self.console.typed() {
             if line.eq_ignore_ascii_case("exit") || line.eq_ignore_ascii_case("quit") {
@@ -359,6 +366,8 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 });
     }
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    macopen::install(&files);
     let result = eframe::run_native(
         "AstroT",
         options,
@@ -391,10 +400,10 @@ fn main() -> eframe::Result {
             // The commands print while they run, in the console and in the window that asked.
             astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
             for f in &files {
-                if let Err(e) = app.open_path(f) {
-                    app.session.log(astrot_ui::session::LogLevel::Error, format!("{f}: {e}"));
-                }
+                app.open_file(f);
             }
+            #[cfg(target_os = "macos")]
+            macopen::set_context(cc.egui_ctx.clone());
             let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
             Ok(Box::new(AstroTWindow { app, jobs, queued: Vec::new(), waiting_frames: Vec::new(), closing_since: None, console }))
         }),

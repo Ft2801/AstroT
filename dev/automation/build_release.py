@@ -33,21 +33,39 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 import time
 from pathlib import Path
 
-from common import ROOT, Report, ci_defaults, check_windows_crt_environment, host_details, machine, prepare_data, require_native_target, sha256, smoke_bundled_runtime, toolchain, verify_packaged_licenses, workspace_version
+from common import (
+    ROOT,
+    Report,
+    ci_defaults,
+    check_windows_crt_environment,
+    host_details,
+    machine,
+    prepare_data,
+    require_native_target,
+    sha256,
+    smoke_bundled_runtime,
+    toolchain,
+    verify_packaged_licenses,
+    workspace_version,
+)
 
 
 def expected_files(version: str, target: str) -> list[str]:
     arch = target.split("-")[0]
     arch_label = "arm64" if arch == "aarch64" else "x86_64"
+    # The installer first, then the portable package of the same build.
     if target.endswith("-pc-windows-msvc"):
-        return [f"AstroT-{version}-windows-{arch_label}.msi"]
+        return [f"AstroT-{version}-windows-{arch_label}.msi", f"AstroT-{version}-windows-{arch_label}-portable.zip"]
     if target.endswith("-apple-darwin"):
-        return [f"AstroT-{version}-macos-{arch_label}.dmg"]
+        return [f"AstroT-{version}-macos-{arch_label}.dmg", f"AstroT-{version}-macos-{arch_label}-portable.zip"]
     if target.endswith("-unknown-linux-gnu"):
-        return [f"AstroT-{version}-linux-{arch_label}.deb"]
+        # The AppImage (named by the architecture, as the update check looks for it) and the
+        # Debian package.
+        return [f"AstroT-{version}-{arch}.AppImage", f"AstroT-{version}-linux-{arch_label}.deb"]
     raise ValueError(f"unsupported target: {target}")
 
 
@@ -100,7 +118,7 @@ def msiexec_log_excerpt(log: Path, limit: int = 5200) -> str:
     first = next((index for index, line in enumerate(lines) if failure.search(line)), None)
     if first is None:
         return "\n".join(lines)[-limit:]
-    window = lines[max(0, first - 40):first + 3]
+    window = lines[max(0, first - 40) : first + 3]
     return "\n".join(window)[-limit:]
 
 
@@ -124,7 +142,9 @@ def windows_installed_smoke(setup: Path) -> None:
             # A full disk fails InstallFiles with the same 1603 as any other fatal error: the free
             # space of the installation drive tells the two apart without another run.
             try:
-                free = f"; free on {log.parent.anchor or '/'}: {shutil.disk_usage(log.parent).free // (1024 * 1024)} MiB"
+                free = (
+                    f"; free on {log.parent.anchor or '/'}: {shutil.disk_usage(log.parent).free // (1024 * 1024)} MiB"
+                )
             except OSError:
                 free = ""
             raise RuntimeError(f"msiexec install -> exit {proc.returncode}{free}\n{msiexec_log_excerpt(log)}")
@@ -138,9 +158,13 @@ def windows_installed_smoke(setup: Path) -> None:
 
 
 def macos_dmg_smoke(image: Path) -> None:
-    attached = subprocess.run(["hdiutil", "attach", "-plist", "-nobrowse", "-readonly", str(image)], cwd=ROOT, capture_output=True, check=True)
+    attached = subprocess.run(
+        ["hdiutil", "attach", "-plist", "-nobrowse", "-readonly", str(image)], cwd=ROOT, capture_output=True, check=True
+    )
     info = plistlib.loads(attached.stdout)
-    mount = next((entity.get("mount-point") for entity in info.get("system-entities", []) if entity.get("mount-point")), None)
+    mount = next(
+        (entity.get("mount-point") for entity in info.get("system-entities", []) if entity.get("mount-point")), None
+    )
     if not mount:
         raise ValueError("hdiutil did not report a mount point")
     try:
@@ -148,7 +172,9 @@ def macos_dmg_smoke(image: Path) -> None:
         verify_packaged_licenses(bundle / "Contents/Resources/docs/docs/licenses")
         env = os.environ.copy()
         env.pop("ASTROT_DATA_DIR", None)
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(bundle)], cwd=ROOT, env=env, check=True)
+        subprocess.run(
+            ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(bundle)], cwd=ROOT, env=env, check=True
+        )
         subprocess.run([str(bundle / "Contents/MacOS/astrot-cli"), "--version"], cwd=ROOT, env=env, check=True)
         python = next((bundle / "Contents/Resources").glob("python-*/bin/python3"), None)
         if python is None:
@@ -178,10 +204,46 @@ def appimage_contents_smoke(image: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="astrot-appimage-smoke-") as tmp:
         env = os.environ.copy()
         env.pop("ASTROT_DATA_DIR", None)
-        subprocess.run([str(image.resolve()), "--appimage-extract"], cwd=tmp, env=env, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [str(image.resolve()), "--appimage-extract"], cwd=tmp, env=env, check=True, stdout=subprocess.DEVNULL
+        )
         package = Path(tmp) / "squashfs-root/usr"
         verify_packaged_licenses(package / "share/doc/astrot/docs/licenses")
         smoke_bundled_runtime(package / "share/astrot/python/bin/python3", package / "share/astrot/scripts")
+
+
+def windows_portable_smoke(archive: Path) -> None:
+    """Unpack the portable package of Windows and run it from there: the programs at the top of the
+    folder, the marker of a portable copy, the notices and the bundled Python runtime."""
+    with tempfile.TemporaryDirectory(prefix="astrot-portable-smoke-") as tmp:
+        with zipfile.ZipFile(archive) as package:
+            bad = [n for n in package.namelist() if not n.startswith("AstroT/") or ".." in Path(n).parts]
+            if bad:
+                raise ValueError(f"entries outside the AstroT folder: {bad[:5]}")
+            package.extractall(tmp)
+        folder = Path(tmp) / "AstroT"
+        for name in ("astrot.exe", "astrot-cli.exe", "AstroT.portable"):
+            if not (folder / name).is_file():
+                raise ValueError(f"the portable package has no {name}")
+        env = os.environ.copy()
+        env.pop("ASTROT_DATA_DIR", None)
+        verify_packaged_licenses(folder / "docs/docs/licenses")
+        smoke_command([str(folder / "astrot-cli.exe"), "--version"], env, folder)
+        smoke_bundled_runtime(folder / "python/python.exe", folder / "scripts")
+
+
+def macos_portable_smoke(archive: Path) -> None:
+    """Unpack the portable package of macOS with `ditto` and run the bundle from there."""
+    with tempfile.TemporaryDirectory(prefix="astrot-portable-smoke-") as tmp:
+        subprocess.run(["ditto", "-x", "-k", str(archive), tmp], cwd=ROOT, check=True)
+        bundle = Path(tmp) / "AstroT.app"
+        env = os.environ.copy()
+        env.pop("ASTROT_DATA_DIR", None)
+        subprocess.run(
+            ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(bundle)], cwd=ROOT, env=env, check=True
+        )
+        smoke_command([str(bundle / "Contents/MacOS/astrot-cli"), "--version"], env, Path(tmp))
+        verify_packaged_licenses(bundle / "Contents/Resources/docs/docs/licenses")
 
 
 def main() -> int:
@@ -209,20 +271,44 @@ def main() -> int:
     report.call("Windows CRT configuration", lambda: check_windows_crt_environment(target))
     toolchain(report, args.github, target)
     version = ""
+
     def read_version() -> None:
         nonlocal version
         version = workspace_version()
         print(f"Workspace version: {version}; release tag: v{version}", flush=True)
+
     report.call("Release version", read_version)
     # The pictures of the installers carry the version: they are rendered again for every build, so a
     # version change made without set_version.py cannot ship the pictures of the previous one.
     report.run("Installer pictures", [sys.executable, "packaging/scripts/make_assets.py"], ("Release version",))
     names = expected_files(version, target) if report.ok("Release version") else []
-    report.call("Clean previous target packages", lambda: clean_previous_outputs(ROOT / "dist", names, target), ("Release version",))
+    report.call(
+        "Clean previous target packages",
+        lambda: clean_previous_outputs(ROOT / "dist", names, target),
+        ("Release version",),
+    )
     prepare_data(report)
     # The whole test suite of this target ran in CI (the full checks or the native build), on the
     # same commit and the same kind of machine: the release only builds, packages and smoke-tests.
-    report.run("Dist binaries", ["cargo", "+stable", "build", "--profile", "dist", "--locked", "--keep-going", "-p", "astrot-app", "-p", "astrot-cli", "--target", target], ("Rust compiler host", "Windows CRT configuration"))
+    report.run(
+        "Dist binaries",
+        [
+            "cargo",
+            "+stable",
+            "build",
+            "--profile",
+            "dist",
+            "--locked",
+            "--keep-going",
+            "-p",
+            "astrot-app",
+            "-p",
+            "astrot-cli",
+            "--target",
+            target,
+        ],
+        ("Rust compiler host", "Windows CRT configuration"),
+    )
     binary_dir = ROOT / "target" / target / "dist"
     cli = binary_dir / ("astrot-cli.exe" if system == "windows" else "astrot-cli")
     report.run("Dist CLI smoke", [str(cli), "--version"], ("Dist binaries",))
@@ -243,40 +329,117 @@ def main() -> int:
     fftw_dir = ROOT / "deps/fftw" / (arch if system == "windows" else target + "/lib")
     fftw_env = os.environ.copy()
     fftw_env["ASTROT_FFTW_DIR"] = str(fftw_dir)
-    report.run("FFTW runtime tests", ["cargo", "+stable", "test", "--locked", "-p", "astrot-fftw", "--target", target, "--lib", "--", "--include-ignored"], ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"), fftw_env)
-    base = ("Release version", "Installer pictures", "Clean previous target packages", "Dist binaries", "Verified data from data.lock", "Bundled Python runtime", "FFTW libraries", "FFTW runtime tests")
+    report.run(
+        "FFTW runtime tests",
+        [
+            "cargo",
+            "+stable",
+            "test",
+            "--locked",
+            "-p",
+            "astrot-fftw",
+            "--target",
+            target,
+            "--lib",
+            "--",
+            "--include-ignored",
+        ],
+        ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"),
+        fftw_env,
+    )
+    base = (
+        "Release version",
+        "Installer pictures",
+        "Clean previous target packages",
+        "Dist binaries",
+        "Verified data from data.lock",
+        "Bundled Python runtime",
+        "FFTW libraries",
+        "FFTW runtime tests",
+    )
     if system == "macos":
         fftw_arch = "arm64" if arch == "aarch64" else "x86_64"
-        report.run("FFTW binary compatibility", [sys.executable, "packaging/python/check_macos_runtime.py", f"deps/fftw/{target}/lib", "--arch", fftw_arch, "--max-minimum", "14.0"], ("FFTW libraries",))
+        report.run(
+            "FFTW binary compatibility",
+            [
+                sys.executable,
+                "packaging/python/check_macos_runtime.py",
+                f"deps/fftw/{target}/lib",
+                "--arch",
+                fftw_arch,
+                "--max-minimum",
+                "14.0",
+            ],
+            ("FFTW libraries",),
+        )
         base += ("FFTW binary compatibility",)
     if system == "windows":
-        report.run("Windows installer", ["cmd.exe", "/d", "/c", "packaging\\windows\\build_installer.bat", version, target], base)
+        report.run(
+            "Windows installer",
+            ["cmd.exe", "/d", "/c", "packaging\\windows\\build_installer.bat", version, target],
+            base,
+        )
         if args.github:
-            report.call("Installed Windows smoke", lambda: windows_installed_smoke(ROOT / "dist" / names[0]), ("Windows installer",))
+            report.call(
+                "Installed Windows smoke",
+                lambda: windows_installed_smoke(ROOT / "dist" / names[0]),
+                ("Windows installer",),
+            )
         else:
             print("Installed Windows smoke: GitHub disposable runner only; not installed on the local PC.", flush=True)
-        packages = ("Windows installer",)
+        report.call(
+            "Portable Windows smoke", lambda: windows_portable_smoke(ROOT / "dist" / names[1]), ("Windows installer",)
+        )
+        packages = ("Windows installer", "Portable Windows smoke")
         if args.github:
             packages += ("Installed Windows smoke",)
     elif system == "macos":
         report.run("macOS disk image", ["bash", "packaging/macos/package_macos.sh", version, target], base)
         report.call("macOS disk image smoke", lambda: macos_dmg_smoke(ROOT / "dist" / names[0]), ("macOS disk image",))
-        packages = ("macOS disk image", "macOS disk image smoke")
+        report.call(
+            "Portable macOS smoke", lambda: macos_portable_smoke(ROOT / "dist" / names[1]), ("macOS disk image",)
+        )
+        packages = ("macOS disk image", "macOS disk image smoke", "Portable macOS smoke")
     else:
-        report.run("Debian package", ["bash", "packaging/linux/package_linux.sh", version, arch, target, "deb"], base)
+        report.run("Linux packages", ["bash", "packaging/linux/package_linux.sh", version, arch, target], base)
+        appimage = next((n for n in names if n.endswith(".AppImage")), "missing.AppImage")
+        deb = next((n for n in names if n.endswith(".deb")), "missing.deb")
+        report.call("AppImage contents", lambda: appimage_contents_smoke(ROOT / "dist" / appimage), ("Linux packages",))
         clean_env = os.environ.copy()
         clean_env.pop("ASTROT_DATA_DIR", None)
         if args.github:
-            report.run("Install Debian package", ["apt-get", "install", "-y", "./dist/" + names[0] if names else "missing"], ("Debian package",))
+            report.run("Install Debian package", ["apt-get", "install", "-y", "./dist/" + deb], ("Linux packages",))
             report.run("Installed Debian CLI", ["astrot-cli", "--version"], ("Install Debian package",), clean_env)
-            report.call("Installed Debian Python", lambda: smoke_bundled_runtime(Path("/usr/share/astrot/python/bin/python3"), Path("/usr/share/astrot/scripts")), ("Install Debian package",))
-            report.call("Installed Debian notices", lambda: verify_packaged_licenses(Path("/usr/share/doc/astrot/docs/licenses")), ("Install Debian package",))
+            report.call(
+                "Installed Debian Python",
+                lambda: smoke_bundled_runtime(
+                    Path("/usr/share/astrot/python/bin/python3"), Path("/usr/share/astrot/scripts")
+                ),
+                ("Install Debian package",),
+            )
+            report.call(
+                "Installed Debian notices",
+                lambda: verify_packaged_licenses(Path("/usr/share/doc/astrot/docs/licenses")),
+                ("Install Debian package",),
+            )
         else:
-            print("Debian installation smoke: GitHub disposable container only; not installed on the local PC.", flush=True)
-        packages = ("Debian package",)
+            print(
+                "Debian installation smoke: GitHub disposable container only; not installed on the local PC.",
+                flush=True,
+            )
+        packages = ("Linux packages", "AppImage contents")
         if args.github:
-            packages += ("Install Debian package", "Installed Debian CLI", "Installed Debian Python", "Installed Debian notices")
-    report.call("Required packages and checksums", lambda: verify_files(names, target), packages + ("Release version", "Binary compatibility", "Dist CLI smoke"))
+            packages += (
+                "Install Debian package",
+                "Installed Debian CLI",
+                "Installed Debian Python",
+                "Installed Debian notices",
+            )
+    report.call(
+        "Required packages and checksums",
+        lambda: verify_files(names, target),
+        packages + ("Release version", "Binary compatibility", "Dist CLI smoke"),
+    )
     return report.finish()
 
 

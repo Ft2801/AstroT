@@ -39,7 +39,8 @@ use crate::app::{AstroTApp, Pending};
 use crate::state::WindowKind;
 
 /// What the Live Stacking window holds.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LiveStackForm {
     /// The folder the camera writes its frames to.
     pub folder: String,
@@ -56,6 +57,88 @@ pub struct LiveStackForm {
     pub log: Vec<String>,
     /// The image window document of the stack.
     pub doc: Option<u64>,
+    /// `start_ls -maxfwhm=`: frames whose stars are wider are not stacked.
+    pub cull_fwhm: bool,
+    pub max_fwhm: f64,
+    /// `start_ls -minround=`: frames whose stars are less round are not stacked.
+    pub cull_round: bool,
+    pub min_round: f64,
+    /// `start_ls -minstars=`: frames with fewer stars are not stacked.
+    pub cull_stars: bool,
+    pub min_stars: f64,
+    /// `start_ls -weighted`.
+    pub weighted: bool,
+    /// `start_ls -filters`: one stack per filter of a mono camera, composed in colour.
+    pub by_filter: bool,
+    /// `start_ls -palette=`, one of [`PALETTES`].
+    pub palette: String,
+    /// The frames of the session and their measures.
+    pub history: Vec<astrot_engine::LiveFrame>,
+    /// The measure the plot shows, one of [`METRICS`].
+    pub metric: usize,
+}
+
+impl Default for LiveStackForm {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            dark: String::new(),
+            flat: String::new(),
+            rotate: false,
+            running: false,
+            frames: 0,
+            rejected: 0,
+            last: String::new(),
+            log: Vec::new(),
+            doc: None,
+            cull_fwhm: false,
+            max_fwhm: 8.0,
+            cull_round: false,
+            min_round: 0.6,
+            cull_stars: false,
+            min_stars: 20.0,
+            weighted: false,
+            by_filter: false,
+            palette: "natural".into(),
+            history: Vec::new(),
+            metric: 0,
+        }
+    }
+}
+
+/// The palettes of the colour composition of the filters: value and label.
+pub const PALETTES: [(&str, &str); 3] = [("natural", "Natural (from the filters there are)"), ("sho", "SHO (Hubble)"), ("hoo", "HOO")];
+
+/// The hover texts of the settings.
+const TIP_ROTATE: &str = "Registers each frame with a rotation as well as a shift: for an alt-azimuth mount, which turns the field during the night, and after a meridian flip.";
+const TIP_FWHM: &str = "A frame whose stars are wider than this, in pixels, is not stacked: passing clouds, wind, a lost focus. The first frame is always kept.";
+const TIP_ROUND: &str =
+    "A frame whose stars are less round than this (1 is a perfect circle) is not stacked: trailed stars from a tracking or guiding error.";
+const TIP_STARS: &str = "A frame where fewer stars than this are found is not stacked: clouds, dew on the optics, a closed dome.";
+const TIP_WEIGHT: &str = "Each frame counts in the stack by the sharpness of its stars against the first frame: a frame with stars twice as wide counts a quarter.";
+const TIP_FILTERS: &str = "For a mono camera with a filter wheel: the FILTER keyword of each frame chooses its stack, every stack is aligned on the first frame and the stacks are shown together in colour.";
+const TIP_PALETTE: &str = "How the stacks of the filters become one colour image: Natural uses the filters there are (L, R, G, B, Ha, OIII, SII), SHO puts SII in red, Ha in green and OIII in blue, HOO puts Ha in red and OIII in green and blue.";
+
+/// The measures of the frame plot.
+pub const METRICS: [&str; 5] = ["FWHM", "Roundness", "Star Count", "Background", "Weight"];
+
+/// The plot series of a measure: `(frame number, value)` for every frame that has one, and
+/// whether the frame was left out of the stack.
+fn metric_series(history: &[astrot_engine::LiveFrame], metric: usize) -> (Vec<(f64, f64)>, Vec<bool>) {
+    history
+        .iter()
+        .filter(|f| f.fwhm > 0.0 || f.stars > 0)
+        .map(|f| {
+            let v = match metric {
+                1 => f.roundness,
+                2 => f.stars as f32,
+                3 => f.background,
+                4 => f.weight,
+                _ => f.fwhm,
+            };
+            ((f.number as f64, f64::from(v)), f.status != astrot_engine::LiveFrameStatus::Stacked)
+        })
+        .unzip()
 }
 
 /// The image the loop published on the last tick (the stack it is building).
@@ -94,7 +177,12 @@ impl LiveRun {
 
     /// The stack published by the loop since the last tick, if it changed.
     fn current_stack(&self) -> Option<astrot_core::Image> {
-        self.shared.lock().ok().and_then(|mut g| g.take())
+        self.control.as_ref().and_then(|c| c.take_image()).or_else(|| self.shared.lock().ok().and_then(|mut g| g.take()))
+    }
+
+    /// The frames of the session and their measures.
+    fn history(&self) -> Vec<astrot_engine::LiveFrame> {
+        self.control.as_ref().map(|c| c.history()).unwrap_or_default()
     }
 }
 
@@ -105,7 +193,7 @@ impl AstroTApp {
             self.state.activate(existing);
             return;
         }
-        self.state.add_window("Live Stacking", WindowKind::LiveStack(Box::default()), [560.0, 476.0]);
+        self.state.add_window("Live Stacking", WindowKind::LiveStack(Box::default()), [1180.0, 720.0]);
     }
 
     /// A path row of the window: the text and its Browse button (`key` of the picker).
@@ -127,64 +215,168 @@ impl AstroTApp {
         qt::style(ui);
         let busy = f.running;
         let (mut start, mut stop, mut save, mut close) = (false, false, false, false);
-        ui.add_enabled_ui(!busy, |ui| {
-            qt::group(ui, crate::l10n::t("Watch Folder"), |ui| {
-                let mut folder = f.folder.clone();
-                self.live_path_row(ui, id, "Folder:", &mut folder, "live_folder_dir");
-                f.folder = folder;
+        // The settings on the left, what the session does on the right.
+        ui.columns(2, |cols| {
+            cols[0].with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    qt::group(ui, crate::l10n::t("Watch Folder"), |ui| {
+                        let mut folder = f.folder.clone();
+                        self.live_path_row(ui, id, "Folder:", &mut folder, "live_folder_dir");
+                        f.folder = folder;
+                    });
+                    qt::group(ui, crate::l10n::t("Calibration"), |ui| {
+                        let (mut dark, mut flat) = (f.dark.clone(), f.flat.clone());
+                        self.live_path_row(ui, id, "Master dark:", &mut dark, "live_dark");
+                        self.live_path_row(ui, id, "Master flat:", &mut flat, "live_flat");
+                        (f.dark, f.flat) = (dark, flat);
+                    });
+                    qt::group(ui, crate::l10n::t("Registration"), |ui| {
+                        qt::check(ui, &mut f.rotate, "Allow rotation (field rotation, meridian flip)")
+                            .on_hover_text(crate::l10n::t(TIP_ROTATE));
+                    });
+                    qt::group(ui, crate::l10n::t("Frame Quality"), |ui| {
+                        let limit =
+                            |ui: &mut egui::Ui, on: &mut bool, value: &mut f64, text: &str, range: (f64, f64, usize, f64), tip: &str| {
+                                qt::row(ui, |ui| {
+                                    qt::check(ui, on, text).on_hover_text(crate::l10n::t(tip));
+                                    ui.add_enabled_ui(*on, |ui| qt::spin_suffix(ui, value, range, 90.0, ""))
+                                        .response
+                                        .on_hover_text(crate::l10n::t(tip));
+                                });
+                            };
+                        limit(
+                            ui,
+                            &mut f.cull_fwhm,
+                            &mut f.max_fwhm,
+                            "Leave out frames with a FWHM (px) over",
+                            (1.0, 50.0, 1, 0.5),
+                            TIP_FWHM,
+                        );
+                        limit(
+                            ui,
+                            &mut f.cull_round,
+                            &mut f.min_round,
+                            "Leave out frames with a roundness under",
+                            (0.05, 1.0, 2, 0.05),
+                            TIP_ROUND,
+                        );
+                        limit(
+                            ui,
+                            &mut f.cull_stars,
+                            &mut f.min_stars,
+                            "Leave out frames with fewer stars than",
+                            (1.0, 200.0, 0, 1.0),
+                            TIP_STARS,
+                        );
+                        qt::check(ui, &mut f.weighted, "Weight frames by the sharpness of their stars")
+                            .on_hover_text(crate::l10n::t(TIP_WEIGHT));
+                    });
+                    qt::group(ui, crate::l10n::t("Filters"), |ui| {
+                        qt::check(ui, &mut f.by_filter, "One stack per filter (mono camera), shown in colour")
+                            .on_hover_text(crate::l10n::t(TIP_FILTERS));
+                        ui.add_enabled_ui(f.by_filter, |ui| {
+                            qt::row(ui, |ui| {
+                                qt::label(ui, "Palette:");
+                                let options: Vec<(String, String)> =
+                                    PALETTES.iter().map(|(v, l)| ((*v).to_string(), crate::l10n::t(l).to_string())).collect();
+                                qt::combo_with_response(ui, ("live_palette", id), &mut f.palette, &options, 260.0)
+                                    .1
+                                    .on_hover_text(crate::l10n::t(TIP_PALETTE));
+                            });
+                        });
+                    });
+                });
             });
-            qt::group(ui, crate::l10n::t("Calibration"), |ui| {
-                let (mut dark, mut flat) = (f.dark.clone(), f.flat.clone());
-                self.live_path_row(ui, id, "Master dark:", &mut dark, "live_dark");
-                self.live_path_row(ui, id, "Master flat:", &mut flat, "live_flat");
-                (f.dark, f.flat) = (dark, flat);
-            });
-            qt::group(ui, crate::l10n::t("Registration"), |ui| {
-                qt::check(ui, &mut f.rotate, "Allow rotation (field rotation, meridian flip)");
-            });
-        });
-        qt::group(ui, crate::l10n::t("Status"), |ui| {
-            qt::row(ui, |ui| {
-                qt::label(ui, &format!("{} {}", crate::l10n::t("Frames stacked:"), f.frames));
-                ui.add_space(24.0);
-                qt::label(ui, &format!("{} {}", crate::l10n::t("Rejected:"), f.rejected));
-                ui.add_space(24.0);
-                let state = if f.running { "Watching..." } else { "Stopped" };
-                ui.label(egui::RichText::new(crate::l10n::t(state)).color(if f.running {
-                    qt::HIGHLIGHT
-                } else {
-                    egui::Color32::from_gray(150)
-                }));
-            });
-            if !f.last.is_empty() {
-                qt::name_label(ui, &crate::l10n::t_dyn(&format!("Last frame: {}", f.last)));
-            }
-            egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(("live.log", id))
-                    .max_height(110.0)
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for line in &f.log {
-                            ui.label(
-                                egui::RichText::new(crate::l10n::t(line))
-                                    .monospace()
-                                    .size(crate::theme::TEXT)
-                                    .color(egui::Color32::from_gray(200)),
-                            );
+            cols[1].with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                qt::group(ui, crate::l10n::t("Status"), |ui| {
+                    qt::row(ui, |ui| {
+                        qt::label(ui, &format!("{} {}", crate::l10n::t("Frames stacked:"), f.frames));
+                        ui.add_space(24.0);
+                        qt::label(ui, &format!("{} {}", crate::l10n::t("Rejected:"), f.rejected));
+                        ui.add_space(24.0);
+                        let state = if f.running { "Watching..." } else { "Stopped" };
+                        ui.label(egui::RichText::new(crate::l10n::t(state)).color(if f.running {
+                            qt::HIGHLIGHT
+                        } else {
+                            egui::Color32::from_gray(150)
+                        }));
+                    });
+                    if !f.last.is_empty() {
+                        qt::name_label(ui, &crate::l10n::t_dyn(&format!("Last frame: {}", f.last)));
+                    }
+                    egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("live.log", id))
+                            .max_height(110.0)
+                            .stick_to_bottom(true)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for line in &f.log {
+                                    ui.label(
+                                        egui::RichText::new(crate::l10n::t(line))
+                                            .monospace()
+                                            .size(crate::theme::TEXT)
+                                            .color(egui::Color32::from_gray(200)),
+                                    );
+                                }
+                            });
+                    });
+                });
+                qt::group(ui, crate::l10n::t("Frames"), |ui| {
+                    qt::row(ui, |ui| {
+                        qt::label(ui, "Measure:");
+                        let options: Vec<(String, String)> =
+                            METRICS.iter().enumerate().map(|(i, m)| (i.to_string(), crate::l10n::t(m).to_string())).collect();
+                        let mut current = f.metric.to_string();
+                        if qt::combo(ui, ("live_metric", id), &mut current, &options, 160.0) {
+                            f.metric = current.parse().unwrap_or(0);
+                        }
+                        let left_out = f.history.iter().filter(|h| h.status != astrot_engine::LiveFrameStatus::Stacked).count();
+                        if left_out > 0 {
+                            ui.add_space(12.0);
+                            qt::label(ui, &format!("{} {left_out}", crate::l10n::t("Left out (red):")));
                         }
                     });
+                    let (series, out) = metric_series(&f.history, f.metric);
+                    if series.is_empty() {
+                        qt::label(ui, "The measures of the frames appear from the second frame.");
+                    } else {
+                        let mut pick = None;
+                        crate::seqtools::draw_series_plot(ui, &series, &out, &mut pick);
+                        if let Some(i) = pick
+                            && let Some(fr) = f.history.iter().filter(|h| h.fwhm > 0.0 || h.stars > 0).nth(i)
+                        {
+                            let mut text = format!(
+                                "#{} {}  FWHM {:.2}  {} {:.2}  {} {}  {} {:.2}",
+                                fr.number,
+                                fr.file,
+                                fr.fwhm,
+                                crate::l10n::t("Roundness"),
+                                fr.roundness,
+                                crate::l10n::t("Star Count"),
+                                fr.stars,
+                                crate::l10n::t("Weight"),
+                                fr.weight
+                            );
+                            if !fr.reason.is_empty() {
+                                text.push_str(&format!("  ({})", fr.reason));
+                            }
+                            f.last = text;
+                        }
+                    }
+                });
             });
         });
         ui.add_space(qt::SPACING);
         qt::row(ui, |ui| {
-            if f.running {
+            let (key, button) = if f.running {
                 // Stop answers while the session runs: the settings above are what `busy` locks
-                stop = qt::button(ui, "Stop", false).clicked();
+                ("stop", qt::button(ui, "Stop", false))
             } else {
-                start = qt::button(ui, "Start", false).clicked();
-            }
+                ("start", qt::button(ui, "Start", false))
+            };
+            (start, stop) = (key == "start" && button.clicked(), key == "stop" && button.clicked());
+            self.note_rect(&format!("window.{id}.{key}"), button.rect);
             ui.add_enabled_ui(f.doc.is_some_and(|d| self.session.doc(d).is_some()), |ui| {
                 save = qt::button(ui, "Save Stack...", false).clicked();
             });
@@ -238,6 +430,22 @@ impl AstroTApp {
         if f.rotate {
             args.push("-rotate".into());
         }
+        if f.cull_fwhm {
+            args.push(format!("-maxfwhm={}", f.max_fwhm));
+        }
+        if f.cull_round {
+            args.push(format!("-minround={}", f.min_round));
+        }
+        if f.cull_stars {
+            args.push(format!("-minstars={}", f.min_stars.round()));
+        }
+        if f.weighted {
+            args.push("-weighted".into());
+        }
+        if f.by_filter {
+            args.push("-filters".into());
+            args.push(format!("-palette={}", f.palette));
+        }
         let mut engine = astrot_engine::Engine::new();
         engine.cwd = dir.clone();
         let out = match engine.exec_line(&format!("start_ls {}", args.join(" "))) {
@@ -255,6 +463,7 @@ impl AstroTApp {
         f.running = true;
         (f.frames, f.rejected) = (0, 0);
         f.last.clear();
+        f.history.clear();
         f.log.push(format!("Watching {}", dir.display()));
         let control = engine.live_control.clone();
         let shared: SharedImage = Arc::new(Mutex::new(None));
@@ -293,13 +502,16 @@ impl AstroTApp {
     fn live_tick(&mut self, id: u64, f: &mut LiveStackForm) {
         // The state of the worker is read in a short scope: showing the stack borrows the
         // session, and a stack shown while a frame is processed must not wait for the worker.
-        let (progress, stack, finished, job) = {
+        let (progress, stack, finished, job, history) = {
             let Some(run) = self.live_runs.get_mut(&id) else { return };
             let stack = run.current_stack();
             let finished = run.job.as_ref().is_some_and(std::thread::JoinHandle::is_finished);
             let job = finished.then(|| run.job.take()).flatten();
-            (run.progress(), stack, finished, job)
+            (run.progress(), stack, finished, job, run.history())
         };
+        if f.running && history.len() != f.history.len() {
+            f.history = history;
+        }
         // The engine loop publishes its progress on every poll: the window follows it as the
         // frames are stacked, without waiting for a frame to finish.
         let (frames, rejected, error) = progress;
@@ -326,6 +538,7 @@ impl AstroTApp {
             Ok((engine, shared, result)) => {
                 if let Some(state) = engine.live_stack_state.as_ref() {
                     (f.frames, f.rejected) = (state.count, state.rejected);
+                    f.history = state.history.clone();
                 }
                 match result {
                     Ok((image, messages)) => {

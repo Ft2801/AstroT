@@ -144,6 +144,33 @@ pub(super) fn crop_image(img: &astrot_core::Image, c: [usize; 4], plan_frame: bo
     Ok((out, a))
 }
 
+fn parse_autocrop(args: &[String]) -> Result<Value> {
+    let mut margin = 0;
+    for a in args {
+        if let Some(v) = a.strip_prefix("-margin=") {
+            margin = words::uint(v, "margin")?;
+        } else {
+            return Err(Error::param("autocrop", format!("Unknown parameter {a}, aborting.")));
+        }
+    }
+    Ok(json!({ "margin": margin }))
+}
+
+/// Crop a stack to the largest rectangle that holds data on every side: the empty borders that
+/// frames which did not cover the whole canvas leave (zero or not a number, connected to the
+/// edge) are cut away, `margin` more pixels on every side. The astrometric solution follows.
+fn exec_autocrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let margin = p.get("margin").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let img = e.image()?;
+    let (iw, ih) = (img.width(), img.height());
+    let Some(r) = astrot_ops::autocrop::covered_rect(img, margin) else {
+        return Ok(Outcome::msg(format!("Autocrop: no empty border to remove ({iw}x{ih} kept)")));
+    };
+    let (out, [x, y, w, h]) = crop_image(img, [r.x, r.y, r.width, r.height], false)?;
+    e.image = Some(out);
+    Ok(Outcome::msg(format!("Autocrop: {iw}x{ih} -> {w}x{h} (x={x}, y={y} from the top)")))
+}
+
 /// The engine `process_crop`: a selection (`boxselect`) takes precedence over the coordinates.
 fn exec_crop(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let c: CropCmd = de(p)?;
@@ -830,6 +857,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_crop,
             exec_crop,
         ),
+        CommandSpec {
+            name: "autocrop",
+            aliases: &["auto_crop"],
+            usage: "autocrop [-margin=px]",
+            summary: "Crop to the largest rectangle with data on every side (the empty borders of a stack)",
+            origins: &[Application, Engine],
+            needs_image: true,
+            records_history: true,
+            parse: parse_autocrop,
+            exec: exec_autocrop,
+            params: &[],
+        },
         s(
             "mirror",
             &["mirrorx", "mirrory", "flip_vertical", "flip_horizontal"],

@@ -877,6 +877,22 @@ impl AstroTApp {
         text
     }
 
+    /// A file handed to the application by the system (the arguments of the command line, a
+    /// double click in the file manager, Open With): a workspace project opens as a project, a
+    /// script in the Script Runner, anything else as images. A failure is written to the log.
+    pub fn open_file(&mut self, path: &str) {
+        let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "astrotproj" => self.project_file_chosen(crate::state::BrowserMode::ProjectOpen, path.to_string()),
+            "atsf" | "ssf" => self.open_script_file(path),
+            _ => {
+                if let Err(e) = self.open_path(path) {
+                    self.session.log(LogLevel::Error, format!("{path}: {e}"));
+                }
+            }
+        }
+    }
+
     pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
         // every image of the file in a window of its own; the window of the first is returned
         let docs = self.session.open_all(std::path::Path::new(path)).map_err(|e| e.to_string())?;

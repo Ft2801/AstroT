@@ -48,7 +48,18 @@ SPEC.loader.exec_module(setup)
 
 def marker_active(expression: str, environment: dict[str, str]) -> bool:
     tree = ast.parse(expression, mode="eval")
-    allowed = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.Compare, ast.Eq, ast.NotEq, ast.Name, ast.Load, ast.Constant)
+    allowed = (
+        ast.Expression,
+        ast.BoolOp,
+        ast.And,
+        ast.Or,
+        ast.Compare,
+        ast.Eq,
+        ast.NotEq,
+        ast.Name,
+        ast.Load,
+        ast.Constant,
+    )
     if any(not isinstance(node, allowed) for node in ast.walk(tree)):
         raise ValueError("unexpected requirement marker syntax")
     if any(isinstance(node, ast.Name) and node.id not in environment for node in ast.walk(tree)):
@@ -69,6 +80,7 @@ class PythonLockTests(unittest.TestCase):
                 self.assertEqual(metadata["python_version"], setup.PYTHON_VERSION)
                 targets.add(metadata["target_triple"])
                 paths = []
+
                 def collect(value):
                     if isinstance(value, dict):
                         for key, item in value.items():
@@ -80,6 +92,7 @@ class PythonLockTests(unittest.TestCase):
                     elif isinstance(value, list):
                         for item in value:
                             collect(item)
+
                 collect(metadata)
                 self.assertTrue(paths)
                 for name in set(paths):
@@ -94,13 +107,29 @@ class PythonLockTests(unittest.TestCase):
             python = root / "python"
             python.touch()
             for target, arch in (("x86_64", "x86_64"), ("aarch64", "arm64")):
-                with self.subTest(target=target), patch.object(setup, "host", return_value=("macos", target)), \
-                     patch.object(setup, "TARGET", target), patch.object(setup, "DEST", root), \
-                     patch.object(setup, "interpreter_path", return_value=python), patch.object(setup, "pip_check"), \
-                     patch.object(setup, "run") as run:
+                with (
+                    self.subTest(target=target),
+                    patch.object(setup, "host", return_value=("macos", target)),
+                    patch.object(setup, "TARGET", target),
+                    patch.object(setup, "DEST", root),
+                    patch.object(setup, "interpreter_path", return_value=python),
+                    patch.object(setup, "pip_check"),
+                    patch.object(setup, "run") as run,
+                ):
                     setup.check()
                 calls = [call.args for call in run.call_args_list]
-                self.assertIn((sys.executable, str(setup.MACOS_RUNTIME_CHECK), str(root), "--arch", arch, "--max-minimum", "14.0"), calls)
+                self.assertIn(
+                    (
+                        sys.executable,
+                        str(setup.MACOS_RUNTIME_CHECK),
+                        str(root),
+                        "--arch",
+                        arch,
+                        "--max-minimum",
+                        "14.0",
+                    ),
+                    calls,
+                )
 
     def test_linux_arm64_openblas_default_preserves_explicit_choice(self):
         source = setup.LINUX_ARM64_SITE.read_text(encoding="utf-8")
@@ -110,9 +139,12 @@ class PythonLockTests(unittest.TestCase):
             ("linux", "x86_64", None, None),
             ("darwin", "arm64", None, None),
         ):
-            with self.subTest(system=system, machine=machine), patch.object(sys, "platform", system), \
-                 patch.object(os, "uname", return_value=SimpleNamespace(machine=machine), create=True), \
-                 patch.dict(os.environ, {}, clear=True):
+            with (
+                self.subTest(system=system, machine=machine),
+                patch.object(sys, "platform", system),
+                patch.object(os, "uname", return_value=SimpleNamespace(machine=machine), create=True),
+                patch.dict(os.environ, {}, clear=True),
+            ):
                 if initial is not None:
                     os.environ["OPENBLAS_CORETYPE"] = initial
                 exec(compile(source, str(setup.LINUX_ARM64_SITE), "exec"), {})
@@ -126,11 +158,16 @@ class PythonLockTests(unittest.TestCase):
             python.touch()
             site = setup.linux_arm64_site_path(root)
             site.parent.mkdir(parents=True)
-            with patch.object(setup, "host", return_value=("linux", "aarch64")), \
-                 patch.object(setup, "TARGET", "aarch64"), patch.object(setup, "DEST", root), \
-                 patch.object(setup, "runtime_archive", return_value=root / "archive"), \
-                 patch.object(setup, "install_standalone"), patch.object(setup, "pip_install"), \
-                 patch.object(setup, "pip_check"), patch.object(setup, "run") as run:
+            with (
+                patch.object(setup, "host", return_value=("linux", "aarch64")),
+                patch.object(setup, "TARGET", "aarch64"),
+                patch.object(setup, "DEST", root),
+                patch.object(setup, "runtime_archive", return_value=root / "archive"),
+                patch.object(setup, "install_standalone"),
+                patch.object(setup, "pip_install"),
+                patch.object(setup, "pip_check"),
+                patch.object(setup, "run") as run,
+            ):
                 with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
                     setup.check()
                 setup.build()
@@ -162,7 +199,9 @@ class PythonLockTests(unittest.TestCase):
                     pin, sep, marker = line.partition(";")
                     if not sep or marker_active(marker.strip(), environment):
                         active.append(pin.strip())
-                self.assertEqual([x for x in active if x.startswith(("onnxruntime==", "onnxruntime-directml=="))], [expected_ort])
+                self.assertEqual(
+                    [x for x in active if x.startswith(("onnxruntime==", "onnxruntime-directml=="))], [expected_ort]
+                )
                 webgpu = [x for x in active if x.startswith("onnxruntime-ep-webgpu==")]
                 self.assertEqual(webgpu, ["onnxruntime-ep-webgpu==0.6.0"] if platform == "linux" else [])
                 self.assertEqual([x for x in active if x.startswith("opencv-python-headless")], [expected_cv])
@@ -210,7 +249,12 @@ class PythonLockTests(unittest.TestCase):
         self.assertTrue(lock.startswith(header))
 
     def test_every_frozen_entry_has_a_sha256_hash(self):
-        for filename in ("requirements.txt", "build-requirements.txt", "tools-requirements.txt", "cosmic-requirements.txt"):
+        for filename in (
+            "requirements.txt",
+            "build-requirements.txt",
+            "tools-requirements.txt",
+            "cosmic-requirements.txt",
+        ):
             with self.subTest(filename=filename):
                 text = (ROOT / "packaging/python" / filename).read_text(encoding="utf-8")
                 entries = re.split(r"(?m)(?=^[A-Za-z0-9][A-Za-z0-9_.-]*==)", text)
@@ -223,12 +267,17 @@ class PythonLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             lock = folder / "requirements.txt"
-            lock.write_text("pip==26.3 \\\n    --hash=sha256:" + "a" * 64 + "\nfixture==1 \\\n    --hash=sha256:" + "b" * 64 + "\n", encoding="utf-8")
+            lock.write_text(
+                "pip==26.3 \\\n    --hash=sha256:" + "a" * 64 + "\nfixture==1 \\\n    --hash=sha256:" + "b" * 64 + "\n",
+                encoding="utf-8",
+            )
             calls = []
+
             def fake_run(*args, **_kwargs):
                 command = list(args)
                 selected = Path(command[command.index("-r") + 1])
                 calls.append((command, selected.read_text(encoding="utf-8")))
+
             with patch.object(setup, "CACHE", folder / "cache"), patch.object(setup, "run", side_effect=fake_run):
                 setup.pip_install(Path("python"), lock)
             self.assertEqual(len(calls), 2)
@@ -245,13 +294,16 @@ class PythonLockTests(unittest.TestCase):
     def test_pip_check_accepts_only_the_optional_cosmic_clarity_dependencies(self):
         def result(text, code):
             return subprocess.CompletedProcess([], code, stdout=text)
+
         missing = "setiastrosuitepro 2.2.2 requires scipy, which is not installed.\n"
         with patch.object(setup.subprocess, "run", return_value=result(missing, 1)):
             setup.pip_check(Path("python"), {})
         with patch.object(setup.subprocess, "run", return_value=result("No broken requirements found.\n", 0)):
             setup.pip_check(Path("python"), {})
-        for text in (missing + "astropy 8.0.3 requires pyerfa, which is not installed.\n",
-                     "setiastrosuitepro 2.2.2 has requirement numpy<2, but you have numpy 2.5.5.\n"):
+        for text in (
+            missing + "astropy 8.0.3 requires pyerfa, which is not installed.\n",
+            "setiastrosuitepro 2.2.2 has requirement numpy<2, but you have numpy 2.5.5.\n",
+        ):
             with self.subTest(text=text), patch.object(setup.subprocess, "run", return_value=result(text, 1)):
                 with self.assertRaises(SystemExit):
                     setup.pip_check(Path("python"), {})
@@ -273,7 +325,11 @@ class PythonLockTests(unittest.TestCase):
             "pip==26.3 \\\n    --hash=sha256:abc\npip==26.3 \\\n    --hash=sha256:abc\n",
             "pip==26.3 \\\n",
         )
-        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "CACHE", Path(tmp) / "cache"), patch.object(setup, "run") as run:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(setup, "CACHE", Path(tmp) / "cache"),
+            patch.object(setup, "run") as run,
+        ):
             for content in bad_locks:
                 with self.subTest(content=content):
                     path = Path(tmp) / "requirements.txt"
@@ -307,8 +363,25 @@ class PythonLockTests(unittest.TestCase):
             good = hashlib.sha256(wheel.read_bytes()).hexdigest()
             bad = ("0" if good[0] != "0" else "1") + good[1:]
             requirements, target = folder / "locked.txt", folder / "install"
-            command = [sys.executable, "-I", "-B", "-m", "pip", "--isolated", "install", "--no-index", "--find-links", str(folder),
-                       "--no-deps", "--no-compile", "--require-hashes", "--target", str(target), "-r", str(requirements)]
+            command = [
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--no-index",
+                "--find-links",
+                str(folder),
+                "--no-deps",
+                "--no-compile",
+                "--require-hashes",
+                "--target",
+                str(target),
+                "-r",
+                str(requirements),
+            ]
             requirements.write_text(f"astrot-hash-fixture==1.0 --hash=sha256:{bad}\n", encoding="ascii")
             failed = subprocess.run(command, cwd=folder, text=True, capture_output=True, timeout=60)
             self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)

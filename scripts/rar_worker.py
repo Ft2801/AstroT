@@ -67,6 +67,7 @@ except ImportError:
 # Windowing and tiling utilities
 # ---------------------------------------------------------------------------
 
+
 def _hann2d(n: int) -> np.ndarray:
     """
     Compute a 2-D Hann (raised-cosine) window of size n x n.
@@ -202,10 +203,10 @@ def _preserve_border(dst: np.ndarray, src: np.ndarray, px: int = 10) -> np.ndarr
     if px == 0:
         return dst
 
-    dst[:, :px, :]   = src[:, :px, :]    # top
-    dst[:, -px:, :]  = src[:, -px:, :]   # bottom
-    dst[:, :, :px]   = src[:, :, :px]    # left
-    dst[:, :, -px:]  = src[:, :, -px:]   # right
+    dst[:, :px, :] = src[:, :px, :]  # top
+    dst[:, -px:, :] = src[:, -px:, :]  # bottom
+    dst[:, :, :px] = src[:, :, :px]  # left
+    dst[:, :, -px:] = src[:, :, -px:]  # right
 
     return dst
 
@@ -213,6 +214,7 @@ def _preserve_border(dst: np.ndarray, src: np.ndarray, px: int = 10) -> np.ndarr
 # ---------------------------------------------------------------------------
 # Tiled ONNX inference
 # ---------------------------------------------------------------------------
+
 
 def run_onnx_tiled(
     session,
@@ -245,9 +247,9 @@ def run_onnx_tiled(
     """
     # Normalise input layout to CHW.
     if img.ndim == 2:
-        arr = img[np.newaxis, ...]                 # (H, W) -> (1, H, W)
+        arr = img[np.newaxis, ...]  # (H, W) -> (1, H, W)
     elif img.ndim == 3:
-        arr = img.transpose(2, 0, 1)               # (H, W, C) -> (C, H, W)
+        arr = img.transpose(2, 0, 1)  # (H, W, C) -> (C, H, W)
 
     arr = arr.astype(np.float32)
 
@@ -255,17 +257,17 @@ def run_onnx_tiled(
     arr_padded, H0, W0 = _pad_chw(arr, patch_size)
     C, H, W = arr_padded.shape
 
-    win      = _hann2d(patch_size)
-    out_buf  = np.zeros_like(arr_padded, dtype=np.float32)
-    wgt_buf  = np.zeros_like(arr_padded, dtype=np.float32)
+    win = _hann2d(patch_size)
+    out_buf = np.zeros_like(arr_padded, dtype=np.float32)
+    wgt_buf = np.zeros_like(arr_padded, dtype=np.float32)
 
     hs = _tile_indices(H, patch_size, overlap)
     ws = _tile_indices(W, patch_size, overlap)
 
-    inp_name    = session.get_inputs()[0].name
+    inp_name = session.get_inputs()[0].name
     total_tiles = len(hs) * len(ws) * C
-    processed   = 0
-    last_pct    = -1
+    processed = 0
+    last_pct = -1
 
     print(f"INFO: Processing {total_tiles} tiles...")
 
@@ -273,15 +275,15 @@ def run_onnx_tiled(
         for i in hs:
             for j in ws:
                 # Extract single-channel patch and add batch dimension: (1, 1, P, P).
-                patch = arr_padded[c:c+1, i:i+patch_size, j:j+patch_size]
-                inp   = np.ascontiguousarray(patch[np.newaxis, ...])
+                patch = arr_padded[c : c + 1, i : i + patch_size, j : j + patch_size]
+                inp = np.ascontiguousarray(patch[np.newaxis, ...])
 
                 res = session.run(None, {inp_name: inp})[0]  # (1, 1, P, P)
-                res = np.squeeze(res, axis=0)                 # (1, P, P)
+                res = np.squeeze(res, axis=0)  # (1, P, P)
 
                 # Accumulate weighted result for later normalisation.
-                out_buf[c:c+1, i:i+patch_size, j:j+patch_size] += res * win
-                wgt_buf[c:c+1, i:i+patch_size, j:j+patch_size] += win
+                out_buf[c : c + 1, i : i + patch_size, j : j + patch_size] += res * win
+                wgt_buf[c : c + 1, i : i + patch_size, j : j + patch_size] += win
 
                 processed += 1
                 pct = int(processed / total_tiles * 100)
@@ -303,7 +305,7 @@ def run_onnx_tiled(
 
     # Convert back to the original spatial layout.
     if result.shape[0] == 1:
-        return result[0]          # (1, H, W) -> (H, W)
+        return result[0]  # (1, H, W) -> (H, W)
     else:
         return result.transpose(1, 2, 0)  # (C, H, W) -> (H, W, C)
 
@@ -312,23 +314,31 @@ def run_onnx_tiled(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+
 def _session_options(providers):
     return session_options(ort, providers)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tiled ONNX image restoration worker")
-    parser.add_argument("--input",    required=True,           help="Input image path (TIFF or FITS)")
-    parser.add_argument("--output",   required=True,           help="Output image path (.tiff or .raw)")
-    parser.add_argument("--model",    required=True,           help="ONNX model path")
-    parser.add_argument("--patch",    type=int, default=512,   help="Tile size in pixels (default: 512)")
-    parser.add_argument("--overlap",  type=int, default=64,    help="Tile overlap in pixels (default: 64)")
-    parser.add_argument("--provider", type=canonical_provider, default="Auto",
-                        help="Execution provider: Auto | CPU | CUDA | DirectML | CoreML | WebGPU")
-    parser.add_argument("--models-dir", default=None,
-                        help="the AstroT model store the model comes from (required by the "
-                             "Intel macOS runtime 1.23.2, which loads only those models)",
-                        dest="models_dir")
+    parser.add_argument("--input", required=True, help="Input image path (TIFF or FITS)")
+    parser.add_argument("--output", required=True, help="Output image path (.tiff or .raw)")
+    parser.add_argument("--model", required=True, help="ONNX model path")
+    parser.add_argument("--patch", type=int, default=512, help="Tile size in pixels (default: 512)")
+    parser.add_argument("--overlap", type=int, default=64, help="Tile overlap in pixels (default: 64)")
+    parser.add_argument(
+        "--provider",
+        type=canonical_provider,
+        default="Auto",
+        help="Execution provider: Auto | CPU | CUDA | DirectML | CoreML | WebGPU",
+    )
+    parser.add_argument(
+        "--models-dir",
+        default=None,
+        help="the AstroT model store the model comes from (required by the "
+        "Intel macOS runtime 1.23.2, which loads only those models)",
+        dest="models_dir",
+    )
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
@@ -342,6 +352,7 @@ def main() -> None:
     except Exception as e:
         try:
             from astropy.io import fits
+
             with fits.open(args.input) as hdul:
                 data = hdul[0].data.astype(np.float32)
         except Exception:
@@ -371,12 +382,15 @@ def main() -> None:
     except Exception as e:
         print(f"Error: Inference failed: {e}", flush=True)
         import traceback
+
         traceback.print_exc()
         sys.exit(1)
 
     elapsed = time.time() - start
     print(f"INFO: Inference completed in {elapsed:.2f}s")
-    print(f"DEBUG: Output shape={result.shape}  min={result.min():.4f}  max={result.max():.4f}  mean={result.mean():.4f}")
+    print(
+        f"DEBUG: Output shape={result.shape}  min={result.min():.4f}  max={result.max():.4f}  mean={result.mean():.4f}"
+    )
 
     # Write output.
     if args.output.endswith(".raw"):

@@ -66,7 +66,9 @@ def read_at(source: BinaryIO, offset: int, length: int, limit: int) -> bytes:
     return data
 
 
-def thin_minimum(source: BinaryIO, start: int, size: int, expected_cpu: int, expected_subtype: int, total: int) -> tuple[int, int, int]:
+def thin_minimum(
+    source: BinaryIO, start: int, size: int, expected_cpu: int, expected_subtype: int, total: int
+) -> tuple[int, int, int]:
     if start < 0 or size < 28 or start + size > total:
         raise ValueError("invalid Mach-O slice bounds")
     magic = read_at(source, start, 4, total)

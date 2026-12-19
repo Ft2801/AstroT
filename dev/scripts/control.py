@@ -30,6 +30,7 @@ The token is read from $ASTROT_CONTROL_TOKEN_FILE or ~/.cache/astrot/control-POR
 (written by `astrot --control PORT`). Prints one JSON response per request; exits non-zero
 on the first failed request.
 """
+
 import argparse, json, os, socket, sys, time
 from pathlib import Path
 

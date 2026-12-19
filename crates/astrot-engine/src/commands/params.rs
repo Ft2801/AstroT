@@ -2366,6 +2366,18 @@ Essential for linear images.",
             tooltip: "",
         }],
     },
+    ParamTable {
+        command: "autocrop",
+        defaults: "",
+        params: &[i(
+            "margin",
+            "Extra margin (px)",
+            0,
+            500,
+            0,
+            "Pixels removed on every side beyond the empty borders, for edges covered by fewer frames.",
+        )],
+    },
     // The reference BinningDialog.
     ParamTable {
         command: "binxy",

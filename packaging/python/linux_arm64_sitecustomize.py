@@ -25,6 +25,7 @@ one emulated streaming vector length. Until numerical tests on native SVE/SME
 hardware establish a safe alternative, select the ARMv8 kernels by default.
 This may reduce performance. An explicit OPENBLAS_CORETYPE choice is respected.
 """
+
 import os
 import sys
 

@@ -43,7 +43,9 @@ class WixIdentifiers(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location("wix_installer_fixture", ROOT / "packaging/windows/wix_installer.py")
+        spec = importlib.util.spec_from_file_location(
+            "wix_installer_fixture", ROOT / "packaging/windows/wix_installer.py"
+        )
         cls.wix = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.wix)
 
@@ -73,8 +75,12 @@ class WixIdentifiers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
             base = staged / "python/Lib/site-packages/astropy/timeseries/periodograms"
-            for rel in ("lombscargle/core.py", "lombscargle_multiband/core.py",
-                        "lombscargle/implementations/main.py", "lombscargle_multiband/implementations/main.py"):
+            for rel in (
+                "lombscargle/core.py",
+                "lombscargle_multiband/core.py",
+                "lombscargle/implementations/main.py",
+                "lombscargle_multiband/implementations/main.py",
+            ):
                 p = base / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("x", encoding="utf-8")
@@ -87,7 +93,14 @@ class WixIdentifiers(unittest.TestCase):
         # before the wizard accepts a click: one component per directory, the executable apart.
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
-            for rel in ("bin/astrot.exe", "bin/astrot-cli.exe", "bin/a.dll", "python/Lib/x.py", "python/Lib/y.py", "README.txt"):
+            for rel in (
+                "bin/astrot.exe",
+                "bin/astrot-cli.exe",
+                "bin/a.dll",
+                "python/Lib/x.py",
+                "python/Lib/y.py",
+                "README.txt",
+            ):
                 p = staged / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("x", encoding="utf-8")
@@ -96,7 +109,15 @@ class WixIdentifiers(unittest.TestCase):
         local = lambda e: e.tag.rsplit("}", 1)[-1]
         payload = [c for c in root.iter() if local(c) == "Component" and any(local(f) == "File" for f in c)]
         sources = sorted(sorted(f.get("Source") for f in c if local(f) == "File") for c in payload)
-        self.assertEqual(sources, [["README.txt"], ["bin/a.dll", "bin/astrot-cli.exe"], ["bin/astrot.exe"], ["python/Lib/x.py", "python/Lib/y.py"]])
+        self.assertEqual(
+            sources,
+            [
+                ["README.txt"],
+                ["bin/a.dll", "bin/astrot-cli.exe"],
+                ["bin/astrot.exe"],
+                ["python/Lib/x.py", "python/Lib/y.py"],
+            ],
+        )
         for component in payload:
             keys = [f for f in component if local(f) == "File" and f.get("KeyPath") == "yes"]
             self.assertEqual(len(keys), 1, component.get("Id"))
@@ -113,7 +134,9 @@ class WixIdentifiers(unittest.TestCase):
             root = self.wix.ET.parse(source).getroot()
         local = lambda e: e.tag.rsplit("}", 1)[-1]
         # The properties that WixUI_InstallDir defines itself: a Property of the same id is WIX0091.
-        props = [e for e in root.iter() if local(e) == "Property" and e.get("Id") in ("WIXUI_INSTALLDIR", "ARPNOMODIFY")]
+        props = [
+            e for e in root.iter() if local(e) == "Property" and e.get("Id") in ("WIXUI_INSTALLDIR", "ARPNOMODIFY")
+        ]
         self.assertEqual(props, [])
         ui = [e for e in root.iter() if local(e) == "WixUI"]
         self.assertEqual([e.get("InstallDirectory") for e in ui], ["INSTALLFOLDER"])
@@ -167,14 +190,18 @@ class WixIdentifiers(unittest.TestCase):
         # refused Windows Server 2022 and Windows 11 ARM, and every install ended with 1603. The
         # registry major version (10 on Windows 10 and 11, absent before) must be accepted too.
         local = lambda e: e.tag.rsplit("}", 1)[-1]
-        for triple, arch in (("x86_64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH <> "ARM64"'), ("aarch64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH = "ARM64"')):
+        for triple, arch in (
+            ("x86_64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH <> "ARM64"'),
+            ("aarch64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH = "ARM64"'),
+        ):
             with self.subTest(triple=triple), tempfile.TemporaryDirectory() as tmp:
                 staged = Path(tmp)
                 (staged / "a.txt").write_text("x", encoding="utf-8")
                 source = self.wix.author("1.0.0", triple, staged)
                 root = self.wix.ET.parse(source).getroot()
                 searches = [
-                    e for e in root.iter()
+                    e
+                    for e in root.iter()
                     if local(e) == "RegistrySearch" and e.get("Name") == "CurrentMajorVersionNumber"
                 ]
                 self.assertEqual(len(searches), 1)
@@ -184,10 +211,14 @@ class WixIdentifiers(unittest.TestCase):
                 self.assertEqual(searches[0].get("Key"), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
                 # Windows Installer defines no ARM64 property: the native architecture comes from the
                 # registry, which reports the system and not the architecture of an emulated process.
-                native = [e for e in root.iter() if local(e) == "RegistrySearch" and e.get("Name") == "PROCESSOR_ARCHITECTURE"]
+                native = [
+                    e for e in root.iter() if local(e) == "RegistrySearch" and e.get("Name") == "PROCESSOR_ARCHITECTURE"
+                ]
                 self.assertEqual(len(native), 1)
                 self.assertEqual(native[0].get("Root"), "HKLM")
-                self.assertEqual(native[0].get("Key"), "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")
+                self.assertEqual(
+                    native[0].get("Key"), "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+                )
                 launch = [e for e in root.iter() if local(e) == "Launch"]
                 self.assertEqual(len(launch), 1)
                 condition = launch[0].get("Condition")
@@ -214,7 +245,9 @@ class WixIdentifiers(unittest.TestCase):
 class FftwBuildSettings(unittest.TestCase):
     def test_invalid_job_count_fails_before_download(self):
         env = dict(os.environ, ASTROT_FFTW_BUILD_JOBS="0")
-        result = subprocess.run(["bash", str(ROOT / "packaging/scripts/build_fftw.sh"), TARGET], env=env, capture_output=True, text=True)
+        result = subprocess.run(
+            ["bash", str(ROOT / "packaging/scripts/build_fftw.sh"), TARGET], env=env, capture_output=True, text=True
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must be a positive integer", result.stderr)
 
@@ -223,27 +256,63 @@ class FftwBuildSettings(unittest.TestCase):
         self.assertIn('bash "${ROOT}/packaging/scripts/relocate_fftw_linux.sh" "$DEST/lib"', script)
         self.assertIn("patchelf", (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
 
-    @unittest.skipUnless(platform.system() == "Linux" and shutil.which("cc") and shutil.which("patchelf"), "Linux, C compiler and patchelf required")
+    @unittest.skipUnless(
+        platform.system() == "Linux" and shutil.which("cc") and shutil.which("patchelf"),
+        "Linux, C compiler and patchelf required",
+    )
     def test_linux_fftw_relocation_uses_only_origin_and_loads_threads(self):
         with tempfile.TemporaryDirectory(prefix="astrot-fftw-relocate-") as tmp:
             root = Path(tmp)
             lib = root / "old"
             lib.mkdir()
             (root / "main.c").write_text("int fixture_main(void) { return 123; }\n", encoding="utf-8")
-            (root / "threads.c").write_text("extern int fixture_main(void); int fixture_threads(void) { return fixture_main(); }\n", encoding="utf-8")
-            subprocess.run(["cc", "-fPIC", "-shared", "-Wl,-soname,libfftw3f.so.3", "-o", str(lib / "libfftw3f.so.3"), str(root / "main.c")], check=True)
-            subprocess.run(["cc", "-fPIC", "-shared", "-Wl,-soname,libfftw3f_threads.so.3", "-Wl,-rpath,/old/build/path", "-o", str(lib / "libfftw3f_threads.so.3"), str(root / "threads.c"), "-L", str(lib), "-l:libfftw3f.so.3"], check=True)
+            (root / "threads.c").write_text(
+                "extern int fixture_main(void); int fixture_threads(void) { return fixture_main(); }\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "cc",
+                    "-fPIC",
+                    "-shared",
+                    "-Wl,-soname,libfftw3f.so.3",
+                    "-o",
+                    str(lib / "libfftw3f.so.3"),
+                    str(root / "main.c"),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "cc",
+                    "-fPIC",
+                    "-shared",
+                    "-Wl,-soname,libfftw3f_threads.so.3",
+                    "-Wl,-rpath,/old/build/path",
+                    "-o",
+                    str(lib / "libfftw3f_threads.so.3"),
+                    str(root / "threads.c"),
+                    "-L",
+                    str(lib),
+                    "-l:libfftw3f.so.3",
+                ],
+                check=True,
+            )
             helper = ROOT / "packaging/scripts/relocate_fftw_linux.sh"
             subprocess.run(["bash", str(helper), str(lib)], check=True)
             for path in lib.glob("*.so.3"):
-                self.assertEqual(subprocess.check_output(["patchelf", "--print-rpath", str(path)], text=True).strip(), "$ORIGIN")
+                self.assertEqual(
+                    subprocess.check_output(["patchelf", "--print-rpath", str(path)], text=True).strip(), "$ORIGIN"
+                )
             moved = root / "relocated"
             lib.rename(moved)
             env = os.environ.copy()
             env.pop("LD_LIBRARY_PATH", None)
             env.pop("LD_PRELOAD", None)
             code = "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert lib.fixture_threads() == 123"
-            subprocess.run([sys.executable, "-I", "-B", "-c", code, str(moved / "libfftw3f_threads.so.3")], env=env, check=True)
+            subprocess.run(
+                [sys.executable, "-I", "-B", "-c", code, str(moved / "libfftw3f_threads.so.3")], env=env, check=True
+            )
             (moved / "libfftw3f_threads.so.3").unlink()
             missing = subprocess.run(["bash", str(helper), str(moved)], capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
@@ -278,18 +347,32 @@ class PackagingFixtures(unittest.TestCase):
         self.make_file("packaging/scripts/make_text_assets.py", "# fixture\n")
         for size in (16, 24, 32, 48, 64, 128, 256, 512):
             self.make_file(f"packaging/assets/astrot-{size}.png", "fixture")
-        for name in ("astrot.desktop", "AppRun", "astrot.metainfo.xml.in"):
+        for name in ("astrot.desktop", "AppRun", "astrot.metainfo.xml.in", "astrot.mime.xml"):
             self.make_file(f"packaging/linux/{name}", "fixture __VERSION__ __DATE__")
         runtime_dir = self.root / "packaging/linux/appimage-runtime"
         runtime_dir.mkdir()
         for arch in ("x86_64", "aarch64"):
             shutil.copy2(ROOT / f"packaging/linux/appimage-runtime/runtime-{arch}", runtime_dir)
         self.trace = self.root / "tools.log"
-        self.make_file("tools/appimagetool", '#!/bin/sh\n'
-                       'test "$1" = --no-appstream && test "$2" = --runtime-file && test -f "$3" || exit 42\n'
-                       'test "$(basename "$3")" = "runtime-$ARCH" || exit 43\n'
-                       'echo appimage >> "$TRACE"\nfor last do :; done\nprintf appimage > "$last"\n', executable=True)
-        self.make_file("tools/dpkg-deb", '#!/bin/sh\necho deb >> "$TRACE"\nfor last do :; done\nprintf deb > "$last"\n', executable=True)
+        self.make_file(
+            "tools/appimagetool",
+            "#!/bin/sh\n"
+            'test "$1" = --no-appstream && test "$2" = --runtime-file && test -f "$3" || exit 42\n'
+            'test "$(basename "$3")" = "runtime-$ARCH" || exit 43\n'
+            'echo appimage >> "$TRACE"\nfor last do :; done\nprintf appimage > "$last"\n',
+            executable=True,
+        )
+        # The glibc the package requires comes from the symbol versions of the binaries.
+        self.make_file(
+            "tools/objdump",
+            '#!/bin/sh\necho "0000 DF *UND* 0 GLIBC_2.17 memcpy"\necho "0000 DF *UND* 0 GLIBC_2.31 stat64"\n',
+            executable=True,
+        )
+        self.make_file(
+            "tools/dpkg-deb",
+            '#!/bin/sh\necho deb >> "$TRACE"\nfor last do :; done\nprintf deb > "$last"\n',
+            executable=True,
+        )
         self.env = dict(os.environ, ASTROT_PACKAGE_DATA_DIR=str(self.data), TRACE=str(self.trace))
         self.env["PATH"] = str(self.root / "tools") + os.pathsep + self.env.get("PATH", "")
 

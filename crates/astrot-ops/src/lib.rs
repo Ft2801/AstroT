@@ -44,6 +44,7 @@ pub mod abe;
 pub mod ai_tools;
 pub mod annot;
 pub mod arith;
+pub mod autocrop;
 pub mod blemish;
 pub mod blind;
 pub mod blind_si;

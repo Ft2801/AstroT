@@ -133,6 +133,10 @@ pub struct StackConfig {
     pub force_16bit_pref: bool,
     /// Worker threads (`setcpu`); `None` uses every core.
     pub threads: Option<usize>,
+    /// Weights given per stacked frame (in the order of the frames stacked) for a mean stack:
+    /// they replace the weighting of `weighting`. The live stacking weighs its running stack by
+    /// the sum of the weights of its frames and the new frame by its quality.
+    pub frame_weights: Option<Vec<f64>>,
 }
 
 impl Default for StackConfig {
@@ -156,6 +160,7 @@ impl Default for StackConfig {
             overlap_norm: false,
             force_16bit_pref: false,
             threads: None,
+            frame_weights: None,
         }
     }
 }
@@ -960,8 +965,16 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let livetime: f64 = infos.iter().map(|i| i.livetime).sum();
     let stackcnt_w: Vec<f64> = crate::parx::map_collect(&infos[..], |i| f64::from(i.stackcnt));
     let mut weight_log = Vec::new();
-    let weights =
-        if is_mean { compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w, &mut weight_log)? } else { None };
+    let weights = match (&cfg.frame_weights, is_mean) {
+        (_, false) => None,
+        (Some(given), true) => {
+            if given.len() != n || given.iter().any(|w| !w.is_finite() || *w < 0.0) || given.iter().all(|w| *w == 0.0) {
+                return Err(Error::param("weight", format!("{} frame weights given for {n} frames", given.len())));
+            }
+            Some(vec![given.clone(); layers])
+        }
+        (None, true) => compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w, &mut weight_log)?,
+    };
     astrot_core::live::flush(&mut weight_log);
     let params = RejectionParams::new(if is_mean { p.rejection } else { Rejection::None }, cfg.sig, n);
     let elem = if p.lane == Lane::F32 { 4 } else { 2 };
@@ -2338,6 +2351,23 @@ mod tests {
         // The masks found in the cache give the same stack.
         let again = stack(&mut seq, &cfg).expect("the feathered stack runs again");
         assert_eq!(again.image.data(), img.data());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Weights given per frame make the mean a weighted one, and a wrong count is refused.
+    #[test]
+    fn given_frame_weights_weigh_the_mean() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_fw_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        f32_frame(&dir, "w_00001.fit", 16, 16, |_, _| 0.2);
+        f32_frame(&dir, "w_00002.fit", 16, 16, |_, _| 0.6);
+        let mut seq = Sequence::new_regular(dir.clone(), "w_", 1, 2, 5);
+        let cfg = StackConfig { method: Method::Mean, frame_weights: Some(vec![3.0, 1.0]), ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the weighted stack runs");
+        assert!(out.image.data().iter().all(|v| (v - 0.3).abs() < 1e-5), "{:?}", &out.image.data()[..4]);
+        let bad = StackConfig { method: Method::Mean, frame_weights: Some(vec![1.0]), ..Default::default() };
+        assert!(stack(&mut seq, &bad).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

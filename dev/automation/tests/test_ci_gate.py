@@ -42,8 +42,12 @@ class CliGateTests(unittest.TestCase):
             bindir.mkdir(parents=True)
             system = {"Linux": "unknown-linux-gnu", "Darwin": "apple-darwin"}[platform.system()]
             arch = {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine().lower(), platform.machine().lower())
-            (bindir / "rustc").write_text(f"#!/bin/sh\necho 'fake rustc'\necho 'host: {arch}-{system}'\n", encoding="utf-8")
-            (bindir / "cargo").write_text("#!/bin/sh\nif [ \"$2\" = build ]; then exit 23; fi\necho 'fake cargo'\n", encoding="utf-8")
+            (bindir / "rustc").write_text(
+                f"#!/bin/sh\necho 'fake rustc'\necho 'host: {arch}-{system}'\n", encoding="utf-8"
+            )
+            (bindir / "cargo").write_text(
+                "#!/bin/sh\nif [ \"$2\" = build ]; then exit 23; fi\necho 'fake cargo'\n", encoding="utf-8"
+            )
             for name in ("rustc", "cargo"):
                 (bindir / name).chmod(0o755)
             env = dict(os.environ, HOME=str(home), PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""))
@@ -76,7 +80,9 @@ sys.path.insert(0, 'dev/automation')
 sys.argv = ['dev/automation/ci.py', '--github', '--build-only']
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
-            result = subprocess.run([sys.executable, "-B", "-c", launcher], cwd=ROOT, env=env, text=True, capture_output=True)
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", launcher], cwd=ROOT, env=env, text=True, capture_output=True
+            )
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("[FAIL] CI release binaries", result.stdout)
             self.assertIn("[SKIP] CI release CLI smoke", result.stdout)

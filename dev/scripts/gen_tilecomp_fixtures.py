@@ -93,9 +93,7 @@ def main() -> None:
         with fits.open(path, memmap=False) as hdul:
             decoded = np.asarray(hdul[len(hdul) - 1].data)
         # The decoded values, as Astropy reads them (physical units, float64).
-        (DATA / f"{stem}.decoded.f64bin").write_bytes(
-            np.ascontiguousarray(decoded, dtype="<f8").tobytes()
-        )
+        (DATA / f"{stem}.decoded.f64bin").write_bytes(np.ascontiguousarray(decoded, dtype="<f8").tobytes())
         # One line per case, tab separated: the test reads it with `split`.
         manifest["cases"].append(
             "\t".join(

@@ -31,6 +31,7 @@ The result is deps/fftw/<target>/ with the DLLs and licenses/ with their licence
 --check nothing is downloaded: the script only verifies an existing deps/fftw. Without the
 libraries AstroT still works, with its own transforms (not bit-identical to the reference engine).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -117,7 +118,10 @@ def download(url: str, target: Path, digest: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     print(f"downloading {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "astrot-packaging"})
-    with urllib.request.urlopen(request, timeout=120) as response, tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+    with (
+        urllib.request.urlopen(request, timeout=120) as response,
+        tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp,
+    ):
         shutil.copyfileobj(response, tmp)
     Path(tmp.name).replace(target)
     got = sha256(target)

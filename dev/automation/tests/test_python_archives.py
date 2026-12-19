@@ -19,6 +19,7 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 """Offline tests for extracting a pinned standalone Python runtime."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +33,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location("astrot_setup_python_archive_test", ROOT / "packaging/python/setup_python.py")
+spec = importlib.util.spec_from_file_location(
+    "astrot_setup_python_archive_test", ROOT / "packaging/python/setup_python.py"
+)
 setup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup)
 
@@ -89,7 +92,11 @@ class StandaloneArchiveTests(unittest.TestCase):
                 self.assertFalse((self.folder / "outside").exists())
 
     def test_links_cannot_escape_runtime(self):
-        for kind, target in ((tarfile.SYMTYPE, "../../outside"), (tarfile.LNKTYPE, "../outside"), (tarfile.SYMTYPE, "C:/outside")):
+        for kind, target in (
+            (tarfile.SYMTYPE, "../../outside"),
+            (tarfile.LNKTYPE, "../outside"),
+            (tarfile.SYMTYPE, "C:/outside"),
+        ):
             with self.subTest(kind=kind, target=target):
                 self.make_archive([self.link("python/bin/link", target, kind)])
                 with self.assertRaisesRegex(ValueError, "unsafe archive link|escapes python"):
@@ -117,11 +124,15 @@ class StandaloneArchiveTests(unittest.TestCase):
         ]
         for legacy in (False, True):
             with self.subTest(legacy=legacy):
-                self.make_archive(entries if not legacy else [
-                    self.file("python/bin/python3", b"executable", mode=0o6755),
-                    self.link("python/bin/python", "python3"),
-                    self.link("python/bin/hard", "python/bin/python3", tarfile.LNKTYPE),
-                ])
+                self.make_archive(
+                    entries
+                    if not legacy
+                    else [
+                        self.file("python/bin/python3", b"executable", mode=0o6755),
+                        self.link("python/bin/python", "python3"),
+                        self.link("python/bin/hard", "python/bin/python3", tarfile.LNKTYPE),
+                    ]
+                )
                 if legacy:
                     with patch.object(setup, "hasattr", return_value=False, create=True):
                         setup.install_standalone(self.archive, self.destination)
@@ -136,7 +147,9 @@ class StandaloneArchiveTests(unittest.TestCase):
                 self.assertFalse(binary.stat().st_mode & (stat.S_ISUID | stat.S_ISGID))
 
     def test_legacy_rejects_hardlink_to_unextracted_member(self):
-        self.make_archive([self.link("python/bin/link", "python/bin/later", tarfile.LNKTYPE), self.file("python/bin/later")])
+        self.make_archive(
+            [self.link("python/bin/link", "python/bin/later", tarfile.LNKTYPE), self.file("python/bin/later")]
+        )
         with patch.object(setup, "hasattr", return_value=False, create=True):
             with self.assertRaisesRegex(ValueError, "not yet extracted"):
                 setup.install_standalone(self.archive, self.destination)

@@ -104,18 +104,30 @@ class MachORuntimeTests(unittest.TestCase):
 
     def test_macos_14_is_the_default_and_bundle_minimum(self):
         self.path.write_bytes(thin("x86_64", (14, 0, 0)))
-        command = [sys.executable, str(ROOT / "packaging/python/check_macos_runtime.py"), str(self.root), "--arch", "x86_64"]
+        command = [
+            sys.executable,
+            str(ROOT / "packaging/python/check_macos_runtime.py"),
+            str(self.root),
+            "--arch",
+            "x86_64",
+        ]
         self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
         self.path.write_bytes(thin("x86_64", (15, 0, 0)))
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         info = plistlib.loads((ROOT / "packaging/macos/Info.plist.in").read_bytes())
         self.assertEqual(info["LSMinimumSystemVersion"], "14.0")
-        self.assertIn('MACOSX_DEPLOYMENT_TARGET: "14.0"', (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
-        self.assertIn('export MACOSX_DEPLOYMENT_TARGET=14.0', (ROOT / "packaging/scripts/build_fftw.sh").read_text(encoding="utf-8"))
+        self.assertIn(
+            'MACOSX_DEPLOYMENT_TARGET: "14.0"', (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            "export MACOSX_DEPLOYMENT_TARGET=14.0",
+            (ROOT / "packaging/scripts/build_fftw.sh").read_text(encoding="utf-8"),
+        )
 
     def test_local_ci_defaults_to_macos_14(self):
         sys.path.insert(0, str(ROOT / "dev/automation"))
         import common
+
         with patch.dict(os.environ, {}, clear=True), patch.object(common, "machine", return_value=("macos", "aarch64")):
             common.ci_defaults()
             self.assertEqual(os.environ["MACOSX_DEPLOYMENT_TARGET"], "14.0")

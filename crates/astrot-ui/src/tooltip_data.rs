@@ -18,7 +18,7 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 908;
+pub(crate) const TOOLTIP_COUNT: usize = 909;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -7487,6 +7487,17 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Verhindert dunkle oder helle Ringe um Sterne beim Skalieren.",
         ],
     ), // tip687
+    (
+        "autocrop",
+        "margin",
+        [
+            "Pixels removed on every side beyond the empty borders, for edges covered by fewer frames.",
+            "Pixel tolti su ogni lato oltre ai bordi vuoti, per i bordi coperti da meno fotogrammi.",
+            "Píxeles quitados en cada lado además de los bordes vacíos, para los bordes cubiertos por menos fotogramas.",
+            "Pixels retirés de chaque côté en plus des bords vides, pour les bords couverts par moins d'images.",
+            "Pixel, die zusätzlich zu den leeren Rändern auf jeder Seite entfernt werden, für Kanten mit weniger Bildern.",
+        ],
+    ), // tip914
     (
         "resizecanvas",
         "anchor",

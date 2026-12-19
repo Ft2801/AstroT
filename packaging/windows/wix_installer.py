@@ -286,6 +286,7 @@ def write_localizations(staged: Path) -> None:
     that the finish page reads for its picture (the bitmap of AstroT instead of the one of the
     welcome page). Every language of AstroT is written in code page 1252."""
     from xml.sax.saxutils import quoteattr
+
     for culture, lcid in CULTURES:
         strings = {"ProductLanguage": str(lcid), "ExitDialogBitmap": FINISH_BITMAP_ID, **TEXTS[culture]}
         lines = [f'  <String Id="{key}" Value={quoteattr(value)} />' for key, value in strings.items()]
@@ -321,7 +322,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
         UpgradeCode=UPGRADE_CODE,
         # One product code for every language of this build: the language transforms change the
         # texts, never the identity of the product.
-        ProductCode="{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://astrot.invalid/product/{version}/{triple}")).upper() + "}",
+        ProductCode="{"
+        + str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://astrot.invalid/product/{version}/{triple}")).upper()
+        + "}",
         Language="!(loc.ProductLanguage)",
         Codepage="1252",
         Scope="perMachine",
@@ -417,6 +420,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # `InstallDirectory` attribute defines that property itself, so a Property element of the same id
     # would be a duplicate symbol (WIX0091).
     ET.SubElement(package, f"{{{WIX_UI_NS}}}WixUI", {"Id": "WixUI_InstallDir", "InstallDirectory": "INSTALLFOLDER"})
+    # The texts of the progress page and of the error messages, in the language of the package:
+    # without them the progress page shows the raw templates ("File: [1], Directory: [9]").
+    sub(package, "UIRef", Id="WixUI_ErrorProgressText")
     # The finish page offers to start AstroT, ticked by default: the check box of the standard exit
     # dialog runs the executable once the user presses Finish after an installation (not after a
     # removal or a repair). The command needs no WiX extension: the full path of the installed
@@ -512,6 +518,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
                     Icon=ICON_ID,
                     IconIndex="0",
                 )
+            associate_files(sub, component, file_attrs["Id"])
         if relative.as_posix() == "bin/astrot-cli.exe":
             # The command line: a Start menu entry that opens it in a console on the Documents
             # folder, and the bin folder on the PATH so `astrot-cli` runs from any terminal.
@@ -577,7 +584,8 @@ def author(version: str, triple: str, staged: Path) -> Path:
     seen: set[tuple[str, str]] = set()
     for element in wix.iter():
         ident = element.get("Id")
-        if not ident:
+        # The verb of a file type is named within its extension ("open" of each of them).
+        if not ident or element.tag.endswith("}Verb"):
             continue
         key = (element.tag.rsplit("}", 1)[-1], ident)
         if key in seen:
@@ -593,10 +601,71 @@ def author(version: str, triple: str, staged: Path) -> Path:
     return target
 
 
+# The file types of AstroT. Its own projects and scripts open with AstroT by a double click; the
+# images and the scripts of the other suites only gain AstroT in "Open with", and the program the
+# user chose for them stays the default.
+OWN_TYPES = (
+    ("AstroT.Project", "AstroT project", "astrotproj", "application/x-astrot-project"),
+    ("AstroT.Script", "AstroT script", "atsf", "application/x-astrot-script"),
+)
+OPEN_WITH = (("AstroT.Script", ("ssf",)), ("AstroT.Image", ("fits", "fit", "fts", "xisf")))
+
+
+def associate_files(sub, component: ET.Element, exe_id: str) -> None:
+    """The file associations, in the component of the executable: removed with it."""
+    command = f'"[#{exe_id}]" "%1"'
+    for prog_id, description, extension, mime in OWN_TYPES:
+        prog = sub(component, "ProgId", Id=prog_id, Description=description, Icon=exe_id, IconIndex="0")
+        ext = sub(prog, "Extension", Id=extension, ContentType=mime)
+        sub(ext, "Verb", Id="open", TargetFile=exe_id, Argument='"%1"')
+    # A ProgId of its own for the images, with its command, and the entries of "Open with".
+    image = "Software\\Classes\\AstroT.Image"
+    sub(component, "RegistryValue", Root="HKMU", Key=image, Type="string", Value="Astronomical image")
+    sub(component, "RegistryValue", Root="HKMU", Key=image + "\\DefaultIcon", Type="string", Value=f"[#{exe_id}],0")
+    sub(component, "RegistryValue", Root="HKMU", Key=image + "\\shell\\open\\command", Type="string", Value=command)
+    for prog_id, extensions in OPEN_WITH:
+        for extension in extensions:
+            sub(
+                component,
+                "RegistryValue",
+                Root="HKMU",
+                Key=f"Software\\Classes\\.{extension}\\OpenWithProgids",
+                Name=prog_id,
+                Type="string",
+                Value="",
+            )
+    # The entry of the program in the list of "Open with" and the types it declares.
+    app = "Software\\Classes\\Applications\\astrot.exe"
+    sub(component, "RegistryValue", Root="HKMU", Key=app, Name="FriendlyAppName", Type="string", Value=PRODUCT_NAME)
+    sub(component, "RegistryValue", Root="HKMU", Key=app + "\\shell\\open\\command", Type="string", Value=command)
+    for _, _, extension, _ in OWN_TYPES:
+        sub(
+            component,
+            "RegistryValue",
+            Root="HKMU",
+            Key=app + "\\SupportedTypes",
+            Name=f".{extension}",
+            Type="string",
+            Value="",
+        )
+    for _, extensions in OPEN_WITH:
+        for extension in extensions:
+            sub(
+                component,
+                "RegistryValue",
+                Root="HKMU",
+                Key=app + "\\SupportedTypes",
+                Name=f".{extension}",
+                Type="string",
+                Value="",
+            )
+
+
 def _msi():
     """The functions of msi.dll the language transforms need (Windows only)."""
     import ctypes
     from ctypes import wintypes
+
     dll = ctypes.WinDLL("msi.dll")
     handle = wintypes.DWORD
     sigs = {
@@ -610,9 +679,23 @@ def _msi():
         "MsiRecordSetStringW": (handle, wintypes.UINT, wintypes.LPCWSTR),
         "MsiRecordSetStreamW": (handle, wintypes.UINT, wintypes.LPCWSTR),
         "MsiGetSummaryInformationW": (handle, wintypes.LPCWSTR, wintypes.UINT, ctypes.POINTER(handle)),
-        "MsiSummaryInfoGetPropertyW": (handle, wintypes.UINT, ctypes.POINTER(wintypes.UINT), ctypes.c_void_p,
-                                       ctypes.c_void_p, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
-        "MsiSummaryInfoSetPropertyW": (handle, wintypes.UINT, wintypes.UINT, ctypes.c_int, ctypes.c_void_p, wintypes.LPCWSTR),
+        "MsiSummaryInfoGetPropertyW": (
+            handle,
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ),
+        "MsiSummaryInfoSetPropertyW": (
+            handle,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+        ),
         "MsiSummaryInfoPersist": (handle,),
         "MsiDatabaseCommit": (handle,),
         "MsiCloseHandle": (handle,),
@@ -629,6 +712,7 @@ def embed_languages(base: Path, translated: dict[int, Path], work: Path) -> None
     Installer then applies the transform of the language of the user by itself."""
     import ctypes
     from ctypes import wintypes
+
     dll, handle = _msi()
 
     def check(code: int, what: str) -> None:
@@ -660,7 +744,10 @@ def embed_languages(base: Path, translated: dict[int, Path], work: Path) -> None
     db = open_db(base, 2)  # direct
     try:
         view = handle()
-        check(dll.MsiDatabaseOpenViewW(db, "SELECT `Name`,`Data` FROM `_Storages`", ctypes.byref(view)), "the storages view")
+        check(
+            dll.MsiDatabaseOpenViewW(db, "SELECT `Name`,`Data` FROM `_Storages`", ctypes.byref(view)),
+            "the storages view",
+        )
         check(dll.MsiViewExecute(view, 0), "the storages view")
         for lcid, mst in transforms.items():
             record = dll.MsiCreateRecord(2)
@@ -674,10 +761,15 @@ def embed_languages(base: Path, translated: dict[int, Path], work: Path) -> None
         kind = wintypes.UINT()
         size = wintypes.DWORD(256)
         buffer = ctypes.create_unicode_buffer(256)
-        check(dll.MsiSummaryInfoGetPropertyW(summary, 7, ctypes.byref(kind), None, None, buffer, ctypes.byref(size)), "the template")
+        check(
+            dll.MsiSummaryInfoGetPropertyW(summary, 7, ctypes.byref(kind), None, None, buffer, ctypes.byref(size)),
+            "the template",
+        )
         platform = buffer.value.split(";", 1)[0]
         languages = ",".join(str(lcid) for _, lcid in CULTURES)
-        check(dll.MsiSummaryInfoSetPropertyW(summary, 7, 30, 0, None, f"{platform};{languages}"), "the template")  # VT_LPSTR
+        check(
+            dll.MsiSummaryInfoSetPropertyW(summary, 7, 30, 0, None, f"{platform};{languages}"), "the template"
+        )  # VT_LPSTR
         check(dll.MsiSummaryInfoPersist(summary), "the summary information")
         dll.MsiCloseHandle(summary)
         check(dll.MsiDatabaseCommit(db), "the package")
@@ -689,6 +781,7 @@ def build(wix: str, target: str, staged: Path, output: Path) -> None:
     """Build the package of every culture from the stage and merge them into one MSI: the first
     culture is the package, the others its embedded language transforms."""
     import tempfile
+
     arch = "arm64" if target == "aarch64-pc-windows-msvc" else "x64"
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -699,15 +792,59 @@ def build(wix: str, target: str, staged: Path, output: Path) -> None:
             # WiX resolves File/@Source and the WixVariable paths against the working directory:
             # the build runs from the stage, where the .wxs and the payload sit.
             subprocess.run(
-                [wix, "build", "-ext", WIX_UI_EXTENSION, "-culture", culture, "-loc", localization(culture),
-                 "-arch", arch, "-o", str(msi), "AstroT.wxs"],
-                cwd=staged, check=True,
+                [
+                    wix,
+                    "build",
+                    "-ext",
+                    WIX_UI_EXTENSION,
+                    "-culture",
+                    culture,
+                    "-loc",
+                    localization(culture),
+                    "-arch",
+                    arch,
+                    "-o",
+                    str(msi),
+                    "AstroT.wxs",
+                ],
+                cwd=staged,
+                check=True,
             )
             built[culture] = msi
         base = built[CULTURES[0][0]]
         embed_languages(base, {lcid: built[culture] for culture, lcid in CULTURES[1:]}, work)
         shutil.copy2(base, output)
     print(f"Wrote {output} ({', '.join(c for c, _ in CULTURES)})")
+
+
+# The file at the top of the portable package: the update check of AstroT reads it to replace a
+# portable copy with the portable package (never with the MSI).
+PORTABLE_MARKER = "AstroT.portable"
+PORTABLE_TEXT = (
+    "This folder is the portable AstroT: it runs from here, from any folder or drive, without an\r\n"
+    "installation. Start astrot.exe. The settings, the downloaded models and the logs are kept in the\r\n"
+    "folders of the user, as with the installed AstroT.\r\n"
+)
+
+
+def portable_zip(staged: Path, output: Path) -> None:
+    """The portable package: the files the MSI installs, in one `AstroT` folder with the programs at
+    its top (the data, the Python runtime and the scripts are found next to the executable), and
+    the marker of a portable copy. The WiX sources of the stage stay out."""
+    import zipfile
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_name(output.name + ".part")
+    with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(staged.rglob("*")):
+            relative = path.relative_to(staged)
+            if not path.is_file() or (len(relative.parts) == 1 and path.suffix in (".wxs", ".wxl")):
+                continue
+            inside = Path(*relative.parts[1:]) if relative.parts[0] == "bin" else relative
+            archive.write(path, f"AstroT/{inside.as_posix()}")
+        archive.writestr(f"AstroT/{PORTABLE_MARKER}", PORTABLE_TEXT)
+    partial.replace(output)
+    print(f"Wrote {output}")
 
 
 def main() -> int:
@@ -718,6 +855,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="validate the .wxs with `wix build` without packaging")
     parser.add_argument("--wix", default="wix", help="the wix executable")
     parser.add_argument("--build", type=Path, help="build the multilingual MSI at this path")
+    parser.add_argument("--portable", type=Path, help="write the portable zip at this path")
     args = parser.parse_args()
     staged = stage(args.version, args.target)
     if args.stage_only:
@@ -728,18 +866,37 @@ def main() -> int:
         # is the full authoring validation; on Linux the WiX bug WIX0389 rejects every Directory/@Name
         # and the linked-msi bind step cannot run (no msi.dll), which is expected there.
         import tempfile
+
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "check.msi"
             # WiX resolves File/@Source and the WixVariable file paths against the working
             # directory, so the build runs from the stage (where the .wxs and the payload sit):
             # "bin/..." and "../../generated/..." then resolve to the staged files and the repo.
             result = subprocess.run(
-                [args.wix, "build", "-ext", WIX_UI_EXTENSION, "-culture", CULTURES[0][0], "-loc", localization(CULTURES[0][0]), "-arch",
-                 "arm64" if args.target == "aarch64-pc-windows-msvc" else "x64",
-                 "-o", str(output), source.name],
-                cwd=staged, text=True, capture_output=True,
+                [
+                    args.wix,
+                    "build",
+                    "-ext",
+                    WIX_UI_EXTENSION,
+                    "-culture",
+                    CULTURES[0][0],
+                    "-loc",
+                    localization(CULTURES[0][0]),
+                    "-arch",
+                    "arm64" if args.target == "aarch64-pc-windows-msvc" else "x64",
+                    "-o",
+                    str(output),
+                    source.name,
+                ],
+                cwd=staged,
+                text=True,
+                capture_output=True,
             )
-            errors = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(source.name) or " : error " in line]
+            errors = [
+                line
+                for line in (result.stdout + result.stderr).splitlines()
+                if line.startswith(source.name) or " : error " in line
+            ]
             # WIX0389 is the open upstream bug of WiX on Linux (a fake C:\ root resolving Directory/@Name
             # against the working directory); every other error is an authoring problem.
             real = [line for line in errors if "WIX0389" not in line and "WIX0000" not in line]
@@ -751,6 +908,8 @@ def main() -> int:
             print(f"WiX authoring OK: {source.name}")
     if args.build:
         build(args.wix, args.target, staged, args.build.resolve())
+    if args.portable:
+        portable_zip(staged, args.portable.resolve())
     return 0
 
 
