@@ -1634,7 +1634,7 @@ impl AstroTApp {
         let t = PALETTE;
         group(ui, crate::l10n::t("Comet Alignment"), |ui| {
             ui.label(
-                "1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet.",
+                crate::l10n::t("1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet."),
             );
             let frames = f.files.len().max(1);
             f.comet_view = f.comet_view.clamp(1, frames);
@@ -1649,10 +1649,12 @@ impl AstroTApp {
                 }
             });
             let status = match f.comet_set {
-                [false, false] => "Status: No comet positions set.".to_string(),
-                [true, false] => format!("Status: First position set (frame {}).", f.comet_a.frame),
-                [false, true] => format!("Status: Last position set (frame {}).", f.comet_b.frame),
-                [true, true] => format!("Status: First (frame {}) and Last (frame {}) positions set.", f.comet_a.frame, f.comet_b.frame),
+                [false, false] => crate::l10n::t("Status: No comet positions set.").to_string(),
+                [true, false] => crate::l10n::t("Status: First position set (frame %1).").replace("%1", &f.comet_a.frame.to_string()),
+                [false, true] => crate::l10n::t("Status: Last position set (frame %1).").replace("%1", &f.comet_b.frame.to_string()),
+                [true, true] => crate::l10n::t("Status: First (frame %1) and Last (frame %2) positions set.")
+                    .replace("%1", &f.comet_a.frame.to_string())
+                    .replace("%2", &f.comet_b.frame.to_string()),
             };
             ui.label(RichText::new(status).color(t.status_text));
             if let Some(name) = f.files.get(f.comet_view - 1).map(|x| x.0.clone()) {
