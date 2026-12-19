@@ -98,8 +98,8 @@ def verify_local_assets(folder: Path, version: str) -> list[Path]:
                 raise ValueError(f"checksum mismatch for {name}")
             seen.add(name)
             packages.append(path)
-    if len(packages) != 6:
-        raise ValueError(f"expected 6 packages, found {len(packages)}")
+    if len(packages) != 12:
+        raise ValueError(f"expected 12 packages, found {len(packages)}")
     return sorted(packages)
 
 
@@ -118,13 +118,18 @@ class GitHub:
 
     def request(self, method: str, path: str, data: dict | None = None, missing_ok: bool = False):
         body = json.dumps(data).encode("utf-8") if data is not None else None
-        req = urllib.request.Request(self.api + self.prefix + path, data=body, method=method, headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-            "User-Agent": "astrot-release-automation",
-            "X-GitHub-Api-Version": "2022-11-28",
-        })
+        req = urllib.request.Request(
+            self.api + self.prefix + path,
+            data=body,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+                "User-Agent": "astrot-release-automation",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
         try:
             with urllib.request.urlopen(req, timeout=120) as response:
                 payload = response.read()
@@ -196,7 +201,11 @@ class GitHub:
             name = item.get("tag_name", "")
             if name == tag:
                 matches.append(item)
-            elif item.get("draft") is True and item.get("name") == tag and (not name or isinstance(name, str) and name.startswith("untagged-")):
+            elif (
+                item.get("draft") is True
+                and item.get("name") == tag
+                and (not name or isinstance(name, str) and name.startswith("untagged-"))
+            ):
                 # GitHub can expose a newly created draft as untagged-*. Resume only a draft
                 # that this automation clearly created (its text is the notes of this version);
                 # never take over an ambiguous draft.
@@ -213,7 +222,7 @@ class GitHub:
             raise ValueError("invalid release ID or upload URL")
         if not template.endswith("{?name,label}"):
             raise ValueError("unexpected release upload URL template")
-        base = template[:-len("{?name,label}")]
+        base = template[: -len("{?name,label}")]
         parts = urllib.parse.urlsplit(base)
         api = urllib.parse.urlsplit(self.api)
         if api.hostname == "api.github.com" and not api.path.rstrip("/"):
@@ -226,7 +235,13 @@ class GitHub:
             if root.endswith("/v3"):
                 root = root[:-3]
             expected_path = f"{root}/uploads/repos/{self.repo}/releases/{release_id}/assets"
-        if parts.scheme != "https" or parts.netloc != expected_host or parts.path != expected_path or parts.query or parts.fragment:
+        if (
+            parts.scheme != "https"
+            or parts.netloc != expected_host
+            or parts.path != expected_path
+            or parts.query
+            or parts.fragment
+        ):
             raise ValueError("untrusted or mismatched release upload URL")
         return base
 
@@ -245,7 +260,20 @@ class GitHub:
                 # Unlike gh release upload <tag>, this cannot depend on finding an untagged
                 # draft by tag. A file input is streamed and credentials stay in the environment.
                 url = base + "?" + urllib.parse.urlencode({"name": path.name})
-                command = ["gh", "api", "--method", "POST", "--header", "Content-Type: application/octet-stream", "--header", "X-GitHub-Api-Version: 2022-11-28", "--input", str(path), "--silent", url]
+                command = [
+                    "gh",
+                    "api",
+                    "--method",
+                    "POST",
+                    "--header",
+                    "Content-Type: application/octet-stream",
+                    "--header",
+                    "X-GitHub-Api-Version: 2022-11-28",
+                    "--input",
+                    str(path),
+                    "--silent",
+                    url,
+                ]
                 result = subprocess.run(command, cwd=ROOT, env=env, timeout=900)
                 if result.returncode:
                     failed.append(path.name)
@@ -272,8 +300,8 @@ class GitHub:
 
 def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path], notes: str | None = None) -> None:
     packages = [a for a in assets if a.name != CHECKSUMS]
-    if len(packages) != 6 or len(assets) != 7:
-        raise ValueError(f"publication requires all 6 packages and {CHECKSUMS}")
+    if len(packages) != 12 or len(assets) != 13:
+        raise ValueError(f"publication requires all 12 packages and {CHECKSUMS}")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("CI commit must be a complete lowercase 40-character SHA")
     if not re.fullmatch(r"[0-9]+", ci_run):
@@ -293,7 +321,11 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
         api.request("DELETE", f"/releases/{release['id']}")
         if api.release_for_tag(tag, body) is not None:
             raise ValueError(f"the existing release {tag} could not be deleted")
-    staged = api.request("POST", "/releases", {"tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": False, "name": tag, "body": body})
+    staged = api.request(
+        "POST",
+        "/releases",
+        {"tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": False, "name": tag, "body": body},
+    )
     release_id = staged.get("id")
     if staged.get("draft") is not True or not isinstance(release_id, int):
         raise ValueError("GitHub did not confirm the expected draft; refusing to move the tag or delete assets")
@@ -314,7 +346,19 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
     api.assert_not_stale(commit, tag)
     if api.tag_commit(tag) != commit:
         raise ValueError("tag changed during upload; publication refused")
-    result = api.request("PATCH", f"/releases/{release_id}", {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "make_latest": "true", "name": tag, "body": body})
+    result = api.request(
+        "PATCH",
+        f"/releases/{release_id}",
+        {
+            "tag_name": tag,
+            "target_commitish": commit,
+            "draft": False,
+            "prerelease": False,
+            "make_latest": "true",
+            "name": tag,
+            "body": body,
+        },
+    )
     if result.get("draft") is not False or result.get("prerelease") is not False:
         raise ValueError("GitHub did not confirm the full release was published")
     if api.tag_commit(tag) != commit:
@@ -322,20 +366,29 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
     api.verify_remote(release_id, assets)
     print(f"Published {tag} for exact CI commit {commit} with {len(assets)} verified assets.", flush=True)
     if result.get("immutable"):
-        print("WARNING: GitHub made this release immutable; a later replacement of this version will be blocked.", flush=True)
+        print(
+            "WARNING: GitHub made this release immutable; a later replacement of this version will be blocked.",
+            flush=True,
+        )
 
 
 def main() -> int:
     try:
         commit = os.environ.get("ASTROT_RELEASE_SHA", "")
-        checkout = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        checkout = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
         if checkout != commit:
             raise ValueError("checked-out commit differs from the CI commit")
         version = workspace_version()
         packages = verify_local_assets(ROOT / "dist", version)
         assets = packages + [write_checksums(ROOT / "dist", packages)]
         notes = changelog_notes(version)
-        api = GitHub(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+        api = GitHub(
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            os.environ.get("GH_TOKEN", ""),
+            os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        )
         # The services of GitHub fail now and then at this last step: the whole publication is
         # tried again (it starts from a clean draft each time) before the run gives up.
         for attempt in range(1, ATTEMPTS + 1):
@@ -345,7 +398,11 @@ def main() -> int:
             except (OSError, RuntimeError) as exc:
                 if attempt == ATTEMPTS:
                     raise
-                print(f"Publication attempt {attempt} failed: {exc}. Trying again in {RETRY_WAIT} s.", file=sys.stderr, flush=True)
+                print(
+                    f"Publication attempt {attempt} failed: {exc}. Trying again in {RETRY_WAIT} s.",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 time.sleep(RETRY_WAIT)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
@@ -353,7 +410,11 @@ def main() -> int:
                 out.write(f"\n## Published release\n\n- Tag: v{version}\n- CI commit: `{commit}`\n- Packages: 6\n")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError) as exc:
-        print(f"Publication failed: {exc}. If replacement had begun, inspect the draft and rerun the workflow.", file=sys.stderr, flush=True)
+        print(
+            f"Publication failed: {exc}. If replacement had begun, inspect the draft and rerun the workflow.",
+            file=sys.stderr,
+            flush=True,
+        )
         return 1
 
 

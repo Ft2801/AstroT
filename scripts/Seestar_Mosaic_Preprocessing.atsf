@@ -23,14 +23,15 @@ cd ../process
 # Calibrate Light Frames
 calibrate light -debayer
 
-# Platesolve 
+# Platesolve
 seqplatesolve pp_light -force -nocache
 
 # Align lights
 seqapplyreg pp_light -filter-round=2.5k -framing=max
 
-# Stack calibrated lights to result.fit
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -out=result
+# Stack calibrated lights to result.fit: the overlaps are normalised and the panel edges
+# blended, in 32 bits whatever bit depth was set before
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -overlap_norm -feather=20 -32b -out=result
 
 #save result using FITS keywords for the name
 load result

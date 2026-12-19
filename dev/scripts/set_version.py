@@ -67,10 +67,10 @@ DOCUMENTS = (
 
 # The package names the release produces, with the version as the second group.
 PACKAGE_PATTERNS = (
-    re.compile(r"(AstroT_Setup_)(\d+\.\d+\.\d+)()"),                   # AstroT_Setup_1.0.0.msi
-    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-macos-)"),                  # AstroT-1.0.0-macos-arm64.dmg
-    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-[A-Za-z0-9_]+\.AppImage)"), # AstroT-1.0.0-x86_64.AppImage
-    re.compile(r"(astrot_)(\d+\.\d+\.\d+)(_[A-Za-z0-9]+\.deb)"),       # astrot_1.0.0_amd64.deb
+    re.compile(r"(AstroT_Setup_)(\d+\.\d+\.\d+)()"),  # AstroT_Setup_1.0.0.msi
+    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-macos-)"),  # AstroT-1.0.0-macos-arm64.dmg
+    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-[A-Za-z0-9_]+\.AppImage)"),  # AstroT-1.0.0-x86_64.AppImage
+    re.compile(r"(astrot_)(\d+\.\d+\.\d+)(_[A-Za-z0-9]+\.deb)"),  # astrot_1.0.0_amd64.deb
 )
 # The example command lines of the packaging scripts (`package_macos.sh 1.0.0 aarch64-apple-darwin`).
 COMMAND_PATTERN = re.compile(

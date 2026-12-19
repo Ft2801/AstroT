@@ -62,6 +62,7 @@ Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BM
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
 - **Drag & Drop:** Drag files directly onto the workspace
+- **From the file manager:** images, workspace projects (.astrotproj) and scripts (.atsf) open in AstroT with a double click or Open With; FITS and XISF images keep the program chosen for them as default.
 ## Tool Search & Discovery
 Find and launch any tool quickly using the integrated Tool Search panel. Use arrow keys to navigate and Enter to launch.
 ### Image Stats Widget
@@ -255,6 +256,7 @@ Advanced Stacking Options:
 - **Normalization Mode:** additive or multiplicative, with or without scaling; Fast normalization uses quicker estimators
 - **Overlap Normalization:** Levels the frames of a mosaic by measuring only the areas they share, using the statistics stored in the sequence file.
 - **Feathering:** Blends the edges of the frames over the chosen distance, using distance masks kept in the cache folder of the sequence.
+- **Crop the empty borders:** after the stack, cuts away the borders where no frame has data and keeps the largest rectangle with data on every side; useful with Maximize framing and for mosaics.
 - **Percentile Clipping:** rejects the pixels too far from the median in proportion to it, for small stacks
 - **Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale
 Stacking Workflow:
@@ -275,6 +277,9 @@ Stacks the frames of a watched folder while they are captured: every new frame i
 - **Folder:** the folder the capture software writes into; a frame is read only once it has been written completely.
 - **Masters:** the master dark and the master flat that calibrate every frame.
 - **Start / Stop:** begins or ends the session; the stack shows in its own image window and grows with every frame.
+- **Frame Quality:** frames whose stars are too wide, not round enough or too few are left out of the stack; with the weighting a softer frame counts less than a sharp one. The first frame is the reference and is always kept.
+- **Filters:** with a mono camera every filter, read from the FILTER keyword, gets its own stack aligned on the first frame, and the stacks are shown together in colour with the chosen palette.
+- **Frames:** the measures of every frame in a plot; the frames left out of the stack are red, and a click on a point shows its values.
 @tool convert
 ### Output & Quality Assessment
 After stacking, the result is ready for post-processing:
@@ -466,6 +471,7 @@ Overlay and compare two active views by alternating their display:
 - Adjust blink rate (ms) and use Play/Pause to toggle the animation
 - Use zoom controls (+, -, Fit) and AutoStretch for better inspection
 @tool resizecanvas
+@tool autocrop
 @tool hdr
 @tool header_batch
 @tool batch_rename
@@ -534,6 +540,7 @@ Browse and execute built-in processing scripts:
 - Pre-built workflows for common astrophotography tasks
 - Preview script content before executing
 - Double-click a script, or use Run Script, to open it in the Script Runner
+- Mosaics: OSC_Mosaic_Preprocessing and Mono_Mosaic_Preprocessing calibrate the panels, place each one on the sky by plate solving and blend their edges; the lights need approximate coordinates, focal length and pixel size in their header
 ### Script Runner
 Write and run custom processing scripts (.atsf):
 - The script runs in the working folder, the one of the house icon at the top left: the preprocessing scripts look there for biases, darks, flats and lights, and the window names the ones that are missing

@@ -236,6 +236,11 @@ impl AstroTApp {
     /// The Script Runner on a script: `ScriptDialog::loadScript` after the browser accepted.
     pub(crate) fn open_script_in_runner(&mut self, browser: u64, path: &str) {
         self.close_window(browser);
+        self.open_script_file(path);
+    }
+
+    /// The Script Runner on the script `path` (a script opened from the file manager too).
+    pub(crate) fn open_script_file(&mut self, path: &str) {
         self.open_script_runner();
         let text = std::fs::read_to_string(path);
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());

@@ -46,9 +46,11 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+
 def ascii_lower(text):
     """Lowercase only A-Z, as `str::to_ascii_lowercase` does."""
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ASTROT = ROOT
@@ -59,47 +61,136 @@ OUT = os.path.join(ASTROT, "crates", "astrot-ui", "src", "l10n_tables.rs")
 
 # UI chrome: tabs, panels, toolbar, common controls.
 CHROME = [
-    "Console", "Header", "History", "Previews", "Search", "Stats", "Script",
-    "FITS Header", "Undo", "Redo", "Original", "Run", "Run Script...", "Run Selected",
-    "Refresh", "Clear", "Cancel", "Apply", "OK", "Settings", "Close", "Open",
-    "Save", "Browse...", "Search functions...", "No image selected.",
-    "No open views.", "Images:", "RAM:", "Ready.", "Working...",
-    "Script Browser", "Scripts Directory:", "Preview:", "Select a script to preview it.",
-    "Command Console", "Commands registered",
-    "Collapsed Views", "Search Functions", "Image Statistics", "Save Log...",
-    "Download Latest Cosmic Clarity Models", "Download ASTAP D50 Star Database",
+    "Console",
+    "Header",
+    "History",
+    "Previews",
+    "Search",
+    "Stats",
+    "Script",
+    "FITS Header",
+    "Undo",
+    "Redo",
+    "Original",
+    "Run",
+    "Run Script...",
+    "Run Selected",
+    "Refresh",
+    "Clear",
+    "Cancel",
+    "Apply",
+    "OK",
+    "Settings",
+    "Close",
+    "Open",
+    "Save",
+    "Browse...",
+    "Search functions...",
+    "No image selected.",
+    "No open views.",
+    "Images:",
+    "RAM:",
+    "Ready.",
+    "Working...",
+    "Script Browser",
+    "Scripts Directory:",
+    "Preview:",
+    "Select a script to preview it.",
+    "Command Console",
+    "Commands registered",
+    "Collapsed Views",
+    "Search Functions",
+    "Image Statistics",
+    "Save Log...",
+    "Download Latest Cosmic Clarity Models",
+    "Download ASTAP D50 Star Database",
 ]
 
 # Extra chrome strings added after the first seed (second UI pass).
 CHROME += [
-    "Project", "Process", "Stacking", "Mask", "View", "Save As...", "Open File",
-    "Set Home Directory (CWD)", "Open", "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)",
-    "Zoom In", "Zoom Out", "Fit to Screen", "Zoom 100%", "Rotate Left", "Rotate Right",
-    "Flip Horiz", "Flip Vert", "Crop / Rotate",
+    "Project",
+    "Process",
+    "Stacking",
+    "Mask",
+    "View",
+    "Save As...",
+    "Open File",
+    "Set Home Directory (CWD)",
+    "Open",
+    "Undo (Ctrl+Z)",
+    "Redo (Ctrl+Shift+Z)",
+    "Zoom In",
+    "Zoom Out",
+    "Fit to Screen",
+    "Zoom 100%",
+    "Rotate Left",
+    "Rotate Right",
+    "Flip Horiz",
+    "Flip Vert",
+    "Crop / Rotate",
 ]
 
 # Settings dialog pages.
 SETTINGS = [
-    "General", "Language:", "System Default", "Display", "Default Display Stretch:",
-    "Linear", "Auto Stretch", "Histogram", "ArcSinh", "Square Root", "Logarithmic",
-    "24-bit Autostretch (Smoother gradients)", "Hide Magnifier Viewer",
-    "Workspace Color Profile:", "sRGB IEC61966-2.1", "Adobe RGB (1998)", "ProPhoto RGB",
-    "Linear RGB", "Auto-Convert Color Profiles:", "Ask", "Never", "Always",
-    "Paths and Integrations", "GraXpert Executable:", "StarNet Executable:",
-    "ASTAP Database Folder:", "ASTAP Extra Args:", "Project Files Root:",
+    "General",
+    "Language:",
+    "System Default",
+    "Display",
+    "Default Display Stretch:",
+    "Linear",
+    "Auto Stretch",
+    "Histogram",
+    "ArcSinh",
+    "Square Root",
+    "Logarithmic",
+    "24-bit Autostretch (Smoother gradients)",
+    "Hide Magnifier Viewer",
+    "Workspace Color Profile:",
+    "sRGB IEC61966-2.1",
+    "Adobe RGB (1998)",
+    "ProPhoto RGB",
+    "Linear RGB",
+    "Auto-Convert Color Profiles:",
+    "Ask",
+    "Never",
+    "Always",
+    "Paths and Integrations",
+    "GraXpert Executable:",
+    "StarNet Executable:",
+    "ASTAP Database Folder:",
+    "ASTAP Extra Args:",
+    "Project Files Root:",
     "Optional manual database folder (D50/D80/etc.)",
     "Default: inside each project folder",
-    "Updates", "Check for updates on startup", "Show welcome screen",
-    "Cosmic Clarity Models", "ASTAP Star Database",
-    "Select StarNet++ Executable", "Select ASTAP Database Folder",
-    "Select GraXpert Executable", "Select Project Files Root Folder",
+    "Updates",
+    "Check for updates on startup",
+    "Show welcome screen",
+    "Cosmic Clarity Models",
+    "ASTAP Star Database",
+    "Select StarNet++ Executable",
+    "Select ASTAP Database Folder",
+    "Select GraXpert Executable",
+    "Select Project Files Root Folder",
     "Executables (*.exe);;All Files (*)",
     # AstroT additions (Pipeline / Suite engine settings).
-    "Engine", "Worker threads (0 = all cores):", "FITS extension:", "Save sample format:",
-    "Swap directory (empty = off):", "Extra scripts directory:", "Stacking defaults",
-    "Rejection:", "Normalisation:", "Drizzle scale:", "Planetary stacking", "Stack % best frames:",
-    "Settings saved.", "Settings restored.", "Restart not required: settings apply immediately.",
-    "Model directory (Cosmic Clarity/RCastro):", "16-bit", "32-bit float",
+    "Engine",
+    "Worker threads (0 = all cores):",
+    "FITS extension:",
+    "Save sample format:",
+    "Swap directory (empty = off):",
+    "Extra scripts directory:",
+    "Stacking defaults",
+    "Rejection:",
+    "Normalisation:",
+    "Drizzle scale:",
+    "Planetary stacking",
+    "Stack % best frames:",
+    "Settings saved.",
+    "Settings restored.",
+    "Restart not required: settings apply immediately.",
+    "Model directory (Cosmic Clarity/RCastro):",
+    "16-bit",
+    "32-bit float",
 ]
 
 EXTRA = {}  # hand-written fallbacks: {source: {lang: text}}
@@ -281,9 +372,11 @@ def main():
     # and the table would silently lose most of its rows, so the generator refuses to run instead
     # of writing a truncated file.
     if not TS_DIR:
-        return fail("ASTROT_REFERENCE_TRANSLATIONS is not set: it must name the folder of the "
-                    "reference catalogues (<stem>_it.ts and its three siblings). "
-                    "The table was not written.")
+        return fail(
+            "ASTROT_REFERENCE_TRANSLATIONS is not set: it must name the folder of the "
+            "reference catalogues (<stem>_it.ts and its three siblings). "
+            "The table was not written."
+        )
     # The catalogues are the four files of the folder that end in `_<lang>.ts`; the stem they share
     # is the slug of the reference application.
     global REFERENCE_SLUG
@@ -291,13 +384,16 @@ def main():
     for lang in ("it", "es", "fr", "de"):
         candidates = sorted(n for n in os.listdir(TS_DIR) if n.endswith("_%s.ts" % lang))
         if len(candidates) != 1:
-            return fail("%d catalogues ending in _%s.ts in %s, one expected. The table was not "
-                        "written." % (len(candidates), lang, TS_DIR))
+            return fail(
+                "%d catalogues ending in _%s.ts in %s, one expected. The table was not "
+                "written." % (len(candidates), lang, TS_DIR)
+            )
         found[lang] = candidates[0]
     stems = {found[lang][: -len("_%s.ts" % lang)] for lang in found}
     if len(stems) != 1:
-        return fail("the catalogues do not share one stem: %s. The table was not written."
-                    % ", ".join(sorted(found.values())))
+        return fail(
+            "the catalogues do not share one stem: %s. The table was not written." % ", ".join(sorted(found.values()))
+        )
     REFERENCE_SLUG = stems.pop()
     langs = {lang: ts_map(os.path.join(TS_DIR, found[lang])) for lang in found}
     # Requirement: carry over 100% of the catalogues, so every translated string the reference
@@ -305,8 +401,7 @@ def main():
     reference_sources = set()
     for m in langs.values():
         reference_sources.update(m.keys())
-    corpus = sorted(set(menu_segments()) | set(CHROME) | set(SETTINGS) | set(EXTRA) | reference_sources,
-                    key=str.lower)
+    corpus = sorted(set(menu_segments()) | set(CHROME) | set(SETTINGS) | set(EXTRA) | reference_sources, key=str.lower)
     rows = []
     for src in corpus:
         if not src.strip():
@@ -331,14 +426,18 @@ def main():
     # before touching the file, so a broken checkout cannot cost the translations of the project.
     previous = current_len()
     if previous is not None and len(rows) < previous:
-        return fail("the corpus gives %d rows against the %d of the table in the repository: the "
-                    "catalogues are incomplete. The table was not written." % (len(rows), previous))
-    lines = ["// AUTO-GENERATED by dev/scripts/gen_l10n.py - do not edit by hand.\n",
-             "// Translations derived from the TStar translation catalogues (GPL-3.0, (C) 2026\n",
-             "// Fabio Tempera) with AstroT additions.\n\n",
-             "/// (origin, italian, spanish, french, german). Sorted by the origin string\n",
-             "/// (case-insensitive), so `l10n::tr` can binary search.\n",
-             "pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[\n"]
+        return fail(
+            "the corpus gives %d rows against the %d of the table in the repository: the "
+            "catalogues are incomplete. The table was not written." % (len(rows), previous)
+        )
+    lines = [
+        "// AUTO-GENERATED by dev/scripts/gen_l10n.py - do not edit by hand.\n",
+        "// Translations derived from the TStar translation catalogues (GPL-3.0, (C) 2026\n",
+        "// Fabio Tempera) with AstroT additions.\n\n",
+        "/// (origin, italian, spanish, french, german). Sorted by the origin string\n",
+        "/// (case-insensitive), so `l10n::tr` can binary search.\n",
+        "pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[\n",
+    ]
     for r in rows:
         lines.append("    (%s, %s, %s, %s, %s),\n" % tuple(rust_str(s) for s in r))
     lines.append("];\n")
@@ -356,9 +455,10 @@ def main():
         else []
     )
     if leftover:
-        return fail("%d strings still carry the name of the reference, among them: %s. Add the "
-                    "renamed form to EXTRA. The table was not written."
-                    % (len(leftover), " | ".join(sorted(set(leftover))[:5])))
+        return fail(
+            "%d strings still carry the name of the reference, among them: %s. Add the "
+            "renamed form to EXTRA. The table was not written." % (len(leftover), " | ".join(sorted(set(leftover))[:5]))
+        )
     with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
     # The workspace gate runs `cargo fmt --check`, so the generated table has to come out in the
@@ -368,8 +468,10 @@ def main():
     try:
         subprocess.run(["rustfmt", "--edition", "2024", "--config-path", edition, str(OUT)], check=True)
     except OSError:
-        return fail("rustfmt is not installed: run `rustup component add rustfmt`. The table was "
-                    "written but it is not formatted.")
+        return fail(
+            "rustfmt is not installed: run `rustup component add rustfmt`. The table was "
+            "written but it is not formatted."
+        )
     except subprocess.CalledProcessError as err:
         return fail("rustfmt failed on %s (%s)." % (OUT, err.returncode))
     print("wrote %s with %d translations" % (OUT, len(rows)))

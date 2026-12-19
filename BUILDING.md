@@ -127,7 +127,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.0.5 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.0.6 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -145,6 +145,10 @@ at from another folder is refused there instead of being loaded.
 The application and every library of the Python runtime are signed ad hoc. With `CODESIGN_IDENTITY`
 set, they are signed with that Developer ID and the hardened runtime; with `NOTARIZE_PROFILE` set, the
 disk image is notarised and stapled.
+
+Known limit: the release workflow has no Developer ID certificate and no notarisation credentials, so
+the published disk images are signed ad hoc and not notarised, and Gatekeeper blocks the first launch
+(see Troubleshooting).
 
 ## Linux (x86_64 and ARM64)
 
@@ -168,16 +172,19 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.0.5 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.0.6 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The
 AppImage uses the SHA-256-verified type 2 runtime snapshot in `packaging/linux/appimage-runtime/`. The
 release workflow builds both architectures inside a Debian 11 container, so the packages require glibc
-2.31 or newer; a package built on a newer system requires the glibc of that system, and the Debian
-package states it in its dependencies.
+2.31 or newer. The Debian package states in its dependencies the newest glibc symbol version the
+binaries use, read with `objdump` (binutils), so a package built on a newer system states what its
+binaries really need.
 
-At run time the desktop binary loads the system OpenGL (Mesa), X11/XKB or Wayland client libraries.
+The binaries link only the C library and libgcc_s. At run time the desktop binary opens the system
+OpenGL (EGL or GLX), xkbcommon and the X11 or Wayland client libraries: the Debian package depends on
+EGL or GL and on xkbcommon, and recommends the X11 and Wayland libraries.
 `astrot-cli` does not need them for off-screen work.
 
 ## Verifying the Build
@@ -204,20 +211,21 @@ requires the CI final gate, all six target jobs and the release final gate to su
 rewrites the manifest and every document that quotes the version, and `--check` verifies that no
 document drifted from the manifest.
 
-| Runner                        | Target                      | Packages                              |
-| ----------------------------- | --------------------------- | ------------------------------------- |
-| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT-<version>-windows-x86_64.msi` |
-| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT-<version>-windows-arm64.msi`  |
-| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`    |
-| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`   |
-| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-linux-x86_64.deb`   |
-| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-linux-arm64.deb`    |
+| Runner                        | Target                      | Packages                                                                              |
+| ----------------------------- | --------------------------- | ------------------------------------------------------------------------------------- |
+| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT-<version>-windows-x86_64.msi`, `AstroT-<version>-windows-x86_64-portable.zip` |
+| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT-<version>-windows-arm64.msi`, `AstroT-<version>-windows-arm64-portable.zip`   |
+| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`, `AstroT-<version>-macos-arm64-portable.zip`       |
+| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`, `AstroT-<version>-macos-x86_64-portable.zip`     |
+| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `AstroT-<version>-linux-x86_64.deb`               |
+| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `AstroT-<version>-linux-arm64.deb`               |
 
 Each job runs the target tests, builds and checks the `dist` binaries and the Python runtime, then
 builds the installer of its platform. On GitHub, the Windows MSI and the Debian package are installed
 in disposable runners and their CLI and bridges are tested; the macOS disk image is mounted and its
-signature, CLI and bridges are checked, and the AppImage is started. The bridge smoke uses a
-synthetic CPU model, not real models or a GPU. The `publish` job verifies the 6 packages and writes
+signature, CLI and bridges are checked, and the AppImage is started. The portable zip archives of
+Windows and macOS are unpacked and run from a temporary folder. The bridge smoke uses a
+synthetic CPU model, not real models or a GPU. The `publish` job verifies the 12 packages and writes
 `SHA256SUMS.txt` for the release. See `dev/automation/README.md` in the source checkout for
 replacement behavior and local versus GitHub checks.
 
@@ -331,8 +339,10 @@ the reason in a message and saves it in `startup-error.log` in its data folder.
   virtual machine or a remote desktop session, enable 3D acceleration.
 - **Out of memory while compiling**: Cargo builds on every logical core; the `dist` profile links in
   one unit and needs several gigabytes of memory. Lower the parallelism with `CARGO_BUILD_JOBS=2`.
-- **Gatekeeper on macOS**: packages signed ad hoc open with a right click on the application and
-  **Open** the first time.
+- **Gatekeeper on macOS**: the released disk images are signed ad hoc and not notarised. On macOS 14
+  open the application with a right click and **Open** the first time. On macOS 15 and later that no
+  longer works: open the application once, then choose **Open Anyway** in System Settings > Privacy &
+  Security, or remove the quarantine flag with `xattr -dr com.apple.quarantine /Applications/AstroT.app`.
 
 ## Native CI and release automation
 

@@ -51,8 +51,10 @@ class RuntimeWiringTests(unittest.TestCase):
 
     def test_prepare_data_supplies_the_same_directory_to_tests_and_packaging(self):
         report = Mock()
-        with tempfile.TemporaryDirectory(prefix="AstroT test data ") as tmp, \
-             patch.dict(os.environ, {"ASTROT_AUTOMATION_DATA_DIR": tmp}, clear=False):
+        with (
+            tempfile.TemporaryDirectory(prefix="AstroT test data ") as tmp,
+            patch.dict(os.environ, {"ASTROT_AUTOMATION_DATA_DIR": tmp}, clear=False),
+        ):
             expected = Path(tmp).resolve()
             self.assertEqual(common.prepare_data(report), expected)
             self.assertEqual(os.environ["ASTROT_DATA_DIR"], str(expected))
@@ -84,7 +86,10 @@ class RuntimeWiringTests(unittest.TestCase):
             python, bridges = root / "python", root / "scripts"
             python.touch()
             bridges.mkdir()
-            with patch.dict(os.environ, {"ASTROT_DATA_DIR": "should-not-leak"}), patch.object(common.subprocess, "run") as run:
+            with (
+                patch.dict(os.environ, {"ASTROT_DATA_DIR": "should-not-leak"}),
+                patch.object(common.subprocess, "run") as run,
+            ):
                 run.return_value.returncode = 0
                 common.smoke_bundled_runtime(python, bridges)
             command = run.call_args.args[0]
@@ -103,7 +108,10 @@ class RuntimeWiringTests(unittest.TestCase):
             bridges.mkdir()
             site = root / "lib/python3.12/site-packages/sitecustomize.py"
             site.parent.mkdir(parents=True)
-            with patch.object(common, "machine", return_value=("linux", "aarch64")), patch.object(common.subprocess, "run") as run:
+            with (
+                patch.object(common, "machine", return_value=("linux", "aarch64")),
+                patch.object(common.subprocess, "run") as run,
+            ):
                 run.return_value.returncode = 0
                 with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
                     common.smoke_bundled_runtime(python, bridges)
@@ -117,12 +125,18 @@ class RuntimeWiringTests(unittest.TestCase):
     def test_msiexec_log_excerpt_decodes_utf16_and_names_the_failing_action(self):
         # A verbose install log: UTF-16, thousands of copied files, then the action that returned 3
         # and a long rollback epilogue. The reason must survive, readable, without the epilogue.
-        head = [f"MSI (s) (E4:9C) [13:53:4{i % 10}:000]: Executing op: FileCopy(SourceName=file{i}.py)" for i in range(300)]
+        head = [
+            f"MSI (s) (E4:9C) [13:53:4{i % 10}:000]: Executing op: FileCopy(SourceName=file{i}.py)" for i in range(300)
+        ]
         reason = "MSI (s) (E4:9C) [13:53:51:900]: Note: 1: 1320 2: D:\\a\\_temp\\AstroT-release-smoke\\python\\Lib\\site-packages\\long.py"
         failed = "Action ended 13:53:52: InstallFiles. Return value 3."
         tail = ["MSI (s) (E4:9C) [13:53:52:032]: Product: AstroT -- Installation failed."] * 200
         text = "\r\n".join(head + [reason, failed] + tail)
-        for name, raw in (("bom", text.encode("utf-16")), ("no-bom", text.encode("utf-16-le")), ("ansi", text.encode("utf-8"))):
+        for name, raw in (
+            ("bom", text.encode("utf-16")),
+            ("no-bom", text.encode("utf-16-le")),
+            ("ansi", text.encode("utf-8")),
+        ):
             with self.subTest(encoding=name), tempfile.TemporaryDirectory() as tmp:
                 log = Path(tmp) / "install.log"
                 log.write_bytes(raw)
@@ -144,10 +158,13 @@ class RuntimeWiringTests(unittest.TestCase):
             self.assertEqual(build_release.msiexec_log_excerpt(log), "first line\nlast line")
 
     def test_windows_installer_exercises_installed_runtime_and_bridges(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}), \
-             patch.object(build_release.subprocess, "run") as run, \
-             patch.object(build_release, "smoke_bundled_runtime") as smoke, \
-             patch.object(build_release, "verify_packaged_licenses") as notices:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"RUNNER_TEMP": tmp}),
+            patch.object(build_release.subprocess, "run") as run,
+            patch.object(build_release, "smoke_bundled_runtime") as smoke,
+            patch.object(build_release, "verify_packaged_licenses") as notices,
+        ):
             run.return_value.returncode = 0
             build_release.windows_installed_smoke(Path("fixture-setup.msi"))
             dest = Path(tmp) / "AstroT-release-smoke"
@@ -171,9 +188,11 @@ class RuntimeWiringTests(unittest.TestCase):
             python.parent.mkdir(parents=True)
             python.touch()
             attached = SimpleNamespace(stdout=plistlib.dumps({"system-entities": [{"mount-point": str(mount)}]}))
-            with patch.object(build_release.subprocess, "run", side_effect=[attached, None, None, None]) as run, \
-                 patch.object(build_release, "smoke_bundled_runtime", side_effect=ValueError("fixture error")) as smoke, \
-                 patch.object(build_release, "verify_packaged_licenses") as notices:
+            with (
+                patch.object(build_release.subprocess, "run", side_effect=[attached, None, None, None]) as run,
+                patch.object(build_release, "smoke_bundled_runtime", side_effect=ValueError("fixture error")) as smoke,
+                patch.object(build_release, "verify_packaged_licenses") as notices,
+            ):
                 with self.assertRaisesRegex(ValueError, "fixture error"):
                     build_release.macos_dmg_smoke(Path("fixture.dmg"))
             notices.assert_called_once_with(resources / "docs/docs/licenses")
@@ -182,7 +201,10 @@ class RuntimeWiringTests(unittest.TestCase):
 
     def test_a_busy_disk_image_is_detached_on_a_later_attempt(self):
         busy = subprocess.CalledProcessError(16, ["hdiutil", "detach"])
-        with patch.object(build_release.subprocess, "run", side_effect=[busy, busy, None]) as run,              patch.object(build_release.time, "sleep") as sleep:
+        with (
+            patch.object(build_release.subprocess, "run", side_effect=[busy, busy, None]) as run,
+            patch.object(build_release.time, "sleep") as sleep,
+        ):
             build_release.detach_image("/Volumes/AstroT")
         self.assertEqual(run.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
@@ -190,7 +212,10 @@ class RuntimeWiringTests(unittest.TestCase):
 
     def test_the_last_detach_attempt_is_forced(self):
         busy = subprocess.CalledProcessError(16, ["hdiutil", "detach"])
-        with patch.object(build_release.subprocess, "run", side_effect=[busy] * 5) as run,              patch.object(build_release.time, "sleep"):
+        with (
+            patch.object(build_release.subprocess, "run", side_effect=[busy] * 5) as run,
+            patch.object(build_release.time, "sleep"),
+        ):
             with self.assertRaises(subprocess.CalledProcessError):
                 build_release.detach_image("/Volumes/AstroT")
         self.assertEqual(run.call_args.args[0], ["hdiutil", "detach", "/Volumes/AstroT", "-force"])
@@ -214,9 +239,11 @@ class RuntimeWiringTests(unittest.TestCase):
                     common.verify_packaged_licenses(root / "package")
 
     def test_appimage_extracts_and_checks_notices_and_bundled_python(self):
-        with patch.object(build_release.subprocess, "run") as run, \
-             patch.object(build_release, "verify_packaged_licenses") as notices, \
-             patch.object(build_release, "smoke_bundled_runtime") as smoke:
+        with (
+            patch.object(build_release.subprocess, "run") as run,
+            patch.object(build_release, "verify_packaged_licenses") as notices,
+            patch.object(build_release, "smoke_bundled_runtime") as smoke,
+        ):
             build_release.appimage_contents_smoke(Path("fixture.AppImage"))
         self.assertEqual(run.call_args.args[0][1], "--appimage-extract")
         package = Path(run.call_args.kwargs["cwd"]) / "squashfs-root/usr"
@@ -229,18 +256,22 @@ class RuntimeWiringTests(unittest.TestCase):
                 self.calls = {}
                 self.commands = {}
                 self.environments = {}
+
             def call(self, name, fn, requires=()):
                 self.calls[name] = tuple(requires)
                 if name == "Release version":
                     fn()
                 return True
+
             def run(self, name, command, requires=(), env=None):
                 self.calls[name] = tuple(requires)
                 self.commands[name] = command
                 self.environments[name] = env
                 return True
+
             def ok(self, _name):
                 return True
+
             def finish(self):
                 return 0
 
@@ -255,30 +286,46 @@ class RuntimeWiringTests(unittest.TestCase):
         for system, arch, target, required in cases:
             with self.subTest(system=system):
                 report = CapturingReport("fixture")
-                with patch.object(build_release, "Report", return_value=report), \
-                     patch.object(build_release, "machine", return_value=(system, arch)), \
-                     patch.object(build_release, "ci_defaults"), patch.object(build_release, "host_details"), \
-                     patch.object(build_release, "toolchain"), patch.object(build_release, "prepare_data"), \
-                     patch.object(build_release, "workspace_version", return_value="1.0.0"), \
-                     patch.object(sys, "argv", ["build_release.py", "--github", "--target", target]), \
-                     patch.dict(os.environ, {}, clear=False):
+                with (
+                    patch.object(build_release, "Report", return_value=report),
+                    patch.object(build_release, "machine", return_value=(system, arch)),
+                    patch.object(build_release, "ci_defaults"),
+                    patch.object(build_release, "host_details"),
+                    patch.object(build_release, "toolchain"),
+                    patch.object(build_release, "prepare_data"),
+                    patch.object(build_release, "workspace_version", return_value="1.0.0"),
+                    patch.object(sys, "argv", ["build_release.py", "--github", "--target", target]),
+                    patch.dict(os.environ, {}, clear=False),
+                ):
                     self.assertEqual(build_release.main(), 0)
                 gate = report.calls["Required packages and checksums"]
                 self.assertIn(required, gate)
                 self.assertIn("Binary compatibility", gate)
                 # The whole test suite runs in CI on every target; the release only builds.
                 self.assertNotIn("Release target tests", report.calls)
-                self.assertEqual(report.calls["FFTW runtime tests"], ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"))
+                self.assertEqual(
+                    report.calls["FFTW runtime tests"],
+                    ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"),
+                )
                 fftw_command = report.commands["FFTW runtime tests"]
                 self.assertIn("--include-ignored", fftw_command)
                 self.assertEqual(fftw_command[fftw_command.index("--target") + 1], target)
                 fftw_dir = build_release.ROOT / "deps/fftw" / (arch if system == "windows" else target + "/lib")
                 self.assertEqual(report.environments["FFTW runtime tests"]["ASTROT_FFTW_DIR"], str(fftw_dir))
-                package_step = {"windows": "Windows installer", "macos": "macOS disk image", "linux": "Debian package"}[system]
+                package_step = {"windows": "Windows installer", "macos": "macOS disk image", "linux": "Linux packages"}[
+                    system
+                ]
                 self.assertIn("FFTW runtime tests", report.calls[package_step])
                 if system == "linux":
                     self.assertIn("Installed Debian notices", gate)
                     self.assertEqual(report.calls["Installed Debian notices"], ("Install Debian package",))
+                    self.assertIn("AppImage contents", gate)
+                    self.assertEqual(report.calls["AppImage contents"], ("Linux packages",))
+                    self.assertEqual(
+                        report.commands["Install Debian package"][-1],
+                        "./dist/" + build_release.expected_files("1.0.0", target)[1],
+                    )
+                    self.assertTrue(report.commands["Install Debian package"][-1].endswith(".deb"))
                 if system == "macos":
                     self.assertEqual(report.commands["Binary compatibility"][-2:], ["--min-macos", "14.0"])
                     self.assertEqual(report.commands["FFTW binary compatibility"][-2:], ["--max-minimum", "14.0"])

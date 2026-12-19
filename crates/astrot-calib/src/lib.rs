@@ -141,7 +141,8 @@ pub fn resolve_master(dir: &Path, name: &str) -> Result<PathBuf> {
     if p.is_file() {
         return Ok(p);
     }
-    for ext in ["fit", "fits", "fts", "FIT", "FITS"] {
+    // the compressed names come last: a master saved with the compression on is `name.fit.fz`
+    for ext in ["fit", "fits", "fts", "FIT", "FITS", "fit.fz", "fits.fz", "fts.fz"] {
         let c = PathBuf::from(format!("{}.{ext}", p.display()));
         if c.is_file() {
             return Ok(c);
@@ -1312,6 +1313,19 @@ pub fn calibrate_single_with(dir: &Path, file: &str, cfg: &CalibConfig, post: &P
 mod tests {
     use super::*;
     use astrot_seq::SeqType;
+
+    /// A master named without its extension is found also when it was saved compressed.
+    #[test]
+    fn a_compressed_master_is_found_by_its_name() {
+        let dir = std::env::temp_dir().join(format!("astrot_calib_fz_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bias_stacked.fit.fz"), b"x").unwrap();
+        assert_eq!(resolve_master(&dir, "bias_stacked").unwrap(), dir.join("bias_stacked.fit.fz"));
+        std::fs::write(dir.join("bias_stacked.fit"), b"x").unwrap();
+        assert_eq!(resolve_master(&dir, "bias_stacked").unwrap(), dir.join("bias_stacked.fit"));
+        assert!(resolve_master(&dir, "dark_stacked").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn imoper_clips_like_the_reference() {

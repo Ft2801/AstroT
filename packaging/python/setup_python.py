@@ -82,18 +82,40 @@ STANDALONE = f"https://github.com/astral-sh/python-build-standalone/releases/dow
 # The publisher's SHA256SUMS, 20261201, install_only_stripped variant. Do not
 # change a URL or version without independently checking its publisher's digest.
 INTERPRETERS = {
-    ("windows", "x86_64"): ("x86_64-pc-windows-msvc", "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97"),
-    ("windows", "aarch64"): ("aarch64-pc-windows-msvc", "78595db52b1583c4be3491581ec4116a0973e3ec22a8f216b6675fbac544fdfd"),
-    ("linux", "x86_64"): ("x86_64-unknown-linux-gnu", "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617"),
-    ("linux", "aarch64"): ("aarch64-unknown-linux-gnu", "75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67"),
+    ("windows", "x86_64"): (
+        "x86_64-pc-windows-msvc",
+        "952f83b16f7e8023bac5e1c48dba9e4c1b9a14d63341eb5433c05869093acb97",
+    ),
+    ("windows", "aarch64"): (
+        "aarch64-pc-windows-msvc",
+        "78595db52b1583c4be3491581ec4116a0973e3ec22a8f216b6675fbac544fdfd",
+    ),
+    ("linux", "x86_64"): (
+        "x86_64-unknown-linux-gnu",
+        "9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617",
+    ),
+    ("linux", "aarch64"): (
+        "aarch64-unknown-linux-gnu",
+        "75e8448caee1ad84d8ed3b923e7f48046da746b5f944acc9ff0834b5d27d4f67",
+    ),
     ("macos", "aarch64"): ("aarch64-apple-darwin", "36a3944fac60849b70a557f7b3ae6bbe71ffd8776a903b836e9517067de83f65"),
     ("macos", "x86_64"): ("x86_64-apple-darwin", "67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607"),
 }
 
 # These upstream PyPI source distributions currently have no Windows ARM64 wheel.
 WINDOWS_ARM64_SOURCES = (
-    ("pyerfa", "2.0.1.5", "https://files.pythonhosted.org/packages/71/39/63cc8291b0cf324ae710df41527faf7d331bce573899199d926b3e492260/pyerfa-2.0.1.5.tar.gz", "17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0"),
-    ("sep", "1.4.1", "https://files.pythonhosted.org/packages/a5/34/14537815638e3878209ad14aa51099a5ec73aca7ef517ad49b2b85072241/sep-1.4.1.tar.gz", "a0c8324ab66ee716080472cb212e4303e6c3e33b0d43763075b20d4cab793b25"),
+    (
+        "pyerfa",
+        "2.0.1.5",
+        "https://files.pythonhosted.org/packages/71/39/63cc8291b0cf324ae710df41527faf7d331bce573899199d926b3e492260/pyerfa-2.0.1.5.tar.gz",
+        "17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0",
+    ),
+    (
+        "sep",
+        "1.4.1",
+        "https://files.pythonhosted.org/packages/a5/34/14537815638e3878209ad14aa51099a5ec73aca7ef517ad49b2b85072241/sep-1.4.1.tar.gz",
+        "a0c8324ab66ee716080472cb212e4303e6c3e33b0d43763075b20d4cab793b25",
+    ),
 )
 SELF_TEST_MODULES = ("numpy", "tifffile", "imagecodecs", "astropy", "erfa", "onnxruntime", "cv2", "sep")
 SELF_TEST = (
@@ -107,7 +129,9 @@ SELF_TEST = (
 
 
 def host() -> tuple[str, str]:
-    system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(platform.system(), platform.system().lower())
+    system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(
+        platform.system(), platform.system().lower()
+    )
     machine = platform.machine().lower()
     machine = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
     return system, machine
@@ -142,9 +166,9 @@ def pe_machine(path: Path) -> int:
     if head[:2] != b"MZ" or len(head) < 0x40:
         raise ValueError(f"not a PE executable: {path}")
     pe = int.from_bytes(head[0x3C:0x40], "little")
-    if head[pe:pe + 4] != b"PE\0\0":
+    if head[pe : pe + 4] != b"PE\0\0":
         raise ValueError(f"invalid PE header: {path}")
-    return int.from_bytes(head[pe + 4:pe + 6], "little")
+    return int.from_bytes(head[pe + 4 : pe + 6], "little")
 
 
 def sha256(path: Path) -> str:
@@ -237,7 +261,14 @@ def install_standalone(archive: Path, destination: Path) -> None:
             tf.errorlevel = 2
             for member in tf:
                 name = PurePosixPath(member.name)
-                if not name.parts or name.parts[0] != "python" or ".." in name.parts or "\\" in member.name or ":" in member.name or name.is_absolute():
+                if (
+                    not name.parts
+                    or name.parts[0] != "python"
+                    or ".." in name.parts
+                    or "\\" in member.name
+                    or ":" in member.name
+                    or name.is_absolute()
+                ):
                     raise ValueError(f"unsafe archive member: {member.name}")
                 normalized = name.as_posix().rstrip("/")
                 key = normalized.casefold() if sys.platform in {"win32", "darwin"} else normalized
@@ -258,7 +289,11 @@ def install_standalone(archive: Path, destination: Path) -> None:
                     link = PurePosixPath(member.linkname)
                     if link.is_absolute() or "\\" in member.linkname or ":" in member.linkname:
                         raise ValueError(f"unsafe archive link: {member.name}")
-                    dest = (out.parent / member.linkname).resolve() if member.issym() else (base / member.linkname).resolve()
+                    dest = (
+                        (out.parent / member.linkname).resolve()
+                        if member.issym()
+                        else (base / member.linkname).resolve()
+                    )
                     if not dest.is_relative_to(root):
                         raise ValueError(f"archive link escapes python/: {member.name}")
                 if hasattr(tarfile, "data_filter"):
@@ -301,9 +336,16 @@ def vc_runtime_dirs() -> list[Path]:
     dirs: list[Path] = []
     redist = os.environ.get("VCToolsRedistDir")
     roots = [Path(redist)] if redist else []
-    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    vswhere = (
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Microsoft Visual Studio"
+        / "Installer"
+        / "vswhere.exe"
+    )
     if vswhere.is_file():
-        out = subprocess.run([str(vswhere), "-all", "-products", "*", "-property", "installationPath"], capture_output=True, text=True)
+        out = subprocess.run(
+            [str(vswhere), "-all", "-products", "*", "-property", "installationPath"], capture_output=True, text=True
+        )
         for install in out.stdout.splitlines():
             roots.extend(sorted((Path(install.strip()) / "VC" / "Redist" / "MSVC").glob("*"), reverse=True))
     arch = "arm64" if TARGET == "aarch64" else "x64"
@@ -333,7 +375,6 @@ def bundle_vc_runtime() -> None:
         print(f"bundled {name} from {src.parent}")
 
 
-
 def pip_install(python: Path, requirements: Path) -> None:
     # The standalone archive includes pip. A normal pip install treats an already
     # installed version as satisfied without checking its wheel hash. Reinstall
@@ -356,24 +397,74 @@ def pip_install(python: Path, requirements: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="pip-lock-", dir=CACHE) as tmp:
         pip_lock = Path(tmp) / "pip.txt"
         pip_lock.write_text(pip_entry, encoding="utf-8")
-        run(str(python), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
-            "--no-cache-dir", "--no-deps", "--force-reinstall", "--only-binary=:all:", "--require-hashes", "-r", str(pip_lock))
-    run(str(python), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
-        "--no-cache-dir", "--no-warn-script-location", "--only-binary=:all:", "--require-hashes", "-r", str(requirements))
+        run(
+            str(python),
+            "-I",
+            "-m",
+            "pip",
+            "--isolated",
+            "install",
+            "--disable-pip-version-check",
+            "--no-cache-dir",
+            "--no-deps",
+            "--force-reinstall",
+            "--only-binary=:all:",
+            "--require-hashes",
+            "-r",
+            str(pip_lock),
+        )
+    run(
+        str(python),
+        "-I",
+        "-m",
+        "pip",
+        "--isolated",
+        "install",
+        "--disable-pip-version-check",
+        "--no-cache-dir",
+        "--no-warn-script-location",
+        "--only-binary=:all:",
+        "--require-hashes",
+        "-r",
+        str(requirements),
+    )
 
 
 def install_no_deps(python: Path, requirements: Path) -> None:
     """Install a hash-locked list exactly as written, without resolving dependencies."""
-    run(str(python), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check", "--no-cache-dir",
-        "--no-warn-script-location", "--no-deps", "--only-binary=:all:", "--require-hashes", "-r", str(requirements))
+    run(
+        str(python),
+        "-I",
+        "-m",
+        "pip",
+        "--isolated",
+        "install",
+        "--disable-pip-version-check",
+        "--no-cache-dir",
+        "--no-warn-script-location",
+        "--no-deps",
+        "--only-binary=:all:",
+        "--require-hashes",
+        "-r",
+        str(requirements),
+    )
 
 
 def pip_check(python: Path, env: dict[str, str]) -> None:
     """`pip check`, accepting only the dependencies Cosmic Clarity is deliberately installed without."""
-    result = subprocess.run([str(python), "-I", "-m", "pip", "--isolated", "check"], env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = subprocess.run(
+        [str(python), "-I", "-m", "pip", "--isolated", "check"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
     lines = [line for line in result.stdout.splitlines() if line.strip()]
-    tolerated = [line for line in lines if line.lower().startswith(COSMIC_DISTRIBUTION + " ") and line.endswith("which is not installed.")]
+    tolerated = [
+        line
+        for line in lines
+        if line.lower().startswith(COSMIC_DISTRIBUTION + " ") and line.endswith("which is not installed.")
+    ]
     problems = [line for line in lines if line not in tolerated and not line.startswith("No broken requirements")]
     print(f"pip check: {len(tolerated)} optional Cosmic Clarity dependencies left out", flush=True)
     if problems or (result.returncode and not tolerated):
@@ -400,8 +491,22 @@ def install_windows_arm64_sources() -> None:
         pip_install(builder, BUILD_REQUIREMENTS)
         for name, version, url, digest in WINDOWS_ARM64_SOURCES:
             source = fetch(url, digest)
-            run(str(builder), "-I", "-m", "pip", "--isolated", "wheel", "--disable-pip-version-check",
-                "--no-deps", "--no-index", "--no-build-isolation", "--no-cache-dir", "--wheel-dir", str(wheels), str(source))
+            run(
+                str(builder),
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "wheel",
+                "--disable-pip-version-check",
+                "--no-deps",
+                "--no-index",
+                "--no-build-isolation",
+                "--no-cache-dir",
+                "--wheel-dir",
+                str(wheels),
+                str(source),
+            )
             candidates = list(wheels.glob(f"{name}-{version}-*.whl"))
             if len(candidates) != 1 or not candidates[0].name.endswith("win_arm64.whl"):
                 raise ValueError(f"expected one Windows ARM64 wheel for {name}=={version}: {candidates}")
@@ -417,8 +522,18 @@ def install_windows_arm64_sources() -> None:
                     if pe_machine(path) != PE_MACHINE["aarch64"]:
                         raise ValueError(f"{module} of {wheel.name} is not ARM64")
             print(f"built {wheel.name} SHA-256 {sha256(wheel)}", flush=True)
-            run(str(runtime), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
-                "--no-index", "--no-deps", str(wheel))
+            run(
+                str(runtime),
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--disable-pip-version-check",
+                "--no-index",
+                "--no-deps",
+                str(wheel),
+            )
 
 
 def linux_arm64_site_path(folder: Path) -> Path:
@@ -479,14 +594,26 @@ def check() -> None:
     pip_check(python, env)
     if host()[0] == "linux":
         # Import and file presence only: do not require a GPU or Vulkan driver on CI.
-        run(str(python), "-I", "-c", "from pathlib import Path; import onnxruntime_ep_webgpu as w; "
-            "assert Path(w.get_library_path()).is_file(); print('WebGPU plugin:', w.get_library_path())", env=env)
+        run(
+            str(python),
+            "-I",
+            "-c",
+            "from pathlib import Path; import onnxruntime_ep_webgpu as w; "
+            "assert Path(w.get_library_path()).is_file(); print('WebGPU plugin:', w.get_library_path())",
+            env=env,
+        )
     if host()[0] == "windows" and TARGET == "x86_64":
         library = DEST / "Lib" / "site-packages" / "onnxruntime" / "capi" / "DirectML.dll"
         if not library.is_file() or pe_machine(library) != PE_MACHINE[TARGET]:
             raise ValueError(f"DirectML.dll is missing or not built for {TARGET}: {library}")
-        run(str(python), "-I", "-c", "import onnxruntime as ort; p = ort.get_available_providers(); "
-            "print('Available ONNX providers:', p); assert 'DmlExecutionProvider' in p", env=env)
+        run(
+            str(python),
+            "-I",
+            "-c",
+            "import onnxruntime as ort; p = ort.get_available_providers(); "
+            "print('Available ONNX providers:', p); assert 'DmlExecutionProvider' in p",
+            env=env,
+        )
     if host()[0] == "macos":
         arch = "arm64" if TARGET == "aarch64" else "x86_64"
         run(sys.executable, str(MACOS_RUNTIME_CHECK), str(DEST), "--arch", arch, "--max-minimum", "14.0")
@@ -503,13 +630,20 @@ def bootstrap(destination: Path) -> None:
     python = interpreter_path(destination)
     pip_install(python, TOOLS_REQUIREMENTS)
     run(str(python), "-I", "-m", "pip", "--isolated", "check")
-    run(str(python), "-I", "-c", f"import sys, PIL; assert sys.version_info[:3] == {tuple(map(int, PYTHON_VERSION.split('.')))!r}; print('Pillow', PIL.__version__)")
+    run(
+        str(python),
+        "-I",
+        "-c",
+        f"import sys, PIL; assert sys.version_info[:3] == {tuple(map(int, PYTHON_VERSION.split('.')))!r}; print('Pillow', PIL.__version__)",
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="test an existing runtime")
-    parser.add_argument("--target", choices=["x86_64", "aarch64"], default=host()[1], help="native machine of the runtime")
+    parser.add_argument(
+        "--target", choices=["x86_64", "aarch64"], default=host()[1], help="native machine of the runtime"
+    )
     parser.add_argument("--bootstrap", type=Path, help="install the Linux packaging tools to this directory")
     args = parser.parse_args()
     global DEST, TARGET

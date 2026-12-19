@@ -110,8 +110,6 @@ def write_icns(path: Path) -> None:
     path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
-
-
 def write_plain_bitmap(path: Path, size: tuple[int, int]) -> None:
     """A plain white bitmap: the inner pages of the MSI wizard show only their own text."""
     Image.new("RGB", size, WHITE).save(path, format="BMP")
@@ -181,7 +179,10 @@ def main() -> int:
         print("error: Pillow is missing (pip install pillow)", file=sys.stderr)
         return 1
     if not SOURCE_LOGO.is_file():
-        print(f"error: the master logo {SOURCE_LOGO.relative_to(ROOT)} is missing (the name is case sensitive)", file=sys.stderr)
+        print(
+            f"error: the master logo {SOURCE_LOGO.relative_to(ROOT)} is missing (the name is case sensitive)",
+            file=sys.stderr,
+        )
         return 1
     ASSETS.mkdir(parents=True, exist_ok=True)
     write_app_icons()

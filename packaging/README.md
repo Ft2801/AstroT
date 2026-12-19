@@ -2,9 +2,10 @@
 
 This directory contains the installers of AstroT for the three desktop systems: a native Windows
 Installer package (`.msi`) on Windows, a signed application bundle in a disk image on macOS, an
-AppImage and a Debian package on Linux. Every package carries the logo, the licence and the
-changelog; the platform packages also carry the desktop entry and icons, and the Windows MSI
-installs the uninstaller and can create a desktop shortcut.
+AppImage and a Debian package on Linux. Windows and macOS also have a portable zip archive of the
+same build, and the AppImage is the portable package of Linux. Every package carries the logo, the
+licence and the changelog; the platform packages also carry the desktop entry and icons, and the
+Windows MSI installs the uninstaller and can create a desktop shortcut.
 
 ## What is here
 
@@ -23,6 +24,7 @@ installs the uninstaller and can create a desktop shortcut.
 | `macos/Info.plist.in`         | property list of the bundle: identifier, version, icon, document types                                    |
 | `macos/package_macos.sh`      | bundles, signs, notarises and packs the disk image                                                        |
 | `linux/astrot.desktop`        | desktop entry, in the five languages of the suite                                                         |
+| `linux/astrot.mime.xml`       | file types of XISF images, AstroT projects and scripts                                                    |
 | `linux/AppRun`                | entry point of the AppImage, points the data lookup at the share directory                                |
 | `linux/package_linux.sh`      | builds the AppImage and the Debian package                                                                |
 
@@ -53,9 +55,9 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT_Setup_1.0.5.msi`, `AstroT_Setup_1.0.5_arm64.msi`, `AstroT-1.0.5-macos-arm64.dmg`,
-`AstroT-1.0.5-macos-x86_64.dmg`, `AstroT-1.0.5-x86_64.AppImage`, `astrot_1.0.5_amd64.deb` and the ARM64
-packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
+The results land in `dist/`: `AstroT-1.0.5-windows-x86_64.msi` and `AstroT-1.0.5-windows-x86_64-portable.zip`,
+`AstroT-1.0.6-macos-arm64.dmg` and `AstroT-1.0.6-macos-arm64-portable.zip`, `AstroT-1.0.6-x86_64.AppImage` and
+`AstroT-1.0.5-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 
@@ -64,21 +66,27 @@ package. Its wizard shows the licence of the suite
 (the full GPL-3.0) before the installation, uses the logo and the same pictures as the other installers,
 installs the two binaries in `Program Files\AstroT\bin`, the catalogues in `data` next to `bin`, the
 documentation and the licences in `docs`, and adds the Start menu entry, the optional desktop icon and a
-standard Windows uninstaller (Apps & features). It requires Windows 10 or newer on x86-64 and Windows 11
+standard Windows uninstaller (Apps & features). It opens the AstroT projects (`.astrotproj`) and scripts
+(`.atsf`) with a double click and adds AstroT to "Open with" for FITS, XISF and `.ssf` files, without
+replacing the program the user chose for them. The portable zip archive holds the same files in one
+`AstroT` folder, with `astrot.exe` at its top and the marker file `AstroT.portable`, so the update check
+brings the portable archive again instead of the MSI. It requires Windows 10 or newer on x86-64 and Windows 11
 on ARM, 64 bit; a newer package replaces the previous version before copying anything (`MajorUpgrade`).
 The package is built with the WiX Toolset 5, installed as a .NET tool by the build script.
 
 **macOS.** `AstroT.app` carries the icon, the catalogues in `Contents/Resources/data` (the second directory
 the data lookup of the binary searches), the documentation and the licence, and declares the project and image
 types it opens. Each disk image carries the binaries and the Python runtime of one architecture (two
-triples make one universal bundle with `lipo`). The disk image shows the
-background with the arrow between the application and the `Applications` folder, and the build signs with
-`CODESIGN_IDENTITY` when it is set (ad hoc otherwise) and notarises with `NOTARIZE_PROFILE`.
+triples make one universal bundle with `lipo`). The disk image window shows the application next to
+the `Applications` folder, and the build signs with `CODESIGN_IDENTITY` when it is set (ad hoc
+otherwise) and notarises with `NOTARIZE_PROFILE`. The portable zip archive holds the same signed bundle,
+packed with `ditto`.
 
 **Linux.** The AppImage is one file: `AppRun` points `ASTROT_DATA_DIR` at the bundled data and starts the
 binary, and the image carries the desktop entry and the icons of every size. The Debian package installs the
-same tree under `/usr`, refreshes the desktop database and the icon cache after the installation, and depends
-on the glibc of the system that built it (2.31 for the release packages, built in a Debian 11 container).
+same tree under `/usr`, refreshes the desktop database, the icon cache and the file types (XISF, projects and
+scripts, `astrot.mime.xml`) after the installation and the removal, and requires the newest glibc symbol
+version the binaries use (2.31 for the release packages, built in a Debian 11 container).
 
 ## The version
 
@@ -90,9 +98,10 @@ both final gates. See `dev/automation/README.md` in the source checkout for the 
 ## The update feed
 
 The application checks `https://github.com/Ft2801/AstroT/releases/latest` and downloads the asset whose name
-matches the platform and its architecture: `AstroT-*-windows-x86_64.msi` or `AstroT-*-windows-arm64.msi` on Windows,
-`AstroT-*-macos-arm64.dmg` or `AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-linux-x86_64.deb` or `AstroT-*-linux-arm64.deb` on
-Linux. The checksums of the assets of a release are published in
+matches the platform and its architecture: `AstroT-*-windows-x86_64.msi` or `AstroT-*-windows-arm64.msi` on Windows
+(`AstroT-*-windows-<arch>-portable.zip` for a portable copy), `AstroT-*-macos-arm64.dmg` or `AstroT-*-macos-x86_64.dmg`
+on macOS, and on Linux the same kind of package as the running one: `AstroT-*-x86_64.AppImage` or
+`AstroT-*-aarch64.AppImage`, `AstroT-*-linux-x86_64.deb` or `AstroT-*-linux-arm64.deb`. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.
 

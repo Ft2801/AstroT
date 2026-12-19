@@ -72,15 +72,18 @@ if not defined WIX (
 rem Stage the binaries, catalogues, runtime, licences and documentation, write the .wxs, validate
 rem it with the WiX compiler, then build the package of every language of AstroT and merge them in
 rem one MSI that speaks the language of the system.
-set "MSI=dist\AstroT-%VERSION%-windows-x86_64.msi"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT-%VERSION%-windows-arm64.msi"
-python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% --check --wix "%WIX%" --build "%ROOT%\%MSI%" || (
+set "ARCH_LABEL=x86_64"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "ARCH_LABEL=arm64"
+set "MSI=dist\AstroT-%VERSION%-windows-%ARCH_LABEL%.msi"
+set "PORTABLE=dist\AstroT-%VERSION%-windows-%ARCH_LABEL%-portable.zip"
+python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% --check --wix "%WIX%" --build "%ROOT%\%MSI%" --portable "%ROOT%\%PORTABLE%" || (
     echo error: staging, WiX authoring or the package build failed
     popd & exit /b 1
 )
 
 echo.
 echo %MSI%
+echo %PORTABLE%
 popd
 endlocal
 exit /b 0

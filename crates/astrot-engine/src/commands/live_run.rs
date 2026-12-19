@@ -62,6 +62,11 @@ pub struct LiveStackControl {
     seen: AtomicUsize,
     last_error: AtomicUsize,
     error_text: Mutex<Option<String>>,
+    /// The frames of the session with their measures, as the loop last copied them.
+    history: Mutex<Vec<crate::LiveFrame>>,
+    /// The running stack (or the colour image of the filters) after the last stacked frame, until
+    /// the frontend takes it.
+    image: Mutex<Option<astrot_core::Image>>,
 }
 
 impl LiveStackControl {
@@ -112,6 +117,32 @@ impl LiveStackControl {
         self.error_text.lock().ok().and_then(|g| g.clone())
     }
 
+    /// The frames of the session so far, with their measures and what happened to them.
+    #[must_use]
+    pub fn history(&self) -> Vec<crate::LiveFrame> {
+        self.history.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// The stack published since the last call, taken once.
+    #[must_use]
+    pub fn take_image(&self) -> Option<astrot_core::Image> {
+        self.image.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn publish_history(&self, frames: &[crate::LiveFrame]) {
+        if let Ok(mut g) = self.history.lock()
+            && g.len() != frames.len()
+        {
+            *g = frames.to_vec();
+        }
+    }
+
+    fn publish_image(&self, image: &astrot_core::Image) {
+        if let Ok(mut g) = self.image.lock() {
+            *g = Some(image.clone());
+        }
+    }
+
     fn begin(&self) {
         self.stop.store(false, Ordering::SeqCst);
         self.done.store(false, Ordering::SeqCst);
@@ -120,6 +151,12 @@ impl LiveStackControl {
         self.seen.store(0, Ordering::SeqCst);
         self.last_error.store(0, Ordering::SeqCst);
         if let Ok(mut g) = self.error_text.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.history.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.image.lock() {
             *g = None;
         }
     }
@@ -229,7 +266,14 @@ pub(crate) fn run_live_loop(
             Ok(None) => {}
             Ok(Some(out)) => {
                 if let Some(state) = engine.live_stack_state.as_ref() {
+                    // a frame that joined a stack changes the image: the frontend shows it
+                    if state.count != stop.frames()
+                        && let Some(image) = engine.image.as_ref()
+                    {
+                        stop.publish_image(image);
+                    }
                     stop.publish(state.count, state.rejected);
+                    stop.publish_history(&state.history);
                 }
                 stop.seen.fetch_add(1, Ordering::SeqCst);
                 let refused = out.data.as_ref().and_then(|d| d.get("error")).and_then(|e| e.as_str()).map(str::to_string);
@@ -258,6 +302,7 @@ pub(crate) fn run_live_loop(
     }
     if let Some(state) = engine.live_stack_state.as_ref() {
         stop.publish(state.count, state.rejected);
+        stop.publish_history(&state.history);
     }
     stop.end();
     (engine, failure)

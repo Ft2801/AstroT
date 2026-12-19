@@ -49,7 +49,14 @@ CORE_MODELS = (
 )
 MARKER = "torch_installed.json"
 # pip draws its progress bars only on a terminal; these make it draw them on a pipe too.
-BAR_ENV = {"TTY_COMPATIBLE": "1", "TTY_INTERACTIVE": "1", "NO_COLOR": "1", "COLUMNS": "60", "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+BAR_ENV = {
+    "TTY_COMPATIBLE": "1",
+    "TTY_INTERACTIVE": "1",
+    "NO_COLOR": "1",
+    "COLUMNS": "60",
+    "PYTHONUNBUFFERED": "1",
+    "PYTHONIOENCODING": "utf-8",
+}
 
 
 def say(text: str, end: str = "\n") -> None:
@@ -165,7 +172,12 @@ def main() -> int:
     args = parser.parse_args()
     if args.status:
         rt, models = runtime_dir(), models_dir()
-        state = {"runtime": str(rt), "runtime_ready": (rt / MARKER).is_file(), "models": str(models), "models_ready": models_ready(models)}
+        state = {
+            "runtime": str(rt),
+            "runtime_ready": (rt / MARKER).is_file(),
+            "models": str(models),
+            "models_ready": models_ready(models),
+        }
         say(json.dumps(state))
         return 0 if state["runtime_ready"] and state["models_ready"] else 2
     if not install_runtime(args.repair):

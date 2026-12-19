@@ -33,18 +33,22 @@ OUT = Path(__file__).resolve().parents[2] / "crates" / "astrot-fits" / "tests" /
 
 w, h = 80, 48
 rng = np.random.default_rng(20261026)
-img = 700.0 + 80.0 * np.sin(np.arange(w * h, dtype=np.float32).reshape(h, w) * 0.07) + rng.normal(0.0, 1.2, (h, w)).astype(np.float32)
+img = (
+    700.0
+    + 80.0 * np.sin(np.arange(w * h, dtype=np.float32).reshape(h, w) * 0.07)
+    + rng.normal(0.0, 1.2, (h, w)).astype(np.float32)
+)
 img = img.astype(np.float32)
-img[3, 10] = 0.0 # exact zeros: SD2 must keep them exact
+img[3, 10] = 0.0  # exact zeros: SD2 must keep them exact
 img[17, 55] = 0.0
 img[40, 2] = 0.0
 
 hdu = fits.CompImageHDU(
     data=img,
     compression_type="RICE_1",
-    tile_shape=(16, w),          # pipeline/cfitsio default: full rows x 16
+    tile_shape=(16, w),  # pipeline/cfitsio default: full rows x 16
     quantize_level=16.0,
-    quantize_method=2,          # SUBTRACTIVE_DITHER_2
+    quantize_method=2,  # SUBTRACTIVE_DITHER_2
     dither_seed=42,
     hcomp_scale=0.0,
 )

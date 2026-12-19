@@ -224,7 +224,30 @@ fn platform_suffixes() -> Vec<String> {
     if std::env::consts::OS == "linux" {
         return linux_suffixes(std::env::consts::ARCH, linux_install());
     }
+    if std::env::consts::OS == "windows" && windows_portable() {
+        return windows_portable_suffixes(std::env::consts::ARCH);
+    }
     suffixes_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The marker file at the top of the portable package of Windows, next to `astrot.exe`.
+pub const PORTABLE_MARKER: &str = "AstroT.portable";
+
+/// Whether the running AstroT of Windows is the portable package (its marker is next to the
+/// executable): an update then brings the portable package, never the MSI.
+pub fn windows_portable() -> bool {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(PORTABLE_MARKER).is_file())).unwrap_or(false)
+}
+
+/// The packages of a portable copy of Windows: the portable archive of the architecture (the
+/// x86-64 one after it on ARM64, which Windows 11 on ARM runs), then the MSI.
+pub fn windows_portable_suffixes(arch: &str) -> Vec<String> {
+    let portable = if arch == "aarch64" || arch == "arm64" {
+        vec!["windows-arm64-portable.zip".to_string(), "windows-x86_64-portable.zip".into()]
+    } else {
+        vec!["windows-x86_64-portable.zip".to_string()]
+    };
+    portable.into_iter().chain(suffixes_for("windows", arch)).collect()
 }
 
 /// How AstroT was installed on Linux: an update keeps the same kind of package.
@@ -594,7 +617,9 @@ mod tests {
         assert_eq!(mac_intel[0], "macos-x86_64.dmg");
         assert!(mac_intel.iter().all(|s| !s.contains("arm64") && !s.contains("aarch64")), "{mac_intel:?}");
         let windows = suffixes_for("windows", "x86_64");
-        assert!(!windows.iter().any(|s| s.contains(".zip")), "the release carries no portable archive: {windows:?}");
+        assert!(!windows.iter().any(|s| s.contains(".zip")), "an installed copy is updated with the MSI: {windows:?}");
+        assert_eq!(windows_portable_suffixes("x86_64")[0], "windows-x86_64-portable.zip");
+        assert_eq!(windows_portable_suffixes("aarch64")[..2], ["windows-arm64-portable.zip", "windows-x86_64-portable.zip"]);
     }
 
     /// The names the release really publishes (`build_release.py`): every system finds its own
@@ -603,12 +628,18 @@ mod tests {
     fn the_published_package_names_are_found() {
         let asset = |name: &str| Asset { name: name.into(), size: 1, url: String::new() };
         let names = [
+            "AstroT-1.0.2-aarch64.AppImage",
             "AstroT-1.0.2-linux-arm64.deb",
             "AstroT-1.0.2-linux-x86_64.deb",
+            "AstroT-1.0.2-macos-arm64-portable.zip",
             "AstroT-1.0.2-macos-arm64.dmg",
+            "AstroT-1.0.2-macos-x86_64-portable.zip",
             "AstroT-1.0.2-macos-x86_64.dmg",
+            "AstroT-1.0.2-windows-arm64-portable.zip",
             "AstroT-1.0.2-windows-arm64.msi",
+            "AstroT-1.0.2-windows-x86_64-portable.zip",
             "AstroT-1.0.2-windows-x86_64.msi",
+            "AstroT-1.0.2-x86_64.AppImage",
             "SHA256SUMS.txt",
         ];
         let release = Release {
@@ -624,8 +655,12 @@ mod tests {
         assert_eq!(pick("windows", "aarch64").as_deref(), Some("AstroT-1.0.2-windows-arm64.msi"));
         assert_eq!(pick("macos", "aarch64").as_deref(), Some("AstroT-1.0.2-macos-arm64.dmg"));
         assert_eq!(pick("macos", "x86_64").as_deref(), Some("AstroT-1.0.2-macos-x86_64.dmg"));
-        assert_eq!(pick("linux", "x86_64").as_deref(), Some("AstroT-1.0.2-linux-x86_64.deb"));
-        assert_eq!(pick("linux", "aarch64").as_deref(), Some("AstroT-1.0.2-linux-arm64.deb"));
+        assert_eq!(pick("linux", "x86_64").as_deref(), Some("AstroT-1.0.2-x86_64.AppImage"));
+        assert_eq!(pick("linux", "aarch64").as_deref(), Some("AstroT-1.0.2-aarch64.AppImage"));
+        let portable =
+            |arch: &str| asset_for(&release, &windows_portable_suffixes(arch), foreign_fragments("windows", arch)).map(|a| a.name.clone());
+        assert_eq!(portable("x86_64").as_deref(), Some("AstroT-1.0.2-windows-x86_64-portable.zip"));
+        assert_eq!(portable("aarch64").as_deref(), Some("AstroT-1.0.2-windows-arm64-portable.zip"));
         let deb = asset_for(&release, &linux_suffixes("x86_64", LinuxInstall::Deb), &[]).map(|a| a.name.clone());
         assert_eq!(deb.as_deref(), Some("AstroT-1.0.2-linux-x86_64.deb"));
     }

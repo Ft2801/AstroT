@@ -27,6 +27,7 @@ Processing time = median(exec "load img" "<cmd>") - median(exec "load img"), 3 r
 Budgets: perf/budgets.toml (quick mode divides them by 4 on a 1024 x 1024 x 3 image).
 Results: dev/perf/perf_results.json.
 """
+
 import argparse, json, statistics, subprocess, sys, time, tomllib
 from pathlib import Path
 
@@ -71,7 +72,9 @@ def main():
             bad.append(cmd)
     ev = ROOT / "dev" / "perf"
     ev.mkdir(parents=True, exist_ok=True)
-    (ev / ("perf_results_quick.json" if a.quick else "perf_results.json")).write_text(json.dumps({"load_seconds": round(base, 4), "results": results}, indent=1) + "\n")
+    (ev / ("perf_results_quick.json" if a.quick else "perf_results.json")).write_text(
+        json.dumps({"load_seconds": round(base, 4), "results": results}, indent=1) + "\n"
+    )
     if bad:
         sys.exit(f"over budget: {bad}")
 

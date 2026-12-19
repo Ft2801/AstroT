@@ -147,6 +147,7 @@ jobs:
           name: AstroT-release-${{ matrix.target }}
           path: |
             dist/AstroT-*-windows-*.msi
+            dist/AstroT-*-windows-*-portable.zip
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0 # The packages are already compressed.
@@ -251,6 +252,7 @@ jobs:
           name: AstroT-release-${{ matrix.target }}
           path: |
             dist/AstroT-*.dmg
+            dist/AstroT-*-macos-*-portable.zip
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0 # The packages are already compressed.
@@ -392,6 +394,7 @@ jobs:
         with:
           name: AstroT-release-${{ matrix.target }}
           path: |
+            dist/AstroT-*.AppImage
             dist/AstroT-*-linux-*.deb
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error

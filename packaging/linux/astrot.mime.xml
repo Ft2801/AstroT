@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The file types of AstroT that the shared MIME database does not know. FITS files use the
+     database's own application/fits; package_linux.sh installs this file in
+     /usr/share/mime/packages. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-xisf">
+    <comment>XISF image</comment>
+    <acronym>XISF</acronym>
+    <expanded-acronym>Extensible Image Serialization Format</expanded-acronym>
+    <magic priority="50">
+      <match type="string" value="XISF0100" offset="0"/>
+    </magic>
+    <glob pattern="*.xisf"/>
+  </mime-type>
+  <mime-type type="application/x-astrot-project">
+    <comment>AstroT workspace project</comment>
+    <glob pattern="*.astrotproj"/>
+  </mime-type>
+  <mime-type type="application/x-astrot-script">
+    <comment>AstroT script</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.atsf"/>
+    <glob pattern="*.ssf"/>
+  </mime-type>
+</mime-info>

@@ -47,6 +47,7 @@ import os
 # I/O helpers
 # ---------------------------------------------------------------------------
 
+
 def save(tiff_path: str, w: int, h: int, c: int, raw_path: str) -> None:
     """
     Reconstruct an image from a raw float32 binary file and write it as a TIFF.
@@ -104,6 +105,7 @@ def load(path: str, raw_out_path: str) -> None:
             data = tiff.imread(path)
         except Exception:
             from astropy.io import fits
+
             with fits.open(path) as hdul:
                 data = hdul[0].data
 

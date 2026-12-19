@@ -126,7 +126,9 @@ def system_and_arch(job: str) -> tuple[str, str]:
     arch = next((name for fragment, name in ARCH_NAMES if fragment in lowered), "")
     if not system and "checks" in lowered:
         # The checks of CI run on ubuntu, windows and macos: the file name carries the runner.
-        system = "Windows" if "win" in lowered else "macOS" if "mac" in lowered else "Linux" if "ubuntu" in lowered else ""
+        system = (
+            "Windows" if "win" in lowered else "macOS" if "mac" in lowered else "Linux" if "ubuntu" in lowered else ""
+        )
     return system or "host", arch
 
 
@@ -135,8 +137,13 @@ def stage_of(job: str) -> str:
     # A release job is named after the target (`release-aarch64-apple-darwin`), not after the stage:
     # its stage is the system it builds, which the fragments name.
     if lowered.startswith("release-"):
-        target = lowered[len("release-"):]
-        for fragment, stage in (("windows", "windows"), ("apple-darwin", "macos"), ("macos", "macos"), ("linux", "linux")):
+        target = lowered[len("release-") :]
+        for fragment, stage in (
+            ("windows", "windows"),
+            ("apple-darwin", "macos"),
+            ("macos", "macos"),
+            ("linux", "linux"),
+        ):
             if fragment in target:
                 return stage
         return "other"
@@ -146,8 +153,13 @@ def stage_of(job: str) -> str:
     return "other"
 
 
-def render(kind: str, reports: dict[str, tuple[str, list[tuple[str, str, str]], dict[str, list[str]]]],
-           sha: str, run: str, title: str) -> str:
+def render(
+    kind: str,
+    reports: dict[str, tuple[str, list[tuple[str, str, str]], dict[str, list[str]]]],
+    sha: str,
+    run: str,
+    title: str,
+) -> str:
     stages = CI_STAGES if kind == "ci" else RELEASE_STAGES
     by_stage: dict[str, list[str]] = {name: [] for name, _ in stages}
     for job in reports:
@@ -202,8 +214,9 @@ def render(kind: str, reports: dict[str, tuple[str, list[tuple[str, str, str]], 
     return "\n".join(lines).rstrip() + "\n"
 
 
-def details(kind: str, reports: dict[str, tuple[str, list[tuple[str, str, str]], dict[str, list[str]]]],
-            raw: dict[str, str]) -> str:
+def details(
+    kind: str, reports: dict[str, tuple[str, list[tuple[str, str, str]], dict[str, list[str]]]], raw: dict[str, str]
+) -> str:
     """The full text of every job report, joined under one heading per job, for the details file."""
     lines = ["AstroT detailed job reports, by stage and operating system", ""]
     stages = CI_STAGES if kind == "ci" else RELEASE_STAGES

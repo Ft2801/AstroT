@@ -63,7 +63,8 @@ extension rules.
 The Stacking area turns a set of exposures into a single, cleaner image. It calibrates the frames
 with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and
 stacks them with quality weighting and outlier rejection; live stacking builds the result as new
-frames arrive. The **Planet Stacking** section brings the same workflow to planetary, lunar and
+frames arrive, leaves out the frames under the quality limits, weighs them by the sharpness of their
+stars and gives every filter of a mono camera its own stack, shown in colour. The **Planet Stacking** section brings the same workflow to planetary, lunar and
 solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates planet
 rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
 every step can be replayed from a script or the CLI.
@@ -71,7 +72,9 @@ every step can be replayed from a script or the CLI.
 To run a preprocessing script, put the frames in folders named `biases`, `darks`, `flats` and
 `lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
 Run Script and pick a script such as `OSC_Preprocessing` (colour cameras) or `Mono_Preprocessing`.
-The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
+For a mosaic, `OSC_Mosaic_Preprocessing` and `Mono_Mosaic_Preprocessing` place every panel on the sky
+by plate solving and blend their edges: the lights need approximate coordinates, focal length and
+pixel size in their header. The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
 Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
 
@@ -192,7 +195,8 @@ repository. See [Model bundles](docs/models.md).
 - **Windows**: Windows 10/11 x86_64 and Windows 11 ARM64; requires a graphics driver with
   OpenGL 2.0 or later.
 - **macOS**: macOS 14 or later on Apple Silicon or Intel; packages are produced per architecture
-  unless a universal bundle is assembled.
+  unless a universal bundle is assembled. The disk images are not notarised: the first launch needs
+  **Open Anyway** in System Settings > Privacy & Security (see BUILDING.md, Troubleshooting).
 - **Linux**: x86_64 or AArch64 with glibc 2.31 or later; the desktop application uses host OpenGL
   and window-system libraries.
 
@@ -213,6 +217,11 @@ See [Building from source](BUILDING.md) for supported build hosts and package-pr
 Obtain a release package for the target platform from the project release channel, verify its checksum, then install or open the package using the platform mechanism. Package creation and verification are documented in [BUILDING.md](BUILDING.md) and [Packaging guide](packaging/README.md).
 
 Release packages include the runtime data required for offline catalog and SPCC workflows.
+
+Every platform has an installer and a portable package that runs from any folder or drive without
+an installation: the `-portable.zip` archives of Windows (start `astrot.exe` in the unpacked
+`AstroT` folder) and macOS (the `AstroT.app` bundle), and the AppImage of Linux. The settings, the
+downloaded models and the logs stay in the folders of the user in both cases.
 
 ```bash
 cargo build --release -p astrot-app -p astrot-cli

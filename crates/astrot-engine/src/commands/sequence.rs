@@ -753,6 +753,7 @@ fn to_config(p: &StackParams) -> Result<StackConfig> {
         overlap_norm: p.overlap_norm,
         force_16bit_pref: false,
         threads: None,
+        frame_weights: None,
     })
 }
 
@@ -885,7 +886,13 @@ pub(crate) type LivePair = (Image, SampleFormat, Option<Vec<astrot_seq::SeqStats
 /// normalised on the first frame; the statistics of image 0 after this stack are returned.
 /// The result is 32-bit when the sequence is or when `use_32b` (calibrated or demosaiced input
 /// with `start_ls -32bits`).
-pub(crate) fn live_stack_pair(e: &Engine, seqname: &str, ref_stats: Option<&[astrot_seq::SeqStats]>, use_32b: bool) -> Result<LivePair> {
+pub(crate) fn live_stack_pair(
+    e: &Engine,
+    seqname: &str,
+    ref_stats: Option<&[astrot_seq::SeqStats]>,
+    use_32b: bool,
+    weights: Option<[f64; 2]>,
+) -> Result<LivePair> {
     let words: Vec<String> = ["mean", "none", "-norm=addscale", "-fastnorm", "-weight=nbstack"].map(String::from).to_vec();
     let p = parse_stack_words(Some(seqname.to_string()), &words, true)?;
     let mut seq = load_sequence(e, seqname)?;
@@ -898,6 +905,8 @@ pub(crate) fn live_stack_pair(e: &Engine, seqname: &str, ref_stats: Option<&[ast
     let use32 = seq.lane() == astrot_seq::Lane::F32 || use_32b;
     cfg.force32b = use32;
     cfg.force_16bit_pref = !use32;
+    // `-weighted`: the running stack weighs the sum of the weights of its frames
+    cfg.frame_weights = weights.map(|w| w.to_vec());
     let out = astrot_stack::stack(&mut seq, &cfg)?;
     let layers = seq.nb_layers.max(1) as usize;
     let stats0 = (0..layers).map(|l| seq.stats.get(l).and_then(|v| v.first()).copied().flatten()).collect::<Option<Vec<_>>>();
@@ -1215,7 +1224,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "stack",
             &[],
-            "stack seqfilename [ sum | min | max | med | rej [type] sigma_low sigma_high ] [-nonorm, -norm=] [-fastnorm] [-output_norm] [-rgb_equal] [-weight=] [-rejmap[s]] [-filter-incl] [-32b] [-out=]",
+            "stack seqfilename [ sum | min | max | med | rej [type] sigma_low sigma_high ] [-nonorm, -norm=] [-fastnorm] [-overlap_norm] [-output_norm] [-rgb_equal] [-weight=] [-feather=] [-maximize] [-upscale] [-rejmap[s]] [-filter-*=value[%|k]] [-filter-incl] [-32b] [-out=]",
             "Stack a sequence with the algorithms of the engine",
             &[Engine, Application, Toolkit],
             parse_stack,

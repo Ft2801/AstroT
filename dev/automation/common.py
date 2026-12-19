@@ -50,7 +50,9 @@ TARGETS = {
 
 
 def machine() -> tuple[str, str]:
-    system = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(platform.system(), platform.system().lower())
+    system = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(
+        platform.system(), platform.system().lower()
+    )
     arch = platform.machine().lower()
     # An emulated x64 Python on Windows ARM64 has a separate native-architecture variable.
     if system == "windows":
@@ -116,7 +118,12 @@ def smoke_bundled_runtime(python: Path, bridges: Path) -> None:
     if machine() == ("linux", "aarch64"):
         sites = list((python.parent.parent / "lib").glob("python3.*/site-packages/sitecustomize.py"))
         expected = ROOT / "packaging/python/linux_arm64_sitecustomize.py"
-        if len(sites) != 1 or sites[0].is_symlink() or not sites[0].is_file() or sites[0].read_bytes() != expected.read_bytes():
+        if (
+            len(sites) != 1
+            or sites[0].is_symlink()
+            or not sites[0].is_file()
+            or sites[0].read_bytes() != expected.read_bytes()
+        ):
             raise ValueError("missing or altered packaged Linux ARM64 OpenBLAS safeguard")
     env = os.environ.copy()
     env.setdefault("ORT_DISABLE_TELEMETRY", "1")
@@ -169,7 +176,9 @@ class Report:
                 traceback.print_exc()
             return self.record(name, "FAIL", f"{type(exc).__name__}: {exc}")
 
-    def run(self, name: str, command: list[str], requires: tuple[str, ...] = (), env: dict[str, str] | None = None) -> bool:
+    def run(
+        self, name: str, command: list[str], requires: tuple[str, ...] = (), env: dict[str, str] | None = None
+    ) -> bool:
         lines: list[str] = []
 
         def execute() -> None:
@@ -252,7 +261,9 @@ class Report:
             return
         job = os.environ.get("ASTROT_CI_REPORT_NAME") or re.sub(r"[^A-Za-z0-9._-]+", "-", self.title).strip("-")
         out = [f"=== {job} ===", f"host: {platform.platform()} / {machine()}"]
-        out += [f"[{status}] {name}{': ' + detail if detail else ''}" for name, (status, detail) in self.results.items()]
+        out += [
+            f"[{status}] {name}{': ' + detail if detail else ''}" for name, (status, detail) in self.results.items()
+        ]
         for name, lines in self.logs.items():
             out += ["", f"--- {name}: errors ---"]
             out += error_excerpt(lines)
@@ -299,7 +310,9 @@ def error_excerpt(lines: list[str], limit: int = 4000) -> list[str]:
 def host_details() -> None:
     print(f"Host: {platform.platform()} / native {machine()} / Python {sys.version.split()[0]}", flush=True)
     try:
-        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, check=True).stdout.strip()
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, check=True
+        ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         commit = os.environ.get("GITHUB_SHA", "not available (no Git checkout)")
     try:
@@ -308,17 +321,39 @@ def host_details() -> None:
         lock_hash = f"unavailable ({exc})"
     print(f"Commit: {commit}; Cargo.lock SHA-256: {lock_hash}", flush=True)
     try:
-        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT, text=True, capture_output=True, check=True).stdout
-        print("Working tree: " + ("modified (the pre-commit run checks these local changes)" if dirty else "clean"), flush=True)
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+        print(
+            "Working tree: " + ("modified (the pre-commit run checks these local changes)" if dirty else "clean"),
+            flush=True,
+        )
     except (OSError, subprocess.SubprocessError):
         print("Working tree: not available (no Git checkout)", flush=True)
-    for name in ("CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "LCMS2_STATIC", "RUSTFLAGS"):
+    for name in (
+        "CARGO_BUILD_JOBS",
+        "CARGO_INCREMENTAL",
+        "CARGO_PROFILE_DEV_DEBUG",
+        "CARGO_PROFILE_TEST_DEBUG",
+        "LCMS2_STATIC",
+        "RUSTFLAGS",
+    ):
         if name in os.environ:
             print(f"{name}={os.environ[name]}", flush=True)
 
 
 def ci_defaults() -> None:
-    for name, value in {"CARGO_BUILD_JOBS": "2", "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0", "LCMS2_STATIC": "1"}.items():
+    for name, value in {
+        "CARGO_BUILD_JOBS": "2",
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "LCMS2_STATIC": "1",
+    }.items():
         os.environ.setdefault(name, value)
     if machine()[0] == "macos":
         os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "14.0")
@@ -345,7 +380,10 @@ def install_rustup() -> None:
         if sha256(installer) != expected:
             raise ValueError("rustup installer checksum mismatch")
         installer.chmod(0o755)
-        subprocess.run([str(installer), "-y", "--profile", "minimal", "--default-toolchain", "stable", "--no-modify-path"], check=True)
+        subprocess.run(
+            [str(installer), "-y", "--profile", "minimal", "--default-toolchain", "stable", "--no-modify-path"],
+            check=True,
+        )
     prepend_cargo_bin()
 
 
@@ -371,8 +409,14 @@ def toolchain(report: Report, github: bool, target: str, components: bool = True
         report.call("Rustup available", install_rustup)
     report.run("Update Rust stable", ["rustup", "update", "stable"], ("Rustup available",))
     if components:
-        report.run("Install rustfmt and Clippy", ["rustup", "component", "add", "--toolchain", "stable", "rustfmt", "clippy"], ("Rustup available",))
-    report.run("Install native target", ["rustup", "target", "add", "--toolchain", "stable", target], ("Rustup available",))
+        report.run(
+            "Install rustfmt and Clippy",
+            ["rustup", "component", "add", "--toolchain", "stable", "rustfmt", "clippy"],
+            ("Rustup available",),
+        )
+    report.run(
+        "Install native target", ["rustup", "target", "add", "--toolchain", "stable", target], ("Rustup available",)
+    )
     report.run("Rust stable available", ["rustc", "+stable", "--version"], ("Rustup available",))
     report.run("Cargo stable available", ["cargo", "+stable", "--version"], ("Rustup available",))
     report.call("Rust compiler host", lambda: require_native_rust(target), ("Rust stable available",))
@@ -402,7 +446,10 @@ def check_windows_crt_environment(target: str) -> None:
     target_key = "CARGO_TARGET_" + target.upper().replace("-", "_") + "_RUSTFLAGS"
     overrides = [name for name in ("CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", target_key) if name in os.environ]
     if overrides:
-        raise ValueError("these environment variables override the Windows CRT configuration in .cargo/config.toml: " + ", ".join(overrides))
+        raise ValueError(
+            "these environment variables override the Windows CRT configuration in .cargo/config.toml: "
+            + ", ".join(overrides)
+        )
 
 
 def rosetta_translated() -> bool:
@@ -411,7 +458,13 @@ def rosetta_translated() -> bool:
         query = ctypes.CDLL(None, use_errno=True).sysctlbyname
     except (OSError, AttributeError) as exc:
         raise OSError("sysctlbyname is unavailable") from exc
-    query.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    query.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
     query.restype = ctypes.c_int
     translated = ctypes.c_int(0)
     size = ctypes.c_size_t(ctypes.sizeof(translated))
