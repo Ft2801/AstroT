@@ -244,7 +244,7 @@ fn pyramid_variance(img: &[f32], w: usize, h: usize, grid_w: usize, grid_h: usiz
         ((fwhm_p * 20.0) as usize).max(15) | 1,
     ];
     let maps: Vec<Vec<f32>> =
-        scales.iter().map(|s| sigmoid_weights(&proxy, wp, hp, *s, 10.0, &[3.0 * 1.4826, 1.5 * 1.4826], 1e-7)).collect();
+        crate::parx::map_collect(&scales[..], |s| sigmoid_weights(&proxy, wp, hp, *s, 10.0, &[3.0 * 1.4826, 1.5 * 1.4826], 1e-7));
     let micro: Vec<f32> = (0..wp * hp).map(|i| 0.50 * maps[3][i] + 0.30 * maps[2][i] + 0.15 * maps[1][i] + 0.05 * maps[0][i]).collect();
     let macro_layer = |side: usize, m: f64, k: usize| -> Vec<f32> {
         let small = resize_area(img, w, h, side, side);
@@ -576,8 +576,11 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
     let star_mask = if p.automask { mask } else { None };
     let scale = (50.0 / w.max(h) as f64).min(1.0);
     let (hg, wg) = (((h as f64 * scale) as usize).max(5), ((w as f64 * scale) as usize).max(5));
-    let master: Vec<f32> =
-        if planes.len() == 3 { (0..w * h).map(|i| planes[0][i].max(planes[1][i]).max(planes[2][i])).collect() } else { planes[0].clone() };
+    let master: Vec<f32> = if planes.len() == 3 {
+        crate::parx::collect_range(w * h, |i| planes[0][i].max(planes[1][i]).max(planes[2][i]))
+    } else {
+        planes[0].clone()
+    };
     let mut vmap = pyramid_variance(&master, w, h, wg, hg, fwhm);
     if let Some(sm) = &star_mask {
         let small = astrot_cv::fops::resize_area(sm, w, h, wg, hg);
@@ -591,13 +594,14 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
     if !p.automask {
         vmap = vec![1.0; vmap.len()];
     }
-    let models: Vec<Vec<f64>> = planes.iter().map(|ch| membrane(ch, w, h, &vmap, p.stiffness, p.aggression as f64)).collect();
+    // every channel has a membrane of its own
+    let models: Vec<Vec<f64>> = crate::parx::map_collect(planes, |ch| membrane(ch, w, h, &vmap, p.stiffness, p.aggression as f64));
     const TARGET_FLOOR: f64 = 0.001;
     let sample =
         |v: &[f32]| -> Vec<f32> { (0..h).step_by(5).flat_map(|r| (0..w).step_by(5).map(move |c| r * w + c)).map(|i| v[i]).collect() };
     if planes.len() == 3 {
         let mut corrected: Vec<Vec<f32>> =
-            planes.iter().zip(&models).map(|(ch, m)| ch.iter().zip(m).map(|(v, m)| v - *m as f32).collect()).collect();
+            planes.iter().zip(&models).map(|(ch, m)| crate::parx::collect_range(ch.len().min(m.len()), |i| ch[i] - m[i] as f32)).collect();
         let floors: Vec<f64> = corrected.iter().map(|c| f64::from(np::percentile32(&sample(c), 0.1))).collect();
         let min_floor = floors.iter().copied().fold(f64::INFINITY, f64::min);
         let offset = if min_floor < TARGET_FLOOR { TARGET_FLOOR - min_floor } else { 0.0 };
@@ -608,11 +612,12 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
         }
         corrected
     } else {
-        let corrected: Vec<f64> = planes[0].iter().zip(&models[0]).map(|(v, m)| f64::from(*v) - m).collect();
+        let corrected: Vec<f64> =
+            crate::parx::collect_range(planes[0].len().min(models[0].len()), |i| f64::from(planes[0][i]) - models[0][i]);
         let s: Vec<f64> = (0..h).step_by(5).flat_map(|r| (0..w).step_by(5).map(move |c| r * w + c)).map(|i| corrected[i]).collect();
         let floor = np::percentile64(&s, 0.1);
         let offset = if floor < TARGET_FLOOR { TARGET_FLOOR - floor } else { 0.0 };
-        vec![corrected.iter().map(|v| ((v + offset).clamp(0.0, 1.0)) as f32).collect()]
+        vec![crate::parx::map_collect(&corrected[..], |v| ((v + offset).clamp(0.0, 1.0)) as f32)]
     }
 }
 

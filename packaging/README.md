@@ -55,9 +55,9 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT-1.0.5-windows-x86_64.msi` and `AstroT-1.0.5-windows-x86_64-portable.zip`,
-`AstroT-1.0.6-macos-arm64.dmg` and `AstroT-1.0.6-macos-arm64-portable.zip`, `AstroT-1.0.6-x86_64.AppImage` and
-`AstroT-1.0.5-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
+The results land in `dist/`: `AstroT-1.1.0-windows-x86_64.msi` and `AstroT-1.1.0-windows-x86_64-portable.zip`,
+`AstroT-1.1.0-macos-arm64.dmg` and `AstroT-1.1.0-macos-arm64-portable.zip`, `AstroT-1.1.0-x86_64.AppImage` and
+`AstroT-1.1.0-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 

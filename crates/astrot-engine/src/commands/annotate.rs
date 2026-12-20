@@ -123,7 +123,7 @@ fn parse(args: &[String]) -> Result<Value> {
     };
     let mut v = json!({
         "grid": match words::opt(args, "grid") { Some(x) => words::boolean(x, "grid")?, None => false },
-        "grid_step": words::opt(args, "grid_step").map(|x| words::num(x, "grid_step")).transpose()?.unwrap_or(15.0),
+        "grid_step": words::opt(args, "grid_step").map(|x| words::num(x, "grid_step")).transpose()?.unwrap_or(0.0),
         "compass": match words::opt(args, "compass") { Some(x) => words::boolean(x, "compass")?, None => false },
         "reticle": match words::opt(args, "reticle") { Some(x) => words::boolean(x, "reticle")?, None => false },
         "font": words::opt(args, "font").map(|x| words::num(x, "font")).transpose()?.unwrap_or(0.02),
@@ -146,7 +146,7 @@ fn parse(args: &[String]) -> Result<Value> {
 fn options(p: &Value) -> BurnOptions {
     let font = p.get("font").and_then(Value::as_f64).unwrap_or(0.02).clamp(0.005, 0.2);
     let grid = p.get("grid").and_then(Value::as_bool).unwrap_or(false);
-    let grid_step = p.get("grid_step").and_then(Value::as_f64).unwrap_or(15.0).clamp(0.01, 90.0);
+    let grid_step = p.get("grid_step").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 90.0);
     let scalebar = p.get("scalebar").and_then(Value::as_str).unwrap_or("off").to_string();
     let (scalebar_on, scalebar_value) = match scalebar.as_str() {
         "off" | "none" | "no" => (false, None),
@@ -196,8 +196,8 @@ pub(super) fn params() -> &'static [Param] {
         Param {
             key: "grid_step",
             label: "Grid step (deg)",
-            kind: ParamKind::Float { min: 0.01, max: 90.0, default: 15.0, step: 0.5, decimals: 2 },
-            tooltip: "Spacing of the grid lines",
+            kind: ParamKind::Float { min: 0.0, max: 90.0, default: 0.0, step: 0.5, decimals: 2 },
+            tooltip: "Spacing of the grid lines, 0 to choose it from the field",
         },
         Param {
             key: "compass",

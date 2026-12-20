@@ -262,6 +262,10 @@ pub type PlotCache = (usize, u64, Option<Vec<(f64, f64)>>);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StackingForm {
     pub folder: String,
+    /// The smart telescope the frames of `folder` come from (the folder it was read for, the kind
+    /// of [`smart_telescope`] and the JPG files of the folder).
+    #[serde(default)]
+    pub smart: (String, usize, usize),
     /// The working folder of the earlier steps; empty: `astrot_process` in the folder.
     #[serde(default)]
     pub work: String,
@@ -391,6 +395,7 @@ impl StackingForm {
         let mut f = Self {
             output: Self::result_of(&folder),
             folder,
+            smart: (String::new(), 0, 0),
             work,
             seq: String::new(),
             steps: Vec::new(),
@@ -1504,6 +1509,66 @@ fn axis_label(v: f64) -> String {
     format!("{v:.2}")
 }
 
+/// The smart telescopes the Stacking window knows, with their scripts, by the kind
+/// [`smart_telescope`] gives (1, 2...).
+pub(crate) const SMART_SCRIPTS: [(&str, &str); 2] = [("Seestar", "Seestar_Preprocessing.atsf"), ("DWARF", "Dwarf_Preprocessing.atsf")];
+
+/// The smart telescope that took the frames of `folder`, read in the header of its first FITS
+/// file (`TELESCOP`, `INSTRUME`, `CREATOR`, `CAMERA`): 1 a Seestar, 2 a DWARF, 0 another one;
+/// with the number of JPG files of the folder, which the conversion would take as frames too.
+pub(crate) fn smart_telescope(folder: &std::path::Path) -> (usize, usize) {
+    let Ok(rd) = std::fs::read_dir(folder) else { return (0, 0) };
+    let mut fits: Vec<std::path::PathBuf> = Vec::new();
+    let mut jpgs = 0;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        match ext.as_str() {
+            "fit" | "fits" | "fts" => fits.push(path),
+            "jpg" | "jpeg" => jpgs += 1,
+            _ => {}
+        }
+    }
+    fits.sort();
+    let Some(first) = fits.first() else { return (0, jpgs) };
+    let Ok(cards) = astrot_fits::read_header_cards(first) else { return (0, jpgs) };
+    let kind = cards
+        .iter()
+        .filter(|c| ["TELESCOP", "INSTRUME", "CREATOR", "CAMERA"].contains(&c.key.as_str()))
+        .filter_map(|c| c.value.as_str())
+        .map(|v| v.trim().to_ascii_uppercase())
+        .find_map(|v| {
+            if v.contains("SEESTAR") || v.starts_with("S50") || v.starts_with("S30") {
+                Some(1)
+            } else if v.contains("DWARF") {
+                Some(2)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    (kind, jpgs)
+}
+
+impl AstroTApp {
+    /// The Script Runner on the script of a smart telescope, set to the frames of `folder`: the
+    /// script enters that folder instead of `lights`, so its results land beside it.
+    fn open_smart_script(&mut self, script: &str, folder: &str) {
+        let Some((_, path)) = self.scan_scripts().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(script)) else {
+            self.session.log(crate::session::LogLevel::Error, format!("The script {script} was not found."));
+            return;
+        };
+        self.open_script_file(&path);
+        if let Some(w) = self.state.windows.iter_mut().find(|w| matches!(w.kind, WindowKind::ScriptRunner(_)))
+            && let WindowKind::ScriptRunner(r) = &mut w.kind
+        {
+            let target = format!("cd \"{}\"", folder.replace('\\', "/"));
+            r.text =
+                r.text.lines().map(|l| if l.trim() == "cd lights" { target.as_str() } else { l }).collect::<Vec<_>>().join("\n") + "\n";
+        }
+    }
+}
+
 /// `SimplePlotWidget` port for the Analysis tab: dark plot area with (60,60,60) grid lines,
 /// a (0,120,215) polyline, white radius-2 dots, red radius-4 dots on selected images. Clicking a
 /// dot (nearest within 100 px, the reference's pick radius) mirrors `pointSelected` into the images-table
@@ -1819,6 +1884,7 @@ impl AstroTApp {
         let Some(WindowKind::Stacking(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut start = false;
         let mut open_result = false;
+        let mut smart_script: Option<&'static str> = None;
         // The two columns scroll when they are taller than the window: the progress log and the
         // Start button under them always keep their room on the bottom edge.
         let bar_key = egui::Id::unique(("stack.bar", id));
@@ -1899,6 +1965,28 @@ impl AstroTApp {
                         } else {
                             format!("{} images, {} selected", f.files.len(), n_sel)
                         });
+                        // Frames of a smart telescope: its script does the whole work in one go.
+                        if f.smart.0 != f.folder {
+                            let (kind, jpgs) = smart_telescope(std::path::Path::new(&f.folder));
+                            f.smart = (f.folder.clone(), kind, jpgs);
+                        }
+                        if let Some((name, script)) = SMART_SCRIPTS.get(f.smart.1.wrapping_sub(1)) {
+                            let line = crate::l10n::t("These frames come from a %1: its script converts, calibrates, registers and stacks them, and saves the result next to their folder.")
+                                .replace("%1", name);
+                            ui.label(RichText::new(line).color(t.console_text));
+                            let jpgs = f.smart.2;
+                            if jpgs > 0 {
+                                let warn = crate::l10n::t("The folder also holds %1 JPG files: move them away first, or the script stacks them with the frames.")
+                                    .replace("%1", &jpgs.to_string());
+                                ui.label(RichText::new(warn).color(crate::qt::HIGHLIGHT));
+                            }
+                            let label = crate::l10n::t("Open the %1 Script").replace("%1", name);
+                            let r = ui.add_enabled(jpgs == 0, egui::Button::new(label)).on_hover_text(crate::l10n::t("Opens the script in the Script Runner, set to the folder of these frames"));
+                            self.note_rect(&format!("window.{id}.smart_script"), r.rect);
+                            if r.clicked() {
+                                smart_script = Some(*script);
+                            }
+                        }
                     });
                 }
                 let ui = &mut cols[1];
@@ -2095,8 +2183,12 @@ impl AstroTApp {
             let path = f.output_path();
             self.pending.push(Pending::OpenPath(path));
         }
+        let folder = f.folder.clone();
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::Stacking(f);
+        }
+        if let Some(script) = smart_script {
+            self.open_smart_script(script, &folder);
         }
     }
 
@@ -3109,6 +3201,40 @@ impl AstroTApp {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frames_of_a_smart_telescope_are_known_by_their_header() {
+        let dir = std::env::temp_dir().join(format!("astrot_smart_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fits = |name: &str, telescop: &str| {
+            let mut h = String::new();
+            for card in ["SIMPLE  =                    T", "BITPIX  =                    8", "NAXIS   =                    0"] {
+                h.push_str(&format!("{card:<80}"));
+            }
+            h.push_str(&format!("{:<80}", format!("TELESCOP= '{telescop}'")));
+            h.push_str(&format!("{:<80}", "END"));
+            while !h.len().is_multiple_of(2880) {
+                h.push(' ');
+            }
+            std::fs::write(dir.join(name), h).unwrap();
+        };
+        fits("Light_001.fit", "Seestar S50");
+        assert_eq!(smart_telescope(&dir), (1, 0));
+        std::fs::write(dir.join("Light_001.jpg"), b"x").unwrap();
+        assert_eq!(smart_telescope(&dir), (1, 1));
+        std::fs::remove_file(dir.join("Light_001.jpg")).unwrap();
+        fits("Light_001.fit", "DWARFIII");
+        assert_eq!(smart_telescope(&dir), (2, 0));
+        fits("Light_001.fit", "Celestron 8");
+        assert_eq!(smart_telescope(&dir), (0, 0));
+        // the scripts named in the table are shipped
+        for (_, script) in SMART_SCRIPTS {
+            let text =
+                std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts").join(script)).unwrap();
+            assert!(text.lines().any(|l| l.trim() == "cd lights"), "{script}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// `base` joined with `name` the way the forms join them: `Path::join` writes the separator of
     /// the host, `/` on Unix and `\` on Windows (the word parser keeps a backslash as it is).

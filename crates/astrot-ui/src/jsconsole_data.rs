@@ -306,7 +306,7 @@ cc.executeOn(view.image);",
     ProcSpec {
         id: r"RAR",
         cmd: r"rar",
-        desc: r"AI-powered residual aberration removal.",
+        desc: r"AI-powered Aberration Remover.",
         props: &[
             Prop { name: r"strength", ty: r"D", dflt: r"1.0" },
             Prop { name: r"modelPath", ty: r"S", dflt: "\"\"" },
@@ -1340,7 +1340,7 @@ cc.executeOn(view.image);",
     },
     ApiEntry {
         name: r"RAR",
-        desc: r"AI-powered residual aberration removal.",
+        desc: r"AI-powered Aberration Remover.",
         ty: r"process",
         props: &[
             (r"modelPath", r"Path to the RAR ONNX model."),

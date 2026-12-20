@@ -2709,10 +2709,10 @@ Essential for linear images.",
     },
     ParamTable {
         command: "annotate",
-        defaults: "-grid=off -grid_step=15 -compass=off -scalebar=off -reticle=off -font=0.02 -out=",
+        defaults: "-grid=off -grid_step=0 -compass=off -scalebar=off -reticle=off -font=0.02 -out=",
         params: &[
             b("grid", "Equatorial grid", false, "Draw the right ascension and declination grid"),
-            f("grid_step", "Grid step (deg)", 0.01, 90.0, 15.0, 0.5, 2, "Spacing of the grid lines"),
+            f("grid_step", "Grid step (deg)", 0.0, 90.0, 0.0, 0.5, 2, "Spacing of the grid lines, 0 to choose it from the field"),
             b("compass", "Compass", false, "North and east arrows, oriented with the world solution of the frame"),
             text("scalebar", "Scale bar", "off", false, "off, auto or a length in arcseconds"),
             b("reticle", "Reticle", false, "Axes and thirds of the frame"),

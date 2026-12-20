@@ -36,6 +36,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rayon.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 sysinfo.workspace = true

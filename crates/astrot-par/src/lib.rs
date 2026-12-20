@@ -404,15 +404,31 @@ pub fn histogram<T: Sync>(s: &[T], bins: usize, bin: impl Fn(&T) -> Option<usize
     if s.len() < MIN_LEN {
         return count(s);
     }
-    s.par_chunks(1 << 16).map(count).reduce(
-        || vec![0u64; bins],
-        |mut a, b| {
-            for (x, y) in a.iter_mut().zip(&b) {
-                *x += *y;
-            }
-            a
-        },
-    )
+    // one histogram per worker, not per block: with many bins the blocks would spend their time
+    // clearing and adding up tables; the counts are integers, the same in any order
+    s.par_chunks(1 << 16)
+        .fold(
+            || vec![0u64; bins],
+            |mut h, part| {
+                for v in part {
+                    if let Some(b) = bin(v)
+                        && b < bins
+                    {
+                        h[b] += 1;
+                    }
+                }
+                h
+            },
+        )
+        .reduce(
+            || vec![0u64; bins],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(&b) {
+                    *x += *y;
+                }
+                a
+            },
+        )
 }
 
 /// How many samples `pred` holds for, counted on every core.

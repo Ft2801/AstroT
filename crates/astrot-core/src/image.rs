@@ -247,9 +247,13 @@ impl Image {
 
     /// Apply `f` to every sample.
     pub fn map_inplace(&mut self, f: impl Fn(f32) -> f32 + Sync) {
-        for v in &mut self.data {
-            *v = f(*v);
-        }
+        use rayon::prelude::*;
+        // every sample on its own: the blocks run on every core and give the same samples
+        self.data.par_chunks_mut(1 << 14).for_each(|block| {
+            for v in block {
+                *v = f(*v);
+            }
+        });
     }
 
     /// Replace pixel data and geometry, keeping metadata.
@@ -289,24 +293,32 @@ impl Image {
 
     /// Minimum and maximum over all samples, ignoring NaN. `None` if all NaN.
     pub fn min_max(&self) -> Option<(f32, f32)> {
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for &v in &self.data {
-            if v < lo {
-                lo = v;
+        use rayon::prelude::*;
+        let scan = |block: &[f32]| {
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            for &v in block {
+                if v < lo {
+                    lo = v;
+                }
+                if v > hi {
+                    hi = v;
+                }
             }
-            if v > hi {
-                hi = v;
-            }
-        }
+            (lo, hi)
+        };
+        // on every core; between equal extremes the earlier block wins, as in one pass
+        let (lo, hi) = self
+            .data
+            .par_chunks(1 << 16)
+            .map(scan)
+            .reduce(|| (f32::INFINITY, f32::NEG_INFINITY), |a, b| (if b.0 < a.0 { b.0 } else { a.0 }, if b.1 > a.1 { b.1 } else { a.1 }));
         (lo <= hi).then_some((lo, hi))
     }
 
     /// Clamp every sample to `[0, 1]` and replace NaN by 0 (the engine's "sanitise" step).
     pub fn clamp01(&mut self) {
-        for v in &mut self.data {
-            *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        }
+        self.map_inplace(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
     }
 }
 

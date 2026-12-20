@@ -211,6 +211,8 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::ToggleMaskOverlay,
         UiAction::LiveStacking,
         UiAction::Bundles,
+        UiAction::CompareImages,
+        UiAction::ExportAnimation,
         UiAction::TileGrid,
         UiAction::TileVertical,
         UiAction::TileHorizontal,
@@ -363,6 +365,19 @@ impl AstroTApp {
                 self.state.activate(id);
                 done(json!({ "window": id }))
             }
+            "ui.drop" => {
+                // What the system does when files or folders are dropped on the window.
+                let paths: Vec<std::path::PathBuf> = p
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .ok_or("missing paths")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(std::path::PathBuf::from)
+                    .collect();
+                self.drop_paths(paths);
+                done(json!({ "dropped": true }))
+            }
             "ui.window.close" => {
                 let id = u64_param(p, "window")?;
                 self.close_window(id);
@@ -411,6 +426,8 @@ impl AstroTApp {
             "widgets": self.widget_rects,
             "log": self.log_tail(30),
             "frame": self.frame,
+            // The flashes of the taskbar asked at the end of long work in the background.
+            "attention_requests": self.attention_requests,
             // The windows whose content passes their size, with the size it needs (they scroll).
             "overflow": self.content_need.iter().map(|(id, need)| (id.to_string(), json!(need))).collect::<serde_json::Map<_, _>>(),
             // The windows whose sliders are shorter than `qt::SLIDER_MIN`, by how much.

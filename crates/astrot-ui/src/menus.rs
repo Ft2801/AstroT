@@ -74,6 +74,9 @@ pub enum UiAction {
     LiveStacking,
     /// The reference Function Bundles, View Bundles and Workflow Assistant.
     Bundles,
+    /// Two open images on one canvas: swipe, side by side or their difference.
+    CompareImages,
+    ExportAnimation,
     TileGrid,
     TileVertical,
     TileHorizontal,
@@ -276,6 +279,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Utilities/Blink Comparator", Tool("blink_comparator")),
     m("Process/Utilities/Bundles and Workflows...", Ui(UiAction::Bundles)),
     m("Process/Utilities/AstroBin Exporter...", Tool("astrobin_export")),
+    m("Process/Utilities/Export Animation...", Ui(UiAction::ExportAnimation)),
     // --- Process/Utilities/VeraLux: VeraLux Suite tools ---
     m("Process/Utilities/VeraLux/VeraLux Alchemy (Narrowband)", Tool("veralux_alchemy")),
     m("Process/Utilities/VeraLux/VeraLux Curves", Tool("veralux_curves")),
@@ -310,6 +314,7 @@ pub const MENU: &[MenuItem] = &[
     m("View/Tile Images (Smart Grid)", Ui(UiAction::TileGrid)),
     m("View/Tile Images Vertical", Ui(UiAction::TileVertical)),
     m("View/Tile Images Horizontal", Ui(UiAction::TileHorizontal)),
+    m("View/Compare Images...", Ui(UiAction::CompareImages)),
     sep("View/Toggle WCS Grid & Compass", Ui(UiAction::ToggleWcsGrid)),
     sep("View/Save Display Snapshot (PNG)", Ui(UiAction::Snapshot)),
     m("View/Copy Display Snapshot to Clipboard", Ui(UiAction::ClipboardSnapshot)),

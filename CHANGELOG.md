@@ -5,6 +5,21 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.1.0
+
+- New Compare Images window: swipe, side by side and difference views
+- New Export Animation tool: GIF, APNG and WebP from open images or files
+- Planet Derotation computes the rotation from the times of the frames
+- The Stacking window recognises Seestar and DWARF frames and offers their script
+- Fixed the final flip of the Seestar and OSC Master Dark Bias scripts
+- FFTW settings of the Preferences apply to every tool
+- The History panel saves the steps as a script for the Script Console
+- A folder dropped on Stacking, Calibration, Registration, Planet Stacking or Live Stacking becomes their folder of frames
+- The taskbar icon flashes when a long task ends while AstroT is in the background
+- Large images open one after the other without freezing the window
+- Smoother, more detailed histograms in the stretching windows
+- Other minor fixes
+
 ## v1.0.6
 
 - New OSC and Mono mosaic scripts; the Seestar mosaic script stacks now in 32 bits

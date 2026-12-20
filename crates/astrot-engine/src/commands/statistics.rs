@@ -462,22 +462,18 @@ fn entropy_layer(img: &Image, c: usize, sel: Option<Selection>) -> f32 {
         (true, false) => size as f64,
     };
     let ranges = uniform_ranges(nbins, xmax);
-    let mut bins = vec![0.0f64; nbins];
     let values: Vec<f64> = match (&samples, sel) {
         (Samples::Floats(v), None) => v.iter().filter(|x| **x != 0.0).map(|&x| f64::from(x)).collect(),
         (Samples::Words(v), None) => v.iter().filter(|x| **x != 0).map(|&x| f64::from(x)).collect(),
         (Samples::Floats(v), Some(s)) => imstats::select_area(v, rx, ry, s.x, s.y, s.w, s.h).into_iter().map(f64::from).collect(),
         (Samples::Words(v), Some(s)) => imstats::select_area(v, rx, ry, s.x, s.y, s.w, s.h).into_iter().map(f64::from).collect(),
     };
-    for x in values {
-        if let Some(i) = gsl_bin(&ranges, x) {
-            bins[i] += 1.0;
-        }
-    }
+    // whole counts: the same in any order, on every core
+    let bins = crate::parx::histogram(&values, nbins, |x| gsl_bin(&ranges, *x));
     let n = (rx * ry) as f64;
     let mut e = 0.0f32;
     for b in bins {
-        let p = b / n;
+        let p = b as f64 / n;
         if p > 0.0 {
             e = (f64::from(e) - p * p.ln()) as f32;
         }
@@ -495,9 +491,10 @@ fn exec_entropy(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     {
         return Err(Error::param("selection", "the selection is outside the image (use boxselect -clear)"));
     }
+    let layers = crate::parx::collect_range(img.channels(), |c| entropy_layer(img, c, sel));
     let mut total = 0.0f32;
-    for c in 0..img.channels() {
-        total += entropy_layer(img, c, sel);
+    for e in layers {
+        total += e;
     }
     msgs.push(format!("Entropy: {total:.3}"));
     Ok(Outcome { messages: msgs, data: Some(json!({ "entropy": total })) })

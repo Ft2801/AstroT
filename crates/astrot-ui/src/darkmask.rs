@@ -202,7 +202,7 @@ impl AstroTApp {
             rgba[i * 4 + 3] = 255;
         }
         let _ = values;
-        let img = egui::ColorImage::from_rgba_unmultiplied([pw, ph], &rgba);
+        let img = crate::mdi::color_image([pw, ph], &rgba);
         Ok((ui.ctx().load_texture(format!("darkmask.{}", doc.id), img, TextureOptions::LINEAR), note))
     }
 }

@@ -281,9 +281,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "24-bit Display Stretch",
         "Stretch Display a 24-bit",
-        "Estiramiento de Pantalla 24-bit",
-        "Étirement Affichage 24-bit",
-        "24-Bit Anzeigestreckung",
+        "Stretch de Pantalla 24-bit",
+        "Stretch Affichage 24-bit",
+        "24-Bit Anzeige-Stretch",
     ),
     ("2x2", "2x2", "2x2", "2x2", "2x2"),
     ("32-bit float", "32 bit float", "32 bits flotante", "32 bits flottant", "32 Bit Flaeche"),
@@ -327,9 +327,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "<b>Stretch Settings</b>",
         "<b>Impostazioni Stretch</b>",
-        "<b>Ajustes de Estiramiento</b>",
-        "<b>Paramètres d'Étirement</b>",
-        "<b>Streckungseinstellungen</b>",
+        "<b>Ajustes de Stretch</b>",
+        "<b>Paramètres de Stretch</b>",
+        "<b>Stretch-Einstellungen</b>",
     ),
     (
         "<font color='orange'>Automatic fallback: trying %1...</font>",
@@ -701,9 +701,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Adjust Ha:OIII ratio, star stretch, and color saturation",
         "Regola il rapporto Ha:OIII, lo stretch stellare e la saturazione del colore",
-        "Ajustar relación Ha:OIII, estiramiento de estrellas y saturación de color",
-        "Ajuster le rapport Ha:OIII, l'étirement des étoiles et la saturation des couleurs",
-        "Ha:OIII-Verhältnis, Sternstreckung und Farbsättigung anpassen",
+        "Ajustar relación Ha:OIII, stretch de estrellas y saturación de color",
+        "Ajuster le rapport Ha:OIII, le stretch des étoiles et la saturation des couleurs",
+        "Ha:OIII-Verhältnis, Stern-Stretch und Farbsättigung anpassen",
     ),
     (
         "Adjust polynomial order for model complexity",
@@ -765,9 +765,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Advanced stretch tool with full control:",
         "Strumento di stretching avanzato con controllo completo:",
-        "Herramienta de estiramiento avanzada con control total:",
-        "Outil d'étirement avancé avec contrôle total :",
-        "Erweitertes Streckungswerkzeug mit voller Kontrolle:",
+        "Herramienta de stretch avanzada con control total:",
+        "Outil de stretch avancé avec contrôle total :",
+        "Erweitertes Stretch-Werkzeug mit voller Kontrolle:",
     ),
     (
         "Advanced tool to blend two images (Base and Top) with various Photoshop-style blending modes and range masking:",
@@ -965,7 +965,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Allow Rotation", "Consenti Rotazione", "Permitir Rotación", "Autoriser la rotation", "Rotation erlauben"),
     ("Allow Scale", "Consenti scala", "Permitir escala", "Permettre l'échelle", "Skalierung zulassen"),
-    ("Alternative stretches", "Stretching alternativi", "Estiramientos alternativos", "Étirements alternatifs", "Alternative Streckungen"),
+    ("Alternative stretches", "Stretching alternativi", "Stretch alternativos", "Stretch alternatifs", "Alternative Stretches"),
     ("Always", "Sempre", "Siempre", "Toujours", "Immer"),
     (
         "Always work on a copy of your original data",
@@ -1425,8 +1425,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "AstroT is a comprehensive, high-performance astrophotography processing suite designed to handle everything from RAW calibration to final dynamic stretch and presentation. It provides an intuitive, non-destructive workflow with both established algorithms and modern AI-driven tools.",
         "AstroT è una suite di elaborazione astrofotografica completa e ad alte prestazioni, progettata per gestire tutto, dalla calibrazione RAW allo stretch dinamico finale e alla presentazione. Fornisce un workflow intuitivo e non distruttivo con algoritmi consolidati e moderni strumenti basati su IA.",
-        "AstroT es una suite de procesamiento de astrofotografía integral y de alto rendimiento diseñada para manejar todo, desde la calibración RAW hasta el estiramiento dinámico final y la presentación. Proporciona un flujo de trabajo intuitivo y no destructivo con algoritmos establecidos y herramientas modernas impulsadas por IA.",
-        "AstroT est une suite de traitement d'astrophotographie complète et performante conçue pour tout gérer, de l'étalonnage RAW à l'étirement dynamique final et à la présentation. Elle offre un flux de travail intuitif et non destructif avec des algorithmes établis et des outils modernes basés sur l'IA.",
+        "AstroT es una suite de procesamiento de astrofotografía integral y de alto rendimiento diseñada para manejar todo, desde la calibración RAW hasta el stretch dinámico final y la presentación. Proporciona un flujo de trabajo intuitivo y no destructivo con algoritmos establecidos y herramientas modernas impulsadas por IA.",
+        "AstroT est une suite de traitement d'astrophotographie complète et performante conçue pour tout gérer, de l'étalonnage RAW au stretch dynamique final et à la présentation. Elle offre un flux de travail intuitif et non destructif avec des algorithmes établis et des outils modernes basés sur l'IA.",
         "AstroT ist eine umfassende, leistungsstarke Astrofotografie-Verarbeitungssuite, die alles von der RAW-Kalibrierung bis zum finalen dynamischen Stretch und der Präsentation abdeckt. Sie bietet einen intuitiven, nicht-destruktiven Workflow mit sowohl etablierten Algorithmen als auch modernen KI-gestützten Werkzeugen.",
     ),
     (
@@ -1478,10 +1478,10 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "Auto Contrast (per-channel stretch)",
-        "Contrasto automatico (stiramento per canale)",
-        "Contraste automático (estiramiento por canal)",
-        "Contraste automatique (étirement par canal)",
-        "Automatischer Kontrast (Streckung pro Kanal)",
+        "Contrasto automatico (stretch per canale)",
+        "Contraste automático (stretch por canal)",
+        "Contraste automatique (stretch par canal)",
+        "Automatischer Kontrast (Stretch pro Kanal)",
     ),
     ("Auto Detect PSF", "Rilevamento Auto PSF", "Detección Auto PSF", "Détection Auto PSF", "Auto-PSF"),
     (
@@ -1493,10 +1493,10 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "Auto Levels (percentile stretch)",
-        "Livelli automatici (stiramento a percentili)",
-        "Niveles automáticos (estiramiento por percentiles)",
-        "Niveaux automatiques (étirement par percentiles)",
-        "Automatische Tonwerte (Perzentil-Streckung)",
+        "Livelli automatici (stretch a percentili)",
+        "Niveles automáticos (stretch por percentiles)",
+        "Niveaux automatiques (stretch par percentiles)",
+        "Automatische Tonwerte (Perzentil-Stretch)",
     ),
     ("Auto Stretch", "Auto-Stretch", "Auto-Stretch", "Auto-Stretch", "Auto-Stretch"),
     (
@@ -1507,7 +1507,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Auto Stretch (Statistisch)",
     ),
     ("Auto Stretch Channels", "Auto Stretch Canali", "Auto Stretch Canales", "Auto Stretch Canaux", "Auto Stretch Kanäle"),
-    ("Auto Stretch:", "Auto Stretch:", "Estirado Auto:", "Auto Stretch :", "Auto Stretch:"),
+    ("Auto Stretch:", "Auto Stretch:", "Auto Stretch:", "Auto Stretch :", "Auto Stretch:"),
     (
         "Auto White Balance (white patch)",
         "Auto White Balance (white patch)",
@@ -1592,9 +1592,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Automatic histogram stretch for best visibility",
         "Stretching automatico dell'istogramma per la migliore visibilità",
-        "Estiramiento automático del histograma para mejor visibilidad",
-        "Étirement automatique de l'histogramme pour une meilleure visibilité",
-        "Automatische Histogrammstreckung für beste Sichtbarkeit",
+        "Stretch automático del histograma para mejor visibilidad",
+        "Stretch automatique de l'histogramme pour une meilleure visibilité",
+        "Automatischer Histogramm-Stretch für beste Sichtbarkeit",
     ),
     (
         "Automatically detects and removes gradients",
@@ -1606,8 +1606,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Automatically detects and subtracts the minimum pixel value (black floor) from the image. Essential before stretching to ensure true black levels.",
         "Rileva e sottrae automaticamente il valore minimo dei pixel (black floor) dall'immagine. Essenziale prima dello stretching per garantire livelli di nero reali.",
-        "Detecta y resta automáticamente el valor mínimo de píxel (black floor) de la imagen. Esencial antes del estiramiento para asegurar niveles de negro reales.",
-        "Détecte et soustrait automatiquement la valeur minimale des pixels (fond de ciel noir) de l'image. Indispensable avant l'étirement pour garantir des niveaux de noir réels.",
+        "Detecta y resta automáticamente el valor mínimo de píxel (black floor) de la imagen. Esencial antes del stretching para asegurar niveles de negro reales.",
+        "Détecte et soustrait automatiquement la valeur minimale des pixels (fond de ciel noir) de l'image. Indispensable avant le stretching pour garantir des niveaux de noir réels.",
         "Erkennt und subtrahiert automatisch den minimalen Pixelwert (Black Floor) vom Bild. Erforderlich vor dem Strecken, um echte Schwarzwerte zu gewährleisten.",
     ),
     (
@@ -1967,9 +1967,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Burn Display View to Buffer\\\\n(Applies current stretch/display mode permanently)",
         "Applica visualizzazione al buffer\\\\n(Applica permanentemente lo stretch/modalità corrente)",
-        "Aplicar vista de pantalla al búfer\\\\n(Aplica el estiramiento actual permanentemente)",
-        "Appliquer l'affichage au tampon\\\\n(Applique l'étirement actuel de façon permanente)",
-        "Anzeigeansicht in Puffer brennen\\\\n(Wendet aktuelle Streckung dauerhaft an)",
+        "Aplicar vista de pantalla al búfer\\\\n(Aplica el stretch actual permanentemente)",
+        "Appliquer l'affichage au tampon\\\\n(Applique le stretch actuel de façon permanente)",
+        "Anzeigeansicht in Puffer brennen\\\\n(Wendet aktuellen Stretch dauerhaft an)",
     ),
     ("Burn Display:", "Brucia Visualizzazione:", "Quemar Visualización:", "Affichage Burn :", "Anzeige brennen:"),
     ("bw=", "bw=", "bw=", "bw=", "bw="),
@@ -3001,8 +3001,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Constant offset subtracted from the image before stretching.",
         "Offset costante sottratto dall'immagine prima dello stretch.",
-        "Desplazamiento constante restado de la imagen antes del estiramiento.",
-        "Décalage constant soustrait de l'image avant l'étirement.",
+        "Desplazamiento constante restado de la imagen antes del stretching.",
+        "Décalage constant soustrait de l'image avant le stretching.",
         "Konstanter Offset, der vor dem Strecken vom Bild subtrahiert wird.",
     ),
     ("Constellations", "Costellazioni", "Constelaciones", "Constellations", "Sternbilder"),
@@ -3054,10 +3054,10 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "Contrast Stretch (min-max)",
-        "Stiramento del contrasto (min-max)",
-        "Estiramiento de contraste (mín-máx)",
-        "Étirement du contraste (min-max)",
-        "Kontraststreckung (Min-Max)",
+        "Stretch del contrasto (min-max)",
+        "Stretch de contraste (mín-máx)",
+        "Stretch du contraste (min-max)",
+        "Kontrast-Stretch (Min-Max)",
     ),
     ("Contrast:", "Contrasto:", "Contraste:", "Contraste :", "Kontrast:"),
     (
@@ -3092,9 +3092,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Controls stretch intensity (0-10)",
         "Controlla l'intensità dello stretching (0-10)",
-        "Controla la intensidad del estiramiento (0-10)",
-        "Contrôle l'intensité de l'étirement (0-10)",
-        "Steuert die Streckungsintensität (0-10)",
+        "Controla la intensidad del stretch (0-10)",
+        "Contrôle l'intensité du stretch (0-10)",
+        "Steuert die Stretch-Intensität (0-10)",
     ),
     (
         "Controls the degree of non-linearity applied.",
@@ -4297,8 +4297,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Enable star stretch",
         "Abilita allungamento stelle",
-        "Habilitar estiramiento de estrellas",
-        "Activer étirement étoiles",
+        "Habilitar stretch de estrellas",
+        "Activer stretch étoiles",
         "Sterndehnung aktivieren",
     ),
     ("Enabled", "Abilitato", "Activado", "Activé", "Aktiviert"),
@@ -5322,9 +5322,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Focus point for stretch (click on image to pick)",
         "Punto focale per lo stretching (clicca sull'immagine per selezionare)",
-        "Punto focal para el estiramiento (clic en la imagen para seleccionar)",
-        "Point focal pour l'étirement (cliquez sur l'image pour choisir)",
-        "Fokuspunkt für die Streckung (im Bild klicken zum Auswählen)",
+        "Punto focal para el stretch (clic en la imagen para seleccionar)",
+        "Point focal pour le stretch (cliquez sur l'image pour choisir)",
+        "Fokuspunkt für den Stretch (im Bild klicken zum Auswählen)",
     ),
     (
         "Follow this standard processing workflow to get started quickly:",
@@ -5755,7 +5755,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Histogram Match (CLI)", "Histogram Match (CLI)", "Histogram Match (CLI)", "Histogram Match (CLI)", "Histogram Match (CLI)"),
     ("Histogram Spread (CLI)", "Histogram Spread (CLI)", "Histogram Spread (CLI)", "Histogram Spread (CLI)", "Histogram Spread (CLI)"),
-    ("Histogram Stretch", "Stiramento Istogramma", "Estiramiento de Histograma", "Étirage d'Histogramme", "Histogramm-Streckung"),
+    ("Histogram Stretch", "Stretch Istogramma", "Stretch de Histograma", "Étirage d'Histogramme", "Histogramm-Stretch"),
     (
         "Histogram Stretch applied",
         "Histogram Stretch applicato.",
@@ -5813,10 +5813,10 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Hot sigma:", "Sigma caldo:", "Sigma caliente:", "Sigma chaud :", "Heißes Sigma:"),
     (
         "How bright the image becomes with the automatic stretch",
-        "Quanto diventa luminosa l'immagine con lo stiramento automatico",
-        "Qué tan brillante queda la imagen con el estirado automático",
-        "Luminosité de l'image avec l'étirement automatique",
-        "Wie hell das Bild mit der automatischen Streckung wird",
+        "Quanto diventa luminosa l'immagine con lo stretch automatico",
+        "Qué tan brillante queda la imagen con el stretch automático",
+        "Luminosité de l'image avec le stretch automatique",
+        "Wie hell das Bild mit dem automatischen Stretch wird",
     ),
     (
         "How sensitive your camera sensor is to each colour of light. Applies to all channels.",
@@ -7005,9 +7005,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Manual histogram stretch with shadows, midtones, and highlights controls.",
         "Stretching manuale dell'istogramma con controlli per ombre, mezzi toni e luci.",
-        "Estiramiento manual del histograma con controles de sombras, tonos medios y luces.",
-        "Étirement manuel de l'histogramme avec contrôles des ombres, tons moyens et hautes lumières.",
-        "Manuelle Histogrammstreckung mit Schatten-, Mittelton- und Lichterregelung.",
+        "Stretch manual del histograma con controles de sombras, tonos medios y luces.",
+        "Stretch manuel de l'histogramme avec contrôles des ombres, tons moyens et hautes lumières.",
+        "Manueller Histogramm-Stretch mit Schatten-, Mittelton- und Lichterregelung.",
     ),
     ("Mask", "Maschera", "Máscara", "Masque", "Maske"),
     ("Mask Applied: %1", "Maschera applicata: %1", "Máscara aplicada: %1", "Masque appliqué : %1", "Maske angewendet: %1"),
@@ -7857,9 +7857,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Non-linear stretch preserving star colors",
         "Stretching non lineare che preserva i colori delle stelle",
-        "Estiramiento no lineal que preserva los colores de las estrellas",
-        "Étirement non linéaire préservant les couleurs des étoiles",
-        "Nichtlineare Streckung die Sternfarben erhält",
+        "Stretch no lineal que preserva los colores de las estrellas",
+        "Stretch non linéaire préservant les couleurs des étoiles",
+        "Nichtlinearer Stretch, der die Sternfarben erhält",
     ),
     (
         "Non-Stellar Amount: %1",
@@ -8195,20 +8195,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Öffnen eines vorhandenen Projekts",
     ),
     (
-        "Opening ArcSinh Stretch Tool...",
-        "Apertura Strumento ArcSinh Stretching...",
-        "Abriendo ArcSinh Stretching...",
-        "Ouverture ArcSinh Stretching...",
-        "Öffne ArcSinh Stretching...",
-    ),
-    (
-        "Opening AstroSpike Tool...",
-        "Apertura Strumento AstroSpike...",
-        "Abriendo Herramienta AstroSpike...",
-        "Ouverture Outil AstroSpike...",
-        "Öffne AstroSpike-Werkzeug...",
-    ),
-    (
         "Opening Blink Comparator...",
         "Apertura Comparatore Blink...",
         "Abriendo Comparador Blink...",
@@ -8221,21 +8207,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Abriendo el Extractor de Fondo por Catálogo...",
         "Ouverture de l'Extracteur de Fond par Catalogue...",
         "Katalog-Hintergrundextraktor wird geöffnet...",
-    ),
-    ("Opening CLAHE...", "Apertura CLAHE...", "Abriendo CLAHE...", "Ouverture de CLAHE...", "Öffne CLAHE..."),
-    (
-        "Opening Color Saturation tool...",
-        "Apertura strumento Saturazione Colore...",
-        "Abriendo herramienta Saturación Color...",
-        "Ouverture outil Saturation Couleur...",
-        "Öffne Farbsättigungs-Werkzeug...",
-    ),
-    (
-        "Opening Combine Channels Tool...",
-        "Apertura Strumento Combina Canali...",
-        "Abriendo Herramienta Combinar Canales...",
-        "Ouverture Outil Combiner Canaux...",
-        "Öffne Kanalkombinations-Werkzeug...",
     ),
     (
         "Opening Continuum Subtraction...",
@@ -8280,7 +8251,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ouverture de l'Extraction de Luminance...",
         "Öffne Luminanzextraktion...",
     ),
-    ("Opening GHS Tool...", "Apertura Strumento GHS...", "Abriendo Herramienta GHS...", "Ouverture Outil GHS...", "Öffne GHS-Werkzeug..."),
     ("Opening GraXpert...", "Apertura GraXpert...", "Abriendo GraXpert...", "Ouverture GraXpert...", "Öffne GraXpert..."),
     (
         "Opening Histogram Transformation...",
@@ -8295,20 +8265,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Abriendo Fusión de Imágenes...",
         "Ouverture du Mélange d'Images...",
         "Bildmischung wird geöffnet...",
-    ),
-    (
-        "Opening Magenta Correction Tool...",
-        "Apertura dello strumento Correzione Magenta...",
-        "Abriendo herramienta de corrección Magenta...",
-        "Ouverture de l'outil de correction Magenta...",
-        "Öffne Magenta-Korrektur-Werkzeug...",
-    ),
-    (
-        "Opening Morphology Tool...",
-        "Apertura Strumento Morfologia...",
-        "Abriendo Herramienta Morfología...",
-        "Ouverture de l'Outil Morphologie...",
-        "Öffne Morphologie-Werkzeug...",
     ),
     (
         "Opening Multiscale Decomposition...",
@@ -8367,13 +8323,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Öffne Preprocessing-Dialog...",
     ),
     (
-        "Opening RawEditor Tool...",
-        "Apertura Strumento RawEditor...",
-        "Abriendo Herramienta RawEditor...",
-        "Ouverture Outil RawEditor...",
-        "Öffne RawEditor-Werkzeug...",
-    ),
-    (
         "Opening Recombine Luminance...",
         "Apertura Ricombinazione Luminanza...",
         "Abriendo Recombinación de Luminancia...",
@@ -8386,20 +8335,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Abriendo diálogo registro...",
         "Ouverture dialogue alignement...",
         "Öffne Registrierungsdialog...",
-    ),
-    (
-        "Opening Rotate / Crop Tool...",
-        "Apertura Strumento Ruota / Ritaglia...",
-        "Abriendo Herramienta Rotar / Recortar...",
-        "Ouverture Outil Rotation / Rognage...",
-        "Öffne Dreh-/Schneidewerkzeug...",
-    ),
-    (
-        "Opening SCNR Tool...",
-        "Apertura Strumento SCNR...",
-        "Abriendo Herramienta SCNR...",
-        "Ouverture Outil SCNR...",
-        "Öffne SCNR-Werkzeug...",
     ),
     (
         "Opening Script Browser...",
@@ -8453,13 +8388,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Öffne Statistical Stretch...",
     ),
     (
-        "Opening Temperature & Tint tool...",
-        "Apertura strumento Temperatura & Tinta...",
-        "Abriendo herramienta Temperatura & Tono...",
-        "Ouverture outil Température & Teinte...",
-        "Öffne Werkzeug Temperatur & Farbton...",
-    ),
-    (
         "Opening WCS Mosaic Builder...",
         "Apertura di WCS Mosaic Builder...",
         "Abriendo WCS Mosaic Builder...",
@@ -8479,9 +8407,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Optional green noise removal during the stretch.",
         "Rimozione opzionale del rumore verde durante lo stretch.",
-        "Eliminación opcional del ruido verde durante el estiramiento.",
-        "Suppression facultative du bruit vert pendant l'étirement.",
-        "Optionale Grünrauschentfernung während der Streckung.",
+        "Eliminación opcional del ruido verde durante el stretch.",
+        "Suppression facultative du bruit vert pendant le stretch.",
+        "Optionale Grünrauschentfernung während des Stretchs.",
     ),
     (
         "Optional Light Pollution or IR/UV cut filter curve.",
@@ -9055,6 +8983,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Einzelne Ebenen oder das endgültige zusammengesetzte Ergebnis in der Vorschau anzeigen",
     ),
     ("Preview Mask", "Anteprima Maschera", "Previsualizar Máscara", "Aperçu du Masque", "Maskenvorschau"),
+    (
+        "Preview of the color palette",
+        "Anteprima della palette colori",
+        "Vista previa de la paleta de colores",
+        "Aperçu de la palette de couleurs",
+        "Vorschau der Farbpalette",
+    ),
     ("Preview Options", "Opzioni Anteprima", "Opciones de Vista Previa", "Options d'Aperçu", "Vorschau-Optionen"),
     (
         "Preview script content before executing",
@@ -9292,8 +9227,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Quick target-median presets for display stretch behavior",
         "Preset rapidi target-mediana per il comportamento dello stretch di visualizzazione",
-        "Preajustes rápidos target-mediana para el comportamiento del estiramiento de visualización",
-        "Préréglages rapides target-médiane pour le comportement d'étirement d'affichage",
+        "Preajustes rápidos target-mediana para el comportamiento del stretch de visualización",
+        "Préréglages rapides target-médiane pour le comportement de stretch d'affichage",
         "Schnelle Target-Median-Voreinstellungen für Anzeige-Stretch-Verhalten",
     ),
     ("R", "R", "R", "R", "R"),
@@ -9325,8 +9260,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Raw pixel values without stretch",
         "Valori pixel grezzi senza stretching",
         "Valores de píxeles sin estirar",
-        "Valeurs de pixels brutes sans étirement",
-        "Rohpixelwerte ohne Streckung",
+        "Valeurs de pixels brutes sans stretch",
+        "Rohpixelwerte ohne Stretch",
     ),
     ("RAW to FITS Converter", "Convertitore RAW in FITS", "Conversor RAW a FITS", "Convertisseur RAW vers FITS", "RAW-zu-FITS-Konverter"),
     ("RAW to FITS:", "RAW a FITS:", "RAW a FITS:", "RAW vers FITS :", "RAW zu FITS:"),
@@ -9387,13 +9322,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Listo. Imagen debe ser resuelta.",
         "Prêt. Image doit être résolue.",
         "Bereit. Bild muss gelöst sein.",
-    ),
-    (
-        "Real-time preview of the color palette",
-        "Anteprima in tempo reale della palette colori",
-        "Vista previa en tiempo real de la paleta de colores",
-        "Aperçu en temps réel de la palette de couleurs",
-        "Echtzeit-Vorschau der Farbpalette",
     ),
     ("Rec. 2020", "Rec. 2020", "Rec. 2020", "Rec. 2020", "Rec. 2020"),
     ("Rec. 601", "Rec. 601", "Rec. 601", "Rec. 601", "Rec. 601"),
@@ -11279,9 +11207,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Specialized stretch that preserves star colors while increasing contrast.",
         "Stretching specializzato che preserva i colori delle stelle aumentando il contrasto.",
-        "Estiramiento especializado que preserva los colores de las estrellas mientras aumenta el contraste.",
-        "Étirement spécialisé qui préserve les couleurs des étoiles tout en augmentant le contraste.",
-        "Spezialisierte Streckung die Sternfarben erhält und den Kontrast erhöht.",
+        "Stretch especializado que preserva los colores de las estrellas mientras aumenta el contraste.",
+        "Stretch spécialisé qui préserve les couleurs des étoiles tout en augmentant le contraste.",
+        "Spezialisierter Stretch, der die Sternfarben erhält und den Kontrast erhöht.",
     ),
     (
         "Specialized tool for removing magenta color casts commonly found in deep-sky astrophotography:",
@@ -11576,7 +11504,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Recomposition d'étoiles à partir de %1 et %2",
         "Stern-Rekombination aus %1 und %2",
     ),
-    ("Star Stretch", "Stiramento stelle", "Estiramiento de estrellas", "Étirement des étoiles", "Sternstreckung"),
+    ("Star Stretch", "Stretch stelle", "Stretch de estrellas", "Stretch des étoiles", "Stern-Stretch"),
     (
         "Star Stretch applied.",
         "Star Stretching applicato.",
@@ -11883,12 +11811,12 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Qualité statistique : Vérifiez l'amélioration du SNR à partir du nombre d'images empilées",
         "Statistische Qualität: Überprüfen Sie die SNR-Verbesserung anhand der Anzahl gestapelter Bilder",
     ),
-    ("Statistical Stretch", "Stiramento statistico", "Estiramiento estadístico", "Étirement statistique", "Statistische Streckung"),
+    ("Statistical Stretch", "Stretch statistico", "Stretch estadístico", "Stretch statistique", "Statistischer Stretch"),
     (
         "Statistical Stretch applied (M=%1, BP=%2?)",
         "Stretch statistico applicato (M=%1, BP=%2?)",
-        "Estiramiento estadístico aplicado (M=%1, BP=%2?)",
-        "Étirement statistique appliqué (M=%1, BP=%2 ?)",
+        "Stretch estadístico aplicado (M=%1, BP=%2?)",
+        "Stretch statistique appliqué (M=%1, BP=%2 ?)",
         "Statistischer Stretch angewendet (M=%1, BP=%2?)",
     ),
     (
@@ -11960,9 +11888,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Stop Live Stacking (stop_ls)",
     ),
     ("Strength:", "Forza:", "Fuerza:", "Force :", "Stärke:"),
-    ("Stretch", "Stiramento", "Estiramiento", "Étirement", "Streckung"),
+    ("Stretch", "Stretch", "Stretch", "Stretch", "Stretch"),
     ("Stretch (D):", "Stretching (D):", "Stretching (D):", "Stretching (D) :", "Stretching (D):"),
-    ("Stretch Amount:", "Intensità Stretch:", "Cantidad de Estiramiento:", "Intensité de l'étirement :", "Streckungsbetrag:"),
+    ("Stretch Amount:", "Intensità Stretch:", "Cantidad de Stretch:", "Intensité du stretch :", "Stretch-Betrag:"),
     ("Stretch Amount: %1", "Quantità Stretching: %1", "Cantidad Stretching: %1", "Quantité Stretching : %1", "Stretching-Menge: %1"),
     (
         "Stretch Amount: 0.00",
@@ -11979,13 +11907,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Facteur de stretch (D):",
         "Faktor für die Stärke des Stretches (D):",
     ),
-    ("Stretch factor = %1", "Fattore allungamento = %1", "Factor de estiramiento = %1", "Facteur d'étirement = %1", "Dehnungsfaktor = %1"),
+    ("Stretch factor = %1", "Fattore allungamento = %1", "Factor de stretch = %1", "Facteur de stretch = %1", "Stretch-Faktor = %1"),
     (
         "Stretch factor = 5.00",
         "Fattore allungamento = 5.00",
-        "Factor de estiramiento = 5.00",
-        "Facteur d'étirement = 5.00",
-        "Dehnungsfaktor = 5,00",
+        "Factor de stretch = 5.00",
+        "Facteur de stretch = 5.00",
+        "Stretch-Faktor = 5,00",
     ),
     ("Stretch factor:", "Fattore Stretching:", "Factor Stretching:", "Facteur Stretching :", "Stretching-Faktor:"),
     (
@@ -11998,13 +11926,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Stretch Mode", "Modo Stretching", "Modo Stretching", "Mode Stretching", "Stretching-Modus"),
     ("Stretch Mode:", "Modo Stretching:", "Modo Stretching:", "Mode Stretching:", "Stretching-Modus:"),
     ("Stretch Tools", "Strumenti Stretching", "Herramientas Stretching", "Outils Stretching", "Stretching-Werkzeuge"),
-    ("Stretch:", "Stiramento:", "Estiramiento:", "Étirement :", "Streckung:"),
+    ("Stretch:", "Stretch:", "Stretch:", "Stretch :", "Stretch:"),
     (
         "Stretching & Enhancement: Apply GHS, curves, or AI tools for final presentation",
         "Stretch & Enhancement: Applica GHS, curve o strumenti AI per la presentazione finale",
-        "Estiramiento y Mejora: Aplicar GHS, curvas o herramientas de IA para presentación final",
+        "Stretching y Mejora: Aplicar GHS, curvas o herramientas de IA para presentación final",
         "Stretch & Enhancement : Appliquez GHS, courbes ou outils d'IA pour la présentation finale",
-        "Dehnung & Verbesserung: Wenden Sie GHS, Kurven oder KI-Tools für die endgültige Präsentation an",
+        "Stretching & Verbesserung: Wenden Sie GHS, Kurven oder KI-Tools für die endgültige Präsentation an",
     ),
     ("Stride:", "Passo:", "Paso:", "Pas :", "Schritt:"),
     (
@@ -12499,8 +12427,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Toggle linked/unlinked channel stretching in preview",
         "Attiva/disattiva stretching canali collegati/scollegati in anteprima",
-        "Alternar estiramiento de canales vinculados/no vinculados en vista previa",
-        "Basculer étirement des canaux liés/non liés en aperçu",
+        "Alternar stretching de canales vinculados/no vinculados en vista previa",
+        "Basculer stretching des canaux liés/non liés en aperçu",
         "Verknüpftes/Unverknüpftes Kanal-Stretching in der Vorschau umschalten",
     ),
     (
@@ -13436,4 +13364,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3323;
+pub(crate) const TABLE_LEN: usize = 3311;

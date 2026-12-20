@@ -174,7 +174,7 @@ checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "astrot-app"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-engine",
@@ -186,6 +186,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "winresource",
@@ -193,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-background"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-cv",
  "astrot-gsl",
@@ -204,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-calib"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -217,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-cli"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-engine",
@@ -231,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-color"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-cv",
  "astrot-demosaic",
@@ -245,9 +246,10 @@ dependencies = [
 
 [[package]]
 name = "astrot-core"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "chrono",
+ "rayon",
  "serde",
  "sysinfo",
  "thiserror 2.0.21",
@@ -255,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-cv"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-par",
  "libm",
@@ -265,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-demosaic"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-par",
  "rayon",
@@ -274,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-engine"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-background",
  "astrot-calib",
@@ -307,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-expr"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-cv",
  "astrot-par",
@@ -315,14 +317,14 @@ dependencies = [
 
 [[package]]
 name = "astrot-fftw"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "astrot-filters"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-par",
  "astrot-stats",
@@ -331,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-fits"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-par",
@@ -342,11 +344,11 @@ dependencies = [
 
 [[package]]
 name = "astrot-gsl"
-version = "1.0.6"
+version = "1.1.0"
 
 [[package]]
 name = "astrot-io"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "archmage",
  "archmage-macros",
@@ -357,6 +359,7 @@ dependencies = [
  "astrot-xisf",
  "chrono",
  "flate2",
+ "gif",
  "jxl-encoder",
  "jxl-oxide",
  "magetypes",
@@ -371,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-lcmsff"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "cc",
  "lcms2-sys",
@@ -379,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-net"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "serde_json",
@@ -388,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-ops"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-cv",
@@ -404,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-par"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "multiversion",
  "rayon",
@@ -412,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-register"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-cv",
@@ -425,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-seq"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -437,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stack"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -449,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stats"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-par",
  "rayon",
@@ -458,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stretch"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "astrot-par",
@@ -470,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-ui"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-color",
  "astrot-core",
@@ -499,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-xisf"
-version = "1.0.6"
+version = "1.1.0"
 dependencies = [
  "astrot-core",
  "base64",
@@ -940,6 +943,12 @@ checksum = "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "combine"
@@ -1689,6 +1698,16 @@ dependencies = [
  "libc",
  "r-efi 6.0.0",
  "rand_core",
+]
+
+[[package]]
+name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]
@@ -5558,7 +5577,7 @@ checksum = "0637d3a5566a82fa5214bae89087bc8c9fb94cd8e8a3c07feb691bb8d9c632db"
 
 [[package]]
 name = "xtask"
-version = "1.0.6"
+version = "1.1.0"
 
 [[package]]
 name = "yoke"

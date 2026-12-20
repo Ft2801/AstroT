@@ -1899,9 +1899,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Asinh stretch: beta %1, offset %2",
         "Stretch asinh: beta %1, offset %2",
-        "Estiramiento asinh: beta %1, desplazamiento %2",
-        "Étirement asinh : bêta %1, décalage %2",
-        "Asinh-Streckung: Beta %1, Versatz %2",
+        "Stretch asinh: beta %1, desplazamiento %2",
+        "Stretch asinh : bêta %1, décalage %2",
+        "Asinh-Stretch: Beta %1, Versatz %2",
     ),
     (
         "ASTAP executable not configured. Please set it in Settings.",
@@ -2562,9 +2562,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "cannot apply saturation stretch to a mono image",
         "impossibile applicare lo stretch di saturazione a un'immagine mono",
-        "no se puede aplicar el estiramiento de saturación a una imagen mono",
-        "impossible d'appliquer l'étirement de saturation à une image mono",
-        "Sättigungsstreckung auf ein Monobild nicht möglich",
+        "no se puede aplicar el stretch de saturación a una imagen mono",
+        "impossible d'appliquer le stretch de saturation à une image mono",
+        "Sättigungs-Stretch auf ein Monobild nicht möglich",
     ),
     (
         "Cannot compute overlap statistics if -maximize is not enabled. Disabling",
@@ -3636,9 +3636,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "DDP stretch, threshold: %1, multiplier: %2, sigma: %3",
         "Stretch DDP, soglia: %1, moltiplicatore: %2, sigma: %3",
-        "Estiramiento DDP, umbral: %1, multiplicador: %2, sigma: %3",
-        "Étirement DDP, seuil : %1, multiplicateur : %2, sigma : %3",
-        "DDP-Streckung, Schwelle: %1, Faktor: %2, Sigma: %3",
+        "Stretch DDP, umbral: %1, multiplicador: %2, sigma: %3",
+        "Stretch DDP, seuil : %1, multiplicateur : %2, sigma : %3",
+        "DDP-Stretch, Schwelle: %1, Faktor: %2, Sigma: %3",
     ),
     (
         "declared uncompressed size exceeds the image size",
@@ -5681,9 +5681,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Inverting auto-stretch...",
         "Inversione dell'auto-stretch...",
-        "Invirtiendo el estiramiento automático...",
-        "Inversion de l'étirement automatique...",
-        "Auto-Streckung wird umgekehrt...",
+        "Invirtiendo el stretch automático...",
+        "Inversion du stretch automatique...",
+        "Auto-Stretch wird umgekehrt...",
     ),
     (
         "Isophote model: %1 ellipse(s) from sma %2 to %3 px, centre (%4, %5), eps %6, pa %7 deg",
@@ -5899,9 +5899,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Linear data detected. Calculating auto-stretch parameters...",
         "Dati lineari rilevati. Calcolo dei parametri dell'auto-stretch...",
-        "Datos lineales detectados. Calculando los parámetros del estiramiento automático...",
-        "Données linéaires détectées. Calcul des paramètres de l'étirement automatique...",
-        "Lineare Daten erkannt. Parameter der Auto-Streckung werden berechnet...",
+        "Datos lineales detectados. Calculando los parámetros del stretch automático...",
+        "Données linéaires détectées. Calcul des paramètres du stretch automatique...",
+        "Lineare Daten erkannt. Parameter des Auto-Stretchs werden berechnet...",
     ),
     (
         "Linear defect healed on %1 channel(s), %2 pixel(s)",
@@ -7656,9 +7656,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "perfectpalette: palette %1 applied (ha %2, oiii %3, sii %4, stretch %5, target %6)",
         "perfectpalette: tavolozza %1 applicata (ha %2, oiii %3, sii %4, stretch %5, obiettivo %6)",
-        "perfectpalette: paleta %1 aplicada (ha %2, oiii %3, sii %4, estiramiento %5, objetivo %6)",
-        "perfectpalette : palette %1 appliquée (ha %2, oiii %3, sii %4, étirement %5, cible %6)",
-        "perfectpalette: Palette %1 angewendet (ha %2, oiii %3, sii %4, Streckung %5, Ziel %6)",
+        "perfectpalette: paleta %1 aplicada (ha %2, oiii %3, sii %4, stretch %5, objetivo %6)",
+        "perfectpalette : palette %1 appliquée (ha %2, oiii %3, sii %4, stretch %5, cible %6)",
+        "perfectpalette: Palette %1 angewendet (ha %2, oiii %3, sii %4, Stretch %5, Ziel %6)",
     ),
     (
         "photometric colour calibration needs a colour image",
@@ -8585,9 +8585,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "saturation stretch requires that all channels must be selected",
         "lo stretch di saturazione richiede che tutti i canali siano selezionati",
-        "el estiramiento de saturación requiere que todos los canales estén seleccionados",
-        "l'étirement de saturation exige que tous les canaux soient sélectionnés",
-        "die Sättigungsstreckung erfordert, dass alle Kanäle ausgewählt sind",
+        "el stretch de saturación requiere que todos los canales estén seleccionados",
+        "le stretch de saturation exige que tous les canaux soient sélectionnés",
+        "der Sättigungs-Stretch erfordert, dass alle Kanäle ausgewählt sind",
     ),
     (
         "Saturation: amount %1, background factor %2",
@@ -9367,9 +9367,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Star Stretch: amount %1, colour boost %2%3",
         "Stretch stellare: quantità %1, rinforzo del colore %2%3",
-        "Estiramiento estelar: cantidad %1, refuerzo del color %2%3",
-        "Étirement des étoiles : quantité %1, renfort de couleur %2%3",
-        "Sternstreckung: Menge %1, Farbverstärkung %2%3",
+        "Stretch estelar: cantidad %1, refuerzo del color %2%3",
+        "Stretch des étoiles : quantité %1, renfort de couleur %2%3",
+        "Stern-Stretch: Menge %1, Farbverstärkung %2%3",
     ),
     (
         "Star synthesis: %1 clipped star(s) reprofiled",
@@ -9451,9 +9451,9 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Statistical stretch to median %1",
         "Stretch statistico alla mediana %1",
-        "Estiramiento estadístico a la mediana %1",
-        "Étirement statistique vers la médiane %1",
-        "Statistische Streckung auf den Median %1",
+        "Stretch estadístico a la mediana %1",
+        "Stretch statistique vers la médiane %1",
+        "Statistischer Stretch auf den Median %1",
     ),
     (
         "statistics cannot be computed for image %1 layer %2",

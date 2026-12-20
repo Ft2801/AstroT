@@ -51,7 +51,8 @@ fn is_label(text: &str) -> bool {
 /// The painted texts of every window, with the menu entries that showed them.
 fn scan() -> BTreeMap<String, BTreeSet<String>> {
     let mut app = AstroTApp::new().without_splash();
-    app.settings.language = Lang::It;
+    // `ASTROT_SCAN_LANG` (it, es, fr, de) picks the language of the windows, Italian by default.
+    app.settings.language = std::env::var("ASTROT_SCAN_LANG").map(|t| Lang::from_tag(&t)).unwrap_or(Lang::It);
     let scratch = std::env::temp_dir().join(format!("astrot_l10n_scan_{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     app.session.engine.cwd = scratch.clone();
@@ -84,6 +85,30 @@ fn scan() -> BTreeMap<String, BTreeSet<String>> {
             host.frame(&mut app);
         }
         record(&host, item.path, &mut seen);
+        // The windows with tabs paint every tab, not only the first one.
+        for tab in 0..3 {
+            let mut switched = false;
+            for w in app.state.windows.iter_mut() {
+                match &mut w.kind {
+                    WindowKind::Stacking(f) => {
+                        f.tab = tab;
+                        switched = true;
+                    }
+                    WindowKind::Bundles(f) => {
+                        f.tab = tab;
+                        switched = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !switched {
+                break;
+            }
+            for _ in 0..3 {
+                host.frame(&mut app);
+            }
+            record(&host, &format!("{} [tab {tab}]", item.path), &mut seen);
+        }
         let opened: Vec<u64> = app
             .state
             .windows
@@ -152,6 +177,7 @@ fn every_painted_label_is_translated() {
                 .push(format!("{text}\t{first}\t{}", missing.join(",")));
         }
     }
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/l10n_scan.txt");
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../local/l10n_scan_{}.txt", std::env::var("ASTROT_SCAN_LANG").unwrap_or_else(|_| "it".into())));
     std::fs::write(&out, report_of(&defects)).unwrap();
 }

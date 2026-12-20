@@ -175,7 +175,7 @@ pub(crate) fn parse_hms(args: &[String]) -> Result<Value> {
 /// `r_w * R + g_w * G + b_w * B` of three single precision planes.
 pub(crate) fn luminance(r: &[f32], g: &[f32], b: &[f32], w: [f64; 3]) -> Vec<f32> {
     let (wr, wg, wb) = (w[0] as f32, w[1] as f32, w[2] as f32);
-    r.iter().zip(g).zip(b).map(|((r, g), b)| wr * r + wg * g + wb * b).collect()
+    crate::parx::collect_range(r.len().min(g.len()).min(b.len()), |i| wr * r[i] + wg * g[i] + wb * b[i])
 }
 
 /// `VeraLuxCore.calculate_anchor`: the lowest 0.5 percentile of the channels, less 0.00025.
@@ -407,9 +407,7 @@ fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights:
     };
     let (gf, fs, ped) = (global_floor as f32, final_scale.v as f32, RTU_PEDESTAL as f32);
     for p in planes.iter_mut() {
-        for v in p.iter_mut() {
-            *v = ((*v - gf) * fs + ped).clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut(&mut p[..], |v| *v = ((*v - gf) * fs + ped).clamp(0.0, 1.0));
     }
     let current_bg = if rgb {
         let l = luminance(&planes[0], &planes[1], &planes[2], weights);
@@ -430,14 +428,14 @@ fn soft_clip(planes: &mut [Vec<f32>]) {
     let thresh = 0.98f64;
     let (t32, span, den) = (thresh as f32, (1.0 - thresh) as f32, (1.0 - thresh + 1e-9) as f32);
     for p in planes.iter_mut() {
-        for v in p.iter_mut() {
+        crate::parx::each_mut(&mut p[..], |v| {
             if *v > t32 {
                 let t = ((*v - t32) / den).clamp(0.0, 1.0);
                 let u = 1.0f32 - t;
                 *v = t32 + span * (1.0 - u * u);
             }
             *v = v.clamp(0.0, 1.0);
-        }
+        });
     }
 }
 
@@ -452,10 +450,10 @@ pub fn process(planes: &mut Vec<Vec<f32>>, w: usize, h: usize, p: &HmsParams, lo
     let n = w * h;
     let refs: Vec<&[f32]> = planes.iter().map(|v| v.as_slice()).collect();
     let anchor = if p.adaptive_anchor { calculate_anchor_adaptive(&refs, weights) } else { calculate_anchor(&refs, n * planes.len()) };
-    let anchored: Vec<Vec<f32>> = planes.iter().map(|c| c.iter().map(|v| (*v - anchor).max(0.0)).collect()).collect();
+    let anchored: Vec<Vec<f32>> = planes.iter().map(|c| crate::parx::map_collect(&c[..], |v| (*v - anchor).max(0.0))).collect();
     let l_anchored = if rgb { luminance(&anchored[0], &anchored[1], &anchored[2], weights) } else { anchored[0].clone() };
     let hy = Hyper::new(10f64.powf(log_d), p.protect_b);
-    let mut l_str: Vec<f64> = l_anchored.iter().map(|v| hy.apply(*v).clamp(0.0, 1.0)).collect();
+    let mut l_str: Vec<f64> = crate::parx::map_collect(&l_anchored[..], |v| hy.apply(*v).clamp(0.0, 1.0));
     if !p.ready() && expansion > 0.001 {
         linear_expansion(&mut l_str, w, h, expansion);
         crate::parx::each_mut(&mut l_str[..], |v| {
@@ -467,29 +465,27 @@ pub fn process(planes: &mut Vec<Vec<f32>>, w: usize, h: usize, p: &HmsParams, lo
         let eps = 1e-9f32;
         let hybrid = color_grip < 1.0 || shadow_convergence > 0.01;
         for c in 0..3 {
-            let ch: Vec<f32> = (0..n)
-                .map(|i| {
-                    let ls = l_str[i];
-                    let k = ls.powf(p.convergence_power);
-                    let ratio = anchored[c][i] / (l_anchored[i] + eps);
-                    let vector = (ls * (f64::from(ratio) * (1.0 - k) + 1.0 * k)) as f32;
-                    if hybrid {
-                        let scalar = (hy.apply(anchored[c][i]) as f32).clamp(0.0, 1.0);
-                        let mut grip = color_grip;
-                        if shadow_convergence > 0.01 {
-                            grip *= ls.powf(shadow_convergence);
-                        }
-                        let v = f64::from(vector) * grip + f64::from(scalar) * (1.0 - grip);
-                        ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32
-                    } else {
-                        (vector * (1.0 - 0.005f64) as f32 + 0.005f32).clamp(0.0, 1.0)
+            let ch: Vec<f32> = crate::parx::collect_range(n, |i| {
+                let ls = l_str[i];
+                let k = ls.powf(p.convergence_power);
+                let ratio = anchored[c][i] / (l_anchored[i] + eps);
+                let vector = (ls * (f64::from(ratio) * (1.0 - k) + 1.0 * k)) as f32;
+                if hybrid {
+                    let scalar = (hy.apply(anchored[c][i]) as f32).clamp(0.0, 1.0);
+                    let mut grip = color_grip;
+                    if shadow_convergence > 0.01 {
+                        grip *= ls.powf(shadow_convergence);
                     }
-                })
-                .collect();
+                    let v = f64::from(vector) * grip + f64::from(scalar) * (1.0 - grip);
+                    ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32
+                } else {
+                    (vector * (1.0 - 0.005f64) as f32 + 0.005f32).clamp(0.0, 1.0)
+                }
+            });
             out.push(ch);
         }
     } else {
-        out.push(l_str.iter().map(|v| ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32).collect());
+        out.push(crate::parx::map_collect(&l_str[..], |v| ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32));
     }
     if p.ready() {
         adaptive_output_scaling(&mut out, w, h, weights, p.target_bg);

@@ -274,6 +274,12 @@ fn linked_view(img: &Image, opt: &DisplayOptions) -> bool {
     opt.linked && img.channels() == 3
 }
 
+/// The tables [`render`] reads for `img` with `opt`, to draw other images with the same stretch
+/// through [`render_with_tables`].
+pub fn tables(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
+    build_luts(img, opt)
+}
+
 /// The tables of the view, indexed by 16-bit level: one per channel, or a single one shared by
 /// all of them.
 fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
@@ -328,15 +334,17 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
         planes.get(c).map(|p| p[sy * w + sx]).unwrap_or(0.0)
     };
     let gray = nc == 1 && !opt.false_color;
-    let luts = match tables {
-        Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
-        _ => build_luts(img, opt),
-    };
-    let lut = |c: usize| &luts[c.min(luts.len() - 1)];
     // The 24-bit AutoStretch: the curve of each channel on the sample itself (the reference takes it
     // only when no table of a script replaces the stretch).
     let direct: Option<Vec<crate::mtf::MtfParams>> = (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch)
         .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), is_ushort(img)));
+    // the tables are read only without the direct curve: its statistics are not worked out twice
+    let luts = match tables {
+        Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
+        _ if direct.is_some() => vec![Vec::new()],
+        _ => build_luts(img, opt),
+    };
+    let lut = |c: usize| &luts[c.min(luts.len() - 1)];
     let level = |c: usize, s: f32| -> u8 {
         match &direct {
             Some(params) => {

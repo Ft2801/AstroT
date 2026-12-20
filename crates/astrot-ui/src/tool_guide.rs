@@ -80,8 +80,8 @@ pub const TOOL_GUIDE: &[(&str, [&str; 5])] = &[
         [
             "A stretch that divides the image by a blurred copy of itself: the faint parts are brightened, the bright cores keep their detail. Use it on linear data as an alternative to the other stretch tools.",
             "Uno stretch che divide l'immagine per una sua copia sfocata: le parti deboli si schiariscono e i nuclei luminosi mantengono il dettaglio. Usalo su dati lineari come alternativa agli altri strumenti di stretch.",
-            "Un estirado que divide la imagen por una copia desenfocada de sí misma: las partes débiles se aclaran y los núcleos brillantes conservan el detalle. Úsalo con datos lineales como alternativa a las demás herramientas de estirado.",
-            "Un étirement qui divise l'image par une copie floue d'elle-même : les parties faibles s'éclaircissent et les noyaux brillants gardent leurs détails. À utiliser sur des données linéaires, comme alternative aux autres outils d'étirement.",
+            "Un stretch que divide la imagen por una copia desenfocada de sí misma: las partes débiles se aclaran y los núcleos brillantes conservan el detalle. Úsalo con datos lineales como alternativa a las demás herramientas de estirado.",
+            "Un stretch qui divise l'image par une copie floue d'elle-même : les parties faibles s'éclaircissent et les noyaux brillants gardent leurs détails. À utiliser sur des données linéaires, comme alternative aux autres outils de stretch.",
             "Ein Stretch, der das Bild durch eine weichgezeichnete Kopie seiner selbst teilt: Schwache Bereiche werden heller, helle Kerne behalten ihre Details. Verwenden Sie ihn auf linearen Daten als Alternative zu den anderen Stretch-Werkzeugen.",
         ],
     ),
@@ -120,8 +120,8 @@ pub const TOOL_GUIDE: &[(&str, [&str; 5])] = &[
         [
             "AI tools for sharpening, denoising, enlarging, and removing satellite trails or stars. Sharpening works best on linear data, before the stretch: leave the automatic PSF on and start with low amounts. The result opens as a new image; the models are installed the first time.",
             "Strumenti IA per aumentare la nitidezza, ridurre il rumore, ingrandire e togliere tracce di satelliti o stelle. La nitidezza rende meglio su dati lineari, prima dello stretch: lascia attiva la PSF automatica e parti da valori bassi. Il risultato si apre come nuova immagine; i modelli si installano la prima volta.",
-            "Herramientas de IA para dar nitidez, reducir el ruido, ampliar y quitar trazas de satélites o estrellas. La nitidez funciona mejor con datos lineales, antes del estirado: deja activa la PSF automática y empieza con valores bajos. El resultado se abre como imagen nueva; los modelos se instalan la primera vez.",
-            "Outils d'IA pour accentuer la netteté, réduire le bruit, agrandir et retirer les traînées de satellites ou les étoiles. La netteté fonctionne mieux sur des données linéaires, avant l'étirement : laissez la PSF automatique active et commencez par de faibles valeurs. Le résultat s'ouvre dans une nouvelle image ; les modèles s'installent la première fois.",
+            "Herramientas de IA para dar nitidez, reducir el ruido, ampliar y quitar trazas de satélites o estrellas. La nitidez funciona mejor con datos lineales, antes del stretch: deja activa la PSF automática y empieza con valores bajos. El resultado se abre como imagen nueva; los modelos se instalan la primera vez.",
+            "Outils d'IA pour accentuer la netteté, réduire le bruit, agrandir et retirer les traînées de satellites ou les étoiles. La netteté fonctionne mieux sur des données linéaires, avant le stretch : laissez la PSF automatique active et commencez par de faibles valeurs. Le résultat s'ouvre dans une nouvelle image ; les modèles s'installent la première fois.",
             "KI-Werkzeuge zum Schärfen, Entrauschen, Vergrößern und zum Entfernen von Satellitenspuren oder Sternen. Schärfen wirkt am besten auf linearen Daten, vor dem Stretch: Lassen Sie die automatische PSF an und beginnen Sie mit kleinen Werten. Das Ergebnis öffnet sich als neues Bild; die Modelle werden beim ersten Mal installiert.",
         ],
     ),
@@ -478,11 +478,11 @@ pub const TOOL_GUIDE: &[(&str, [&str; 5])] = &[
     (
         "derotate",
         [
-            "Turns a planet about its own axis, so that stacks taken some minutes apart show the same face and can be combined without blur. Give the centre and the radius of the disc, the tilt of the axis, and how many degrees the planet has turned.",
-            "Ruota un pianeta attorno al suo asse, così stack ripresi a qualche minuto di distanza mostrano la stessa faccia e si possono unire senza sfocatura. Indica centro e raggio del disco, inclinazione dell'asse e di quanti gradi è ruotato il pianeta.",
-            "Gira un planeta sobre su propio eje, para que apilados tomados con unos minutos de diferencia muestren la misma cara y se combinen sin desenfoque. Indica el centro y el radio del disco, la inclinación del eje y cuántos grados ha girado el planeta.",
-            "Fait tourner une planète autour de son axe, pour que des empilements pris à quelques minutes d'intervalle montrent la même face et se combinent sans flou. Indiquez le centre et le rayon du disque, l'inclinaison de l'axe et de combien de degrés la planète a tourné.",
-            "Dreht einen Planeten um seine eigene Achse, damit im Abstand von Minuten aufgenommene Stacks dieselbe Seite zeigen und sich ohne Unschärfe kombinieren lassen. Geben Sie Mittelpunkt und Radius der Scheibe, die Neigung der Achse und den Drehwinkel des Planeten an.",
+            "Turns a planet about its own axis, so that stacks taken some minutes apart show the same face and can be combined without blur. Give the centre and the radius of the disc, the tilt of the axis, and how many degrees the planet has turned, or let the window compute it from the times of the frame and of a reference image.",
+            "Ruota un pianeta attorno al suo asse, così stack ripresi a qualche minuto di distanza mostrano la stessa faccia e si possono unire senza sfocatura. Indica centro e raggio del disco, inclinazione dell'asse e di quanti gradi è ruotato il pianeta, oppure lascia che la finestra lo calcoli dagli orari del fotogramma e di un'immagine di riferimento.",
+            "Gira un planeta sobre su propio eje, para que apilados tomados con unos minutos de diferencia muestren la misma cara y se combinen sin desenfoque. Indica el centro y el radio del disco, la inclinación del eje y cuántos grados ha girado el planeta, o deja que la ventana lo calcule a partir de las horas del fotograma y de una imagen de referencia.",
+            "Fait tourner une planète autour de son axe, pour que des empilements pris à quelques minutes d'intervalle montrent la même face et se combinent sans flou. Indiquez le centre et le rayon du disque, l'inclinaison de l'axe et de combien de degrés la planète a tourné, ou laissez la fenêtre le calculer à partir des heures de l'image et d'une image de référence.",
+            "Dreht einen Planeten um seine eigene Achse, damit im Abstand von Minuten aufgenommene Stacks dieselbe Seite zeigen und sich ohne Unschärfe kombinieren lassen. Geben Sie Mittelpunkt und Radius der Scheibe, die Neigung der Achse und den Drehwinkel des Planeten an, oder lassen Sie das Fenster ihn aus den Aufnahmezeiten des Bildes und eines Referenzbildes berechnen.",
         ],
     ),
     (
@@ -806,9 +806,10 @@ mod tests {
             A::PlanetStacking => "Planet Stacking",
             A::LiveStacking => "Live Stacking",
             A::RemoveMask | A::ToggleMaskOverlay => "Masks",
-            A::TileGrid | A::TileVertical | A::TileHorizontal | A::ToggleWcsGrid => "View Menu",
+            A::TileGrid | A::TileVertical | A::TileHorizontal | A::CompareImages | A::ToggleWcsGrid => "View Menu",
             A::Snapshot | A::ClipboardSnapshot | A::ScriptConsole => "View Menu",
             A::PdfViewer => "PDF Viewer",
+            A::ExportAnimation => "Export Animation",
             A::AllCommands => "Tool Search & Discovery",
             _ => "",
         }

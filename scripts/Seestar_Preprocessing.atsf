@@ -12,6 +12,8 @@
 # Only lights needed (no calibration frames)
 #
 # Remove all JPG files before running!
+# If too many frames are left out of the stack, raise the value
+# of -filter-round in the seqapplyreg line.
 #
 # Folder structure:
 #   lights/
@@ -25,14 +27,15 @@ cd ../process
 # Calibrate Light Frames (debayer only)
 calibrate light -debayer
 
-# Align lights (2-pass for better accuracy)
-register pp_light
+# Align lights in two passes, then keep the frames with round stars
+register pp_light -2pass
+seqapplyreg pp_light -filter-round=2.5k
 
 # Stack calibrated lights
 stack r_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -32b -out=result
 
 # Flip if required
-
+load result
 mirrorx -bottomup
 save ../result
 close

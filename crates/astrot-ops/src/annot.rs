@@ -524,7 +524,11 @@ pub fn render(image: &mut Image, items: &[Item]) -> Result<()> {
             }
             Shape::Grid { step_deg } => {
                 let Some(wcs) = canvas.wcs.clone() else { continue };
-                let step = if step_deg.is_finite() && *step_deg > 0.0 { *step_deg } else { 10.0 };
+                let step = if step_deg.is_finite() && *step_deg > 0.0 {
+                    *step_deg
+                } else {
+                    auto_grid_step(canvas.w, canvas.h, canvas.arcsec_per_pixel)
+                };
                 draw_grid(&mut canvas, &wcs, step, item.color, (0.001 * min_side).max(1.0));
             }
             Shape::Reticle => {
@@ -544,64 +548,135 @@ pub fn render(image: &mut Image, items: &[Item]) -> Result<()> {
     Ok(())
 }
 
+/// The step of a grid chosen from the field: the half diagonal of the frame in degrees, read
+/// on the same scale as the coordinate grid of the viewer.
+fn auto_grid_step(w: i64, h: i64, arcsec_per_pixel: f64) -> f64 {
+    let range = ((w as f64 * 0.5).powi(2) + (h as f64 * 0.5).powi(2)).sqrt() * arcsec_per_pixel.abs() / 3600.0;
+    match range {
+        r if r > 16.0 => 8.0,
+        r if r > 8.0 => 4.0,
+        r if r > 4.0 => 2.0,
+        r if r > 2.0 => 1.0,
+        r if r > 1.0 => 0.5,
+        r if r > 0.5 => 0.25,
+        r if r > 0.3 => 1.0 / 6.0,
+        _ => 1.0 / 12.0,
+    }
+}
+
 /// The equatorial grid: the parallels of declination and the meridians of right ascension that
 /// cross the frame, each sampled in sky coordinates and clipped segment by segment.
 fn draw_grid(canvas: &mut Canvas<'_>, wcs: &Wcs, step_deg: f64, color: [u8; 4], width: f64) {
     let w = canvas.w as f64;
     let h = canvas.h as f64;
-    let corners = [
-        wcs.pixel_to_world([0.0, 0.0]),
-        wcs.pixel_to_world([w - 1.0, 0.0]),
-        wcs.pixel_to_world([0.0, h - 1.0]),
-        wcs.pixel_to_world([w - 1.0, h - 1.0]),
+    let Some([ra0, _]) = wcs.pixel_to_world([w / 2.0, h / 2.0]) else { return };
+    // the corners and the middles of the edges, right ascensions taken around the centre so a
+    // field across 0h is not read as the whole circle
+    let edge = [
+        (0.0, 0.0),
+        (w - 1.0, 0.0),
+        (0.0, h - 1.0),
+        (w - 1.0, h - 1.0),
+        (w / 2.0, 0.0),
+        (w / 2.0, h - 1.0),
+        (0.0, h / 2.0),
+        (w - 1.0, h / 2.0),
     ];
-    let mut decs: Vec<f64> = Vec::new();
-    let mut ras: Vec<f64> = Vec::new();
-    for c in corners.iter().flatten() {
-        decs.push(c[1]);
-        ras.push(c[0]);
+    let (mut ra_min, mut ra_max, mut dec_min, mut dec_max) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for c in edge.iter().filter_map(|&(x, y)| wcs.pixel_to_world([x, y])) {
+        let ra = ra0 + (c[0] - ra0 + 180.0).rem_euclid(360.0) - 180.0;
+        ra_min = ra_min.min(ra);
+        ra_max = ra_max.max(ra);
+        dec_min = dec_min.min(c[1]);
+        dec_max = dec_max.max(c[1]);
     }
-    if decs.is_empty() {
+    if !dec_min.is_finite() {
         return;
     }
-    let dec_min = decs.iter().cloned().fold(f64::INFINITY, f64::min);
-    let dec_max = decs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    // a pole in the frame: every meridian meets there and the parallels close around it
+    let inside = |dec: f64| wcs.world_to_pixel(0.0, dec).is_some_and(|[x, y]| (0.0..w).contains(&x) && (0.0..h).contains(&y));
+    let pole = if inside(90.0) {
+        dec_max = 90.0;
+        true
+    } else if inside(-90.0) {
+        dec_min = -90.0;
+        true
+    } else {
+        false
+    };
+    // the meridians close in as the declination grows: their step widens by 1 / cos(dec), to a
+    // divisor of the circle, at most 45 degrees (every 3 hours) around a pole
+    let dec_ref = wcs.pixel_to_world([w / 2.0, h / 2.0]).map_or(0.0, |c| c[1]);
+    let wanted = if pole { 45.0 } else { (step_deg / dec_ref.to_radians().cos().abs().max(1e-6)).min(45.0) };
+    const RA_STEPS: [f64; 20] = [
+        1.0 / 240.0,
+        1.0 / 120.0,
+        1.0 / 60.0,
+        1.0 / 48.0,
+        1.0 / 24.0,
+        1.0 / 12.0,
+        0.125,
+        0.25,
+        0.5,
+        0.75,
+        1.0,
+        1.25,
+        2.5,
+        3.75,
+        5.0,
+        7.5,
+        10.0,
+        15.0,
+        30.0,
+        45.0,
+    ];
+    let ra_step = if wanted <= step_deg { step_deg } else { RA_STEPS.iter().copied().find(|c| *c >= wanted).unwrap_or(45.0) };
+    if pole {
+        (ra_min, ra_max) = (0.0, 360.0 - ra_step);
+    }
     let sample = canvas.sky_step();
     let mut dec = (dec_min / step_deg).floor() * step_deg;
-    while dec <= dec_max + step_deg {
-        let mut previous: Option<(f64, f64)> = None;
-        let mut ra = 0.0_f64;
-        let ra_step = (sample / dec.to_radians().cos().abs().max(0.05)).min(5.0);
-        while ra <= 360.0 {
-            let p = canvas.project(Anchor::World { ra, dec: dec.clamp(-89.999, 89.999) });
-            match (previous, p) {
-                (Some(a), Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke(a, b, width, color),
-                (_, Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke((b.0 - 1.0, b.1), b, width, color),
-                _ => {}
+    while dec <= dec_max {
+        if dec.abs() < 90.0 {
+            let mut previous: Option<(f64, f64)> = None;
+            let ra_step = (sample / dec.to_radians().cos().abs().max(0.05)).min(5.0);
+            let (from, to) = if pole { (0.0, 360.0) } else { (ra_min - step_deg, ra_max + step_deg) };
+            let mut ra = from;
+            while ra <= to + ra_step {
+                let p = canvas.project(Anchor::World { ra: ra.min(to).rem_euclid(360.0), dec });
+                match (previous, p) {
+                    (Some(a), Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke(a, b, width, color),
+                    (_, Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke((b.0 - 1.0, b.1), b, width, color),
+                    _ => {}
+                }
+                previous = p;
+                ra += ra_step;
             }
-            previous = p;
-            ra += ra_step;
         }
         dec += step_deg;
     }
-    // The meridians, from the smallest to the largest right ascension the corners show.
-    let ra_min = ras.iter().cloned().fold(f64::INFINITY, f64::min);
-    let ra_max = ras.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let mut ra = (ra_min / step_deg).floor() * step_deg;
-    while ra <= ra_max + step_deg {
+    // the meridians, across the declinations of the frame and up to the pole inside it
+    let (from, to) = ((dec_min - step_deg).max(-90.0), (dec_max + step_deg).min(90.0));
+    let dec_step = sample.clamp(0.001, 2.0);
+    let mut ra = (ra_min / ra_step).floor() * ra_step;
+    while ra <= ra_max + ra_step {
         let mut previous: Option<(f64, f64)> = None;
-        let mut dec = -89.0_f64;
-        while dec <= 89.0 {
-            let p = canvas.project(Anchor::World { ra: ra.rem_euclid(360.0), dec });
+        let mut dec = from;
+        loop {
+            let at = dec.min(to);
+            let p = canvas.project(Anchor::World { ra: ra.rem_euclid(360.0), dec: at });
             match (previous, p) {
                 (Some(a), Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke(a, b, width, color),
                 (_, Some(b)) if plausible(b, canvas.w, canvas.h) => canvas.stroke((b.0, b.1 - 1.0), b, width, color),
                 _ => {}
             }
             previous = p;
-            dec += sample.clamp(0.001, 2.0);
+            if at >= to {
+                break;
+            }
+            dec += dec_step;
         }
-        ra += step_deg;
+        ra += ra_step;
     }
 }
 

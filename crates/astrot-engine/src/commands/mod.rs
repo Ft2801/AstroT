@@ -126,6 +126,7 @@ mod sequence;
 mod sequence_tools;
 mod seqwrap;
 mod settings;
+pub(crate) use settings::publish_fftw;
 mod settings_table;
 mod signature_insert;
 mod slap;

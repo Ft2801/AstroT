@@ -30,6 +30,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use astrot_fftw::{AlignedBuf, C32};
@@ -59,9 +60,26 @@ impl Dir {
 pub enum Planning {
     /// `FFTW_ESTIMATE`.
     Estimate,
-    /// `FFTW_WISDOM_ONLY`, then `FFTW_MEASURE` when the wisdom has no plan for the problem
+    /// `FFTW_WISDOM_ONLY`, then the flags of `core.fftwf_strategy` (`FFTW_MEASURE` by default)
+    /// when the wisdom has no plan for the problem
     /// (`img_t::fft` / `img_t::ifft` of the reference).
     WisdomOrMeasure,
+}
+
+/// The planner flags of the measured plans (`core.fftwf_strategy`: the raw FFTW flags, 0 =
+/// `FFTW_MEASURE` by default).
+static STRATEGY: AtomicU32 = AtomicU32::new(astrot_fftw::MEASURE);
+/// The time limit of the planner in seconds (`core.fftw_timelimit`, 60 by default), as bits.
+static TIMELIMIT: AtomicU64 = AtomicU64::new(0x404E_0000_0000_0000);
+/// Whether the plans use the threads of the session (`core.fftw_multithreaded`, on by default).
+static MULTITHREADED: AtomicBool = AtomicBool::new(true);
+
+/// The planner preferences: the flags of the measured plans, the time limit and the threads.
+/// Read by the next [`Session::begin`] and by every plan made afterwards.
+pub fn configure(strategy: u32, timelimit: f64, multithreaded: bool) {
+    STRATEGY.store(strategy, Ordering::Relaxed);
+    TIMELIMIT.store(timelimit.to_bits(), Ordering::Relaxed);
+    MULTITHREADED.store(multithreaded, Ordering::Relaxed);
 }
 
 /// The wisdom file of AstroT.
@@ -90,14 +108,15 @@ pub struct Session {
 }
 
 impl Session {
-    /// `fftwf_plan_with_nthreads(threads)`, `fftwf_set_timelimit(60)` and the import of the
+    /// `fftwf_plan_with_nthreads(threads)` (one thread when the multithreaded preference is
+    /// off), `fftwf_set_timelimit` with the preference (60 s by default) and the import of the
     /// wisdom. Without the library the session does nothing.
     pub fn begin(threads: usize) -> Self {
         if !astrot_fftw::available() {
             return Self { active: false };
         }
-        astrot_fftw::set_timelimit(60.0);
-        if threads > 1 {
+        astrot_fftw::set_timelimit(f64::from_bits(TIMELIMIT.load(Ordering::Relaxed)));
+        if threads > 1 && MULTITHREADED.load(Ordering::Relaxed) {
             astrot_fftw::plan_with_nthreads(threads);
         } else {
             astrot_fftw::plan_with_nthreads(1);
@@ -150,7 +169,7 @@ fn plan_for(h: usize, w: usize, d: usize, dir: Dir, planning: Planning, buf: &mu
     let made = match planning {
         Planning::Estimate => astrot_fftw::Plan::many_2d_in_place(h, w, d, buf, dir.sign(), astrot_fftw::ESTIMATE),
         Planning::WisdomOrMeasure => astrot_fftw::Plan::many_2d_in_place(h, w, d, buf, dir.sign(), astrot_fftw::WISDOM_ONLY)
-            .or_else(|| astrot_fftw::Plan::many_2d_in_place(h, w, d, buf, dir.sign(), astrot_fftw::MEASURE)),
+            .or_else(|| astrot_fftw::Plan::many_2d_in_place(h, w, d, buf, dir.sign(), STRATEGY.load(Ordering::Relaxed))),
     }?;
     let made = Arc::new(made);
     map.insert(key, Arc::clone(&made));

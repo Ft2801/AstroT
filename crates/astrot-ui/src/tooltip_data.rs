@@ -1721,9 +1721,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         [
             "Apply the stretch to the red channel.",
             "Applica lo stretch al canale rosso.",
-            "Aplica el estiramiento al canal rojo.",
-            "Applique l'étirement au canal rouge.",
-            "Wendet die Streckung auf den Rotkanal an.",
+            "Aplica el stretch al canal rojo.",
+            "Applique le stretch au canal rouge.",
+            "Wendet den Stretch auf den Rotkanal an.",
         ],
     ), // tip155
     (
@@ -1732,9 +1732,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         [
             "Apply the stretch to the green channel.",
             "Applica lo stretch al canale verde.",
-            "Aplica el estiramiento al canal verde.",
-            "Applique l'étirement au canal vert.",
-            "Wendet die Streckung auf den Grünkanal an.",
+            "Aplica el stretch al canal verde.",
+            "Applique le stretch au canal vert.",
+            "Wendet den Stretch auf den Grünkanal an.",
         ],
     ), // tip156
     (
@@ -1743,9 +1743,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         [
             "Apply the stretch to the blue channel.",
             "Applica lo stretch al canale blu.",
-            "Aplica el estiramiento al canal azul.",
-            "Applique l'étirement au canal bleu.",
-            "Wendet die Streckung auf den Blaukanal an.",
+            "Aplica el stretch al canal azul.",
+            "Applique le stretch au canal bleu.",
+            "Wendet den Stretch auf den Blaukanal an.",
         ],
     ), // tip157
     (
@@ -8024,9 +8024,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "auto_log_d",
         [
             "Finds by itself how strong the stretch must be to reach that background.",
-            "Trova da solo quanto forte deve essere lo stiramento per raggiungere quello sfondo.",
-            "Encuentra por sí solo qué tan fuerte debe ser el estirado para llegar a ese fondo.",
-            "Trouve seul la force d'étirement nécessaire pour atteindre ce fond.",
+            "Trova da solo quanto forte deve essere lo stretch per raggiungere quello sfondo.",
+            "Encuentra por sí solo qué tan fuerte debe ser el stretch para llegar a ese fondo.",
+            "Trouve seul la force de stretch nécessaire pour atteindre ce fond.",
             "Findet selbst, wie stark gestreckt werden muss, um diesen Hintergrund zu erreichen.",
         ],
     ), // tip737

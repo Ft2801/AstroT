@@ -524,7 +524,7 @@ fn percentile_in_range(
     }
     let histo_size = size.min(65536);
     let scale = (histo_size - 1) as f32 / (max_val - min_val);
-    let mut histo = vec![0u32; histo_size];
+    let mut histo = vec![0u64; histo_size];
     for v in values {
         // static_cast<uint16_t>(float): truncation toward zero, values are in [0, histo_size - 1].
         let idx = (scale * (v - min_val)) as u16 as usize;
@@ -532,9 +532,16 @@ fn percentile_in_range(
             *h += 1;
         }
     }
+    percentile_of_counts(&histo, size, min_val, max_val, min_prct, max_prct)
+}
+
+/// The percentiles of [`percentile_in_range`] read off its histogram.
+fn percentile_of_counts(histo: &[u64], size: usize, min_val: f32, max_val: f32, min_prct: f32, max_prct: f32) -> (f32, f32) {
+    let histo_size = histo.len();
+    let scale = (histo_size - 1) as f32 / (max_val - min_val);
     let mut k = 0usize;
     let mut count = 0usize;
-    let interp = |k: usize, count: usize, thresh: f32, histo: &[u32]| -> f32 {
+    let interp = |k: usize, count: usize, thresh: f32, histo: &[u64]| -> f32 {
         if k > 0 {
             let count_ = count - histo[k - 1] as usize;
             let c0 = count as f32 - thresh;
@@ -549,7 +556,7 @@ fn percentile_in_range(
         count += histo[k] as usize;
         k += 1;
     }
-    let mut min_out = interp(k, count, threshmin, &histo);
+    let mut min_out = interp(k, count, threshmin, histo);
     min_out /= scale;
     min_out += min_val;
     min_out = min_out.clamp(min_val, max_val);
@@ -558,11 +565,76 @@ fn percentile_in_range(
         count += histo[k] as usize;
         k += 1;
     }
-    let mut max_out = interp(k, count, threshmax, &histo);
+    let mut max_out = interp(k, count, threshmax, histo);
     max_out /= scale;
     max_out += min_val;
     max_out = max_out.clamp(min_val, max_val);
     (min_out, max_out)
+}
+
+/// [`percentile_in_range`] on every core, over the samples `map` keeps: the extremes and the
+/// counts of the histogram do not depend on the order the samples are visited in, so the result
+/// is the same to the bit.
+fn median_par(data: &[f32], map: &(impl Fn(f32) -> Option<f32> + Sync)) -> Option<f32> {
+    use rayon::prelude::*;
+    const CHUNK: usize = 1 << 16;
+    let pick = |a: Option<(f32, f32, usize)>, b: Option<(f32, f32, usize)>| match (a, b) {
+        (Some(a), Some(b)) => Some((if b.0 < a.0 { b.0 } else { a.0 }, if a.1 < b.1 { b.1 } else { a.1 }, a.2 + b.2)),
+        (a, None) => a,
+        (None, b) => b,
+    };
+    let (min_val, max_val, size) = data
+        .par_chunks(CHUNK)
+        .map(|chunk| {
+            let mut out: Option<(f32, f32, usize)> = None;
+            for v in chunk.iter().filter_map(|v| map(*v)) {
+                out = Some(match out {
+                    None => (v, v, 1),
+                    Some((lo, hi, n)) => (if v < lo { v } else { lo }, if hi < v { v } else { hi }, n + 1),
+                });
+            }
+            out
+        })
+        .reduce(|| None, pick)?;
+    if (max_val - min_val).abs() == 0.0 {
+        return Some(min_val);
+    }
+    let histo_size = size.min(65536);
+    let scale = (histo_size - 1) as f32 / (max_val - min_val);
+    let histo = data
+        .par_chunks(CHUNK)
+        .fold(
+            || vec![0u64; histo_size],
+            |mut h, chunk| {
+                for v in chunk.iter().filter_map(|v| map(*v)) {
+                    let idx = (scale * (v - min_val)) as u16 as usize;
+                    if let Some(slot) = h.get_mut(idx) {
+                        *slot += 1;
+                    }
+                }
+                h
+            },
+        )
+        .reduce(
+            || vec![0u64; histo_size],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        );
+    Some(percentile_of_counts(&histo, size, min_val, max_val, 0.5, 0.5).1)
+}
+
+/// [`histogram_median_f32`] and [`mad_f32`] of the samples of `data` that `keep` accepts (NaN
+/// never), on every core and without a copy of them: the same numbers, for the large frames the
+/// viewer stretches as they open.
+pub fn median_mad_f32_par(data: &[f32], keep: impl Fn(f32) -> bool + Sync) -> Option<(f64, f64)> {
+    let kept = |v: f32| (!v.is_nan() && keep(v)).then_some(v);
+    let median = median_par(data, &kept)?;
+    let mad = median_par(data, &|v: f32| kept(v).map(|v| (v - median).abs()))?;
+    Some((f64::from(median), f64::from(mad)))
 }
 
 /// [`histogram_median_f32`] of samples whose extremes are already known.
@@ -632,6 +704,64 @@ pub fn mad_f32(data: &[f32], m: f64) -> f64 {
         (min_val, max_val)
     };
     f64::from(percentile_in_range(data.iter().map(|&v| dev(v)), data.len(), min_val, max_val, 0.5, 0.5).1)
+}
+
+/// The counts of the 65536 levels of `data`, on every core.
+fn word_counts(data: &[u16], level: impl Fn(u16) -> u16 + Sync) -> Vec<u64> {
+    use rayon::prelude::*;
+    data.par_chunks(1 << 16)
+        .fold(
+            || vec![0u64; 65536],
+            |mut h, chunk| {
+                for &v in chunk {
+                    h[usize::from(level(v))] += 1;
+                }
+                h
+            },
+        )
+        .reduce(
+            || vec![0u64; 65536],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        )
+}
+
+/// The median of [`histogram_median_u16`] read off the counts of the levels.
+fn median_of_word_counts(h: &[u64], n: usize) -> f64 {
+    let k = (n / 2) as u64;
+    let (mut i, mut j, mut sum) = (0usize, 0usize, 0u64);
+    if n.is_multiple_of(2) {
+        while sum < k && j < 65536 {
+            sum += h[j];
+            j += 1;
+        }
+        i = j;
+    }
+    while sum <= k && i < 65536 {
+        sum += h[i];
+        i += 1;
+    }
+    if n.is_multiple_of(2) { (i as f64 + j as f64 - 2.0) / 2.0 } else { i as f64 - 1.0 }
+}
+
+/// [`histogram_median_u16`] and [`mad_u16`] on every core, the same numbers.
+pub fn median_mad_u16_par(data: &[u16]) -> Option<(f64, f32)> {
+    let n = data.len();
+    if n == 0 {
+        return None;
+    }
+    if n < 10 {
+        let median = histogram_median_u16(&mut data.to_vec());
+        return Some((median, mad_u16(data, median)));
+    }
+    let median = median_of_word_counts(&word_counts(data, |v| v), n);
+    let centre = round_to_int(median);
+    let mad = median_of_word_counts(&word_counts(data, |v| (i32::from(v) - centre).unsigned_abs() as u16), n);
+    Some((median, mad as f32))
 }
 
 /// `stats_ushort_mad`: integer deviations from `round_to_int(m)`, exact histogram median.
@@ -852,6 +982,39 @@ pub fn fn_mean_sigma_u16(data: &[u16]) -> (usize, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same for 16-bit levels.
+    #[test]
+    fn the_parallel_word_median_and_mad_are_the_sequential_ones() {
+        for n in [3usize, 9, 10, 1001, 200_000] {
+            let data: Vec<u16> = (0..n).map(|i| ((i * 7919) % 5003 + (i % 13) * 900) as u16).collect();
+            let median = histogram_median_u16(&mut data.clone());
+            let mad = mad_u16(&data, median);
+            assert_eq!(median_mad_u16_par(&data), Some((median, mad)), "{n} levels");
+        }
+    }
+
+    /// The median and the MAD worked out on every core are the sequential ones to the bit.
+    #[test]
+    fn the_parallel_median_and_mad_are_the_sequential_ones() {
+        for n in [1usize, 7, 1000, 70_001, 300_000] {
+            let mut x = 0x2545_f491_4f6c_dd1du64;
+            let data: Vec<f32> = (0..n)
+                .map(|i| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let u = (x >> 40) as f32 / (1u64 << 24) as f32;
+                    if i % 97 == 0 { 0.9 } else { 0.001 + u * u * 0.05 }
+                })
+                .collect();
+            let median = histogram_median_f32(&data);
+            let mad = mad_f32(&data, median);
+            let (pm, pmad) = median_mad_f32_par(&data, |_| true).unwrap_or_default();
+            assert_eq!(median.to_bits(), pm.to_bits(), "median of {n}");
+            assert_eq!(mad.to_bits(), pmad.to_bits(), "mad of {n}");
+        }
+    }
 
     #[test]
     fn rounding_helpers_match_c() {

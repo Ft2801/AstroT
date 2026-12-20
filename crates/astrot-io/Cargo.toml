@@ -44,6 +44,7 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 png = "0.17"
 rawloader = "0.37.2"
 webp = "0.3"
+gif = "0.13"
 jxl-encoder = "0.1"
 # The SIMD crates the JPEG XL encoder pulls in (through its butteraugli quality loop) are held at
 # the release that builds on every target: the later 0.9 releases break the ARM builds (Apple

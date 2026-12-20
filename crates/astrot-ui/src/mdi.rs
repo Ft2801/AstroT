@@ -260,6 +260,8 @@ fn min_window_size(kind: &WindowKind) -> [f32; 2] {
         WindowKind::Registration(_) => [640.0, 460.0],
         WindowKind::ScriptRunner(_) => [580.0, 440.0],
         WindowKind::Bundles(_) => [600.0, 420.0],
+        WindowKind::Compare(_) => [760.0, 480.0],
+        WindowKind::AnimExport(_) => [800.0, 600.0],
         WindowKind::LiveStack(_) => [680.0, 440.0],
         WindowKind::SpectralViewer(_) => [580.0, 400.0],
         WindowKind::IsophoteViewer(_) => [620.0, 420.0],
@@ -288,11 +290,25 @@ pub fn view_chrome() -> [f32; 2] {
 pub(crate) type SpikeDetection = std::sync::Arc<std::sync::OnceLock<Vec<astrot_ops::spikes::SpikeStar>>>;
 
 /// The preview proxy of the VeraLux scripts (`prepare_preview_proxy`): every `int(1 / scale)`-th
-/// row and column (`img[:, ::step, ::step]`) for a long side of 1600 px, the frame itself when it
+/// row and column (`img[:, ::step, ::step]`) for a long side of [`PREVIEW_SIDE`] px, the frame itself when it
 /// is smaller.
+/// `ColorImage::from_rgba_unmultiplied` on every core: the same pixels, for the large frames of
+/// the views and the previews.
+pub(crate) fn color_image(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
+    let n = (size[0] * size[1]).min(rgba.len() / 4);
+    let pixels = crate::parx::collect_range(n, |i| {
+        let p = &rgba[i * 4..i * 4 + 4];
+        egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])
+    });
+    egui::ColorImage::new(size, pixels)
+}
+
+/// The long side of the copy the previews of the tools are worked out on while the values move.
+pub(crate) const PREVIEW_SIDE: usize = 2048;
+
 pub(crate) fn veralux_proxy(img: &astrot_core::Image) -> Option<astrot_core::Image> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
-    let scale = 1600.0 / w.max(h).max(1) as f64;
+    let scale = PREVIEW_SIDE as f64 / w.max(h).max(1) as f64;
     if scale >= 1.0 {
         return Some(img.clone());
     }
@@ -415,6 +431,63 @@ pub(crate) fn previewable(command: &str) -> bool {
 
 /// Commands that preview directly over the MDI image. CLAHE follows the reference's separate
 /// in-dialog preview canvas instead of temporarily replacing the main view.
+/// Runs `f` in the pool of the work the window does not wait for (previews, counts and views
+/// worked out on threads of their own). The counts the window waits for run in the other pool,
+/// so they never queue behind a long job.
+pub(crate) fn in_background<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        // half the cores: the other half is free for the window, which never waits behind it
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        rayon::ThreadPoolBuilder::new().num_threads((cores / 2).max(1)).thread_name(|i| format!("astrot-bg-{i}")).build().ok()
+    });
+    match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
+
+/// From this size a view is drawn on a thread of its own (see [`AstroTApp::pending_textures`]).
+const ASYNC_VIEW_PIXELS: usize = 8 << 20;
+
+/// The curve of a stretch tool shown on the view while its values move (see
+/// [`AstroTApp::live_curves`]).
+pub(crate) struct LiveCurve {
+    pub tool: u64,
+    pub key: String,
+    /// One row of the 65536 levels per channel, through the tool.
+    pub curve: std::sync::Arc<astrot_core::Image>,
+    /// A small copy of the frame through the curve: the stretch of the view is read on it.
+    pub sample: std::sync::Arc<astrot_core::Image>,
+}
+
+/// The tools whose preview is one curve per channel, each level on its own: on a large frame the
+/// view draws the whole frame through the curve while the frame itself is worked out. A mask,
+/// the luminance and chroma modes mix the pixels and wait for the frame.
+fn curve_preview(command: &str, values: &serde_json::Value, channels: usize, masked: bool) -> bool {
+    let text = |k: &str, default: &'static str| values.get(k).and_then(|v| v.as_str()).unwrap_or(default).to_string();
+    match command {
+        "mtf" => true,
+        "curves" => channels != 3 || !text("channels", "rgb").contains(['l', 'c']),
+        "ghs" => !masked && (channels != 3 || text("colour", "Independent") == "Independent"),
+        _ => false,
+    }
+}
+
+/// The tables of the view of `curve` drawn over a frame: the level of every channel through the
+/// curve, then through the stretch of the view read on `sample`.
+pub(crate) fn live_tables(curve: &astrot_core::Image, sample: &astrot_core::Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
+    let view = astrot_stretch::display::tables(sample, opt);
+    curve
+        .planes()
+        .enumerate()
+        .map(|(c, levels)| {
+            let table = &view[c.min(view.len().saturating_sub(1))];
+            levels.iter().map(|&v| table.get(usize::from(astrot_stats::robust::word_of(v))).copied().unwrap_or(0)).collect()
+        })
+        .collect()
+}
+
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
     // Soft proof previews the print over the frame and writes it only on Apply.
@@ -634,6 +707,8 @@ impl AstroTApp {
             WindowKind::ScriptBrowser(_) => "Scripts",
             WindowKind::LiveStack(_) => "Live Stacking",
             WindowKind::Bundles(_) => "Bundles and Workflows",
+            WindowKind::Compare(_) => "Compare Images",
+            WindowKind::AnimExport(_) => "Export Animation",
             WindowKind::PlanetStacking(_) => "Planet Stacking",
             WindowKind::Pdf { .. } => "PDF Viewer",
             WindowKind::Palette { .. } => "Tool Search & Discovery",
@@ -1188,6 +1263,8 @@ impl AstroTApp {
             WindowKind::ScriptBrowser(_) => self.script_browser_window_ui(ui, id),
             WindowKind::LiveStack(_) => self.live_stacking_window_ui(ui, id),
             WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
+            WindowKind::Compare(_) => self.compare_window_ui(ui, id),
+            WindowKind::AnimExport(_) => self.anim_window_ui(ui, id),
             WindowKind::SpectralViewer(_) => self.spectral_viewer_ui(ui, id),
             WindowKind::IsophoteViewer(_) => self.isophote_viewer_ui(ui, id),
             WindowKind::About => self.about_ui(ui, id),
@@ -1573,13 +1650,21 @@ impl AstroTApp {
                 Some((w.id, command.clone(), values.clone()))
             }
             _ => None,
-        })?;
+        });
+        let Some(tool) = tool else {
+            self.live_curves.remove(&doc);
+            return None;
+        };
+        if self.live_curves.get(&doc).is_some_and(|l| l.tool != tool.0) {
+            self.live_curves.remove(&doc);
+        }
         self.tool_preview_for(tool.0, doc, &tool.1, &tool.2, false).0
     }
 
     /// Calculate/cache a tool-window preview. CLAHE processes the full source (like the reference's
     /// `ClaheDialog::updatePreview`) and waits 200 ms after the last parameter change before
-    /// rerunning; the other tools retain their bounded 1024-pixel proxy preview.
+    /// rerunning; the other tools show their [`PREVIEW_SIDE`] proxy at once and the full frame once
+    /// the values hold still.
     /// The stars AstroSpike finds in `doc` (`StarDetectionThread`): detected once per revision of
     /// the image on a thread of its own, the list is empty in the lock until the thread is done.
     pub(crate) fn spike_detection(&mut self, doc: u64) -> Option<SpikeDetection> {
@@ -1593,7 +1678,7 @@ impl AstroTApp {
         let found = SpikeDetection::default();
         let (image, out) = (d.image.clone(), found.clone());
         std::thread::spawn(move || {
-            let _ = out.set(astrot_engine::astrospike_stars(&image));
+            let _ = out.set(in_background(|| astrot_engine::astrospike_stars(&image)));
         });
         self.spike_stars.insert(doc, (revision, found.clone()));
         Some(found)
@@ -1644,8 +1729,135 @@ impl AstroTApp {
         (Some((key, out)), false)
     }
 
-    /// The 1024 px proxy of `doc` at its current revision, taken once per revision.
-    fn doc_proxy(&mut self, doc: u64) -> Option<std::sync::Arc<astrot_core::Image>> {
+    /// The preview of a tool at the full size of the frame, worked out on a thread of its own so
+    /// the window never waits for it: the proxy preview stays on show until it arrives. A frame
+    /// no larger than the proxy, and the tools that preview the whole frame or a proxy of their
+    /// own, have nothing to add.
+    /// The curve of `command` with `values` on every level of every channel of `doc`, kept in
+    /// [`AstroTApp::live_curves`] for the view: the tool runs on one row of the 65536 levels.
+    fn live_curve(&mut self, tool_id: u64, doc: u64, command: &str, values: &serde_json::Value, key: &str) {
+        if self.live_curves.get(&doc).is_some_and(|l| l.tool == tool_id && l.key == key) {
+            return;
+        }
+        let Some(source) = self.session.doc(doc) else { return };
+        let channels = source.image.channels();
+        let levels = (0..65536u32).map(|i| i as f32 / 65535.0).collect::<Vec<f32>>().repeat(channels);
+        let Ok(mut ramp) = astrot_core::Image::from_planar(65536, 1, channels, levels) else { return };
+        ramp.meta = source.image.meta.clone();
+        let spec = self.session.engine.find(command);
+        let base = self.session.engine.dialog_defaults(command);
+        let values = match spec {
+            Some(spec) => crate::dialogs::normalize_lists(spec.params, base.as_ref(), values.clone()),
+            None => values.clone(),
+        };
+        let mut engine = astrot_engine::Engine::new();
+        engine.image = Some(ramp);
+        if engine.exec_json(command, &values).is_err() {
+            return;
+        }
+        let Some(curve) = engine.image.take().filter(|c| c.width() == 65536 && c.channels() == channels) else { return };
+        let Some(proxy) = self.doc_proxy(doc) else { return };
+        let mut sample = proxy_image(&proxy, 1024).unwrap_or_else(|| (*proxy).clone());
+        for (c, plane) in sample.planes_mut().enumerate() {
+            let Some(levels) = curve.plane(c) else { continue };
+            crate::parx::each_mut(plane, |v| *v = levels[usize::from(astrot_stats::robust::word_of(*v))]);
+        }
+        self.live_curves.insert(
+            doc,
+            LiveCurve { tool: tool_id, key: key.to_string(), curve: std::sync::Arc::new(curve), sample: std::sync::Arc::new(sample) },
+        );
+    }
+
+    fn full_preview(
+        &mut self,
+        tool_id: u64,
+        doc: u64,
+        command: &str,
+        values: &serde_json::Value,
+        key: &str,
+    ) -> Option<(String, std::sync::Arc<astrot_core::Image>)> {
+        if matches!(command, "clahe" | "solar_process" | "astrospike") || command.starts_with("veralux_") {
+            return None;
+        }
+        let full_key = format!("{key}:full");
+        if let Some((pending, rx)) = self.full_previews.get(&tool_id) {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let current = *pending == key;
+                    self.full_previews.remove(&tool_id);
+                    if current && let Some(img) = result {
+                        let img = std::sync::Arc::new(img);
+                        self.preview_cache.insert(tool_id, (full_key.clone(), img.clone()));
+                        return Some((full_key, img));
+                    }
+                    if current {
+                        return None;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.full_previews.remove(&tool_id);
+                    return None;
+                }
+            }
+        }
+        let source = self.session.doc(doc)?;
+        if source.image.width().max(source.image.height()) <= PREVIEW_SIDE {
+            return None;
+        }
+        let mask = if matches!(command, "clahe" | "ghs") { source.mask.clone() } else { None };
+        let frame = self.frame_arc(doc)?;
+        let spec = self.session.engine.find(command);
+        let base = self.session.engine.dialog_defaults(command);
+        let values = match spec {
+            Some(spec) => crate::dialogs::normalize_lists(spec.params, base.as_ref(), values.clone()),
+            None => values.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let command = command.to_string();
+        let wake = self.repaint.clone();
+        std::thread::spawn(move || {
+            let out = in_background(|| {
+                let mut engine = astrot_engine::Engine::new();
+                engine.image = Some((*frame).clone());
+                engine.mask = mask;
+                engine.exec_json(&command, &values).ok().and_then(|_| engine.image.take())
+            });
+            let _ = tx.send(out);
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
+        });
+        self.full_previews.insert(tool_id, (key.to_string(), rx));
+        None
+    }
+
+    /// A shared copy of the frame of `doc` at its current revision, for the threads that work
+    /// on it; taken once per revision, the samples copied on every core.
+    pub(crate) fn frame_arc(&mut self, doc: u64) -> Option<std::sync::Arc<astrot_core::Image>> {
+        let source = self.session.doc(doc)?;
+        let revision = source.revision;
+        if let Some((d, r, img)) = &self.full_frame
+            && *d == doc
+            && *r == revision
+        {
+            return Some(img.clone());
+        }
+        let img = &source.image;
+        let mut data = vec![0.0f32; img.data().len()];
+        crate::parx::chunks_mut_enum(&mut data, 1 << 16, |k, block| {
+            let start = k << 16;
+            block.copy_from_slice(&img.data()[start..start + block.len()]);
+        });
+        let mut copy = astrot_core::Image::from_planar(img.width(), img.height(), img.channels(), data).ok()?;
+        copy.meta = img.meta.clone();
+        let copy = std::sync::Arc::new(copy);
+        self.full_frame = Some((doc, revision, copy.clone()));
+        Some(copy)
+    }
+
+    /// The [`PREVIEW_SIDE`] proxy of `doc` at its current revision, taken once per revision.
+    pub(crate) fn doc_proxy(&mut self, doc: u64) -> Option<std::sync::Arc<astrot_core::Image>> {
         let source_doc = self.session.doc(doc)?;
         let revision = source_doc.revision;
         if let Some((rev, proxy)) = self.proxy_cache.get(&doc)
@@ -1653,7 +1865,7 @@ impl AstroTApp {
         {
             return Some(proxy.clone());
         }
-        let proxy = std::sync::Arc::new(proxy_image(&source_doc.image, 1024)?);
+        let proxy = std::sync::Arc::new(proxy_image(&source_doc.image, PREVIEW_SIDE)?);
         self.proxy_cache.insert(doc, (revision, proxy.clone()));
         Some(proxy)
     }
@@ -1682,21 +1894,48 @@ impl AstroTApp {
             }
         }
         let key = format!("{command}:{values}:doc={doc}:rev={revision}:mask={:016x}", mask_hasher.finish());
+        let full_key = format!("{key}:full");
+        let (channels, masked, large) = {
+            let i = &source_doc.image;
+            (i.channels(), source_doc.mask.is_some(), i.width().max(i.height()) > PREVIEW_SIDE)
+        };
+        let curve = curve_preview(command, values, channels, masked);
         if let Some((cached_key, image)) = self.preview_cache.get(&tool_id)
-            && *cached_key == key
+            && (*cached_key == key || *cached_key == full_key)
         {
-            return (Some((key, image.clone())), false);
+            let shown = (cached_key.clone(), image.clone());
+            if self.live_curves.get(&doc).is_some_and(|l| l.tool == tool_id) {
+                self.live_curves.remove(&doc);
+            }
+            // the proxy is on show: the frame at its own size follows once the values hold still
+            if *cached_key == key
+                && !self.slider_drag
+                && let Some(full) = self.full_preview(tool_id, doc, command, values, &key)
+            {
+                return (Some(full), false);
+            }
+            return (Some(shown), false);
         }
         if command == "astrospike" {
             return self.spike_preview(tool_id, doc, values, key);
         }
-        // The stretch windows and FX render their preview when the slider is released: while it
-        // is dragged the last preview stays.
-        if self.slider_drag
-            && matches!(command, "asinh" | "mtf" | "ghs" | "curves" | "fx")
-            && let Some(cached) = self.preview_cache.get(&tool_id)
-        {
-            return (Some(cached.clone()), true);
+        // The previews are worked out when the slider is released; the last one stays meanwhile.
+        if self.slider_drag {
+            return (self.preview_cache.get(&tool_id).cloned(), true);
+        }
+        // On a large frame a curve draws the whole frame of the view through it at once, until the
+        // frame worked out at its own size arrives.
+        if curve && large {
+            self.live_curve(tool_id, doc, command, values, &key);
+            let shown = self.preview_cache.get(&tool_id).cloned();
+            if let Some(full) = self.full_preview(tool_id, doc, command, values, &key) {
+                self.live_curves.remove(&doc);
+                return (Some(full), false);
+            }
+            return (shown, true);
+        }
+        if curve {
+            self.live_curves.remove(&doc);
         }
         // Only a preview that has to be computed again reads the frame.
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
@@ -1729,7 +1968,7 @@ impl AstroTApp {
             let proxy = (*proxy).clone();
             let proxy_mask = if command == "ghs" {
                 match mask {
-                    Some(mask) => match proxy_mask(&mask, width, height, 1024) {
+                    Some(mask) => match proxy_mask(&mask, width, height, PREVIEW_SIDE) {
                         Some(mask) => Some(mask),
                         None => return (None, false),
                     },
@@ -1764,7 +2003,7 @@ impl AstroTApp {
         let full = [d.image.width(), d.image.height()];
         let rev = d.revision;
         let has_mask = d.mask.is_some();
-        let preview = self.preview_for(doc);
+        let mut preview = self.preview_for(doc);
         let opt = DisplayOptions {
             max_width: MAX_VIEW_SIDE,
             max_height: MAX_VIEW_SIDE,
@@ -1772,15 +2011,81 @@ impl AstroTApp {
             ..self.state.display_of(id)
         };
         let overlay = has_mask && !self.mask_overlay_off.contains(&id);
-        let key = format!("{doc}:{rev}:{opt:?}:{}:{overlay}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
+        // a curve on the move draws the frame itself through it
+        let live = self.live_curves.get(&doc).filter(|_| self.session.doc(doc).is_some_and(|d| d.preview_tables.is_none()));
+        let shown = match live {
+            Some(l) => format!("live:{}", l.key),
+            None => preview.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+        };
+        let live = live.map(|l| (l.curve.clone(), l.sample.clone()));
+        if live.is_some() {
+            preview = None;
+        }
+        let key = format!("{doc}:{rev}:{opt:?}:{shown}:{overlay}");
         if let Some(vt) = self.textures.get(&id)
             && vt.key == key
         {
             return Some((vt.tex.id(), full));
         }
+        // A large frame is drawn on a thread of its own: the window keeps its pace and shows the
+        // previous view, at the same size, until the new one arrives.
+        if full[0] * full[1] > ASYNC_VIEW_PIXELS && !overlay {
+            let previous = self.textures.get(&id).filter(|vt| vt.image_size == full).map(|vt| (vt.tex.id(), full));
+            if let Some((pending, rx)) = self.pending_textures.get(&id)
+                && *pending == key
+            {
+                match rx.try_recv() {
+                    Ok(Some(vt)) => {
+                        self.pending_textures.remove(&id);
+                        let tid = vt.tex.id();
+                        self.textures.insert(id, vt);
+                        return Some((tid, full));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return previous,
+                    _ => {
+                        self.pending_textures.remove(&id);
+                        return previous;
+                    }
+                }
+            }
+            let src = match preview {
+                Some((_, image)) => image,
+                None => self.frame_arc(doc)?,
+            };
+            let d = self.session.doc(doc)?;
+            let lut = d.preview_lut;
+            let tables = match &live {
+                Some((curve, sample)) => Some(std::sync::Arc::new(live_tables(curve, sample, &opt))),
+                None => d.preview_tables.clone(),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (ctx, wanted) = (ctx.clone(), key.clone());
+            std::thread::spawn(move || {
+                let out = in_background(|| {
+                    let mut disp = astrot_stretch::display::render_with_tables(&src, &opt, tables.as_ref().map(|t| t.as_slice()));
+                    (disp.width > 0 && disp.height > 0).then(|| {
+                        if let Some(l) = &lut {
+                            crate::app::apply_preview_lut(&mut disp.rgba, l);
+                        }
+                        color_image([disp.width, disp.height], &disp.rgba)
+                    })
+                });
+                let out = out.map(|img| {
+                    let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);
+                    ViewTex { key: wanted, tex, image_size: full }
+                });
+                let _ = tx.send(out);
+                ctx.request_repaint();
+            });
+            self.pending_textures.insert(id, (key, rx));
+            return previous;
+        }
         let d = self.session.doc(doc)?;
         let lut = d.preview_lut;
-        let tables = d.preview_tables.clone();
+        let tables = match &live {
+            Some((curve, sample)) => Some(std::sync::Arc::new(live_tables(curve, sample, &opt))),
+            None => d.preview_tables.clone(),
+        };
         let src: &astrot_core::Image = preview.as_ref().map(|p| p.1.as_ref()).unwrap_or(&d.image);
         let mut disp = astrot_stretch::display::render_with_tables(src, &opt, tables.as_ref().map(|t| t.as_slice()));
         if disp.width == 0 || disp.height == 0 {
@@ -1793,7 +2098,7 @@ impl AstroTApp {
         if overlay && let Some(mask) = &d.mask {
             mask_overlay(&mut disp.rgba, [disp.width, disp.height], mask, [src.width(), src.height()]);
         }
-        let img = egui::ColorImage::from_rgba_unmultiplied([disp.width, disp.height], &disp.rgba);
+        let img = color_image([disp.width, disp.height], &disp.rgba);
         // Keep image pixels crisp at 100% and at magnification. Scaling to fit remains
         // intentionally readable as pixel data rather than being blurred by linear filtering.
         let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);

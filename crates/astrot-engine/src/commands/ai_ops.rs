@@ -626,7 +626,7 @@ fn parse_result_marker(log: &[String]) -> Result<(usize, usize, usize)> {
 
 // ----------------------------------------------------------------- rar
 
-/// `JSRARProcess` with `RARRunner::run`: the Residual Aberration Removal, an ONNX model
+/// `JSRARProcess` with `RARRunner::run`: the Aberration Remover, an ONNX model
 /// run by the python worker of the tool on tiles of the image.
 fn rar_provider(value: &str) -> Result<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -1634,7 +1634,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "rar",
                 "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]",
-                "Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
+                "Aberration Remover: the aberration taken away by an ONNX model run by the worker of the tool",
                 true,
                 parse_rar,
                 exec_rar,

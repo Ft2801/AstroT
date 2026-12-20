@@ -859,3 +859,25 @@ fn report_full_ui_sweep() {
     std::fs::write(&target, report.join("\n")).unwrap();
     eprintln!("{} entries -> {}", report.len(), target.display());
 }
+
+#[test]
+fn the_history_saved_as_a_script_gives_the_same_image_on_another_one() {
+    let mut app = app();
+    let mut h = Headless::new(1200.0, 800.0, 1.0);
+    let a = ramp_doc(&mut app);
+    for line in ["asinh 20", "satu 1.5", "fmedian 3 1"] {
+        let words = astrot_engine::words::split(line).unwrap();
+        let (cmd, params) = app.session.engine.parse_words(&words[0], &words[1..]).unwrap();
+        app.session.apply(a, &cmd, &params).unwrap();
+    }
+    let script = crate::app::history_script("behaviour.fit", &crate::app::applied_steps(app.session.doc(a).unwrap()));
+    assert_eq!(script.matches("Tools.run(").count(), 3, "{script}");
+    let b = ramp_doc(&mut app);
+    let win = app.state.windows.iter().rev().find(|w| matches!(w.kind, WindowKind::Image { doc, .. } if doc == b)).map(|w| w.id).unwrap();
+    app.state.activate(win);
+    frames(&mut h, &mut app, 0.2);
+    let out = run_js(&mut h, &mut app, &script);
+    assert!(!out.iter().any(|l| l.to_ascii_lowercase().contains("error")), "{out:?}");
+    assert_eq!(pixels(&app, b).0, pixels(&app, a).0, "the script repeats the history exactly");
+    assert_eq!(app.session.doc(b).unwrap().history.len(), 3);
+}

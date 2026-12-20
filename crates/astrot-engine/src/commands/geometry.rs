@@ -935,6 +935,66 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
 
+    /// A solved frame with the north pole inside it, a rotation and a distortion term.
+    fn solved_at_the_pole(w: usize, h: usize) -> Image {
+        use astrot_core::CardValue::{Real, Str};
+        let mut img = Image::from_planar(w, h, 1, vec![0.0f32; w * h]).unwrap();
+        let m = &mut img.meta;
+        m.set("CTYPE1", Str("RA---TAN-SIP".into()), "");
+        m.set("CTYPE2", Str("DEC--TAN-SIP".into()), "");
+        m.set("CRPIX1", Real(w as f64 * 0.4), "");
+        m.set("CRPIX2", Real(h as f64 * 0.6), "");
+        m.set("CRVAL1", Real(37.95), "");
+        m.set("CRVAL2", Real(89.6), "");
+        let (s, a) = (0.004_f64, 0.3_f64);
+        m.set("CD1_1", Real(-s * a.cos()), "");
+        m.set("CD1_2", Real(s * a.sin()), "");
+        m.set("CD2_1", Real(s * a.sin()), "");
+        m.set("CD2_2", Real(s * a.cos()), "");
+        m.set("A_ORDER", Real(2.0), "");
+        m.set("B_ORDER", Real(2.0), "");
+        m.set("A_2_0", Real(2e-6), "");
+        m.set("B_0_2", Real(-1.5e-6), "");
+        img
+    }
+
+    /// Binning and enlarging keep the sky where it was: the same point of the frame (in
+    /// fractions of its sides) has the same coordinates before and after, the pole included.
+    #[test]
+    fn binning_and_upscaling_keep_the_plate_solution() {
+        let (w, h) = (600usize, 400usize);
+        let before = solved_at_the_pole(w, h);
+        let wcs0 = astrot_core::wcs::Wcs::from_meta(&before.meta).unwrap();
+        for (cmd, v) in [
+            ("binxy", serde_json::json!({ "factor": 2, "sum": false })),
+            ("binning", serde_json::json!({ "factor": 4 })),
+            ("resample", serde_json::json!({ "factor": 2.0, "interp": "lanczos4", "clamp": true })),
+            ("resample", serde_json::json!({ "factor": 0.5, "interp": "area", "clamp": true })),
+        ] {
+            let mut e = Engine::new();
+            e.image = Some(before.clone());
+            e.exec_json(cmd, &v).unwrap();
+            let after = e.image.unwrap();
+            let (nw, nh) = (after.width() as f64, after.height() as f64);
+            let wcs1 = astrot_core::wcs::Wcs::from_meta(&after.meta).unwrap();
+            let pole0 = wcs0.world_to_pixel(0.0, 90.0).unwrap();
+            let pole1 = wcs1.world_to_pixel(0.0, 90.0).unwrap();
+            // the pole stays at the same place of the frame
+            let (fx0, fy0) = ((pole0[0] - 0.5) / w as f64, (pole0[1] - 0.5) / h as f64);
+            let (fx1, fy1) = ((pole1[0] - 0.5) / nw, (pole1[1] - 0.5) / nh);
+            assert!((fx0 - fx1).abs() < 2e-3 && (fy0 - fy1).abs() < 2e-3, "{cmd}: pole {fx0},{fy0} -> {fx1},{fy1}");
+            for (fx, fy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5), (0.25, 0.75)] {
+                let a = wcs0.pixel_to_world([0.5 + fx * w as f64, 0.5 + fy * h as f64]).unwrap();
+                let b = wcs1.pixel_to_world([0.5 + fx * nw, 0.5 + fy * nh]).unwrap();
+                let (r1, d1, r2, d2) = (a[0].to_radians(), a[1].to_radians(), b[0].to_radians(), b[1].to_radians());
+                let c = (d1.sin() * d2.sin() + d1.cos() * d2.cos() * (r1 - r2).cos()).clamp(-1.0, 1.0);
+                let sep = c.acos().to_degrees();
+                // within one pixel of the larger frame
+                assert!(sep < 0.004 * 2.0, "{cmd} at ({fx},{fy}): {sep} deg");
+            }
+        }
+    }
+
     /// A frame with one bright sample at (`x`, `y`) of memory.
     fn marked(top_down: bool, x: usize, y: usize) -> Image {
         let (w, h) = (100usize, 80usize);

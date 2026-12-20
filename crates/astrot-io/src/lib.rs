@@ -34,6 +34,7 @@
 // The element loops run on every core through `parx`, which indexes rows by position.
 #![allow(clippy::needless_range_loop)]
 
+pub mod anim;
 pub mod avi;
 mod exif;
 pub mod export;
@@ -232,7 +233,13 @@ fn plan_normalise(mut img: Image) -> Result<Option<Image>> {
                 // No DATAMAX to go by: float samples on the scale of an 8 or 16-bit sensor are
                 // brought to [0, 1] as the reference opens them (`selectNormalisationDivisor`); data
                 // already in [0, 1] or of another scale stay as stored.
-                let max = img.data().iter().copied().filter(|v| v.is_finite()).fold(f32::MIN, f32::max);
+                let max = {
+                    use rayon::prelude::*;
+                    img.data()
+                        .par_chunks(1 << 16)
+                        .map(|c| c.iter().copied().filter(|v| v.is_finite()).fold(f32::MIN, f32::max))
+                        .reduce(|| f32::MIN, f32::max)
+                };
                 if max > 1.0 && max <= 255.5 {
                     img.map_inplace(|v| v / 255.0);
                 } else if max > 255.5 && max <= 66000.0 {

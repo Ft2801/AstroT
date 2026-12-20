@@ -426,30 +426,45 @@ fn info_text(source: InfoSource, image: Option<&astrot_core::Image>) -> String {
 /// One parameter row. Returns true when the value changed. `docs` lists the open images
 /// (id, title) for view selectors; `infos` carries the text of the read-only rows.
 impl AstroTApp {
-    /// The histogram of a document, 1024 bins per channel on its 1024 px proxy, kept until the
-    /// pixels change.
+    /// The histogram of a document, [`crate::histplot::BINS`] bins per channel over the whole
+    /// frame, kept until the pixels change.
+    /// What the GHS panel of window `id` draws for `doc`, brought up to date with the values.
+    pub(crate) fn ghs_panel(&mut self, id: u64, doc: u64, values: &Value) -> Option<crate::ghsdialog::PanelData> {
+        let revision = self.session.doc(doc)?.revision;
+        let frame = self.frame_arc(doc)?;
+        let (settled, wake) = (!self.slider_drag, self.repaint.clone());
+        Some(self.ghs_panels.entry(id).or_default().refresh(doc, revision, &frame, values, settled, wake).clone())
+    }
+
     pub(crate) fn histogram_of(&mut self, doc: u64) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
-        let d = self.session.doc(doc)?;
-        if let Some((cd, rev, h)) = &self.hist_cache
-            && *cd == doc
-            && *rev == d.revision
-        {
-            return Some(h.clone());
+        let revision = self.session.doc(doc)?.revision;
+        let current = |c: &Option<(u64, u64, crate::app::Histogram)>| c.as_ref().is_some_and(|(cd, rev, _)| *cd == doc && *rev == revision);
+        if current(&self.hist_cache) {
+            return self.hist_cache.as_ref().map(|c| c.2.clone());
         }
-        let proxy = crate::mdi::proxy_image(&d.image, 1024)?;
-        const BINS: usize = 1024;
-        let hist: Vec<Vec<f32>> = proxy
-            .planes()
-            .map(|plane| {
-                crate::parx::histogram(plane, BINS, |v| v.is_finite().then(|| (v.clamp(0.0, 1.0) * (BINS - 1) as f32) as usize))
-                    .into_iter()
-                    .map(|c| c as f32)
-                    .collect()
-            })
-            .collect();
-        let hist = std::sync::Arc::new(hist);
-        self.hist_cache = Some((doc, d.revision, hist.clone()));
-        Some(hist)
+        // counted on a thread of its own; the previous histogram stays meanwhile
+        match &self.hist_pending {
+            Some((d, r, rx)) if *d == doc && *r == revision => {
+                if let Ok(hist) = rx.try_recv() {
+                    self.hist_cache = Some((doc, revision, hist.clone()));
+                    self.hist_pending = None;
+                    return Some(hist);
+                }
+            }
+            _ => {
+                let frame = self.frame_arc(doc)?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let wake = self.repaint.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(std::sync::Arc::new(crate::mdi::in_background(|| crate::histplot::counts(&frame))));
+                    if let Some(ctx) = wake {
+                        ctx.request_repaint();
+                    }
+                });
+                self.hist_pending = Some((doc, revision, rx));
+            }
+        }
+        self.hist_cache.as_ref().filter(|c| c.0 == doc).map(|c| c.2.clone())
     }
 
     /// The histogram of Solar Post-Processing before its tone curve: the stack after the
@@ -471,22 +486,12 @@ impl AstroTApp {
         {
             return Some(h.clone());
         }
-        let proxy = crate::mdi::proxy_image(&d.image, 1024)?;
+        let proxy = crate::mdi::proxy_image(&d.image, crate::mdi::PREVIEW_SIDE)?;
         let mut engine = astrot_engine::Engine::new();
         engine.image = Some(proxy);
         engine.exec_json("solar_process", &v).ok()?;
         let out = engine.image.take()?;
-        const BINS: usize = 1024;
-        let hist: Vec<Vec<f32>> = out
-            .planes()
-            .map(|plane| {
-                crate::parx::histogram(plane, BINS, |v| v.is_finite().then(|| (v.clamp(0.0, 1.0) * (BINS - 1) as f32) as usize))
-                    .into_iter()
-                    .map(|c| c as f32)
-                    .collect()
-            })
-            .collect();
-        let hist = std::sync::Arc::new(hist);
+        let hist = std::sync::Arc::new(crate::histplot::counts(&out));
         self.solar_hist_cache = Some((key, hist.clone()));
         Some(hist)
     }
@@ -556,14 +561,7 @@ impl AstroTApp {
         let running = entry.pending.is_some();
         let stale = entry.key != key;
         if stale && !running && !self.slider_drag {
-            let frame = match &self.full_frame {
-                Some((d, r, img)) if *d == doc && *r == revision => img.clone(),
-                _ => {
-                    let img = std::sync::Arc::new(self.session.doc(doc)?.image.clone());
-                    self.full_frame = Some((doc, revision, img.clone()));
-                    img
-                }
-            };
+            let frame = self.frame_arc(doc)?;
             let spec = self.session.engine.find(command);
             let base = self.session.engine.dialog_defaults(command);
             let params = match spec {
@@ -573,19 +571,44 @@ impl AstroTApp {
             let (tx, rx) = std::sync::mpsc::channel();
             let command = command.to_string();
             std::thread::spawn(move || {
-                let mut engine = astrot_engine::Engine::new();
-                engine.image = Some((*frame).clone());
-                let value = engine.exec_json(&command, &params).ok().and_then(|_| engine.image.as_ref().map(clip_fractions));
+                let value = crate::mdi::in_background(|| {
+                    let mut engine = astrot_engine::Engine::new();
+                    engine.image = Some((*frame).clone());
+                    engine.exec_json(&command, &params).ok().and_then(|_| engine.image.as_ref().map(clip_fractions))
+                });
                 let _ = tx.send(value);
             });
             if let Some(entry) = self.clip_stats.get_mut(&id) {
-                entry.pending = Some((key, rx));
+                entry.pending = Some((key.clone(), rx));
             }
         }
         if self.clip_stats.get(&id).is_some_and(|e| e.pending.is_some()) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
         }
-        self.clip_stats.get(&id).and_then(|e| e.value)
+        if self.clip_stats.get(&id).is_some_and(|e| e.key == key) {
+            return self.clip_stats.get(&id).and_then(|e| e.value);
+        }
+        // the whole frame is not counted yet: the proxy, at once, so the line follows the slider
+        if let Some((k, v)) = self.clip_stats.get(&id).and_then(|e| e.estimate.clone())
+            && k == key
+        {
+            return v;
+        }
+        let proxy = self.doc_proxy(doc)?;
+        let spec = self.session.engine.find(command);
+        let base = self.session.engine.dialog_defaults(command);
+        let params = match spec {
+            Some(spec) => normalize_lists(spec.params, base.as_ref(), shown),
+            None => shown,
+        };
+        // shares of samples: a quarter of the preview copy counts them as well
+        let mut engine = astrot_engine::Engine::new();
+        engine.image = Some(crate::mdi::proxy_image(&proxy, 1024)?);
+        let value = engine.exec_json(command, &params).ok().and_then(|_| engine.image.as_ref().map(clip_fractions));
+        if let Some(entry) = self.clip_stats.get_mut(&id) {
+            entry.estimate = Some((key, value));
+        }
+        value
     }
 }
 
@@ -1143,6 +1166,10 @@ impl AstroTApp {
                 }
             }
         }
+        // Planet Derotation: the rotation from the times of the frame and of a reference frame.
+        if command == "derotate" {
+            changed |= self.derotate_times_ui(ui, id, target, &mut values);
+        }
         // RCAstro: the three products are three pages, picked with the tabs at the top.
         if command == "rcastro" {
             let current = values.get("product").and_then(Value::as_str).unwrap_or("bxt").to_string();
@@ -1364,10 +1391,7 @@ impl AstroTApp {
         let reserve_id = egui::Id::unique(("tstar.reserve", id));
         let reserve: f32 = ui.data(|d| d.get_temp(reserve_id)).unwrap_or(0.0);
         let ghs = match (command.as_str(), target) {
-            ("ghs", Some(doc)) => self.session.doc(doc).map(|d| {
-                let revision = d.revision;
-                self.ghs_panels.entry(id).or_default().refresh(doc, revision, &d.image, &values, !self.slider_drag).clone()
-            }),
+            ("ghs", Some(doc)) => self.ghs_panel(id, doc, &values),
             _ => None,
         };
         // The tangent point of the plate solution, for the catalogue dialogs that report it.
@@ -2176,15 +2200,7 @@ impl AstroTApp {
             ui.label(RichText::new(crate::l10n::t("No image")).color(t.status_text));
             return changed;
         };
-        let Some(revision) = self.session.doc(doc).map(|d| d.revision) else {
-            return changed;
-        };
-        let settled = !self.slider_drag;
-        let cache = self.ghs_panels.entry(id).or_default();
-        let data = match self.session.doc(doc) {
-            Some(d) => cache.refresh(doc, revision, &d.image, values, settled).clone(),
-            None => return changed,
-        };
+        let Some(data) = self.ghs_panel(id, doc, values) else { return changed };
         let params = crate::ghsdialog::params_from_values(values);
         if let Some(sp) = crate::ghsdialog::panel(ui, &data, &mut state, &params) {
             values["sp"] = json!(f64::from(sp));
@@ -2292,7 +2308,7 @@ impl AstroTApp {
             };
             if rendered.width > 0 && rendered.height > 0 {
                 let dimensions = [rendered.width, rendered.height];
-                let color = egui::ColorImage::from_rgba_unmultiplied(dimensions, &rendered.rgba);
+                let color = crate::mdi::color_image(dimensions, &rendered.rgba);
                 let tex = ui.ctx().load_texture(format!("{command}-preview-{id}"), color, egui::TextureOptions::LINEAR);
                 self.textures.insert(id, crate::app::ViewTex { key: cache_key, tex, image_size: dimensions });
             }
@@ -3622,7 +3638,7 @@ impl AstroTApp {
             r
         });
         let (dims, color) = match rendered {
-            Some(r) => ([r.width, r.height], egui::ColorImage::from_rgba_unmultiplied([r.width, r.height], &r.rgba)),
+            Some(r) => ([r.width, r.height], crate::mdi::color_image([r.width, r.height], &r.rgba)),
             // Nothing to show yet: the key still marks this state as computed.
             None => ([1, 1], egui::ColorImage::filled([1, 1], Color32::BLACK)),
         };
@@ -3631,7 +3647,7 @@ impl AstroTApp {
     }
 
     /// The preview of a channel dialog (`PerfectPaletteDialog::onCreatePalettes`): the command runs
-    /// on the inputs at 1024 px and the result is painted on black with a 1 px #333 border, kept
+    /// on the inputs at 2048 px (1024 with the high resolution of Image Blending off) and the result is painted on black with a 1 px #333 border, kept
     /// inside the label as `Qt::KeepAspectRatio` does. It runs again only when a value or one of the
     /// views changed.
     fn channel_preview(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, command: &str, values: &Value) {
@@ -3641,7 +3657,7 @@ impl AstroTApp {
         let slot = id ^ (1u64 << 60);
         if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
             let flag = |k: &str| values.get(k).and_then(Value::as_bool).unwrap_or(true);
-            let side = if command == "blend" && flag("high_res") { 2048 } else { 1024 };
+            let side = if command == "blend" && !flag("high_res") { 1024 } else { crate::mdi::PREVIEW_SIDE };
             let show = command != "blend" || flag("show_preview");
             let result = self
                 .channel_inputs(id, "main", command, values, side)
@@ -3765,7 +3781,7 @@ impl AstroTApp {
                 return;
             }
             let dims = [rendered.width, rendered.height];
-            let color = egui::ColorImage::from_rgba_unmultiplied(dims, &rendered.rgba);
+            let color = crate::mdi::color_image(dims, &rendered.rgba);
             let tex = ui.ctx().load_texture(format!("blink-{slot}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
         }
@@ -3829,7 +3845,7 @@ impl AstroTApp {
                 return;
             }
             let dims = [rendered.width, rendered.height];
-            let color = egui::ColorImage::from_rgba_unmultiplied(dims, &rendered.rgba);
+            let color = crate::mdi::color_image(dims, &rendered.rgba);
             let tex = ui.ctx().load_texture(format!("brush-{id}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: dims });
         }
@@ -4424,6 +4440,17 @@ impl AstroTApp {
                     self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                     return Err(msg);
                 }
+            }
+        }
+        // Blending or recomposing an image with itself changes nothing: a second image is needed.
+        if matches!(command.as_str(), "blend" | "star_recomposition") {
+            let own_key = if command == "blend" { "base" } else { "starless" };
+            let base = values.get(own_key).and_then(Value::as_u64).or(target);
+            let other = values.get("file").and_then(Value::as_u64);
+            if base.is_some() && base == other {
+                let msg = crate::l10n::t("The two images are the same: open a second image and choose it.").to_string();
+                self.session.log(LogLevel::Error, format!("{}: {msg}", crate::l10n::t(&title)));
+                return Err(msg);
             }
         }
         let mut next_ghs_values = (command == "ghs").then(|| values.clone());

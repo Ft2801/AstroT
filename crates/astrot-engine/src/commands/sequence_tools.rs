@@ -1288,7 +1288,7 @@ fn exec_rl_with_orientation(e: &mut Engine, p: &Value, orientation_override: Opt
         regtype: params.regtype,
         stepsize: params.stepsize,
         stop: params.stop,
-        fft_cutoff: 15,
+        fft_cutoff: super::settings::fft_cutoff(e),
         max_slice_size: slice_size,
         threads: e.max_threads(),
     };
@@ -1328,7 +1328,7 @@ fn exec_sb_with_orientation(e: &mut Engine, p: &Value, orientation_override: Opt
         regtype: params.regtype,
         stepsize: params.stepsize,
         stop: None,
-        fft_cutoff: 15,
+        fft_cutoff: super::settings::fft_cutoff(e),
         max_slice_size: slice_size,
         threads: e.max_threads(),
     };

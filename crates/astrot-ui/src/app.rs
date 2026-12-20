@@ -48,7 +48,7 @@ pub(crate) type Histogram = std::sync::Arc<Vec<Vec<f32>>>;
 /// The steps above the current state, oldest first: one for every state that can be undone. The
 /// command log of the document also keeps the line that created the view and the steps that fell
 /// out of the undo budget, which no click can reach.
-fn applied_steps(doc: &crate::session::Document) -> Vec<String> {
+pub(crate) fn applied_steps(doc: &crate::session::Document) -> Vec<String> {
     let steps = doc.undo.len();
     match doc.history.len().checked_sub(steps) {
         Some(skip) => doc.history[skip..].to_vec(),
@@ -56,12 +56,35 @@ fn applied_steps(doc: &crate::session::Document) -> Vec<String> {
     }
 }
 
+/// The seconds a task lasts before its end flashes the taskbar entry of a window in the background.
+const ATTENTION_AFTER: f64 = 10.0;
+
+/// The history `entries` of the image `title` as a script of the Script Console: each step runs
+/// its tool with the same settings on the active image; a step that is not a tool with its
+/// settings stays as a comment.
+pub(crate) fn history_script(title: &str, entries: &[String]) -> String {
+    let mut out =
+        format!("// The history of {title}, saved by AstroT.\n// Open it in the Script Console and run it on the image to process.\n");
+    out.push_str("var view = App.activeWindow();\nif (!view) {\n  Console.error('Open an image first.');\n} else {\n");
+    for entry in entries {
+        match crate::bundles::step_of_history(entry) {
+            Some(step) => {
+                let params = if step.params.is_null() { "{}".to_string() } else { step.params.to_string() };
+                let name = serde_json::to_string(&step.command).unwrap_or_default();
+                out.push_str(&format!("  Tools.run({name}, {params}, view);\n"));
+            }
+            None => out.push_str(&format!("  // {}\n", entry.replace('\n', " "))),
+        }
+    }
+    out.push_str("  view.refresh();\n}\n");
+    out
+}
+
 /// The row of a history entry: the name of the tool in the language of the interface, and its
 /// settings one per line for the tooltip. The entry itself keeps the command and its parameters,
 /// which the function bundles run again.
 fn history_label(entry: &str) -> (String, Option<String>) {
     let (command, rest) = entry.split_once(' ').unwrap_or((entry, ""));
-    let named = |command: &str| crate::l10n::t(&crate::dialogs::tool_title(command)).to_string();
     let is_command = !command.is_empty() && command.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if is_command
         && rest.trim_start().starts_with('{')
@@ -72,12 +95,70 @@ fn history_label(entry: &str) -> (String, Option<String>) {
             .filter(|(_, v)| !v.is_null() && v.as_str() != Some(""))
             .map(|(k, v)| format!("{}: {}", k.replace('_', " "), history_value(v)))
             .collect();
-        return (named(command), (!lines.is_empty()).then(|| lines.join("\n")));
+        return match command_name(command) {
+            Some(name) => (name, Some(std::iter::once(command.to_string()).chain(lines).collect::<Vec<_>>().join("\n"))),
+            None => (command.to_string(), (!lines.is_empty()).then(|| lines.join("\n"))),
+        };
     }
-    if is_command && rest.is_empty() && crate::dialogs::tool_title(command) != command {
-        return (named(command), None);
+    if is_command
+        && rest.is_empty()
+        && let Some(name) = command_name(command)
+    {
+        return (name, Some(command.to_string()));
     }
     (crate::l10n::t(entry).to_string(), None)
+}
+
+/// The name of a command in the language of the interface: the title of its window, else the
+/// menu entry that runs it, else the start of its description (a command typed in the console
+/// or run by a script has no window of its own).
+fn command_name(command: &str) -> Option<String> {
+    let title = crate::dialogs::tool_title(command);
+    if title != command {
+        return Some(crate::l10n::t(&title).to_string());
+    }
+    let menu = crate::menus::MENU
+        .iter()
+        .find(|m| matches!(m.action, crate::menus::Action::Tool(c) | crate::menus::Action::Run(c) if c == command));
+    if let Some(m) = menu {
+        let leaf = crate::menus::leaf(m.path);
+        return Some(crate::l10n::t(leaf).trim_end_matches("...").trim_end_matches('\u{2026}').to_string());
+    }
+    // descriptions that are not a name: the command line, or another command
+    let fixed = match command {
+        "fmedian" => Some("Median Filter"),
+        "convo" => Some("Convolution"),
+        "larsen" => Some("Larson-Sekanina"),
+        "classical_denoise" => Some("Classical Denoise"),
+        "find_cosme_cfa" => Some("Cosmetic Correction"),
+        "extract" => Some("Wavelet Layers"),
+        "find_hot" => Some("Hot and Cold Pixel List"),
+        _ => None,
+    };
+    if let Some(name) = fixed {
+        return Some(crate::l10n::t(name).to_string());
+    }
+    let summary = command_summaries().get(command)?;
+    let text = crate::l10n::t(summary);
+    // the first clause: before a bracket, a colon or a semicolon
+    let cut = [" (", ": ", "; ", " : "].iter().filter_map(|sep| text.find(sep)).min().unwrap_or(text.len());
+    let name = text[..cut].trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The description of every command of the engine, by name and alias.
+fn command_summaries() -> &'static std::collections::HashMap<String, &'static str> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<String, &'static str>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut out = std::collections::HashMap::new();
+        for c in astrot_engine::Engine::new().commands() {
+            out.insert(c.name.to_string(), c.summary);
+            for a in c.aliases {
+                out.entry((*a).to_string()).or_insert(c.summary);
+            }
+        }
+        out
+    })
 }
 
 /// `template` with the path in the place of `%1`; a line that does not fit keeps the end of the
@@ -183,6 +264,9 @@ pub(crate) struct ClipStats {
     pub(crate) key: String,
     pub(crate) value: Option<(f64, f64)>,
     pub(crate) pending: Option<(String, SesameReply)>,
+    /// The shares measured on the proxy of the frame for these values: what the line shows while
+    /// a slider moves and the whole frame is still being counted.
+    pub(crate) estimate: Option<(String, Option<(f64, f64)>)>,
 }
 
 /// The answer of a name lookup on its worker: the coordinates, or nothing.
@@ -486,12 +570,20 @@ pub struct AstroTApp {
     pub(crate) line_job: Option<crate::linejobs::LineJob>,
     /// The Continuum Subtraction running on the worker thread.
     pub(crate) continuum_job: Option<crate::continuumjob::ContinuumJob>,
+    /// The frames and the background work of the Export Animation window.
+    pub(crate) anim: crate::animexport::AnimRun,
+    /// When the engine or an export became busy, for the attention at the end of long work.
+    busy_since: Option<f64>,
+    /// The times the taskbar was asked to flash (read by the tests and the control channel).
+    pub(crate) attention_requests: u32,
     /// The last progress report of the running command: its text and fraction.
     pub(crate) live_progress: Option<(String, f32)>,
     /// Handle that lets a worker thread wake the interface when it is done.
     pub(crate) repaint: Option<egui::Context>,
     /// The histogram of the last document a dialog drew one for (document, revision, bins).
     pub(crate) hist_cache: Option<(u64, u64, Histogram)>,
+    /// The histogram of a new revision counted on a thread of its own: the frame and where it arrives.
+    pub(crate) hist_pending: Option<(u64, u64, std::sync::mpsc::Receiver<Histogram>)>,
     /// The histogram before the curve of Solar Post-Processing (document, revision and rows).
     pub(crate) solar_hist_cache: Option<(String, Histogram)>,
     /// The last run of the dialogs that stay open after it, per window.
@@ -538,7 +630,14 @@ pub struct AstroTApp {
     /// Set by the "Calculate Statistics" button; the panel computes next frame.
     pub(crate) pending_stats_calc: Option<()>,
     pub(crate) preview_cache: HashMap<u64, (String, std::sync::Arc<astrot_core::Image>)>,
-    /// The 1024 px proxy each document gives the previews, with the revision it was taken at:
+    /// The preview of a tool window at the full size of the frame, worked out on a thread of its
+    /// own once the values hold still: the key it was asked for and where it arrives.
+    pub(crate) full_previews: HashMap<u64, (String, std::sync::mpsc::Receiver<Option<astrot_core::Image>>)>,
+    /// The curve a stretch tool draws the whole frame through while its values move, per
+    /// document: the tool, the key of its values and the curve of every channel on the 65536
+    /// levels, with a small copy of the frame through it for the stretch of the view.
+    pub(crate) live_curves: HashMap<u64, crate::mdi::LiveCurve>,
+    /// The 2048 px proxy each document gives the previews, with the revision it was taken at:
     /// taken once per revision instead of from a copy of the frame at every change.
     pub(crate) proxy_cache: HashMap<u64, (u64, std::sync::Arc<astrot_core::Image>)>,
     /// The stars AstroSpike found in each image (revision, the list once the detection thread
@@ -560,6 +659,9 @@ pub struct AstroTApp {
     pub(crate) slider_drag: bool,
     /// A shared copy of the full frame of a document at one revision, for the workers.
     pub(crate) full_frame: Option<(u64, u64, std::sync::Arc<astrot_core::Image>)>,
+    /// The view of a large frame drawn on a thread of its own, per window: the key it was asked
+    /// for and where it arrives. The previous view stays on show meanwhile.
+    pub(crate) pending_textures: HashMap<u64, (String, std::sync::mpsc::Receiver<Option<ViewTex>>)>,
     /// The splash screen of the reference (`src/widgets/SplashScreen` + `src/main.cpp` staged progress).
     /// Shown on startup, fades in (800 ms OutQuad), cycles through the staged messages, fades
     /// out (400 ms) and then fades the main window in (800 ms). While active it covers the
@@ -716,9 +818,13 @@ impl AstroTApp {
             job: None,
             line_job: None,
             continuum_job: None,
+            anim: Default::default(),
+            busy_since: None,
+            attention_requests: 0,
             live_progress: None,
             repaint: None,
             hist_cache: None,
+            hist_pending: None,
             solar_hist_cache: None,
             tool_results: HashMap::new(),
             lookups: Vec::new(),
@@ -743,6 +849,8 @@ impl AstroTApp {
             stats_cache: None,
             pending_stats_calc: None,
             preview_cache: HashMap::new(),
+            full_previews: HashMap::new(),
+            live_curves: HashMap::new(),
             proxy_cache: HashMap::new(),
             spike_stars: HashMap::new(),
             spike_base: HashMap::new(),
@@ -751,6 +859,7 @@ impl AstroTApp {
             analyses: HashMap::new(),
             slider_drag: false,
             full_frame: None,
+            pending_textures: HashMap::new(),
             splash: None,
             splash_enabled: true,
             update_state: crate::updates_ui::UpdateState::default(),
@@ -998,13 +1107,13 @@ impl AstroTApp {
         }
         self.time = ctx.input(|i| i.time);
         self.slider_drag = ctx.input(|i| i.pointer.primary_down());
+        self.forget_closed_docs();
         self.frame += 1;
         // `MainWindow::dropEvent`: the image files dropped on the window open in the
         // background, the other files are ignored (`dragEnterEvent` refuses them).
-        let dropped: Vec<std::path::PathBuf> =
-            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| crate::loader::accepts(p)).collect());
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
-            self.loader.start(dropped);
+            self.drop_paths(dropped);
         }
         self.pump_loader(&ctx);
         self.widget_rects.clear();
@@ -1052,6 +1161,8 @@ impl AstroTApp {
         self.pump_job(&ctx);
         self.pump_line_job(&ctx);
         self.pump_continuum(&ctx);
+        self.pump_anim(&ctx);
+        self.attention_after_work(&ctx);
         self.pump_file_sheet(&ctx);
         // The views a command opened beside its image (the star mask of StarNet), whatever ran it:
         // a dialog, the console, a script or a bundle.
@@ -1096,14 +1207,8 @@ impl AstroTApp {
             self.left_panel_overlay(ui, mdi);
             self.right_panel_overlay(ui, mdi);
         });
-        // `MainWindow::startFadeIn`: the main window comes up from black over 800 ms (OutQuad).
-        if let Some(splash) = &self.splash {
-            let veil = 1.0 - splash.main_opacity(now);
-            if veil > 0.0 {
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("main_fade_in")));
-                painter.rect_filled(ctx.viewport_rect(), CornerRadius::ZERO, Color32::from_black_alpha((veil * 255.0) as u8));
-            }
-        }
+        // `MainWindow::startFadeIn` (800 ms OutQuad from transparent) is run by the host on the
+        // window: see `Splash::main_opacity`.
         self.run_pending();
         if let Some(image) = self.pending_clipboard_image.take() {
             ctx.copy_image(image);
@@ -2400,9 +2505,21 @@ impl AstroTApp {
             return;
         };
         let Some(doc) = self.session.doc(id) else { return };
+        let applied = applied_steps(doc);
+        let any = applied.iter().any(|h| crate::bundles::step_of_history(h).is_some());
+        self.panel_top_bar(ui, |app, ui| {
+            let text = egui::RichText::new(app.tr("Save as Script...")).size(crate::theme::TEXT);
+            let r = ui
+                .add_enabled(any, egui::Button::new(text))
+                .on_hover_text(app.tr("Saves the steps of the history as a JavaScript file: the Script Console runs it on another image"));
+            app.note_rect("history.save_script", r.rect);
+            if r.clicked() {
+                app.save_history_script(id);
+            }
+        });
+        let Some(doc) = self.session.doc(id) else { return };
         // Row index of the current state: 0 = initial state, 1..=undo = applied operations.
         let current = doc.undo.len();
-        let applied = applied_steps(doc);
         let redoable: Vec<String> = doc.redo.iter().rev().map(|s| s.label.clone()).collect();
         egui::ScrollArea::vertical().id_salt("history.list").auto_shrink([false, false]).show(ui, |ui| {
             let mut draw_row = |ui: &mut egui::Ui, index: usize, text: &str| {
@@ -2439,6 +2556,119 @@ impl AstroTApp {
                 draw_row(ui, current + 1 + j, h);
             }
         });
+    }
+
+    /// The Save dialog for the history of the image `doc` as a script; without dialogs (the
+    /// headless host and the tests) the script goes beside the working folder of the session.
+    fn save_history_script(&mut self, doc: u64) {
+        let Some(d) = self.session.doc(doc) else { return };
+        let stem = std::path::Path::new(&d.title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        let text = history_script(&d.title, &applied_steps(d));
+        let name = format!("{stem}_history.js");
+        if !self.native_dialogs {
+            let path = self.session.engine.cwd.join(&name).to_string_lossy().into_owned();
+            self.write_history_script(&path, &text);
+            return;
+        }
+        if self.file_sheet.is_some() {
+            return;
+        }
+        let shown = crate::filedlg::save_as_format(crate::l10n::t("Save as Script..."), &name, crate::l10n::t("JavaScript files"), "js");
+        self.file_dialog(
+            shown,
+            Box::new(move |app, chosen| {
+                if let Some(path) = chosen.into_iter().next() {
+                    app.write_history_script(&path, &text);
+                }
+            }),
+        );
+    }
+
+    fn write_history_script(&mut self, path: &str, text: &str) {
+        match std::fs::write(path, text) {
+            Ok(()) => self.session.log(LogLevel::Info, format!("History saved as a script: {path}")),
+            Err(e) => self.session.log(LogLevel::Error, format!("Cannot save the script {path}: {e}")),
+        }
+    }
+
+    /// The taskbar entry flashes (the Dock icon bounces on macOS) when a task of at least
+    /// [`ATTENTION_AFTER`] seconds ends while AstroT is in the background.
+    fn attention_after_work(&mut self, ctx: &egui::Context) {
+        let busy = self.engine_busy() || self.anim.busy();
+        match (self.busy_since, busy) {
+            (None, true) => self.busy_since = Some(self.time),
+            (Some(start), false) => {
+                self.busy_since = None;
+                let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+                if self.time - start >= ATTENTION_AFTER && !focused {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                    self.attention_requests += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Files and folders dropped on the window: images open in the background, a folder becomes
+    /// the folder of the frames of the frame window on top (Stacking, Calibration, Registration,
+    /// Planet Stacking, Live Stacking).
+    pub(crate) fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        let images: Vec<std::path::PathBuf> = files.into_iter().filter(|p| crate::loader::accepts(p)).collect();
+        if !images.is_empty() {
+            self.loader.start(images);
+        }
+        let Some(folder) = folders.into_iter().next() else { return };
+        let target = self.state.windows.iter().rev().find(|w| {
+            !w.shaded
+                && matches!(
+                    w.kind,
+                    WindowKind::Stacking(_)
+                        | WindowKind::Registration(_)
+                        | WindowKind::Preprocessing(_)
+                        | WindowKind::PlanetStacking(_)
+                        | WindowKind::LiveStack(_)
+                )
+        });
+        let Some(window) = target.map(|w| w.id) else {
+            self.session.log(
+                LogLevel::Info,
+                "Drop a folder of frames on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window.",
+            );
+            return;
+        };
+        let path = folder.to_string_lossy().into_owned();
+        self.set_frames_folder(window, path);
+        self.state.activate(window);
+    }
+
+    /// The folder of the frames of the window `window`, as its Folder button sets it.
+    fn set_frames_folder(&mut self, window: u64, path: String) {
+        let work = self.step_dir_of(&path);
+        match self.state.window_mut(window).map(|w| &mut w.kind) {
+            Some(WindowKind::Stacking(f)) => {
+                // the result follows the folder, unless it was sent somewhere else
+                if f.output == crate::seqtools::StackingForm::result_of(&f.folder) {
+                    f.output = crate::seqtools::StackingForm::result_of(&path);
+                }
+                (f.folder, f.work) = (path, work);
+                f.scan();
+            }
+            Some(WindowKind::Registration(f)) => {
+                (f.folder, f.output_dir) = (path, work);
+                f.scan();
+            }
+            Some(WindowKind::Preprocessing(f)) => {
+                f.lights_folder = path;
+                f.lights.clear();
+            }
+            Some(WindowKind::PlanetStacking(f)) => {
+                f.folder = path;
+                f.scan();
+            }
+            Some(WindowKind::LiveStack(f)) => f.folder = path,
+            _ => {}
+        }
     }
 
     /// `RightSidebarWidget` Previews page: the "Hide minimized views" top bar (persisted
@@ -3924,6 +4154,14 @@ impl AstroTApp {
                 self.open_bundles();
                 Ok(())
             }
+            UiAction::CompareImages => {
+                self.open_compare();
+                Ok(())
+            }
+            UiAction::ExportAnimation => {
+                self.open_anim_export();
+                Ok(())
+            }
             UiAction::LiveStacking => {
                 self.open_live_stacking();
                 Ok(())
@@ -4677,22 +4915,7 @@ impl AstroTApp {
                     return Ok(());
                 }
                 if key == "stack_folder_dir" || key == "reg_folder_dir" {
-                    let work = self.step_dir_of(&path);
-                    match self.state.window_mut(window).map(|w| &mut w.kind) {
-                        Some(WindowKind::Stacking(f)) => {
-                            // the result follows the folder, unless it was sent somewhere else
-                            if f.output == crate::seqtools::StackingForm::result_of(&f.folder) {
-                                f.output = crate::seqtools::StackingForm::result_of(&path);
-                            }
-                            (f.folder, f.work) = (path, work);
-                            f.scan();
-                        }
-                        Some(WindowKind::Registration(f)) => {
-                            (f.folder, f.output_dir) = (path, work);
-                            f.scan();
-                        }
-                        _ => {}
-                    }
+                    self.set_frames_folder(window, path);
                     self.close_window(browser);
                     return Ok(());
                 }
@@ -4738,12 +4961,28 @@ impl AstroTApp {
     /// What a tool kept of the image it worked on goes once it turns to another one: its
     /// preview, its canvases (mask, samples, defect points, dark mask, peeker) and the count of
     /// results Reset would undo (they belong to the previous image).
+    /// The copies kept of the frames of images that were closed are let go.
+    fn forget_closed_docs(&mut self) {
+        let session = &self.session;
+        let open = |doc: &u64| session.doc(*doc).is_some();
+        if self.full_frame.as_ref().is_some_and(|(d, _, _)| !open(d)) {
+            self.full_frame = None;
+        }
+        if self.hist_cache.as_ref().is_some_and(|(d, _, _)| !open(d)) {
+            self.hist_cache = None;
+        }
+        self.proxy_cache.retain(|d, _| open(d));
+        self.live_curves.retain(|d, _| open(d));
+    }
+
     fn forget_retargeted(&mut self) {
         for id in std::mem::take(&mut self.state.retargeted) {
             self.tool_results.remove(&id);
             self.textures.remove(&id);
             self.aux_textures.remove(&id);
             self.preview_cache.remove(&id);
+            self.full_previews.remove(&id);
+            self.pending_textures.remove(&id);
             self.preview_debounce.remove(&id);
             self.brush.remove(&id);
             self.mask_canvases.drop_window(id);
@@ -4804,6 +5043,8 @@ impl AstroTApp {
         self.fit_dims.remove(&id);
         self.min_dims.remove(&id);
         self.preview_cache.remove(&id);
+        self.full_previews.remove(&id);
+        self.pending_textures.remove(&id);
         self.preview_debounce.remove(&id);
         if let Some(doc) = doc
             && self.state.image_window_of(doc).is_none()
@@ -5482,6 +5723,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_end_of_long_work_in_the_background_asks_for_attention() {
+        let mut app = AstroTApp::new().without_splash();
+        let pass = |focused: bool| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+            ctx.begin_pass(raw);
+            ctx
+        };
+        // a long task ends in the background: one request
+        app.busy_since = Some(0.0);
+        app.time = ATTENTION_AFTER + 1.0;
+        app.attention_after_work(&pass(false));
+        assert_eq!(app.attention_requests, 1);
+        // a short one, or one ending with the window in front: none
+        app.busy_since = Some(app.time - 1.0);
+        app.attention_after_work(&pass(false));
+        app.busy_since = Some(0.0);
+        app.attention_after_work(&pass(true));
+        assert_eq!(app.attention_requests, 1);
+        assert!(app.busy_since.is_none());
+    }
+
+    #[test]
+    fn a_folder_dropped_goes_to_the_frame_window_on_top() {
+        let mut app = AstroTApp::new().without_splash();
+        let dir = std::env::temp_dir().join(format!("astrot_drop_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.ui_action(UiAction::Registration).unwrap();
+        app.ui_action(UiAction::Stacking).unwrap();
+        app.drop_paths(vec![dir.clone()]);
+        let folder = |kind: &WindowKind| match kind {
+            WindowKind::Stacking(f) => Some(f.folder.clone()),
+            WindowKind::Registration(f) => Some(f.folder.clone()),
+            _ => None,
+        };
+        let shown = dir.to_string_lossy().into_owned();
+        let top = app.state.windows.last().unwrap();
+        assert!(matches!(top.kind, WindowKind::Stacking(_)));
+        assert_eq!(folder(&top.kind).as_deref(), Some(shown.as_str()));
+        let reg = app.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Registration(_))).unwrap();
+        assert_ne!(folder(&reg.kind).as_deref(), Some(shown.as_str()), "only the window on top takes the folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blending_an_image_with_itself_asks_for_a_second_image() {
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("one.fit", astrot_core::Image::filled(8, 8, 3, 0.5).unwrap(), None);
+        let win = app.show_doc(doc);
+        app.state.activate(win);
+        for (command, own) in [("blend", "base"), ("star_recomposition", "starless")] {
+            let id = app.open_tool(command).unwrap();
+            if let Some(WindowKind::Tool { values, .. }) = app.state.window_mut(id).map(|w| &mut w.kind) {
+                values["file"] = serde_json::json!(doc);
+                values[own] = serde_json::json!(doc);
+            }
+            let err = app.apply_tool(id).unwrap_err();
+            assert!(err.contains(crate::l10n::t("The two images are the same: open a second image and choose it.")), "{command}: {err}");
+            assert!(app.session.doc(doc).unwrap().history.is_empty());
+            app.close_window(id);
+        }
+    }
+
+    #[test]
+    fn the_history_names_the_commands_typed_in_the_console() {
+        for (entry, raw) in
+            [("fmedian {\"amount\":1.0,\"ksize\":3}", "fmedian"), ("autostretch {\"linked\":false}", "autostretch"), ("neg", "neg")]
+        {
+            let (shown, tip) = history_label(entry);
+            assert_ne!(shown, raw, "{entry}");
+            assert!(tip.is_some_and(|t| t.starts_with(raw)), "{entry}");
+        }
+        assert_eq!(history_label("asinh {\"beta\":10.0}").0, crate::l10n::t("ArcSinh Stretch"));
+    }
+
+    #[test]
+    fn the_history_becomes_a_script_of_the_script_console() {
+        let entries = vec!["asinh {\"beta\":10.0}".to_string(), "invert_mask".to_string(), "crop not-json".to_string()];
+        let text = history_script("m31.fit", &entries);
+        assert!(text.contains("Tools.run(\"asinh\", {\"beta\":10.0}, view);"), "{text}");
+        assert!(text.contains("Tools.run(\"invert_mask\", {}, view);"), "{text}");
+        assert!(text.contains("  // crop not-json"), "{text}");
+        assert!(text.contains("App.activeWindow()") && text.ends_with("}\n"), "{text}");
+    }
+
+    #[test]
     fn the_working_folder_falls_back_to_a_writable_one() {
         let writable = std::env::temp_dir();
         assert_eq!(writable_working_dir(&writable), writable);
@@ -5681,9 +6009,8 @@ mod tests {
             })
             .expect("the GHS window is attached to the active image");
         let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
-        for _ in 0..8 {
-            host.frame(&mut app);
-        }
+        // the frame is measured on a background thread: wait for it however slow the machine is
+        frames_until(&mut host, &mut app, |app| app.ghs_panels.get(&tool_id).is_some_and(|p| !p.data().per_channel.is_empty()));
         for name in ["histlog", "histgrid", "histcurve", "histstats"] {
             assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.{name}")), "{name} is drawn");
         }
@@ -5708,13 +6035,24 @@ mod tests {
         // Applying the stretch keeps the dialog open and turns the old histogram into the ghost.
         let ghost_before = app.ghs_panels.get(&tool_id).unwrap().data().ghost.clone();
         app.apply_tool(tool_id).expect("the stretch applies");
-        for _ in 0..4 {
-            host.frame(&mut app);
-        }
+        frames_until(&mut host, &mut app, |app| app.ghs_panels.get(&tool_id).is_some_and(|p| p.data().per_channel != ghost_before));
         let panel = app.ghs_panels.get(&tool_id).expect("the window is still open");
         assert_eq!(panel.data().ghost, ghost_before, "the ghost stays the frame the dialog opened on");
         assert_ne!(panel.data().per_channel, ghost_before, "the live histogram is the stretched frame");
         assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.apply")), "the dialog is still there");
+    }
+
+    /// Draws frames until `done` holds, for results that arrive from a background thread; a slow
+    /// machine only waits longer. Gives up after 30 s, leaving the assertions to report.
+    fn frames_until(host: &mut crate::snapshot::Headless, app: &mut AstroTApp, done: impl Fn(&AstroTApp) -> bool) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
+            host.frame(app);
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -6744,6 +7082,12 @@ mod tests {
         let item = crate::menus::find("Process/Channel Operations/Star Recomposition").unwrap();
         app.invoke_menu(item).unwrap();
         let tool = app.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Tool { .. })).map(|w| w.id).unwrap();
+        // the stars come from a second image
+        let stars = app.session.add_image("stars.fit", crate::session::synthetic_sky(240, 160, 3, 5).unwrap(), None);
+        if let Some(WindowKind::Tool { values, .. }) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+            values["starless"] = serde_json::json!(doc);
+            values["file"] = serde_json::json!(stars);
+        }
         let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
         host.frame(&mut app);
         app.pending.push(Pending::ApplyTool(tool));

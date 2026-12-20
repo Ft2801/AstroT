@@ -61,7 +61,8 @@ The console on the left shows the messages of the application and of the command
 Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP, plus common camera RAW formats when the necessary decoder is available.
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
-- **Drag & Drop:** Drag files directly onto the workspace
+- **Drag & Drop:** Drag files directly onto the workspace; a folder dropped on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window becomes the folder of its frames
+- **End of long tasks:** when a task of more than 10 seconds ends while AstroT is in the background, its icon flashes in the taskbar (it bounces in the Dock on macOS)
 - **From the file manager:** images, workspace projects (.astrotproj) and scripts (.atsf) open in AstroT with a double click or Open With; FITS and XISF images keep the program chosen for them as default.
 ## Tool Search & Discovery
 Find and launch any tool quickly using the integrated Tool Search panel. Use arrow keys to navigate and Enter to launch.
@@ -97,6 +98,7 @@ The History panel, located in the sidebar, shows the complete undo/redo stack fo
 - The topmost entry represents the original unmodified state of the image
 - Each subsequent entry corresponds to a processing operation that has been applied
 - The current state is displayed in bold so you can immediately locate your position in the history
+- **Save as Script...:** saves the steps applied as a JavaScript file; opened in the Script Console, it runs the same tools with the same settings on another image
 @tool checkpoint_save
 @tool jsonmetadata
 ## Navigation Controls
@@ -259,6 +261,7 @@ Advanced Stacking Options:
 - **Crop the empty borders:** after the stack, cuts away the borders where no frame has data and keeps the largest rectangle with data on every side; useful with Maximize framing and for mosaics.
 - **Percentile Clipping:** rejects the pixels too far from the median in proportion to it, for small stacks
 - **Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale
+- **Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.
 Stacking Workflow:
 - Load Registered Images: Select the aligned image sequence
 - Choose Stacking Mode: Select algorithm matching your needs and data quality
@@ -321,7 +324,7 @@ Subtracts the black floor of the image: its minimum, a low percentile or the fir
 Create stunning narrowband composites with full control:
 - Mix Ha, OIII, and SII channels with adjustable intensity
 - Choose from presets like SHO (Hubble), HOO, HSO, Foraxx, and more
-- Real-time preview of the color palette
+- Preview of the color palette
 ### Continuum Subtraction
 Enhances narrowband details by subtracting broadband continuum/star light:
 - Subtracts a scaled continuum image (or RGB channel) from narrowband data
@@ -476,6 +479,13 @@ Overlay and compare two active views by alternating their display:
 @tool header_batch
 @tool batch_rename
 @tool astrobin_export
+### Export Animation
+Writes a list of frames as an animated GIF, APNG or WebP, for the Sun, the Moon, a comet or a timelapse.
+- **Frames:** the open images, ticked and in the order of the list, or image files added from disk and sorted by their names; Up, Down and Remove change the list.
+- **Stretch:** Linear, or the AutoStretch of the first frame applied to every frame, so that the frames keep their differences of brightness.
+- **Longest side:** the size of the frames in pixels, 0 for the size of the first frame; a frame of another shape is stretched to the size of the first one.
+- **Frames per second, Loop and Format:** how fast the frames follow each other, whether the animation starts again at the end, and the kind of file.
+- The frames play in the window before they are written; Export asks where to save them.
 ### Bundles and Workflows
 Saves sequences of commands and groups of images, and runs them in one go.
 - **Function Bundles:** named lists of commands with their settings, typed as command lines or taken from the history of the active image.
@@ -492,9 +502,17 @@ Saves sequences of commands and groups of images, and runs them in one go.
 ### View Menu
 The View menu arranges the image windows and adds what helps to read them:
 - **Tile Images:** places the open images side by side, in a grid, in columns or in rows.
+- **Compare Images:** shows two open images on one canvas with the same zoom and stretch: a line to drag between them, side by side, or their difference.
 - **WCS Grid & Compass:** draws the lines of right ascension and declination and the directions of north and east over a plate-solved image.
 - **Display Snapshot:** saves as PNG, or copies to the clipboard, the image as you see it on the screen; its data does not change.
 - **Script Console:** opens the JavaScript console in the panel on the right.
+### Compare Images
+Shows two open images on one canvas, with the same zoom, pan and stretch.
+- **Image A / Image B:** the two images; Swap A/B exchanges them.
+- **Mode:** Swipe shows A left of a line you drag and B right of it; Side by side shows them in two halves that move together; Difference shows |A - B|.
+- **Stretch:** Linear, or the AutoStretch of A applied to B and to the difference too, so that both are read the same way.
+- **Zoom:** -, Fit, 1:1 and +; the mouse wheel zooms on the cursor and a drag pans.
+- An image B of another size is shown scaled to the size of A.
 ### PDF Viewer
 Reads a PDF document inside the application, one page at a time.
 - **Open / < Prev / Next > / Fit:** choose the file, turn the pages and fit the page to the window; the mouse wheel zooms.
@@ -527,7 +545,7 @@ Adds artificial diffraction spikes to bright stars for aesthetic effect:
 - Primary and secondary spikes, halos and rainbow effects with their own sliders
 - Add Star and Eraser tools to place or remove stars by hand on the canvas
 ### RawEditor (Light and Color)
-Global light and color adjustments on one view, with a live preview:
+Global light and color adjustments on one view, with a preview:
 - Exposure, brightness, contrast, highlights, shadows, whites and blacks
 - White balance, saturation, vibrance, HSL per color band and color grading
 - Tone curves, sharpness, clarity, structure, dehaze, noise reduction, vignette and grain
@@ -541,6 +559,7 @@ Browse and execute built-in processing scripts:
 - Preview script content before executing
 - Double-click a script, or use Run Script, to open it in the Script Runner
 - Mosaics: OSC_Mosaic_Preprocessing and Mono_Mosaic_Preprocessing calibrate the panels, place each one on the sky by plate solving and blend their edges; the lights need approximate coordinates, focal length and pixel size in their header
+- Smart telescopes: Seestar_Preprocessing and Dwarf_Preprocessing stack the lights of a Seestar or of a DWARF without calibration frames; the Stacking window offers them when it recognises the frames from their header
 ### Script Runner
 Write and run custom processing scripts (.atsf):
 - The script runs in the working folder, the one of the house icon at the top left: the preprocessing scripts look there for biases, darks, flats and lights, and the window names the ones that are missing

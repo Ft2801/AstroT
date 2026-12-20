@@ -118,7 +118,7 @@ impl AstroTApp {
 
     /// The scripts of every folder AstroT reads them from: `.atsf`, `.ssf` and `.txt` files. A
     /// name found in an earlier folder hides the same name further down the list.
-    fn scan_scripts(&self) -> Vec<(String, String)> {
+    pub(crate) fn scan_scripts(&self) -> Vec<(String, String)> {
         let chosen = crate::app::choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
         let mut out: Vec<(String, String)> = Vec::new();
         for dir in script_dirs(chosen) {

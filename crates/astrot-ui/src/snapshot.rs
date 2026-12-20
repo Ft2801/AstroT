@@ -832,12 +832,18 @@ fn wcs_compass_geometry(wcs: &astrot_core::wcs::Wcs, width: usize, height: usize
     })
 }
 
-/// The engine's WCS grid: rounded, scale-dependent RA/Dec increments, image-clipped grid curves,
-/// border coordinate labels and a north/east compass. The default compass position is the centre.
-pub(crate) fn wcs_grid_geometry(wcs: &astrot_core::wcs::Wcs, width: usize, height: usize, compass_position: u8) -> Option<WcsGridGeometry> {
-    if width == 0 || height == 0 {
-        return None;
-    }
+/// The steps of the coordinate grid of a frame: the declination step from the half diagonal of
+/// the field, the right ascension step widened by `1 / cos(dec)` (45 degrees when a pole is in
+/// the frame, where every meridian meets), and which pole is inside (1 north, -1 south, 0 none).
+pub(crate) struct GridSteps {
+    pub ra0: f64,
+    pub dec0: f64,
+    pub step: f64,
+    pub step_ra: f64,
+    pub pole_sign: i32,
+}
+
+pub(crate) fn grid_steps(wcs: &astrot_core::wcs::Wcs, width: usize, height: usize) -> Option<GridSteps> {
     let [ra0, dec0] = wcs.pixel_to_world([width as f64 * 0.5, height as f64 * 0.5])?;
     let scale = wcs.pixel_scale();
     let resolution = (scale[0].abs() + scale[1].abs()) / 7200.0;
@@ -896,6 +902,16 @@ pub(crate) fn wcs_grid_geometry(wcs: &astrot_core::wcs::Wcs, width: usize, heigh
         0
     };
     let step_ra = if pole_sign != 0 { 45.0 } else { RA_STEPS.iter().copied().find(|candidate| *candidate < step2).unwrap_or(1.0 / 48.0) };
+    Some(GridSteps { ra0, dec0, step, step_ra, pole_sign })
+}
+
+/// The engine's WCS grid: rounded, scale-dependent RA/Dec increments, image-clipped grid curves,
+/// border coordinate labels and a north/east compass. The default compass position is the centre.
+pub(crate) fn wcs_grid_geometry(wcs: &astrot_core::wcs::Wcs, width: usize, height: usize, compass_position: u8) -> Option<WcsGridGeometry> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let GridSteps { ra0, dec0, step, step_ra, pole_sign } = grid_steps(wcs, width, height)?;
     let centre_ra = step_ra * (ra0 / step_ra).round();
     let centre_dec = step * (dec0 / step).round();
     let ra_min = if pole_sign != 0 { 0.0 } else { centre_ra - 6.0 * step_ra };

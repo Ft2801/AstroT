@@ -31,6 +31,7 @@
 
 pub mod about;
 pub mod anim;
+pub mod animexport;
 pub mod app;
 pub mod assets;
 #[cfg(test)]
@@ -39,15 +40,18 @@ pub mod bgcanvas;
 mod bundles;
 mod catalog_overlay;
 pub mod combine;
+pub mod compare;
 mod continuumjob;
 pub mod control;
 pub mod darkmask;
 pub mod defectcanvas;
+pub mod derotime;
 pub mod dialogs;
 pub mod distplot;
 pub mod filedlg;
 pub mod ghsdialog;
 mod help_manual;
+mod histplot;
 mod isophoteview;
 pub mod jsconsole;
 pub mod jsconsole_data;

@@ -55,8 +55,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**ArcSinh:** Non-linear stretch preserving star colors",
         "**ArcSinh:** stretch non lineare che preserva i colori delle stelle",
-        "**ArcSinh:** estirado no lineal que conserva los colores de las estrellas",
-        "**ArcSinh :** étirement non linéaire qui préserve les couleurs des étoiles",
+        "**ArcSinh:** stretch no lineal que conserva los colores de las estrellas",
+        "**ArcSinh :** stretch non linéaire qui préserve les couleurs des étoiles",
         "**ArcSinh:** Nichtlineares Stretching, das die Sternfarben erhält",
     ),
     (
@@ -69,15 +69,15 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**Auto Stretch:** Automatic histogram stretch for best visibility",
         "**Auto Stretch:** stretch automatico dell'istogramma per la migliore visibilità",
-        "**Auto Stretch:** estirado automático del histograma para la mejor visibilidad",
-        "**Auto Stretch :** étirement automatique de l'histogramme pour une visibilité optimale",
+        "**Auto Stretch:** stretch automático del histograma para la mejor visibilidad",
+        "**Auto Stretch :** stretch automatique de l'histogramme pour une visibilité optimale",
         "**Auto Stretch:** Automatisches Histogramm-Stretching für beste Sichtbarkeit",
     ),
     (
         "**AutoStretch Target:** Quick target-median presets for display stretch behavior",
         "**Obiettivo AutoStretch:** valori rapidi della mediana obiettivo per lo stretch di visualizzazione",
-        "**Objetivo de AutoStretch:** valores rápidos de la mediana objetivo para el estirado de visualización",
-        "**Cible AutoStretch :** valeurs rapides de la médiane cible pour l'étirement d'affichage",
+        "**Objetivo de AutoStretch:** valores rápidos de la mediana objetivo para el stretch de visualización",
+        "**Cible AutoStretch :** valeurs rapides de la médiane cible pour le stretch d'affichage",
         "**AutoStretch-Ziel:** Schnelle Vorgaben für den Zielmedian des Anzeige-Stretchings",
     ),
     (
@@ -186,6 +186,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Farbbereich:** Wirkt auf Rot/Orange/Gelb/Grün/Cyan/Blau/Violett/Magenta mit Farbtontoleranz",
     ),
     (
+        "**Compare Images:** shows two open images on one canvas with the same zoom and stretch: a line to drag between them, side by side, or their difference.",
+        "**Confronta immagini:** mostra due immagini aperte sulla stessa area con lo stesso zoom e lo stesso stretch: una linea da trascinare tra le due, affiancate o la loro differenza.",
+        "**Comparar imágenes:** muestra dos imágenes abiertas en la misma área con el mismo zoom y el mismo stretch: una línea para arrastrar entre ellas, lado a lado o su diferencia.",
+        "**Comparer les images :** montre deux images ouvertes sur la même zone avec le même zoom et le même stretch : une ligne à faire glisser entre elles, côte à côte ou leur différence.",
+        "**Bilder vergleichen:** zeigt zwei geöffnete Bilder auf derselben Fläche mit demselben Zoom und demselben Stretch: eine Linie zum Ziehen zwischen ihnen, nebeneinander oder ihre Differenz.",
+    ),
+    (
         "**Compression:** Controls dynamic range compression strength",
         "**Compressione:** controlla la forza della compressione della gamma dinamica",
         "**Compresión:** controla la fuerza de la compresión del rango dinámico",
@@ -223,8 +230,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**D (Stretch):** Controls stretch intensity (0-10)",
         "**D (Stretch):** controlla l'intensità dello stretch (0-10)",
-        "**D (Estirado):** controla la intensidad del estirado (0-10)",
-        "**D (Étirement) :** règle l'intensité de l'étirement (0-10)",
+        "**D (Stretch):** controla la intensidad del stretch (0-10)",
+        "**D (Stretch) :** règle l'intensité du stretch (0-10)",
         "**D (Stretch):** Steuert die Stärke des Stretchings (0-10)",
     ),
     (
@@ -249,11 +256,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Schnappschuss der Ansicht:** speichert das Bild so, wie Sie es auf dem Bildschirm sehen, als PNG oder kopiert es in die Zwischenablage; seine Daten ändern sich nicht.",
     ),
     (
-        "**Drag & Drop:** Drag files directly onto the workspace",
-        "**Trascina e rilascia:** trascina i file direttamente nell'area di lavoro",
-        "**Arrastrar y soltar:** arrastra los archivos directamente al área de trabajo",
-        "**Glisser-déposer :** faites glisser les fichiers directement sur l'espace de travail",
-        "**Ziehen und Ablegen:** Ziehen Sie Dateien direkt auf den Arbeitsbereich",
+        "**Drag & Drop:** Drag files directly onto the workspace; a folder dropped on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window becomes the folder of its frames",
+        "**Trascina e rilascia:** trascina i file direttamente nell'area di lavoro; una cartella rilasciata sulla finestra Stacking, Calibrazione, Registrazione, Stacking planetario o Live Stacking diventa la cartella dei suoi fotogrammi",
+        "**Arrastrar y soltar:** arrastra los archivos directamente al área de trabajo; una carpeta soltada en la ventana Stacking, Calibración, Registro, Apilado planetario o Live Stacking pasa a ser la carpeta de sus fotogramas",
+        "**Glisser-déposer :** faites glisser les fichiers directement sur l'espace de travail ; un dossier déposé sur la fenêtre Stacking, Calibration, Alignement, Empilement planétaire ou Live Stacking devient le dossier de ses images",
+        "**Ziehen und Ablegen:** Ziehen Sie Dateien direkt auf den Arbeitsbereich; ein auf das Fenster Stacking, Kalibrierung, Registrierung, Planeten-Stacking oder Live-Stacking gezogener Ordner wird zum Ordner seiner Bilder",
     ),
     (
         "**Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale",
@@ -261,6 +268,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Drizzle:** activado en el registro, apila fotogramas submuestreados a mayor escala",
         "**Drizzle :** activé lors de l'alignement, il empile les images sous-échantillonnées à une échelle plus grande",
         "**Drizzle:** bei der Registrierung aktiviert, stapelt es unterabgetastete Bilder in einem größeren Maßstab",
+    ),
+    (
+        "**End of long tasks:** when a task of more than 10 seconds ends while AstroT is in the background, its icon flashes in the taskbar (it bounces in the Dock on macOS)",
+        "**Fine dei lavori lunghi:** quando un lavoro di più di 10 secondi finisce mentre AstroT è in secondo piano, la sua icona lampeggia nella barra delle applicazioni (rimbalza nel Dock su macOS)",
+        "**Fin de las tareas largas:** cuando una tarea de más de 10 segundos termina mientras AstroT está en segundo plano, su icono parpadea en la barra de tareas (rebota en el Dock en macOS)",
+        "**Fin des tâches longues :** quand une tâche de plus de 10 secondes se termine alors qu'AstroT est en arrière-plan, son icône clignote dans la barre des tâches (elle rebondit dans le Dock sous macOS)",
+        "**Ende langer Aufgaben:** wenn eine Aufgabe von mehr als 10 Sekunden endet, während AstroT im Hintergrund ist, blinkt sein Symbol in der Taskleiste (unter macOS hüpft es im Dock)",
     ),
     (
         "**External processing tools:** set their locations in Settings when a model or workflow requires them.",
@@ -293,8 +307,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**Final noise reduction:** remove what the stretch has made visible, without flattening the details.",
         "**Riduzione finale del rumore:** elimina ciò che lo stretch ha reso visibile, senza appiattire i dettagli.",
-        "**Reducción final de ruido:** elimina lo que el estirado ha hecho visible, sin aplanar los detalles.",
-        "**Réduction finale du bruit :** retirez ce que l'étirement a rendu visible, sans aplatir les détails.",
+        "**Reducción final de ruido:** elimina lo que el stretch ha hecho visible, sin aplanar los detalles.",
+        "**Réduction finale du bruit :** retirez ce que le stretch a rendu visible, sans aplatir les détails.",
         "**Abschließende Rauschreduzierung:** Entfernen Sie, was das Stretching sichtbar gemacht hat, ohne die Details zu glätten.",
     ),
     (
@@ -312,6 +326,20 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Formatvereinheitlichung:** Stellt sicher, dass alle Eingabebilder dasselbe Format haben (FITS wird für die Astrofotografie empfohlen)",
     ),
     (
+        "**Frames per second, Loop and Format:** how fast the frames follow each other, whether the animation starts again at the end, and the kind of file.",
+        "**Fotogrammi al secondo, Ripeti e Formato:** quanto velocemente si susseguono i fotogrammi, se l'animazione ricomincia alla fine e il tipo di file.",
+        "**Fotogramas por segundo, Repetir y Formato:** la rapidez con que se suceden los fotogramas, si la animación vuelve a empezar al final y el tipo de archivo.",
+        "**Images par seconde, En boucle et Format :** la vitesse à laquelle les images se suivent, si l'animation recommence à la fin et le type de fichier.",
+        "**Bilder pro Sekunde, Wiederholen und Format:** wie schnell die Bilder aufeinander folgen, ob die Animation am Ende neu beginnt, und die Art der Datei.",
+    ),
+    (
+        "**Frames:** the open images, ticked and in the order of the list, or image files added from disk and sorted by their names; Up, Down and Remove change the list.",
+        "**Frame:** le immagini aperte, spuntate e nell'ordine della lista, oppure file di immagine aggiunti dal disco e ordinati per nome; Su, Giù e Rimuovi cambiano la lista.",
+        "**Fotogramas:** las imágenes abiertas, marcadas y en el orden de la lista, o archivos de imagen añadidos desde el disco y ordenados por nombre; Arriba, Abajo y Eliminar cambian la lista.",
+        "**Images :** les images ouvertes, cochées et dans l'ordre de la liste, ou des fichiers image ajoutés depuis le disque et triés par nom ; Haut, Bas et Supprimer modifient la liste.",
+        "**Bilder:** die geöffneten Bilder, angehakt und in der Reihenfolge der Liste, oder Bilddateien von der Festplatte, nach Namen sortiert; Hoch, Runter und Entfernen ändern die Liste.",
+    ),
+    (
         "**Grid Size:** Size of tiles for local processing. Smaller tiles increase local detail.",
         "**Dimensione griglia:** dimensione dei riquadri dell'elaborazione locale. Riquadri più piccoli aumentano il dettaglio locale.",
         "**Tamaño de cuadrícula:** tamaño de las celdas del procesado local. Celdas más pequeñas aumentan el detalle local.",
@@ -324,6 +352,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Histograma:** ecualización del histograma",
         "**Histogramme :** égalisation de l'histogramme",
         "**Histogramm:** Histogrammausgleich",
+    ),
+    (
+        "**Image A / Image B:** the two images; Swap A/B exchanges them.",
+        "**Immagine A / Immagine B:** le due immagini; Scambia A/B le inverte.",
+        "**Imagen A / Imagen B:** las dos imágenes; Intercambiar A/B las invierte.",
+        "**Image A / Image B :** les deux images ; Échanger A/B les intervertit.",
+        "**Bild A / Bild B:** die beiden Bilder; A/B tauschen vertauscht sie.",
     ),
     (
         "**Image Weighting:** weight the frames by noise, weighted FWHM, star count or the number of stacked images",
@@ -370,8 +405,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**Linear:** Raw pixel values without stretch",
         "**Lineare:** valori dei pixel senza stretch",
-        "**Lineal:** valores de los píxeles sin estirado",
-        "**Linéaire :** valeurs des pixels sans étirement",
+        "**Lineal:** valores de los píxeles sin stretch",
+        "**Linéaire :** valeurs des pixels sans stretch",
         "**Linear:** Pixelwerte ohne Stretching",
     ),
     (
@@ -380,6 +415,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Vincular vistas:** sincroniza el zoom y el desplazamiento entre varias ventanas de imagen",
         "**Lier les vues :** synchronise le zoom et le déplacement entre plusieurs fenêtres d'image",
         "**Ansichten verknüpfen:** Synchronisiert Zoom und Verschiebung über mehrere Bildfenster",
+    ),
+    (
+        "**Longest side:** the size of the frames in pixels, 0 for the size of the first frame; a frame of another shape is stretched to the size of the first one.",
+        "**Lato più lungo:** la dimensione dei fotogrammi in pixel, 0 per la dimensione del primo; un fotogramma di forma diversa viene adattato alla dimensione del primo.",
+        "**Lado más largo:** el tamaño de los fotogramas en píxeles, 0 para el tamaño del primero; un fotograma de otra forma se ajusta al tamaño del primero.",
+        "**Plus grand côté :** la taille des images en pixels, 0 pour la taille de la première ; une image d'une autre forme est ajustée à la taille de la première.",
+        "**Längste Seite:** die Größe der Bilder in Pixeln, 0 für die Größe des ersten; ein Bild mit anderem Seitenverhältnis wird auf die Größe des ersten gebracht.",
     ),
     (
         "**LP/HP (Protection):** Protect shadows/highlights from clipping",
@@ -450,6 +492,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Min Star Pairs y Max Stars:** los pares de estrellas que necesita un fotograma, y el máximo de estrellas detectadas",
         "**Min Star Pairs et Max Stars :** les paires d'étoiles qu'une image doit avoir, et le nombre maximal d'étoiles détectées",
         "**Min Star Pairs und Max Stars:** die Sternpaare, die ein Bild braucht, und die höchste Zahl erkannter Sterne",
+    ),
+    (
+        "**Mode:** Swipe shows A left of a line you drag and B right of it; Side by side shows them in two halves that move together; Difference shows |A - B|.",
+        "**Modo:** Tendina mostra A a sinistra di una linea da trascinare e B a destra; Affiancate le mostra in due metà che si muovono insieme; Differenza mostra |A - B|.",
+        "**Modo:** Cortina muestra A a la izquierda de una línea que se arrastra y B a la derecha; Lado a lado las muestra en dos mitades que se mueven juntas; Diferencia muestra |A - B|.",
+        "**Mode :** Volet montre A à gauche d'une ligne à faire glisser et B à droite ; Côte à côte les montre dans deux moitiés qui bougent ensemble ; Différence montre |A - B|.",
+        "**Modus:** Schieber zeigt A links einer Linie, die man zieht, und B rechts davon; Nebeneinander zeigt sie in zwei Hälften, die sich gemeinsam bewegen; Differenz zeigt |A - B|.",
     ),
     (
         "**Nearest Neighbor:** Fastest method, preserves sharp transitions, suitable for specific use cases",
@@ -601,8 +650,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**RGB Link:** Toggle linked/unlinked channel stretching in preview",
         "**Collegamento RGB:** attiva o disattiva lo stretch collegato dei canali nell'anteprima",
-        "**Vínculo RGB:** activa o desactiva el estirado vinculado de los canales en la vista previa",
-        "**Lien RVB :** active ou désactive l'étirement lié des canaux dans l'aperçu",
+        "**Vínculo RGB:** activa o desactiva el stretching vinculado de los canales en la vista previa",
+        "**Lien RVB :** active ou désactive le stretching lié des canaux dans l'aperçu",
         "**RGB-Verknüpfung:** Schaltet das verknüpfte Stretching der Kanäle in der Vorschau um",
     ),
     (
@@ -611,6 +660,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Guardar y exportar:** conserva un máster FITS o XISF de 32 bits del trabajo y exporta un TIFF, PNG, JPEG o WebP para publicar.",
         "**Enregistrer et exporter :** conservez un master FITS ou XISF 32 bits du travail et exportez un TIFF, PNG, JPEG ou WebP pour la publication.",
         "**Speichern und exportieren:** Behalten Sie einen 32-Bit-FITS- oder XISF-Master der Arbeit und exportieren Sie ein TIFF, PNG, JPEG oder WebP zur Veröffentlichung.",
+    ),
+    (
+        "**Save as Script...:** saves the steps applied as a JavaScript file; opened in the Script Console, it runs the same tools with the same settings on another image",
+        "**Salva come script...:** salva i passaggi applicati come file JavaScript; aperto nella Script Console, esegue gli stessi strumenti con le stesse impostazioni su un'altra immagine",
+        "**Guardar como script...:** guarda los pasos aplicados como archivo JavaScript; abierto en la Script Console, ejecuta las mismas herramientas con los mismos ajustes en otra imagen",
+        "**Enregistrer comme script... :** enregistre les étapes appliquées dans un fichier JavaScript ; ouvert dans la Script Console, il exécute les mêmes outils avec les mêmes réglages sur une autre image",
+        "**Als Skript speichern...:** speichert die angewandten Schritte als JavaScript-Datei; in der Script Console geöffnet, führt sie dieselben Werkzeuge mit denselben Einstellungen auf einem anderen Bild aus",
     ),
     (
         "**Save Image:** Click Save or press Ctrl+S",
@@ -636,8 +692,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**SCNR:** Optional green noise removal during the stretch.",
         "**SCNR:** rimozione facoltativa del rumore verde durante lo stretch.",
-        "**SCNR:** eliminación opcional del ruido verde durante el estirado.",
-        "**SCNR :** suppression facultative du bruit vert pendant l'étirement.",
+        "**SCNR:** eliminación opcional del ruido verde durante el stretch.",
+        "**SCNR :** suppression facultative du bruit vert pendant le stretch.",
         "**SCNR:** Optionale Entfernung des Grünrauschens während des Stretchings.",
     ),
     (
@@ -683,6 +739,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Sigma- und MAD-Clipping:** verwerfen iterativ die Pixel, die mehr als N Standardabweichungen (oder mediane absolute Abweichungen) vom Median entfernt sind",
     ),
     (
+        "**Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.",
+        "**Telescopi smart:** i fotogrammi di un Seestar o di un DWARF, riconosciuti dall'header, possono passare per lo script di quel telescopio, che li converte, li calibra, li allinea e li impila in un colpo solo; lo script si apre già impostato sulla loro cartella e salva il risultato accanto.",
+        "**Telescopios inteligentes:** los fotogramas de un Seestar o de un DWARF, reconocidos por su cabecera, pueden pasar por el script de ese telescopio, que los convierte, calibra, alinea y apila de una vez; el script se abre ya ajustado a su carpeta y guarda el resultado al lado.",
+        "**Télescopes intelligents :** les images d'un Seestar ou d'un DWARF, reconnues par leur en-tête, peuvent passer par le script de ce télescope, qui les convertit, les calibre, les aligne et les empile en une fois ; le script s'ouvre réglé sur leur dossier et enregistre le résultat à côté.",
+        "**Smart-Teleskope:** Bilder eines Seestar oder eines DWARF, an ihrem Header erkannt, können durch das Skript dieses Teleskops laufen, das sie in einem Durchgang konvertiert, kalibriert, registriert und stackt; das Skript öffnet sich auf ihren Ordner eingestellt und speichert das Ergebnis daneben.",
+    ),
+    (
         "**Solve the field:** Plate Solving writes the sky coordinates in the header. The color calibration and the annotations need them.",
         "**Risoluzione del campo:** la risoluzione astrometrica scrive le coordinate celesti nell'header. Servono alla calibrazione del colore e alle annotazioni.",
         "**Resolución del campo:** la resolución astrométrica escribe las coordenadas celestes en la cabecera. Las necesitan la calibración de color y las anotaciones.",
@@ -692,15 +755,15 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**SP (Symmetry Point):** Focus point for stretch (click on image to pick)",
         "**SP (Punto di simmetria):** punto focale dello stretch (fai clic sull'immagine per sceglierlo)",
-        "**SP (Punto de simetría):** punto focal del estirado (haz clic en la imagen para elegirlo)",
-        "**SP (Point de symétrie) :** point focal de l'étirement (cliquez sur l'image pour le choisir)",
+        "**SP (Punto de simetría):** punto focal del stretch (haz clic en la imagen para elegirlo)",
+        "**SP (Point de symétrie) :** point focal du stretch (cliquez sur l'image pour le choisir)",
         "**SP (Symmetriepunkt):** Fokuspunkt des Stretchings (zum Auswählen ins Bild klicken)",
     ),
     (
         "**Square Root / Logarithmic:** Alternative stretches",
         "**Radice quadrata / Logaritmico:** stretch alternativi",
-        "**Raíz cuadrada / Logarítmico:** estirados alternativos",
-        "**Racine carrée / Logarithmique :** étirements alternatifs",
+        "**Raíz cuadrada / Logarítmico:** stretches alternativos",
+        "**Racine carrée / Logarithmique :** stretch alternatifs",
         "**Quadratwurzel / Logarithmisch:** Alternative Stretching-Arten",
     ),
     (
@@ -734,15 +797,29 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "**Stretch Amount:** Controls the non-linear expansion of stars.",
         "**Quantità di stretch:** controlla l'espansione non lineare delle stelle.",
-        "**Cantidad de estirado:** controla la expansión no lineal de las estrellas.",
-        "**Quantité d'étirement :** règle l'expansion non linéaire des étoiles.",
+        "**Cantidad de stretch:** controla la expansión no lineal de las estrellas.",
+        "**Quantité de stretch :** règle l'expansion non linéaire des étoiles.",
         "**Stretch-Stärke:** Steuert die nichtlineare Ausdehnung der Sterne.",
+    ),
+    (
+        "**Stretch:** Linear, or the AutoStretch of A applied to B and to the difference too, so that both are read the same way.",
+        "**Stretch:** Lineare, oppure l'AutoStretch di A applicato anche a B e alla differenza, così le due si leggono allo stesso modo.",
+        "**Stretch:** Lineal, o el AutoStretch de A aplicado también a B y a la diferencia, para que ambas se lean del mismo modo.",
+        "**Stretch :** Linéaire, ou l'AutoStretch de A appliqué aussi à B et à la différence, pour que les deux se lisent de la même façon.",
+        "**Stretch:** Linear, oder der AutoStretch von A, auch auf B und die Differenz angewendet, damit beide gleich gelesen werden.",
+    ),
+    (
+        "**Stretch:** Linear, or the AutoStretch of the first frame applied to every frame, so that the frames keep their differences of brightness.",
+        "**Stretch:** Lineare, oppure l'AutoStretch del primo fotogramma applicato a tutti, così i fotogrammi mantengono le loro differenze di luminosità.",
+        "**Stretch:** Lineal, o el AutoStretch del primer fotograma aplicado a todos, para que los fotogramas conserven sus diferencias de brillo.",
+        "**Stretch :** Linéaire, ou l'AutoStretch de la première image appliqué à toutes, pour que les images gardent leurs différences de luminosité.",
+        "**Stretch:** Linear, oder das AutoStretch des ersten Bildes auf alle angewendet, damit die Bilder ihre Helligkeitsunterschiede behalten.",
     ),
     (
         "**Stretch:** make the image visible for good with Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.",
         "**Stretch:** rendi l'immagine definitivamente visibile con Istogramma o GHS. L'Auto Stretch della visualizzazione non modifica mai i pixel: li mostra soltanto.",
-        "**Estirado:** haz visible la imagen de forma definitiva con Histograma o GHS. El Auto Stretch de la visualización nunca cambia los píxeles: solo los muestra.",
-        "**Étirement :** rendez l'image définitivement visible avec Histogramme ou GHS. L'Auto Stretch de l'affichage ne modifie jamais les pixels : il les montre seulement.",
+        "**Stretch:** haz visible la imagen de forma definitiva con Histograma o GHS. El Auto Stretch de la visualización nunca cambia los píxeles: solo los muestra.",
+        "**Stretch :** rendez l'image définitivement visible avec Histogramme ou GHS. L'Auto Stretch de l'affichage ne modifie jamais les pixels : il les montre seulement.",
         "**Stretching:** Machen Sie das Bild mit Histogramm oder GHS dauerhaft sichtbar. Das Auto Stretch der Anzeige ändert die Pixel nie, es zeigt sie nur an.",
     ),
     (
@@ -823,6 +900,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Vergrößern/Verkleinern:** Mausrad oder Strg + und Strg -",
     ),
     (
+        "**Zoom:** -, Fit, 1:1 and +; the mouse wheel zooms on the cursor and a drag pans.",
+        "**Zoom:** -, Adatta, 1:1 e +; la rotellina ingrandisce sul cursore e un trascinamento sposta la vista.",
+        "**Zoom:** -, Ajustar, 1:1 y +; la rueda amplía sobre el cursor y un arrastre desplaza la vista.",
+        "**Zoom :** -, Ajuster, 1:1 et + ; la molette zoome sur le curseur et un glissement déplace la vue.",
+        "**Zoom:** -, Anpassen, 1:1 und +; das Mausrad zoomt auf den Cursor, Ziehen verschiebt die Ansicht.",
+    ),
+    (
         "1. From Frames to a Stacked Image",
         "1. Dai singoli frame all'immagine integrata",
         "1. De las tomas a la imagen integrada",
@@ -830,7 +914,7 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "1. Von den Einzelbildern zum gestackten Bild",
     ),
     ("2. On the Linear Image", "2. Sull'immagine lineare", "2. Sobre la imagen lineal", "2. Sur l'image linéaire", "2. Am linearen Bild"),
-    ("3. The Stretch", "3. Lo stretch", "3. El estirado", "3. L'étirement", "3. Das Stretching"),
+    ("3. The Stretch", "3. Lo stretch", "3. El stretch", "3. Le stretch", "3. Das Stretching"),
     (
         "32-bit or 64-bit float, 16-bit or 8-bit integer samples",
         "Campioni float a 32 o 64 bit, interi a 16 o 8 bit",
@@ -1014,6 +1098,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Alle weiteren Öffnen- und Speichern-Vorgänge verwenden standardmäßig den Projektordner",
     ),
     (
+        "An image B of another size is shown scaled to the size of A.",
+        "Un'immagine B di un'altra dimensione è mostrata scalata alla dimensione di A.",
+        "Una imagen B de otro tamaño se muestra escalada al tamaño de A.",
+        "Une image B d'une autre taille est affichée mise à l'échelle de A.",
+        "Ein Bild B anderer Größe wird auf die Größe von A skaliert angezeigt.",
+    ),
+    (
         "Applies morphological operations (Erosion, Dilation, Opening, Closing, Gradient, Top Hat, Black Hat) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.",
         "Applica operazioni morfologiche (erosione, dilatazione, apertura, chiusura, gradiente, top hat, black hat) per modificare forma e dimensione delle strutture dell'immagine, come le stelle. Utile per ridurre le stelle o esaltare i dettagli fini.",
         "Aplica operaciones morfológicas (erosión, dilatación, apertura, cierre, gradiente, top hat, black hat) para modificar la forma y el tamaño de las estructuras de la imagen, como las estrellas. Útil para reducir estrellas o realzar los detalles finos.",
@@ -1167,8 +1258,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.",
         "Segui questi passaggi in ordine. L'ordine è importante: ogni passaggio prepara i dati per il successivo e alcuni strumenti funzionano solo su dati lineari, prima dello stretch.",
-        "Sigue estos pasos en orden. El orden importa: cada paso prepara los datos para el siguiente y algunas herramientas solo funcionan con datos lineales, antes del estirado.",
-        "Suivez ces étapes dans l'ordre. L'ordre compte : chaque étape prépare les données pour la suivante et certains outils ne fonctionnent que sur des données linéaires, avant l'étirement.",
+        "Sigue estos pasos en orden. El orden importa: cada paso prepara los datos para el siguiente y algunas herramientas solo funcionan con datos lineales, antes del stretch.",
+        "Suivez ces étapes dans l'ordre. L'ordre compte : chaque étape prépare les données pour la suivante et certains outils ne fonctionnent que sur des données linéaires, avant le stretch.",
         "Führen Sie diese Schritte der Reihe nach aus. Die Reihenfolge ist wichtig: Jeder Schritt bereitet die Daten für den nächsten vor, und manche Werkzeuge arbeiten nur mit linearen Daten, also vor dem Stretching.",
     ),
     (
@@ -1186,11 +1277,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Zur Fehlersuche öffnen Sie über das Menü Hilfe die Aktualisierungsinformationen oder den Protokollordner der Sitzung.",
     ),
     (
-        "Global light and color adjustments on one view, with a live preview:",
-        "Regolazioni globali di luce e colore su una vista, con anteprima in tempo reale:",
-        "Ajustes globales de luz y color en una vista, con vista previa en tiempo real:",
-        "Réglages globaux de lumière et de couleur sur une vue, avec aperçu en direct :",
-        "Globale Licht- und Farbanpassungen an einer Ansicht, mit Live-Vorschau:",
+        "Global light and color adjustments on one view, with a preview:",
+        "Regolazioni globali di luce e colore su una vista, con anteprima:",
+        "Ajustes globales de luz y color en una vista, con vista previa:",
+        "Réglages globaux de lumière et de couleur sur une vue, avec aperçu :",
+        "Globale Licht- und Farbanpassungen an einer Ansicht, mit Vorschau:",
     ),
     (
         "Help and Command Discovery",
@@ -1404,6 +1495,20 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Legen Sie den Grad des polynomialen Hintergrundmodells fest, mit optionaler radialer Verfeinerung (RBF)",
     ),
     (
+        "Shows two open images on one canvas, with the same zoom, pan and stretch.",
+        "Mostra due immagini aperte sulla stessa area, con lo stesso zoom, la stessa posizione e lo stesso stretch.",
+        "Muestra dos imágenes abiertas en la misma área, con el mismo zoom, la misma posición y el mismo stretch.",
+        "Montre deux images ouvertes sur la même zone, avec le même zoom, la même position et le même stretch.",
+        "Zeigt zwei geöffnete Bilder auf derselben Fläche, mit demselben Zoom, derselben Position und demselben Stretch.",
+    ),
+    (
+        "Smart telescopes: Seestar_Preprocessing and Dwarf_Preprocessing stack the lights of a Seestar or of a DWARF without calibration frames; the Stacking window offers them when it recognises the frames from their header",
+        "Telescopi smart: Seestar_Preprocessing e Dwarf_Preprocessing impilano i light di un Seestar o di un DWARF senza frame di calibrazione; la finestra Stacking li propone quando riconosce i fotogrammi dall'header",
+        "Telescopios inteligentes: Seestar_Preprocessing y Dwarf_Preprocessing apilan los lights de un Seestar o de un DWARF sin fotogramas de calibración; la ventana Stacking los propone cuando reconoce los fotogramas por su cabecera",
+        "Télescopes intelligents : Seestar_Preprocessing et Dwarf_Preprocessing empilent les lights d'un Seestar ou d'un DWARF sans images de calibration ; la fenêtre Stacking les propose quand elle reconnaît les images par leur en-tête",
+        "Smart-Teleskope: Seestar_Preprocessing und Dwarf_Preprocessing stacken die Lights eines Seestar oder eines DWARF ohne Kalibrierbilder; das Stacking-Fenster schlägt sie vor, wenn es die Bilder an ihrem Header erkennt",
+    ),
+    (
         "Specialist processing also includes narrowband mixing, curve and stretch adjustments, background and gradient correction, structure enhancement, star-layer composition, and color grading.",
         "Gli strumenti specialistici includono anche la miscelazione a banda stretta, regolazioni di curve e stretch, correzione di fondo e gradienti, miglioramento della struttura, composizione dei livelli stellari e gradazione del colore.",
         "El procesamiento especializado también incluye mezcla de banda estrecha, ajustes de curvas y stretch, corrección del fondo y los gradientes, realce de estructura, composición de capas estelares y gradación de color.",
@@ -1420,8 +1525,8 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Subtracts the black floor of the image: its minimum, a low percentile or the first non-zero value, per channel or on all channels together. Useful before stretching to ensure true black levels.",
         "Sottrae il livello del nero dell'immagine: il minimo, un percentile basso o il primo valore non nullo, per canale o su tutti i canali insieme. Utile prima dello stretch per ottenere neri reali.",
-        "Resta el nivel de negro de la imagen: su mínimo, un percentil bajo o el primer valor no nulo, por canal o en todos los canales juntos. Útil antes del estirado para obtener negros reales.",
-        "Soustrait le plancher noir de l'image : son minimum, un percentile bas ou la première valeur non nulle, par canal ou sur tous les canaux ensemble. Utile avant l'étirement pour obtenir de vrais noirs.",
+        "Resta el nivel de negro de la imagen: su mínimo, un percentil bajo o el primer valor no nulo, por canal o en todos los canales juntos. Útil antes del stretching para obtener negros reales.",
+        "Soustrait le plancher noir de l'image : son minimum, un percentile bas ou la première valeur non nulle, par canal ou sur tous les canaux ensemble. Utile avant le stretching pour obtenir de vrais noirs.",
         "Zieht den Schwarzwert des Bildes ab: sein Minimum, ein niedriges Perzentil oder den ersten Wert ungleich null, pro Kanal oder für alle Kanäle gemeinsam. Nützlich vor dem Strecken für echte Schwarzwerte.",
     ),
     (
@@ -1459,6 +1564,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "La consola de la izquierda muestra los mensajes de la aplicación y de los comandos que escribes en ella. Conversión, calibración, registro, apilado, apilado planetario, scripts y las demás herramientas con consola propia guardan su registro en su ventana, línea a línea mientras trabajan.",
         "La console de gauche affiche les messages de l'application et des commandes que vous y saisissez. Conversion, calibration, alignement, empilement, empilement planétaire, scripts et les autres outils dotés de leur propre console gardent leur journal dans leur fenêtre, ligne par ligne pendant le travail.",
         "Die Konsole links zeigt die Meldungen der Anwendung und der dort eingegebenen Befehle. Konvertierung, Kalibrierung, Registrierung, Stacking, Planeten-Stacking, Skripte und die anderen Werkzeuge mit eigener Konsole führen ihr Protokoll in ihrem eigenen Fenster, Zeile für Zeile während der Arbeit.",
+    ),
+    (
+        "The frames play in the window before they are written; Export asks where to save them.",
+        "I fotogrammi scorrono nella finestra prima di essere scritti; Esporta chiede dove salvarli.",
+        "Los fotogramas se reproducen en la ventana antes de escribirse; Exportar pregunta dónde guardarlos.",
+        "Les images défilent dans la fenêtre avant d'être écrites ; Exporter demande où les enregistrer.",
+        "Die Bilder laufen im Fenster ab, bevor sie geschrieben werden; Exportieren fragt, wo sie gespeichert werden.",
     ),
     (
         "The Help menu opens the welcome guide, update information, and log folder. Use the tool search or full command list to locate any available command by name.",
@@ -1608,6 +1720,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Escribe y ejecuta scripts de procesamiento personalizados (.atsf):",
         "Écrivez et exécutez des scripts de traitement personnalisés (.atsf) :",
         "Schreiben und starten Sie eigene Verarbeitungsskripte (.atsf):",
+    ),
+    (
+        "Writes a list of frames as an animated GIF, APNG or WebP, for the Sun, the Moon, a comet or a timelapse.",
+        "Scrive una serie di fotogrammi come GIF, APNG o WebP animata, per il Sole, la Luna, una cometa o un timelapse.",
+        "Escribe una serie de fotogramas como GIF, APNG o WebP animado, para el Sol, la Luna, un cometa o un timelapse.",
+        "Écrit une série d'images en GIF, APNG ou WebP animé, pour le Soleil, la Lune, une comète ou un timelapse.",
+        "Schreibt eine Folge von Bildern als animiertes GIF, APNG oder WebP, für die Sonne, den Mond, einen Kometen oder einen Zeitraffer.",
     ),
     (
         "Writes several images into one multi-extension FITS file:",

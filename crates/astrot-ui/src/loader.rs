@@ -22,7 +22,8 @@
 // -----------------------------------------------------------------------------
 
 //! Images opened without blocking the interface, the way the reference does it (`MainWindow::openFile`,
-//! `MainWindow::dropEvent`): the files are read on background threads (one per core but one), the
+//! `MainWindow::dropEvent`): the files are read on background threads (one per core but one, a
+//! single one when the batch holds a large file), the
 //! results wait in a queue, and the interface shows one of them every 50 ms
 //! (`m_imageDisplayTimer`), so a selection of large files never freezes the window.
 
@@ -32,6 +33,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use astrot_core::Image;
+
+/// The size from which a file of a batch is read alone, 128 MB.
+const LARGE_FILE: u64 = 128 << 20;
 
 /// The interval of the reference's display timer between two images of a batch.
 pub const DISPLAY_INTERVAL: f64 = 0.05;
@@ -98,7 +102,14 @@ impl Loader {
         }
         self.total += paths.len();
         self.in_flight += paths.len();
-        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1).min(paths.len());
+        // Large frames are read one after the other: several of them at once take the memory and
+        // the cores the window needs to show the first, and every image arrives later.
+        let large = paths.iter().any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= LARGE_FILE));
+        let workers = if large {
+            1
+        } else {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1).min(paths.len())
+        };
         let queue = Arc::new(Mutex::new(VecDeque::from(paths)));
         for _ in 0..workers {
             let (queue, tx) = (queue.clone(), self.tx.clone());

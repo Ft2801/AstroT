@@ -30,9 +30,9 @@ use serde_json::Value;
 
 use crate::theme::PALETTE;
 
-/// The depth of the table the panel draws: `ScriptHistogram::setData` feeds `computeHistogram`
-/// bins, and the GHS curve is "more" than the 256 of an MTF table, so both are sampled here.
-pub const BINS: usize = 256;
+/// The depth of the histograms and of the curve the panel draws: fine enough for the dark end of
+/// a linear frame, where the stretch spreads a few hundredths of the range over the whole plot.
+pub const BINS: usize = crate::histplot::BINS;
 
 /// The number of bins of the clipping histograms, the one the `ghs` command measures on.
 pub const CLIP_BINS: usize = 1024;
@@ -144,18 +144,32 @@ pub fn curve_lut(params: &GhtParams, bins: usize) -> Vec<f32> {
 /// The clipping statistics of the frame under `params`: the samples under LP, the ones over HP
 /// and the size of every channel, counted on [`CLIP_BINS`] bins as the `ghs` command does.
 pub fn clip_counts(image: &Image, params: &GhtParams) -> ([u64; 3], [u64; 3], [u64; 3]) {
+    clip_counts_of(&clip_histograms(image), params)
+}
+
+/// The [`CLIP_BINS`] histograms of the first three channels [`clip_counts`] reads.
+fn clip_histograms(image: &Image) -> Vec<Vec<u64>> {
+    image
+        .planes()
+        .take(3)
+        .map(|plane| astrot_stats::Histogram::new(plane, CLIP_BINS, 0.0, 1.0).map(|h| h.bins).unwrap_or_default())
+        .collect()
+}
+
+/// [`clip_counts`] read off histograms measured once per frame.
+fn clip_counts_of(histograms: &[Vec<u64>], params: &GhtParams) -> ([u64; 3], [u64; 3], [u64; 3]) {
     let mut below = [0u64; 3];
     let mut above = [0u64; 3];
     let mut total = [0u64; 3];
     let lp_bin = (params.lp.clamp(0.0, 1.0) * (CLIP_BINS - 1) as f32) as usize;
     let hp_bin = (params.hp.clamp(0.0, 1.0) * (CLIP_BINS - 1) as f32) as usize;
-    for (channel, plane) in image.planes().enumerate().take(3) {
-        let Some(histogram) = astrot_stats::Histogram::new(plane, CLIP_BINS, 0.0, 1.0) else {
+    for (channel, bins) in histograms.iter().enumerate().take(3) {
+        if bins.is_empty() {
             continue;
-        };
-        below[channel] = histogram.bins.iter().take(lp_bin.min(histogram.bins.len())).sum();
-        above[channel] = histogram.bins.iter().skip((hp_bin + 1).min(histogram.bins.len())).sum();
-        total[channel] = histogram.total();
+        }
+        below[channel] = bins.iter().take(lp_bin.min(bins.len())).sum();
+        above[channel] = bins.iter().skip((hp_bin + 1).min(bins.len())).sum();
+        total[channel] = bins.iter().sum();
     }
     (below, above, total)
 }
@@ -165,7 +179,11 @@ pub fn clip_counts(image: &Image, params: &GhtParams) -> ([u64; 3], [u64; 3], [u
 /// measured on a nearest-neighbour copy of at most 2048 pixels on the long side, so the line
 /// follows the sliders.
 pub fn stretched_clip(image: &Image, params: &GhtParams) -> (f64, f64) {
-    let mut copy = crate::mdi::proxy_image(image, 2048).unwrap_or_else(|| image.clone());
+    stretched_clip_of(crate::mdi::proxy_image(image, 2048).unwrap_or_else(|| image.clone()), params)
+}
+
+/// [`stretched_clip`] on the copy of the frame it measures.
+fn stretched_clip_of(mut copy: Image, params: &GhtParams) -> (f64, f64) {
     if astrot_stretch::ght::apply_unchecked(&mut copy, params).is_err() {
         return (0.0, 0.0);
     }
@@ -193,6 +211,33 @@ pub struct PanelCache {
     signature: u64,
     ghost: Vec<Vec<u32>>,
     data: PanelData,
+    /// What the clipping statistics read of the frame, measured once per revision: the
+    /// histograms of [`clip_counts`] and the copy of [`stretched_clip`].
+    clip_histograms: Vec<Vec<u64>>,
+    clip_copy: Option<Image>,
+    clip_sample: Option<Image>,
+    /// The values the statistics were measured with at the size of the copy.
+    settled_signature: u64,
+    /// The measures of a new frame, worked out on a thread of their own: the frame they are
+    /// of and where they arrive. The panel keeps the previous ones meanwhile.
+    pending: Option<(u64, u64, std::sync::mpsc::Receiver<FrameMeasures>)>,
+}
+
+/// What the panel measures once per frame.
+#[derive(Debug)]
+struct FrameMeasures {
+    histogram: Vec<Vec<u32>>,
+    clip_histograms: Vec<Vec<u64>>,
+    clip_copy: Image,
+    clip_sample: Option<Image>,
+}
+
+impl FrameMeasures {
+    fn of(image: &Image) -> Self {
+        let clip_copy = crate::mdi::proxy_image(image, 2048).unwrap_or_else(|| image.clone());
+        let clip_sample = crate::mdi::proxy_image(&clip_copy, 1024);
+        Self { histogram: histogram(image, BINS), clip_histograms: clip_histograms(image), clip_copy, clip_sample }
+    }
 }
 
 impl PanelCache {
@@ -218,36 +263,74 @@ impl PanelCache {
     ///
     /// The ghost is the histogram of the frame as it was when the dialog first saw it: after an
     /// Apply the live histogram is the stretched one and the ghost is the frame it came from.
-    /// With `settled` false (a slider or a marker is being dragged) only the curve follows the
-    /// values: the clipping counts of the whole frame wait for the release.
-    pub fn refresh(&mut self, doc: u64, revision: u64, image: &Image, values: &Value, settled: bool) -> &PanelData {
+    /// With `settled` false (a slider or a marker is being dragged) the clipping share of the
+    /// stretched frame is read on a smaller copy and measured again on release.
+    pub fn refresh(
+        &mut self,
+        doc: u64,
+        revision: u64,
+        image: &std::sync::Arc<Image>,
+        values: &Value,
+        settled: bool,
+        wake: Option<egui::Context>,
+    ) -> &PanelData {
         let signature = Self::signature(values);
         let same_frame = self.doc == Some(doc) && self.revision == revision;
-        if self.doc != Some(doc) {
-            self.ghost.clear();
-        }
         if !same_frame {
+            let arrived = match &self.pending {
+                Some((d, r, rx)) if *d == doc && *r == revision => match rx.try_recv() {
+                    Ok(measures) => Some(measures),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return &self.data,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(FrameMeasures::of(image)),
+                },
+                _ => {
+                    // the frame is measured on a thread of its own; the panel keeps what it shows
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let frame = image.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::mdi::in_background(|| FrameMeasures::of(&frame)));
+                        if let Some(ctx) = wake {
+                            ctx.request_repaint();
+                        }
+                    });
+                    self.pending = Some((doc, revision, rx));
+                    return &self.data;
+                }
+            };
+            let Some(measures) = arrived else { return &self.data };
+            self.pending = None;
+            if self.doc != Some(doc) {
+                self.ghost.clear();
+            }
             self.revision = revision;
             self.doc = Some(doc);
-            let live = histogram(image, BINS);
             if self.ghost.is_empty() {
-                self.ghost = live.clone();
+                self.ghost = measures.histogram.clone();
             }
-            self.data.per_channel = live;
+            self.data.per_channel = measures.histogram;
+            self.clip_histograms = measures.clip_histograms;
+            self.clip_sample = measures.clip_sample.or_else(|| Some(measures.clip_copy.clone()));
+            self.clip_copy = Some(measures.clip_copy);
+            self.settled_signature = 0;
             self.signature = 0; // the statistics are measured again with the new frame
         }
-        if self.signature != signature {
+        if self.signature != signature || (settled && self.settled_signature != signature) {
             let params = params_from_values(values);
             self.data.curve = curve_lut(&params, BINS);
-            if !settled {
-                return &self.data;
-            }
-            let (below, above, total) = clip_counts(image, &params);
+            let (below, above, total) = clip_counts_of(&self.clip_histograms, &params);
             self.data.below = below;
             self.data.above = above;
             self.data.total = total;
-            self.data.stretched_clip = stretched_clip(image, &params);
+            // while a slider moves the share is read on a quarter of the copy
+            let copy = if settled { self.clip_copy.as_ref() } else { self.clip_sample.as_ref() };
+            self.data.stretched_clip = match copy {
+                Some(copy) => stretched_clip_of(copy.clone(), &params),
+                None => stretched_clip(image, &params),
+            };
             self.signature = signature;
+            if settled {
+                self.settled_signature = signature;
+            }
         }
         self.data.ghost.clone_from(&self.ghost);
         &self.data
@@ -321,11 +404,21 @@ pub fn layout_markers(rect: Rect, data: &PanelData, state: &PanelState, markers:
     // are scaled to leave room for the line, as the widget does with its curve overlay.
     let plot = rect.shrink2(Vec2::new(2.0, 2.0));
     let peak = data.per_channel.iter().chain(&data.ghost).flat_map(|bins| bins.iter().copied()).max().unwrap_or(0);
-    let bins = data.per_channel.iter().map(Vec::len).max().unwrap_or(0);
-    if bins > 0 {
-        let width = plot.width() / bins as f32;
-        for (channel, counts) in data.per_channel.iter().enumerate() {
+    let _ = peak;
+    // one column per pixel of the plot, each adding the bins it covers
+    let cols = plot.width().max(1.0) as usize;
+    let width = plot.width() / cols as f32;
+    let to_columns = |counts: &Vec<u32>| -> Vec<u32> {
+        let as_f: Vec<f32> = counts.iter().map(|c| *c as f32).collect();
+        crate::histplot::columns(&as_f, None, (0.0, 1.0), cols).into_iter().map(|v| v.round() as u32).collect()
+    };
+    let live: Vec<Vec<u32>> = data.per_channel.iter().map(to_columns).collect();
+    let ghost: Vec<Vec<u32>> = data.ghost.iter().map(to_columns).collect();
+    let peak = live.iter().chain(&ghost).flat_map(|c| c.iter().copied()).max().unwrap_or(0);
+    for (list, layers, fade) in [(&mut paint.bars, &live, false), (&mut paint.ghost, &ghost, true)] {
+        for (channel, counts) in layers.iter().enumerate() {
             let colour = channel_colour(channels, channel);
+            let colour = if fade { colour.gamma_multiply(0.35) } else { colour };
             for (i, count) in counts.iter().enumerate() {
                 let height = bar_fraction(*count, peak, state.log_scale) * plot.height() * 0.85;
                 if height <= 0.0 {
@@ -333,19 +426,7 @@ pub fn layout_markers(rect: Rect, data: &PanelData, state: &PanelState, markers:
                 }
                 let x0 = plot.left() + i as f32 * width;
                 let bar = Rect::from_min_max(Pos2::new(x0, plot.bottom() - height), Pos2::new(x0 + width.max(1.0), plot.bottom()));
-                paint.bars.push((bar, colour));
-            }
-        }
-        for (channel, counts) in data.ghost.iter().enumerate() {
-            let colour = channel_colour(channels, channel).gamma_multiply(0.35);
-            for (i, count) in counts.iter().enumerate() {
-                let height = bar_fraction(*count, peak, state.log_scale) * plot.height() * 0.85;
-                if height <= 0.0 {
-                    continue;
-                }
-                let x0 = plot.left() + i as f32 * width;
-                let bar = Rect::from_min_max(Pos2::new(x0, plot.bottom() - height), Pos2::new(x0 + width.max(1.0), plot.bottom()));
-                paint.ghost.push((bar, colour));
+                list.push((bar, colour));
             }
         }
     }

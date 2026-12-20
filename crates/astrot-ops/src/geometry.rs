@@ -34,6 +34,7 @@
 
 use crate::cvresize::{CvDepth, CvInterp, cv_resize};
 use astrot_core::{Error, Image, Rect, Result};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Crop to a rectangle (the reference frame).
@@ -45,11 +46,15 @@ pub fn crop(img: &Image, r: Rect) -> Result<Image> {
 pub fn mirror_x(img: &mut Image) {
     let w = img.width();
     let h = img.height();
+    if w == 0 {
+        return;
+    }
     for plane in img.planes_mut() {
-        for y in 0..h / 2 {
-            let (top, bottom) = plane.split_at_mut((h - 1 - y) * w);
-            top[y * w..y * w + w].swap_with_slice(&mut bottom[..w]);
-        }
+        // row y and row h-1-y trade places, the pairs on every core; an odd middle row stays
+        let half = h / 2;
+        let (top, rest) = plane.split_at_mut(half * w);
+        let bottom = &mut rest[(h - 2 * half) * w..];
+        top.par_chunks_mut(w).zip(bottom.par_chunks_mut(w).rev()).for_each(|(a, b)| a.swap_with_slice(b));
     }
 }
 
@@ -66,7 +71,16 @@ pub fn mirror_y(img: &mut Image) {
 /// Rotate 180°.
 pub fn rotate180(img: &mut Image) {
     for plane in img.planes_mut() {
-        plane.reverse();
+        // the reversal of the plane, its two halves swapped on every core
+        let half = plane.len() / 2;
+        let (a, rest) = plane.split_at_mut(half);
+        let skip = rest.len() - half;
+        let b = &mut rest[skip..];
+        a.par_chunks_mut(1 << 14).zip(b.par_rchunks_mut(1 << 14)).for_each(|(x, y)| {
+            for (p, q) in x.iter_mut().zip(y.iter_mut().rev()) {
+                std::mem::swap(p, q);
+            }
+        });
     }
 }
 
@@ -420,6 +434,27 @@ mod tests {
 
     fn grid(w: usize, h: usize) -> Image {
         Image::from_planar(w, h, 1, (0..w * h).map(|v| v as f32).collect()).unwrap()
+    }
+
+    /// The flips worked out on every core move every sample where the plain loop puts it, for
+    /// even and odd sizes and frames larger than one block.
+    #[test]
+    fn the_parallel_flips_are_the_plain_ones() {
+        for (w, h, c) in [(1, 1, 1), (3, 2, 1), (5, 7, 3), (333, 201, 3), (1000, 77, 1)] {
+            let img = Image::from_planar(w, h, c, (0..w * h * c).map(|v| v as f32).collect()).unwrap();
+            let mut flipped = img.clone();
+            mirror_x(&mut flipped);
+            let mut turned = img.clone();
+            rotate180(&mut turned);
+            for (ch, (plane, (f, t))) in img.planes().zip(flipped.planes().zip(turned.planes())).enumerate() {
+                for y in 0..h {
+                    for x in 0..w {
+                        assert_eq!(f[(h - 1 - y) * w + x], plane[y * w + x], "mirror {w}x{h} channel {ch}");
+                        assert_eq!(t[(h - 1 - y) * w + (w - 1 - x)], plane[y * w + x], "rotate {w}x{h} channel {ch}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

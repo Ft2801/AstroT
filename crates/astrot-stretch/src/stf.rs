@@ -45,22 +45,12 @@ pub const DEFAULT_TARGET_BG: f32 = 0.25;
 fn plan_median_mad(plane: &[f32], ushort: bool) -> Option<(f32, f32)> {
     use astrot_stats::robust;
     if ushort {
-        let mut words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).filter(|&w| w != 0).collect();
-        if words.is_empty() {
-            return None;
-        }
-        let median = robust::histogram_median_u16(&mut words.clone());
-        let m = robust::mad_u16(&words, median);
-        words.clear();
+        let words: Vec<u16> = plane.par_iter().map(|&v| robust::word_of(v)).filter(|&w| w != 0).collect();
+        let (median, m) = robust::median_mad_u16_par(&words)?;
         let norm = 65535.0f32;
         return Some(((median as f32) / norm, m / norm));
     }
-    let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
-    if good.is_empty() {
-        return None;
-    }
-    let median = robust::histogram_median_f32(&good);
-    let m = robust::mad_f32(&good, median);
+    let (median, m) = robust::median_mad_f32_par(plane, |v| v != 0.0)?;
     Some((median as f32, m as f32))
 }
 
@@ -162,6 +152,51 @@ mod tests {
         };
         let data = (0..w * h * c).map(|_| bg + sigma * ((0..12).map(|_| next()).sum::<f32>() - 6.0)).collect();
         Image::from_planar(w, h, c, data).unwrap()
+    }
+
+    /// The statistics of every channel of a colour frame, worked out on every core, are the
+    /// sequential ones: the linked and the unlinked stretch keep their numbers, in 32 and 16 bits.
+    #[test]
+    fn the_stretch_of_every_channel_keeps_its_statistics() {
+        use astrot_stats::robust;
+        let base = noisy(700, 500, 3, 0.05, 0.004);
+        // zeros and NaN are left out of the statistics
+        let data: Vec<f32> = base
+            .data()
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                if i % 37 == 0 {
+                    0.0
+                } else if i % 101 == 0 {
+                    f32::NAN
+                } else {
+                    *v
+                }
+            })
+            .collect();
+        let img = Image::from_planar(700, 500, 3, data).unwrap();
+        let planes: Vec<&[f32]> = img.planes().collect();
+        let sequential: Vec<(f32, f32)> = planes
+            .iter()
+            .map(|p| {
+                let good: Vec<f32> = p.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
+                let median = robust::histogram_median_f32(&good);
+                (median as f32, robust::mad_f32(&good, median) as f32)
+            })
+            .collect();
+        let words_sequential: Vec<(f32, f32)> = planes
+            .iter()
+            .map(|p| {
+                let words: Vec<u16> = p.iter().map(|&v| robust::word_of(v)).filter(|&w| w != 0).collect();
+                let median = robust::histogram_median_u16(&mut words.clone());
+                ((median as f32) / 65535.0, robust::mad_u16(&words, median) / 65535.0)
+            })
+            .collect();
+        for (c, plane) in planes.iter().enumerate() {
+            assert_eq!(plan_median_mad(plane, false), Some(sequential[c]), "channel {c}");
+            assert_eq!(plan_median_mad(plane, true), Some(words_sequential[c]), "channel {c} in 16 bits");
+        }
     }
 
     #[test]

@@ -630,6 +630,7 @@ impl Engine {
         let aliased = self.with_alias_params(name, params)?;
         let params = &aliased;
         limits::publish(&self.prefs);
+        commands::publish_fftw(self);
         let spec = self.find(name).ok_or_else(|| Error::UnknownCommand(name.to_string()))?;
         let (canon, needs, records, exec) = (spec.name, spec.needs_image, spec.records_history, spec.exec);
         if needs && self.image.is_none() {

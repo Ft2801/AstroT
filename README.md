@@ -74,7 +74,8 @@ To run a preprocessing script, put the frames in folders named `biases`, `darks`
 Run Script and pick a script such as `OSC_Preprocessing` (colour cameras) or `Mono_Preprocessing`.
 For a mosaic, `OSC_Mosaic_Preprocessing` and `Mono_Mosaic_Preprocessing` place every panel on the sky
 by plate solving and blend their edges: the lights need approximate coordinates, focal length and
-pixel size in their header. The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
+pixel size in their header. For a Seestar or a DWARF, `Seestar_Preprocessing` and `Dwarf_Preprocessing`
+need only the lights, and the Stacking window offers them when it recognises the frames. The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
 Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
 

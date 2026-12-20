@@ -190,6 +190,21 @@ pub(crate) fn pref_int(e: &Engine, name: &str) -> i64 {
     pref_value(e, name).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
+/// Hands the FFTW preferences to the transforms: the planner flags of `core.fftwf_strategy`
+/// (raw FFTW flags, 0 = `FFTW_MEASURE`), the time limit of `core.fftw_timelimit` and the
+/// threads of `core.fftw_multithreaded`.
+pub(crate) fn publish_fftw(e: &Engine) {
+    let strategy = u32::try_from(pref_int(e, "core.fftwf_strategy")).unwrap_or(0);
+    let timelimit = pref_value(e, "core.fftw_timelimit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(60.0);
+    astrot_ops::fftwf::configure(strategy, timelimit, pref_bool(e, "core.fftw_multithreaded"));
+}
+
+/// The kernel size from which the deconvolutions convolve in the Fourier domain
+/// (`core.fftw_conv_fft_cutoff`, 15 by default).
+pub(crate) fn fft_cutoff(e: &Engine) -> usize {
+    usize::try_from(pref_int(e, "core.fftw_conv_fft_cutoff")).unwrap_or(15)
+}
+
 fn print_setting(e: &Engine, s: &S, details: bool) -> String {
     let mut out = format!("{}.{} = {}", s.group, s.key, current_value(e, s).unwrap_or_else(|| "(not set)".into()));
     if details {

@@ -46,6 +46,7 @@ mod console;
 mod macmenu;
 #[cfg(target_os = "macos")]
 mod macopen;
+mod winfade;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -72,6 +73,13 @@ struct AstroTWindow {
     /// same 800 ms `OutQuad` fade used by the startup splash and send `ViewportCommand::Close`
     /// only after it finishes.
     closing_since: Option<f64>,
+    /// The close fade runs on the opacity of the whole window (title bar included), not on the
+    /// painted content.
+    native_fade: bool,
+    /// The opacity of the opening fade of the main window while it runs, and whether it is the
+    /// opacity of the whole window.
+    opening: Option<f32>,
+    native_opening: bool,
     /// The text console: the log, and the commands typed in it.
     console: console::Console,
 }
@@ -264,7 +272,7 @@ fn fade_painted_layers(ctx: &egui::Context, opacity: f32) {
 }
 
 impl eframe::App for AstroTWindow {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
         for f in macopen::take() {
@@ -300,13 +308,41 @@ impl eframe::App for AstroTWindow {
             self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
         }
         self.tick_waits(&ctx);
+        // `MainWindow::startFadeIn`: the main window comes up from transparent over 800 ms
+        // (OutQuad), the whole window with its title bar where the platform has a window
+        // opacity, the painted content otherwise.
+        let opening = self
+            .app
+            .splash
+            .as_ref()
+            .filter(|s| matches!(s.phase(), astrot_ui::splash::Phase::MainFadeIn))
+            .map(|s| s.main_opacity(self.app.time));
+        match opening {
+            Some(opacity) => {
+                self.native_opening = winfade::set_window_opacity(frame, opacity);
+                if !self.native_opening {
+                    fade_painted_layers(&ctx, opacity);
+                }
+                ctx.request_repaint();
+            }
+            None if self.opening.is_some() && self.native_opening => {
+                winfade::set_window_opacity(frame, 1.0);
+            }
+            None => {}
+        }
+        self.opening = opening;
         // `MainWindow::startFadeOut`: the window opacity runs from 1 to 0 (800 ms OutQuad) and
         // the application quits once it is invisible. The window is transparent (it opened as
         // the splash), so every layer painted this frame is multiplied by the opacity and the
         // clear colour goes transparent with it: the close the system animates is then of an
         // invisible window, and no second fade shows.
         if let Some(opacity) = self.closing_opacity() {
-            fade_painted_layers(&ctx, opacity);
+            // `setWindowOpacity` of the reference: the whole window fades, its title bar too.
+            // Where the platform has no window opacity the painted content fades instead.
+            self.native_fade = winfade::set_window_opacity(frame, opacity);
+            if !self.native_fade {
+                fade_painted_layers(&ctx, opacity);
+            }
             if opacity <= 0.0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
@@ -320,7 +356,9 @@ impl eframe::App for AstroTWindow {
             return [0.0; 4];
         }
         let [r, g, b, a] = visuals.panel_fill.to_normalized_gamma_f32();
-        let k = self.closing_opacity().unwrap_or(1.0);
+        let closing = if self.native_fade { 1.0 } else { self.closing_opacity().unwrap_or(1.0) };
+        let opening = if self.native_opening { 1.0 } else { self.opening.unwrap_or(1.0) };
+        let k = closing * opening;
         [r * k, g * k, b * k, a * k]
     }
 
@@ -405,7 +443,17 @@ fn main() -> eframe::Result {
             #[cfg(target_os = "macos")]
             macopen::set_context(cc.egui_ctx.clone());
             let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
-            Ok(Box::new(AstroTWindow { app, jobs, queued: Vec::new(), waiting_frames: Vec::new(), closing_since: None, console }))
+            Ok(Box::new(AstroTWindow {
+                app,
+                jobs,
+                queued: Vec::new(),
+                waiting_frames: Vec::new(),
+                closing_since: None,
+                native_fade: false,
+                opening: None,
+                native_opening: false,
+                console,
+            }))
         }),
     );
     // The programs AstroT started (installs, external tools, scripts) end with it.

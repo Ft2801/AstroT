@@ -145,6 +145,10 @@ pub enum WindowKind {
     LiveStack(Box<crate::livestack::LiveStackForm>),
     /// The reference Function Bundles, View Bundles and Workflow Assistant, in one window.
     Bundles(Box<crate::bundles::BundlesForm>),
+    /// Two open images on one canvas: swipe, side by side or their difference.
+    Compare(Box<crate::compare::CompareForm>),
+    /// The Export Animation window.
+    AnimExport(Box<crate::animexport::AnimForm>),
     /// SPCC Spectral Viewer plotting the selected SED, filter, and sensor QE curves.
     SpectralViewer(Box<crate::spectralview::SpectralViewerState>),
     /// Isophote Viewer plotting the intensity, ellipticity and position-angle profiles of a fit.

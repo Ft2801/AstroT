@@ -1968,7 +1968,7 @@ Run a Python script with the interpreter of the machine
 rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]
 ```
 
-Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool
+Aberration Remover: the aberration taken away by an ONNX model run by the worker of the tool
 
 Also: `aberrationremover`. Needs a loaded image.
 

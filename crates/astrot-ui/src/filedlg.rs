@@ -267,6 +267,12 @@ pub(crate) fn save_text(title: &str, name: &str) -> Shown {
     Spec::new(Kind::Save, title, "", "").named(name).filter(crate::l10n::t("Text files"), &["txt", "dat", "csv"]).show()
 }
 
+/// A Save dialog for one format (an animation, a script): `ext` added to a name without an
+/// extension.
+pub(crate) fn save_as_format(title: &str, name: &str, label: &str, ext: &'static str) -> Shown {
+    Spec::new(Kind::Save, title, "", "").named(name).filter(label, &[ext]).extension(ext).show()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

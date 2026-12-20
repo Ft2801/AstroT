@@ -2203,34 +2203,16 @@ fn curves(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     // The histogram of the frame through the curve (`m_uiHist`), one filled area per channel.
     if let Some(hist) = &ctx.hist {
         let colours = [egui::Color32::from_rgb(255, 80, 80), egui::Color32::from_rgb(80, 255, 80), egui::Color32::from_rgb(80, 80, 255)];
-        let mut mapped: Vec<Vec<f32>> = Vec::new();
-        for bins in hist.iter() {
-            let n = bins.len().max(2);
-            let mut out = vec![0.0f32; n];
-            for (i, c) in bins.iter().enumerate() {
-                let y = astrot_color::color_math::spline_eval(i as f64 / (n - 1) as f64, &spline).clamp(0.0, 1.0);
-                out[(y * (n - 1) as f64).round() as usize] += c;
-            }
-            mapped.push(out);
-        }
-        let scale = |v: f32| if view.log { (1.0 + v).ln() } else { v };
-        let max = mapped.iter().flat_map(|b| b.iter()).map(|v| scale(*v)).fold(0.0f32, f32::max);
+        let scale = |v: f32| crate::histplot::scaled(v, view.log);
+        let cols = w.max(1.0) as usize;
+        let through = |x: f64| astrot_color::color_math::spline_eval(x, &spline);
+        let columns: Vec<Vec<f32>> = crate::parx::map_collect(&hist[..], |bins| {
+            crate::histplot::columns(bins, Some(&through), (0.0, 1.0), cols).into_iter().map(scale).collect()
+        });
+        let max = columns.iter().flat_map(|b| b.iter()).copied().fold(0.0f32, f32::max);
         if max > 0.0 {
-            let cols = w.max(1.0) as usize;
-            // Column heights of each channel, resampled to the width of the graph.
-            let heights: Vec<Vec<f32>> = mapped
-                .iter()
-                .map(|bins| {
-                    let n = bins.len();
-                    (0..cols)
-                        .map(|px| {
-                            let a = px * n / cols;
-                            let b = ((px + 1) * n / cols).max(a + 1).min(n);
-                            scale(bins[a..b].iter().copied().fold(0.0f32, f32::max)) / max * hh
-                        })
-                        .collect()
-                })
-                .collect();
+            // Column heights of each channel, one per pixel of the graph.
+            let heights: Vec<Vec<f32>> = columns.iter().map(|b| b.iter().map(|v| v / max * hh).collect()).collect();
             // `CompositionMode_Screen` of the fills (alpha 60 over black): every band of a column
             // gets the screen sum of the channels that cover it.
             let fill = |c: usize| colours[c % 3].linear_multiply(60.0 / 255.0);
@@ -2393,72 +2375,37 @@ fn draw_histogram_widget(
     }
     let cols = w.max(1.0) as usize;
     let at = |px: usize| x0 + (x1 - x0) * px as f64 / cols as f64;
-    let resample = |bins: &[f32]| -> Vec<f32> {
-        let n = bins.len();
-        if n == 0 {
-            return vec![0.0; cols];
-        }
-        (0..cols)
-            .map(|px| {
-                let a = ((at(px) * (n - 1) as f64) as usize).min(n - 1);
-                let b = ((at(px + 1) * (n - 1) as f64) as usize).clamp(a + 1, n);
-                bins[a..b].iter().copied().fold(0.0f32, f32::max)
-            })
-            .collect()
-    };
     if let Some(hist) = hist {
         // The ghost: the frame as the dialog opened on it.
-        let ghost: Vec<Vec<f32>> = crate::parx::map_collect(&hist[..], |b| resample(b));
+        let ghost: Vec<Vec<f32>> = crate::parx::map_collect(&hist[..], |b| crate::histplot::columns(b, None, (x0, x1), cols));
         let gmax = ghost.iter().flat_map(|b| b.iter()).copied().fold(0.0f32, f32::max);
-        if gmax > 0.0 {
-            for b in &ghost {
-                let line: Vec<egui::Pos2> =
-                    b.iter().enumerate().map(|(px, v)| egui::pos2(rect.min.x + px as f32, rect.max.y - v / gmax * h)).collect();
-                p.extend(egui::Shape::dashed_line(
-                    &line,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 100, 120)),
-                    1.0,
-                    2.0,
-                ));
-            }
+        for b in &ghost {
+            crate::histplot::paint(
+                &p,
+                rect,
+                b,
+                gmax,
+                egui::Color32::from_gray(100),
+                0,
+                Some(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 100, 120))),
+            );
         }
         // The frame through the transfer function, on the active channels.
         let mapped: Vec<Vec<f32>> = hist
             .iter()
             .enumerate()
             .map(|(c, bins)| {
-                if !mask.get(c).copied().unwrap_or(true) {
-                    return bins.clone();
-                }
-                let n = bins.len();
-                let mut out = vec![0.0f32; n];
-                for (i, v) in bins.iter().enumerate() {
-                    let y = lut(i as f64 / (n - 1) as f64).clamp(0.0, 1.0);
-                    out[(y * (n - 1) as f64).round() as usize] += v;
-                }
-                resample(&out)
+                let through: Option<&dyn Fn(f64) -> f64> = if mask.get(c).copied().unwrap_or(true) { Some(lut) } else { None };
+                crate::histplot::columns(bins, through, (x0, x1), cols)
             })
-            .map(|b| if b.len() == cols { b } else { resample(&b) })
             .collect();
         let max = mapped.iter().flat_map(|b| b.iter()).copied().fold(0.0f32, f32::max);
-        if max > 0.0 {
-            let mono = mapped.len() == 1;
-            let colours =
-                [egui::Color32::from_rgb(255, 80, 80), egui::Color32::from_rgb(80, 255, 80), egui::Color32::from_rgb(80, 80, 255)];
-            for (c, b) in mapped.iter().enumerate() {
-                let col = if mono { egui::Color32::WHITE } else { colours[c % 3] };
-                for (px, v) in b.iter().enumerate() {
-                    let x = rect.min.x + px as f32;
-                    let r = egui::Rect::from_min_max(egui::pos2(x, rect.max.y - v / max * h), egui::pos2(x + 1.0, rect.max.y));
-                    p.rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 60));
-                }
-                let line: Vec<egui::Pos2> =
-                    b.iter().enumerate().map(|(px, v)| egui::pos2(rect.min.x + px as f32, rect.max.y - v / max * h)).collect();
-                p.add(egui::Shape::line(
-                    line,
-                    egui::Stroke::new(1.2, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200)),
-                ));
-            }
+        let mono = mapped.len() == 1;
+        let colours = [egui::Color32::from_rgb(255, 80, 80), egui::Color32::from_rgb(80, 255, 80), egui::Color32::from_rgb(80, 80, 255)];
+        for (c, b) in mapped.iter().enumerate() {
+            let col = if mono { egui::Color32::WHITE } else { colours[c % 3] };
+            let line = egui::Stroke::new(1.2, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200));
+            crate::histplot::paint(&p, rect, b, max, col, 60, Some(line));
         }
     }
     p.line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
@@ -2667,12 +2614,16 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let show_curve = f.values.get("_hist_curve").and_then(Value::as_bool).unwrap_or(true);
     let show_grid = f.values.get("_hist_grid").and_then(Value::as_bool).unwrap_or(true);
     if let Some(data) = &ctx.ghs {
-        let to_f = |h: &Vec<Vec<u32>>| -> Vec<Vec<f32>> {
-            crate::parx::map_collect(&h[..], |b| b.iter().map(|v| if log { (1.0 + *v as f32).ln() } else { *v as f32 }).collect())
-        };
+        let to_f = |h: &Vec<Vec<u32>>| -> Vec<Vec<f32>> { crate::parx::map_collect(&h[..], |b| b.iter().map(|v| *v as f32).collect()) };
         let curve = data.curve.clone();
         let n = curve.len().max(2);
-        let lut = move |x: f64| curve.get(((x.clamp(0.0, 1.0)) * (n - 1) as f64).round() as usize).copied().unwrap_or(0.0) as f64;
+        // the curve between its samples
+        let lut = move |x: f64| {
+            let at = x.clamp(0.0, 1.0) * (n - 1) as f64;
+            let k = (at as usize).min(n - 2);
+            let (a, b) = (curve.get(k).copied().unwrap_or(0.0) as f64, curve.get(k + 1).copied().unwrap_or(0.0) as f64);
+            a + (b - a) * (at - k as f64)
+        };
         draw_histogram_layers(
             ui,
             rect,
@@ -2684,6 +2635,7 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 range: (x0, x0 + span),
                 grid: show_grid,
                 curve: show_curve,
+                log,
             },
         );
     } else {
@@ -2771,6 +2723,8 @@ struct HistLayers<'a> {
     range: (f64, f64),
     grid: bool,
     curve: bool,
+    /// Heights on `ln(1 + count)`.
+    log: bool,
 }
 
 /// `HistogramWidget::paintEvent` with a ghost and a base histogram of their own.
@@ -2797,71 +2751,42 @@ fn draw_histogram_layers(ui: &Ui, rect: egui::Rect, l: HistLayers) {
     let cols = w.max(1.0) as usize;
     let (x0, x1) = l.range;
     let at = |px: usize| x0 + (x1 - x0) * px as f64 / cols as f64;
-    let resample = |bins: &[f32]| -> Vec<f32> {
-        let n = bins.len();
-        if n == 0 {
-            return vec![0.0; cols];
-        }
-        (0..cols)
-            .map(|px| {
-                let a = ((at(px) * (n - 1) as f64) as usize).min(n - 1);
-                let b = ((at(px + 1) * (n - 1) as f64) as usize).clamp(a + 1, n);
-                bins[a..b].iter().copied().fold(0.0f32, f32::max)
-            })
-            .collect()
-    };
+    let log = l.log;
+    let heights = |b: Vec<f32>| -> Vec<f32> { b.into_iter().map(|v| crate::histplot::scaled(v, log)).collect() };
     if let Some(ghost) = l.ghost {
-        let g: Vec<Vec<f32>> = crate::parx::map_collect(&ghost[..], |b| resample(b));
+        let g: Vec<Vec<f32>> = crate::parx::map_collect(&ghost[..], |b| crate::histplot::columns(b, None, (x0, x1), cols));
+        let g: Vec<Vec<f32>> = g.into_iter().map(heights).collect();
         let gmax = g.iter().flat_map(|b| b.iter()).copied().fold(0.0f32, f32::max);
-        if gmax > 0.0 {
-            for b in &g {
-                let line: Vec<egui::Pos2> =
-                    b.iter().enumerate().map(|(px, v)| egui::pos2(rect.min.x + px as f32, rect.max.y - v / gmax * h)).collect();
-                p.extend(egui::Shape::dashed_line(
-                    &line,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 100, 120)),
-                    1.0,
-                    2.0,
-                ));
-            }
+        for b in &g {
+            crate::histplot::paint(
+                &p,
+                rect,
+                b,
+                gmax,
+                egui::Color32::from_gray(100),
+                0,
+                Some(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 100, 120))),
+            );
         }
     }
     if let Some(base) = l.base {
+        let lut = l.lut;
         let mapped: Vec<Vec<f32>> = base
             .iter()
             .enumerate()
             .map(|(c, bins)| {
-                if !l.mask.get(c).copied().unwrap_or(true) {
-                    return resample(bins);
-                }
-                let n = bins.len().max(2);
-                let mut out = vec![0.0f32; n];
-                for (i, v) in bins.iter().enumerate() {
-                    let y = (l.lut)(i as f64 / (n - 1) as f64).clamp(0.0, 1.0);
-                    out[(y * (n - 1) as f64).round() as usize] += v;
-                }
-                resample(&out)
+                let through: Option<&dyn Fn(f64) -> f64> = if l.mask.get(c).copied().unwrap_or(true) { Some(lut) } else { None };
+                crate::histplot::columns(bins, through, (x0, x1), cols)
             })
             .collect();
+        let mapped: Vec<Vec<f32>> = mapped.into_iter().map(heights).collect();
         let max = mapped.iter().flat_map(|b| b.iter()).copied().fold(0.0f32, f32::max);
-        if max > 0.0 {
-            let mono = mapped.len() == 1;
-            let colours =
-                [egui::Color32::from_rgb(255, 80, 80), egui::Color32::from_rgb(80, 255, 80), egui::Color32::from_rgb(80, 80, 255)];
-            for (c, b) in mapped.iter().enumerate() {
-                let col = if mono { egui::Color32::WHITE } else { colours[c % 3] };
-                for (px, v) in b.iter().enumerate() {
-                    let x = rect.min.x + px as f32;
-                    let r = egui::Rect::from_min_max(egui::pos2(x, rect.max.y - v / max * h), egui::pos2(x + 1.0, rect.max.y));
-                    p.rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 60));
-                }
-                let line: Vec<egui::Pos2> =
-                    b.iter().enumerate().map(|(px, v)| egui::pos2(rect.min.x + px as f32, rect.max.y - v / max * h)).collect();
-                p.add(egui::Shape::line(
-                    line,
-                    egui::Stroke::new(1.2, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200)),
-                ));
-            }
+        let mono = mapped.len() == 1;
+        let colours = [egui::Color32::from_rgb(255, 80, 80), egui::Color32::from_rgb(80, 255, 80), egui::Color32::from_rgb(80, 80, 255)];
+        for (c, b) in mapped.iter().enumerate() {
+            let col = if mono { egui::Color32::WHITE } else { colours[c % 3] };
+            let line = egui::Stroke::new(1.2, egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200));
+            crate::histplot::paint(&p, rect, b, max, col, 60, Some(line));
         }
     }
     if l.curve {
@@ -3848,15 +3773,9 @@ fn solar_curve_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             if let (Some(a), Some(b)) = (first, last) {
                 range = Some((a as f32 / (n - 1) as f32, b as f32 / (n - 1) as f32));
             }
-            let scale = |v: f32| if view.log { (1.0 + v).ln() } else { v };
             let cols = w.max(1.0) as usize;
-            let heights: Vec<f32> = (0..cols)
-                .map(|px| {
-                    let a = px * n / cols;
-                    let b = ((px + 1) * n / cols).max(a + 1).min(n);
-                    scale(sum[a..b].iter().copied().fold(0.0f32, f32::max))
-                })
-                .collect();
+            let heights: Vec<f32> =
+                crate::histplot::columns(&sum, None, (0.0, 1.0), cols).into_iter().map(|v| crate::histplot::scaled(v, view.log)).collect();
             let max = heights.iter().copied().fold(0.0f32, f32::max);
             if max > 0.0 {
                 for (px, v) in heights.iter().enumerate() {

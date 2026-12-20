@@ -311,8 +311,8 @@ pub fn graxpert_args(input: &str, is_denoise: bool, smoothing: f64, strength: f6
     a
 }
 
-/// `RARRunner::run`: the arguments of the python worker of the Residual Aberration
-/// Removal, whose model is a file the user points at. `models_dir` is the root of the model
+/// `RARRunner::run`: the arguments of the python worker of the Aberration
+/// Remover, whose model is a file the user points at. `models_dir` is the root of the model
 /// store the model comes from: the Intel macOS bridge loads only those models (ONNX Runtime
 /// 1.23.2 there), so the worker is told it.
 #[allow(clippy::too_many_arguments)]

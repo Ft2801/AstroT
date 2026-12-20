@@ -479,39 +479,37 @@ pub(crate) fn draw_grid_export(
     let to_mem = |x: f64, y: f64| if flip { [x, hf - y] } else { [x, y] };
     let from_mem = |q: [f64; 2]| if flip { (q[0], hf - q[1]) } else { (q[0], q[1]) };
     let world = |x: f64, y: f64| wcs.pixel_to_world(to_mem(x, y));
-    // WCSUtils::getFieldOfView with pixelScale = mean of the two column norms of CD
-    let cd = wcs.cd;
-    let scale = ((cd[0] * cd[0] + cd[2] * cd[2]).sqrt() + (cd[1] * cd[1] + cd[3] * cd[3]).sqrt()) / 2.0 * 3600.0;
-    let (fov_x, fov_y) = (wf * scale / 3600.0, hf * scale / 3600.0);
-    let range = (fov_x * fov_x + fov_y * fov_y).sqrt() * 0.5;
-    let step = if range > 16.0 {
-        8.0
-    } else if range > 8.0 {
-        4.0
-    } else if range > 4.0 {
-        2.0
-    } else if range > 2.0 {
-        1.0
-    } else if range > 1.0 {
-        0.5
-    } else if range > 0.5 {
-        0.25
-    } else if range > 0.3 {
-        1.0 / 6.0
-    } else {
-        1.0 / 12.0
+    // the steps of the grid of the viewer: near a pole the meridians are 45 degrees apart and the
+    // parallels close around it, instead of a meridian every declination step
+    let Some(crate::snapshot::GridSteps { ra0, step, step_ra, pole_sign, .. }) = crate::snapshot::grid_steps(wcs, width, height) else {
+        return;
     };
-    let corners = [world(0.0, 0.0), world(wf, 0.0), world(wf, hf), world(0.0, hf)];
-    let Some(first) = corners[0] else { return };
-    let (mut min_ra, mut max_ra, mut min_dec, mut max_dec) = (first[0], first[0], first[1], first[1]);
-    for c in corners.iter().skip(1).flatten() {
-        min_ra = min_ra.min(c[0]);
-        max_ra = max_ra.max(c[0]);
+    let corners = [
+        world(0.0, 0.0),
+        world(wf, 0.0),
+        world(wf, hf),
+        world(0.0, hf),
+        world(wf / 2.0, 0.0),
+        world(wf / 2.0, hf),
+        world(0.0, hf / 2.0),
+        world(wf, hf / 2.0),
+    ];
+    let (mut min_ra, mut max_ra, mut min_dec, mut max_dec) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for c in corners.iter().flatten() {
+        // right ascensions around the centre, so a field across 0h is not read as the whole circle
+        let ra = ra0 + (c[0] - ra0 + 180.0).rem_euclid(360.0) - 180.0;
+        min_ra = min_ra.min(ra);
+        max_ra = max_ra.max(ra);
         min_dec = min_dec.min(c[1]);
         max_dec = max_dec.max(c[1]);
     }
-    if max_ra - min_ra > 180.0 {
-        (min_ra, max_ra) = (0.0, 360.0);
+    if !min_ra.is_finite() {
+        return;
+    }
+    match pole_sign {
+        1 => (min_ra, max_ra, max_dec) = (0.0, 360.0 - step_ra, 90.0),
+        -1 => (min_ra, max_ra, min_dec) = (0.0, 360.0 - step_ra, -90.0),
+        _ => {}
     }
     let at = |x: f64, y: f64| Pos2::new((x - origin.0) as f32, (y - origin.1) as f32);
     let frame = Rect::from_min_size(at(0.0, 0.0), Vec2::new(wf as f32, hf as f32));
@@ -541,18 +539,20 @@ pub(crate) fn draw_grid_export(
         }
         if let Some((x, y)) = label {
             // the same writing as the grid of the viewer: hours and minutes, degrees and minutes
-            let text = if is_ra { crate::snapshot::format_grid_ra(constant, step) } else { crate::snapshot::format_grid_dec(constant) };
+            let text = if is_ra { crate::snapshot::format_grid_ra(constant, step_ra) } else { crate::snapshot::format_grid_dec(constant) };
             text_at_baseline(&p, at(x + 5.0 * scale_m, y + 5.0 * scale_m), &text, &font, label_colour);
         }
     };
-    let mut ra = (min_ra / step).floor() * step;
-    while ra <= max_ra {
-        draw_path(true, (ra + 360.0) % 360.0, min_dec, max_dec);
-        ra += step;
+    let mut ra = (min_ra / step_ra).floor() * step_ra;
+    while ra <= max_ra + 1e-9 {
+        draw_path(true, ra.rem_euclid(360.0), min_dec, max_dec);
+        ra += step_ra;
     }
+    // a parallel around a pole is a whole circle
+    let (ra_from, ra_to) = if pole_sign != 0 { (0.0, 360.0) } else { (min_ra, max_ra) };
     let mut dec = (min_dec / step).floor() * step;
-    while dec <= max_dec {
-        draw_path(false, dec, min_ra, max_ra);
+    while dec <= max_dec.min(89.999) {
+        draw_path(false, dec, ra_from, ra_to);
         dec += step;
     }
 }
