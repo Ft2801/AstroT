@@ -42,7 +42,7 @@ use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
-const USAGE: &str = "freqsep [-method=gaussian|median|bilateral] [-radius=10] [-tolerance=50] [-sharpen=1] [-wavelet] [-level=2] \
+const USAGE: &str = "freqsep [-method=gaussian|median|bilateral] [-radius=10] [-tolerance=50] [-sharpen=1] [-nowavelet] [-level=2] \
 [-boost=1.2] [-denoise] [-strength=3] [-passes=1] [-lf=file] [-hf=file] [-output=combined|lf|hf] [-offset=0]";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,7 +79,7 @@ impl Default for FreqSepParams {
             tolerance: 50.0,
             scale: true,
             sharpen: 1.0,
-            wavelet: false,
+            wavelet: true,
             level: 2.0,
             boost: 1.2,
             denoise: false,
@@ -360,14 +360,14 @@ mod tests {
     fn the_layers_add_up_to_the_image() {
         let mut e = engine(3);
         let src = e.image.clone().unwrap();
-        e.exec_line("freqsep -radius=3 -output=lf").unwrap();
+        e.exec_line("freqsep -radius=3 -nowavelet -output=lf").unwrap();
         let lf = e.image.replace(src.clone()).unwrap();
-        e.exec_line("freqsep -radius=3 -output=hf").unwrap();
+        e.exec_line("freqsep -radius=3 -nowavelet -output=hf").unwrap();
         let hf = e.image.replace(src.clone()).unwrap();
         for ((l, h), s) in lf.data().iter().zip(hf.data()).zip(src.data()) {
             assert!((l + h - s).abs() < 1e-6);
         }
-        e.exec_line("freqsep -radius=3").unwrap();
+        e.exec_line("freqsep -radius=3 -nowavelet").unwrap();
         for (a, b) in e.image.as_ref().unwrap().data().iter().zip(src.data()) {
             assert!((a - b).abs() < 1e-6);
         }
@@ -383,11 +383,11 @@ mod tests {
                 assert!((a - b).abs() < 1e-5);
             }
             e.image = Some(src.clone());
-            e.exec_line("freqsep -radius=3 -denoise -strength=20 -output=hf").unwrap();
+            e.exec_line("freqsep -radius=3 -nowavelet -denoise -strength=20 -output=hf").unwrap();
             let spread = |i: &Image| i.data().iter().fold(0.0f32, |m, v| m.max(v.abs()));
             let denoised = spread(e.image.as_ref().unwrap());
             e.image = Some(src);
-            e.exec_line("freqsep -radius=3 -output=hf").unwrap();
+            e.exec_line("freqsep -radius=3 -nowavelet -output=hf").unwrap();
             assert!(denoised < spread(e.image.as_ref().unwrap()));
         }
     }

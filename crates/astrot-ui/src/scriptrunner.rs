@@ -46,7 +46,7 @@ pub struct ScriptRunnerForm {
 const FRAME_FOLDERS: [&str; 4] = ["biases", "darks", "flats", "lights"];
 
 /// The folders of frames that the text enters with `cd`.
-fn frame_folders(text: &str) -> Vec<&'static str> {
+pub(crate) fn frame_folders(text: &str) -> Vec<&'static str> {
     let entered = |name: &str| {
         text.lines().any(|l| {
             let mut words = l.split_whitespace();
@@ -343,7 +343,11 @@ impl AstroTApp {
             if r.clicked() {
                 run = true;
             }
-            ui.add_enabled(false, egui::Button::new(crate::l10n::t("Stop")));
+            if self.runs_for(id) {
+                self.stop_button(ui, &format!("window.{id}.stop"));
+            } else {
+                ui.add_enabled(false, egui::Button::new(crate::l10n::t("Stop")));
+            }
             if let Some((text, fraction)) = self.live_progress.clone().filter(|_| self.line_job.is_some()) {
                 ui.add(
                     egui::ProgressBar::new(fraction)
@@ -360,6 +364,12 @@ impl AstroTApp {
             self.state.script_runner_save = Some(id);
             let dir = self.session.engine.cwd.display().to_string();
             self.browse(BrowserMode::JsSave, "Save Script", dir, "script.atsf".into());
+        }
+        if self.advice_go == Some(id) {
+            self.advice_go = None;
+            run = true;
+        } else if run && !f.text.trim().is_empty() && f.missing_folders(&self.session.engine.cwd).is_empty() {
+            run = self.advice_allows(id, &WindowKind::ScriptRunner(f.clone()));
         }
         if run {
             if f.text.trim().is_empty() {
@@ -392,12 +402,7 @@ impl AstroTApp {
                     Ok(lines) => {
                         let mut failed = false;
                         for l in lines {
-                            let line = l
-                                .words
-                                .iter()
-                                .map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() })
-                                .collect::<Vec<_>>()
-                                .join(" ");
+                            let line = astrot_engine::words::join(&l.words);
                             f.log.push(("info".into(), format!("-> {}", l.words.first().cloned().unwrap_or_default())));
                             if let Err(e) = self.exec_console_line(&line) {
                                 f.log.push(("error".into(), format!("Script failed: {e} (line {})", l.number)));

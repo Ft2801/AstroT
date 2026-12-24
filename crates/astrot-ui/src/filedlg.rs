@@ -51,7 +51,7 @@ const RAW_EXT: &[&str] = &[
 ];
 
 /// The image formats of the "All Supported" filter of `MainWindow::openFile`.
-const IMAGE_EXT: &[&str] = &["fits", "fit", "tiff", "tif", "png", "jpg", "jpeg", "xisf"];
+const IMAGE_EXT: &[&str] = &["fits", "fit", "tiff", "tif", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "xisf"];
 
 /// The filters of `MainWindow::saveFile`, in its order; the first one is the format a name without
 /// an extension is saved in.
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_open_filter_covers_every_format_the_loader_reads() {
-        for ext in ["fits", "fit", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "cr2", "nef", "arw", "dng", "raf"] {
+        for ext in ["fits", "fit", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "cr2", "nef", "arw", "dng", "raf"] {
             assert!(IMAGE_EXT.contains(&ext) || RAW_EXT.contains(&ext), "{ext}");
         }
     }

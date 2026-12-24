@@ -54,7 +54,7 @@ fn point(val: &str, key: &str) -> Result<[usize; 2]> {
 }
 
 fn parse_heal(args: &[String]) -> Result<Value> {
-    let mut p = HealParams::default();
+    let mut p = HealParams { radius: 12, method: HealMethod::ContentAware, ..HealParams::default() };
     for a in args {
         // The words of the old clone stamp (`spot_heal`, `clone_stamp`): `-mode=stamp` and the
         // target as `-target=x,y`.

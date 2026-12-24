@@ -82,6 +82,7 @@ pub enum Error {
 pub fn catch_panic<T>(op: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
+        Err(payload) if payload.is::<crate::stop::Stopped>() => Err(Error::Cancelled),
         Err(payload) => {
             let message = payload
                 .downcast_ref::<&str>()

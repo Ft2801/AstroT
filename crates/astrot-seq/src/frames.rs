@@ -241,8 +241,7 @@ impl Frame {
                     return Ok(words);
                 }
                 let v = r.read_rows(channel, y0, h)?;
-                let shift = if self.format == SampleFormat::I16 { 32768.0 } else { 0.0 };
-                v.into_iter().map(|x| (x + shift).clamp(0.0, 65535.0) as u16).collect()
+                v.into_iter().map(|x| x.clamp(0.0, 65535.0) as u16).collect()
             }
             FrameSource::Ser { reader, index } => reader.read_rows_u16(*index, channel, y0, h)?,
         };
@@ -273,8 +272,7 @@ impl Frame {
         };
         match self.format {
             SampleFormat::U8 => v.iter_mut().for_each(|x| *x *= plan_inv_uchar()),
-            SampleFormat::U16 => v.iter_mut().for_each(|x| *x *= INV_USHRT_MAX_SINGLE),
-            SampleFormat::I16 => v.iter_mut().for_each(|x| *x = (32768.0 + *x) * INV_USHRT_MAX_SINGLE),
+            SampleFormat::U16 | SampleFormat::I16 => v.iter_mut().for_each(|x| *x *= INV_USHRT_MAX_SINGLE),
             _ => {
                 if self.float_rescale {
                     v.iter_mut().for_each(|x| *x *= INV_USHRT_MAX_SINGLE);
@@ -409,4 +407,44 @@ pub fn frame_stats(seq: &Sequence, i: usize, level: StatsLevel) -> Result<(Vec<S
         }
     }
     Ok((out, true))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod signed_samples {
+    use super::*;
+
+    /// A 16-bit file without `BZERO`, or with `BZERO = 0`, holds the values it shows: they are read
+    /// as they are, alone and in a sequence, like the ones of a file with the usual offset.
+    #[test]
+    fn signed_files_keep_their_values() {
+        let dir = std::env::temp_dir().join(format!("astrot_signed_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let values = [500i32, 0, 32767, -3];
+        for (name, zero) in [("offset", Some(32768)), ("none", None), ("zero", Some(0))] {
+            let mut cards: Vec<String> = [("SIMPLE", "T"), ("BITPIX", "16"), ("NAXIS", "2"), ("NAXIS1", "4"), ("NAXIS2", "1")]
+                .iter()
+                .map(|(k, v)| format!("{:<80}", format!("{k:<8}= {v:>20}")))
+                .collect();
+            if let Some(z) = zero {
+                cards.push(format!("{:<80}", format!("BZERO   = {z:>20}")));
+            }
+            cards.push(format!("{:<80}", "END"));
+            let mut bytes = cards.concat().into_bytes();
+            bytes.resize(2880, b' ');
+            let shown = values.map(|v| if zero == Some(32768) { v.max(0) } else { v });
+            for v in shown {
+                bytes.extend_from_slice(&((v - zero.unwrap_or(0)) as i16).to_be_bytes());
+            }
+            bytes.resize(5760, 0);
+            let path = dir.join(format!("{name}.fit"));
+            std::fs::write(&path, bytes).unwrap();
+            let mut f = Frame::open(&path).unwrap();
+            assert_eq!(f.read_rows_u16(0, 0, 1).unwrap(), shown.map(|v| v.max(0) as u16), "{name}: words");
+            let floats = shown.map(|v| v as f32 * INV_USHRT_MAX_SINGLE);
+            assert_eq!(f.read_rows_f32(0, 0, 1).unwrap(), floats, "{name}: floats");
+            assert_eq!(astrot_io::load_plan(&path).unwrap().data(), floats, "{name}: opened alone");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

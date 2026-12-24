@@ -241,7 +241,7 @@ fn slice_f32(src: &[f32], src_w: usize, y_lo: usize, y_hi: usize, x_lo: usize, x
     (out, w, h)
 }
 
-/// First-phase weight matrix: (2·sw1+1)² of 1 − pen·(ty² + tx²), optional.
+/// First-phase weight matrix: (2·sw1+1)² of 1 - pen·(ty² + tx²), optional.
 pub fn stack_build_first_phase_weight_matrix(search_width: i32, penalty: f64) -> Option<(Vec<f32>, usize)> {
     if penalty == 0.0 {
         return None;

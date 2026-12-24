@@ -220,14 +220,6 @@ pub(crate) const SETTINGS: &[S] = &[
     S { group: "core", key: "starnet_exe", kind: Kind::Str, default: None, range: None, desc: "location of the StarNet executable" },
     S {
         group: "core",
-        key: "starnet_cpu_exe",
-        kind: Kind::Str,
-        default: None,
-        range: None,
-        desc: "location of a separately installed CPU-only StarNet executable for explicit CPU and fallback",
-    },
-    S {
-        group: "core",
         key: "astap_exe",
         kind: Kind::Str,
         default: None,
@@ -1169,6 +1161,14 @@ pub(crate) const SETTINGS: &[S] = &[
         default: Some("true"),
         range: None,
         desc: "show Messier objects in annotations",
+    },
+    S {
+        group: "gui_astrometry",
+        key: "cat_caldwell",
+        kind: Kind::Bool,
+        default: Some("false"),
+        range: None,
+        desc: "show Caldwell objects in annotations",
     },
     S {
         group: "gui_astrometry",

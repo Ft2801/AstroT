@@ -75,6 +75,8 @@ pub fn read_jpeg_bytes(origin: &Path, data: &[u8]) -> Result<Image> {
     let samples: Vec<f32> = crate::parx::map_collect(&px[..], |&v| f32::from(v) / 255.0);
     let mut img = Image::from_interleaved(w, h, 3, &samples)?;
     img.meta.icc_profile = icc_of(data);
+    // the first row of a picture file is the top one, as in a PNG or a TIFF
+    img.meta.display_top_down = true;
     Ok(img)
 }
 

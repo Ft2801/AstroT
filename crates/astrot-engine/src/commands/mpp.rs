@@ -127,10 +127,10 @@ pub(crate) struct MppArgs {
     pub(crate) avi_bayer: Option<String>,
     /// `-derot`: derotate the disc while stacking.
     pub(crate) derot: bool,
-    /// `-derot-cx=` / `-derot-cy=`: centre of the disc (default: the centre of the frame).
+    /// `-derot-cx=` / `-derot-cy=`: centre of the disc (default: the planet found on the mean frame).
     pub(crate) derot_cx: Option<f64>,
     pub(crate) derot_cy: Option<f64>,
-    /// `-derot-r=`: radius of the disc (default: 0.45 of the short side).
+    /// `-derot-r=`: radius of the disc (default: the planet found on the mean frame).
     pub(crate) derot_r: Option<f64>,
     /// `-derot-pole=`, `-derot-sublat=`: orientation of the spin axis, degrees.
     pub(crate) derot_pole: Option<f64>,
@@ -162,18 +162,24 @@ pub(crate) struct MppArgs {
 impl MppArgs {
     /// The geometry of the derotation, when `-derot` asked for one.
     ///
-    /// The radius defaults to 0.45 of the short side of the frame, the centre to the centre of
-    /// the frame; the per-frame step comes either from `-derot-step` or from the rotation
+    /// The centre and the radius are in the pixels of the stacked image. Those not given are the
+    /// ones of the planet on the mean frame of the run, or without a whole planet there the centre
+    /// and 0.45 of the short side; the per-frame step comes either from `-derot-step` or from the rotation
     /// period and the cadence of the capture. Stacking without a step would rotate nothing,
     /// so a missing one is an error, not a silent identity.
-    fn derot_geometry(&self, width: usize, height: usize, scale: f64) -> Result<Option<DiscDerot>> {
+    fn derot_geometry(&self, run: &MppRun, scale: f64) -> Result<Option<DiscDerot>> {
         if !self.derot {
             return Ok(None);
         }
-        let (w, h) = (width as f64 * scale, height as f64 * scale);
-        let cx = self.derot_cx.unwrap_or(w / 2.0);
-        let cy = self.derot_cy.unwrap_or(h / 2.0);
-        let r = self.derot_r.unwrap_or(0.45 * w.min(h));
+        let (width, height) = run.mean_frame_dims();
+        let given = self.derot_cx.is_some() && self.derot_cy.is_some() && self.derot_r.is_some();
+        let found = if given { None } else { astrot_register::mpp::derot::find_disc(&run.mean_frame_f32(), width, height) };
+        let (w, h) = (width as f64, height as f64);
+        let (x, y, radius) = found.unwrap_or(((w - 1.0) / 2.0, (h - 1.0) / 2.0, 0.45 * w.min(h)));
+        let scale = scale.max(1.0);
+        let cx = self.derot_cx.unwrap_or((x + 0.5) * scale - 0.5);
+        let cy = self.derot_cy.unwrap_or((y + 0.5) * scale - 0.5);
+        let r = self.derot_r.unwrap_or(radius * scale);
         if r <= 0.0 {
             return Err(Error::param("derot", "-derot-r must be positive"));
         }
@@ -906,6 +912,50 @@ fn read_analysis_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &
     Some(mono)
 }
 
+/// How far the samples of a capture are from filling their 16-bit words: cameras of 10, 12 and
+/// 14 bits are often recorded with their own values. The brightness and contrast limits of the
+/// analysis are on the full scale, so its frames are brought there (the stack keeps the samples
+/// as they are). The depth is the one a film declares, when the samples agree, or the one a peak
+/// within 10 or 12 bits tells.
+fn analysis_shift(seq: &Sequence, ser: Option<&SerSource>, cfg: &MppConfig) -> u32 {
+    let n = seq.number.max(0) as usize;
+    if cfg.bitdepth == 8 || n == 0 {
+        return 0;
+    }
+    let mut peak = 0u16;
+    for i in [0, n / 4, n / 2, 3 * n / 4, n - 1] {
+        let Some(planes) = read_frame_raw_u16(seq, ser, i) else { continue };
+        peak = planes.iter().flatten().fold(peak, |a, &v| a.max(v));
+    }
+    let declared = ser.map_or(16, |s| s.header.bits);
+    sample_shift(peak, declared)
+}
+
+fn sample_shift(peak: u16, declared: i32) -> u32 {
+    let used = 16 - peak.leading_zeros();
+    match declared {
+        0 | 16.. => match used {
+            0 | 13.. => 0,
+            11 | 12 => 4,
+            _ => 6,
+        },
+        bits => {
+            let bits = bits.clamp(9, 15) as u32;
+            if peak > 0 && used <= bits { 16 - bits } else { 0 }
+        }
+    }
+}
+
+/// An analysis frame brought to the full scale (`analysis_shift`).
+fn shifted(frame: Option<Vec<u16>>, shift: u32) -> Option<Vec<u16>> {
+    let mut frame = frame?;
+    if shift > 0 {
+        // a hot sample of a frame that was not looked at stays at the top of the scale
+        crate::parx::each_mut(&mut frame[..], |v| *v = (u32::from(*v) << shift).min(65535) as u16);
+    }
+    Some(frame)
+}
+
 /// `read_full_frame`: all channels as interleaved u16; CFA mosaics are
 /// demosaiced via the selected algorithm for SER or bilinear for FITS.
 fn read_full_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &MppConfig, pattern: Option<&str>) -> Option<Vec<u16>> {
@@ -1132,7 +1182,25 @@ fn analyze_ctx<'a>(seq: &'a Sequence, ser: Option<&SerSource>) -> AnalyzeCtx<'a>
     AnalyzeCtx { is_cfa, pat, _marker: std::marker::PhantomData }
 }
 
+/// The progress of one stage on the live log, as its share `from..to` of the whole command; `text`
+/// names the stage until it reports a step of its own.
+fn stage_progress(text: &str, from: f64, to: f64) -> impl FnMut(f64, Option<&str>) + Send + use<> {
+    let mut text = text.to_string();
+    astrot_core::live::progress(&text, from);
+    move |p, step| {
+        if let Some(s) = step {
+            text = s.to_string();
+        }
+        astrot_core::live::progress(&text, from + (to - from) * p.clamp(0.0, 1.0));
+    }
+}
+
+/// Where the first and the second stage end in the progress of a command that runs all three.
+const ANALYZE_END: f64 = 0.35;
+const REGISTER_END: f64 = 0.6;
+
 /// Stage A (`mpp_analyze`) of `mpp` / `register_mpp`.
+#[allow(clippy::too_many_arguments)]
 fn mpp_analyze_pipeline(
     seq: &Sequence,
     ser: Option<&SerSource>,
@@ -1140,6 +1208,7 @@ fn mpp_analyze_pipeline(
     included: &[u8],
     seed: &[f64],
     max_threads: usize,
+    end: f64,
     messages: &mut Vec<String>,
 ) -> Result<MppRun> {
     let n = seq.number.max(0) as usize;
@@ -1147,30 +1216,43 @@ fn mpp_analyze_pipeline(
     let nlayers = seq.nb_layers.max(1) as usize;
     let c = analyze_ctx(seq, ser);
     let pb = peak_bpp(seq, ser, c.is_cfa);
-    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, ser, i, cfg, c.pat.as_deref()) };
+    let shift = analysis_shift(seq, ser, cfg);
+    let read_analysis = |i: usize| -> Option<Vec<u16>> { shifted(read_analysis_frame(seq, ser, i, cfg, c.pat.as_deref()), shift) };
     let mut log = |m: &str| messages.push(m.to_string());
-    let mut progress = |_p: f64, _s: Option<&str>| {};
+    let mut progress = stage_progress("Analyze: reading frames", 0.0, end);
     mpp_analyze(n, cfg, included, w, h, nlayers, pb, mem_budget(), max_threads, read_analysis, &mut progress, &mut log, seed)
         .map_err(|e| Error::param("mpp", format!("Stage A failed (code {e})")))
 }
 
 /// Stage B entry (`mpp_recompute_qualities`) + per-AP shift compute - runs
 /// after Stage A's quality has been published, exactly like the C++ command.
-fn mpp_stages_b(seq: &Sequence, ser: Option<&SerSource>, run: &mut MppRun, max_threads: usize, messages: &mut Vec<String>) -> Result<()> {
+fn mpp_stages_b(
+    seq: &Sequence,
+    ser: Option<&SerSource>,
+    run: &mut MppRun,
+    max_threads: usize,
+    share: (f64, f64),
+    messages: &mut Vec<String>,
+) -> Result<()> {
     let cfg = run.cfg.clone();
     let c = analyze_ctx(seq, ser);
     let pb = peak_bpp(seq, ser, c.is_cfa);
-    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, ser, i, &cfg, c.pat.as_deref()) };
+    let shift = analysis_shift(seq, ser, &cfg);
+    let read_analysis = |i: usize| -> Option<Vec<u16>> { shifted(read_analysis_frame(seq, ser, i, &cfg, c.pat.as_deref()), shift) };
     let mut log = |m: &str| messages.push(m.to_string());
-    let mut progress = |_p: f64, _s: Option<&str>| {};
+    // the ranking reads the frames the analysis did not keep, the shifts take the rest
+    let ranked = share.0 + 0.3 * (share.1 - share.0);
+    let mut progress = stage_progress("Register: computing per-AP qualities", share.0, ranked);
     mpp_recompute_qualities(run, read_analysis, mem_budget(), max_threads, pb, &mut progress, &mut log)
         .map_err(|e| Error::param("mpp", format!("per-AP frame ranking failed (code {e})")))?;
+    let mut progress = stage_progress("Register: correlating per-AP boxes", ranked, share.1);
     mpp_compute_shifts(run, read_analysis, &mut progress, &mut log)
         .map_err(|e| Error::param("mpp", format!("Stage B failed (code {e})")))?;
     Ok(())
 }
 
 /// Stage C (stack) on an existing run, derotating the disc when the caller asked for it.
+#[allow(clippy::too_many_arguments)]
 fn run_stage_c(
     seq: &Sequence,
     ser: Option<&SerSource>,
@@ -1178,6 +1260,7 @@ fn run_stage_c(
     cfg_stack: Option<&MppConfig>,
     derot: Option<DiscDerot>,
     max_threads: usize,
+    share: (f64, f64),
     messages: &mut Vec<String>,
 ) -> Result<StackOutput> {
     let pat = frame_bayer_pattern(seq, ser, 0);
@@ -1197,7 +1280,7 @@ fn run_stage_c(
         ));
     }
     let mut log = |m: &str| messages.push(m.to_string());
-    let mut progress = |_p: f64, _s: Option<&str>| {};
+    let mut progress = stage_progress("Stack: accumulating frames", share.0, share.1);
     let provider = derot.map(DiscDerot::provider);
     let derot_arg: Option<DerotMapProvider> =
         provider.as_ref().map(|f| f as &(dyn Fn(usize, usize, usize, &mut [f32], &mut [f32], &mut [f32]) -> bool + Sync));
@@ -1265,6 +1348,7 @@ fn run_stage_c_multi(
         usize::try_from(seq.nb_layers.max(1)).unwrap_or(1),
         None,
         max_threads,
+        &mut stage_progress("Stack: accumulating frames", REGISTER_END, 1.0),
         &mut log,
     )
     .map_err(|e| Error::param("mpp", format!("Stage C failed (code {e})")))
@@ -1415,7 +1499,9 @@ fn render_ap_map(run: &MppRun, roi: Option<(usize, usize, usize, usize)>) -> Res
     let mw = (run.intersection[3] - run.intersection[2]).max(0) as usize;
     let mh = (run.intersection[1] - run.intersection[0]).max(0) as usize;
     let (ox, oy) = (run.intersection[2].max(0) as usize, run.intersection[0].max(0) as usize);
-    let norm = if run.bitdepth == 8 { 255.0 } else { 65535.0 };
+    // The mean frame has a scale of its own, above 8 bits even for a film of 8 bits: the map is only
+    // looked at, so its brightest pixel is the white.
+    let norm = run.mean_frame_i32.iter().copied().max().unwrap_or(1).max(1) as f32;
     let mut base = vec![0f32; w * h];
     let mh_eff = mh.min(h.saturating_sub(oy));
     let mw_eff = mw.min(w.saturating_sub(ox));
@@ -1531,7 +1617,16 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
     let n = seq.number.max(0) as usize;
     let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
-    let mut run = mpp_analyze_pipeline(&seq, ser.as_ref(), &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    let mut run = mpp_analyze_pipeline(
+        &seq,
+        ser.as_ref(),
+        &cfg,
+        &included,
+        &seed,
+        max_threads(e),
+        if p.ap_only { 1.0 } else { ANALYZE_END },
+        &mut messages,
+    )?;
     filter_aps(&mut run, p)?;
     let analysed = t0.elapsed().as_secs_f64();
     messages.push(format!(
@@ -1568,17 +1663,17 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
         });
     }
     publish_quality(&mut seq, &run)?;
-    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), &mut messages)?;
+    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), (ANALYZE_END, REGISTER_END), &mut messages)?;
     messages.push(format!(
         "{label}: Stage B done - {} shift failures ({:.2} s)",
         run.shifts.as_ref().map_or(0, |s| s.failure_counter),
         t0.elapsed().as_secs_f64()
     ));
-    let derot = p.derot_geometry(seq.rx, seq.ry, cfg.output_scale)?;
+    let derot = p.derot_geometry(&run, cfg.output_scale)?;
     let base = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_stacked", seq.name)));
     let mut outputs = Vec::new();
     if shares.is_empty() {
-        let out = run_stage_c(&seq, ser.as_ref(), &mut run, None, derot, max_threads(e), &mut messages)?;
+        let out = run_stage_c(&seq, ser.as_ref(), &mut run, None, derot, max_threads(e), (REGISTER_END, 1.0), &mut messages)?;
         messages.push(format!("{label}: Stage C done - {}x{} stack ({} frames)", out.width, out.height, run.stack_size));
         save_stacked(e, &base, &out)?;
         messages.push(format!("{label}: stacked image saved to {base} ({}x{})", out.width, out.height));
@@ -1606,7 +1701,9 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
             outputs.push(out_path);
         }
     } else {
-        for &keep in shares {
+        // the shares one after the other: each takes its part of the last stage
+        let at = |k: usize| REGISTER_END + (1.0 - REGISTER_END) * k as f64 / shares.len() as f64;
+        for (k, &keep) in shares.iter().enumerate() {
             let mut step_cfg = cfg.clone();
             let frac_frames = ((run.num_frames as f64 * keep / 100.0).ceil() as i32).max(1);
             if keep.fract() == 0.0 && keep >= 1.0 {
@@ -1615,7 +1712,7 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
             } else {
                 step_cfg.stack_frame_number = frac_frames;
             }
-            let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot, max_threads(e), &mut messages)?;
+            let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot, max_threads(e), (at(k), at(k + 1)), &mut messages)?;
             let out_path = if shares.len() > 1 { share_path(&base, keep) } else { base.clone() };
             save_stacked(e, &out_path, &out)?;
             messages.push(format!(
@@ -1656,7 +1753,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let n = seq.number.max(0) as usize;
     let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
-    let mut run = mpp_analyze_pipeline(&seq, ser.as_ref(), &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    let mut run = mpp_analyze_pipeline(&seq, ser.as_ref(), &cfg, &included, &seed, max_threads(e), 0.5, &mut messages)?;
     filter_aps(&mut run, &p)?;
     messages.push(format!(
         "register_mpp: Stage A done - best={}, {} APs, stack_size={}",
@@ -1665,7 +1762,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         run.stack_size
     ));
     publish_quality(&mut seq, &run)?;
-    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), &mut messages)?;
+    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), (0.5, 1.0), &mut messages)?;
     messages.push(format!("register_mpp: Stage B done - {} shift failures", run.shifts.as_ref().map_or(0, |s| s.failure_counter)));
     let sidecar_path = e.cwd.join(format!("{}.mpp", seq.name));
     let bytes = sidecar::serialize(&run)
@@ -1699,8 +1796,8 @@ fn exec_stack_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         run.bitdepth,
         if cfg.output_scale > 1.001 { " (upscaled)" } else { "" }
     ));
-    let derot = p.derot_geometry(seq.rx, seq.ry, cfg.output_scale)?;
-    let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&cfg), derot, max_threads(e), &mut messages)?;
+    let derot = p.derot_geometry(&run, cfg.output_scale)?;
+    let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&cfg), derot, max_threads(e), (0.0, 1.0), &mut messages)?;
     let out_path = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_mpp_stacked.fit", seq.name)));
     save_stacked(e, &out_path, &out)?;
     messages.push(format!("stack_mpp: stacked image saved to {out_path} ({}x{})", out.width, out.height));
@@ -1786,6 +1883,17 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_samples_are_brought_to_the_full_scale() {
+        // a film of 16 bits, or one that uses them, stays as it is
+        assert_eq!([sample_shift(60000, 16), sample_shift(9000, 16), sample_shift(0, 16)], [0, 0, 0]);
+        // the depth of the film, unless its samples were already spread over the words
+        assert_eq!([sample_shift(3000, 12), sample_shift(500, 14), sample_shift(60000, 12)], [4, 2, 0]);
+        // no declared depth: the peak tells
+        assert_eq!([sample_shift(4095, 16), sample_shift(1023, 16)], [4, 6]);
+        assert_eq!(shifted(Some(vec![1, 4095, 65535]), 4), Some(vec![16, 65520, 65535]));
+    }
 
     fn tail(cmd: &str, words: &[&str], reg: bool, stack: bool) -> Result<MppArgs> {
         let args: Vec<String> = words.iter().map(|s| (*s).to_string()).collect();

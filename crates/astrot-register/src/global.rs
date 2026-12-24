@@ -86,6 +86,11 @@ pub fn prepare_h(h: &[f64; 9], scale: f64, source_ry: usize, target_ry: usize) -
 const CLAMPING_FACTOR: f64 = 0.98;
 
 /// Interleaves the engine planes (R, G, B) as OpenCV BGR.
+/// A number of channels the interleaved layout of a mono or colour frame does not hold.
+fn unpaired(channels: usize) -> bool {
+    channels == 2 || channels > 3
+}
+
 fn to_bgr<T: Copy + Default + Send + Sync>(planes: &[Vec<T>]) -> Vec<T> {
     if planes.len() == 1 {
         return planes[0].clone();
@@ -184,6 +189,11 @@ pub fn transform_planes<T: TransformSample>(
     interp: Interpolation,
     clamp: bool,
 ) -> Vec<Vec<T>> {
+    if unpaired(planes.len()) {
+        // two channels, or more than three: each one on its own
+        let one = |p: &Vec<T>| transform_planes(std::slice::from_ref(p), w, h, target_w, target_h, hom, scale, interp, clamp);
+        return planes.iter().flat_map(one).collect();
+    }
     let cn = planes.len();
     let src = to_bgr(planes);
     let m = prepare_h(hom, scale, h, target_h);
@@ -214,6 +224,10 @@ pub fn transform_to_planar<T: TransformSample>(
     clamp: bool,
     top_down: bool,
 ) -> Vec<T> {
+    if unpaired(planes.len()) {
+        let one = |p: Vec<T>| transform_to_planar(vec![p], w, h, target_w, target_h, hom, scale, interp, clamp, top_down);
+        return planes.into_iter().flat_map(one).collect();
+    }
     let cn = planes.len();
     let src = to_bgr(&planes);
     drop(planes);
@@ -329,6 +343,10 @@ pub fn transform_planes_disto<T: TransformSample>(
     disto: &crate::distorsion::DistoData,
 ) -> Vec<Vec<T>> {
     use astrot_cv::linalg::{invert3x3, solve3x3};
+    if unpaired(planes.len()) {
+        let one = |p: &Vec<T>| transform_planes_disto(std::slice::from_ref(p), w, h, target_w, target_h, hom, scale, interp, clamp, disto);
+        return planes.iter().flat_map(one).collect();
+    }
     let cn = planes.len();
     let src = to_bgr(planes);
     let m = prepare_h(hom, scale, h, target_h);
@@ -351,6 +369,25 @@ pub fn transform_planes_disto<T: TransformSample>(
 mod tests {
     use super::*;
     use crate::distorsion::{DistoData, DistoType, init_disto_map};
+
+    /// Frames of two or four channels: every channel comes out as it does alone.
+    #[test]
+    fn any_number_of_channels_is_transformed() {
+        let (w, h) = (20usize, 14usize);
+        let plane = |k: usize| (0..w * h).map(|i| ((i * 37 + k * 11) % 101) as f32 / 101.0).collect::<Vec<f32>>();
+        let hom = [0.99, -0.05, 1.5, 0.05, 0.99, -0.7, 0.0, 0.0, 1.0];
+        let run = |p: &[Vec<f32>]| transform_planes(p, w, h, 24, 16, &hom, 1.0, Interpolation::Lanczos4, true);
+        for n in [2usize, 4, 5] {
+            let planes: Vec<Vec<f32>> = (0..n).map(plane).collect();
+            let out = run(&planes);
+            assert_eq!(out.len(), n);
+            for (k, p) in out.iter().enumerate() {
+                assert_eq!(p, &run(&planes[k..=k])[0]);
+            }
+            let flat = transform_to_planar(planes, w, h, 24, 16, &hom, 1.0, Interpolation::Lanczos4, true, false);
+            assert_eq!(flat, out.concat());
+        }
+    }
 
     /// An identity distortion must give the very same image as the classic warp.
     #[test]

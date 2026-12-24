@@ -135,7 +135,7 @@ impl crate::app::AstroTApp {
         }
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} point(s)", entry.points.len())).small());
+            ui.label(RichText::new(crate::l10n::t("%1 point(s)").replace("%1", &entry.points.len().to_string())).small());
             ui.separator();
             if ui.add_enabled(!entry.points.is_empty(), egui::Button::new(crate::l10n::t("Undo"))).clicked() {
                 entry.points.pop();

@@ -37,6 +37,10 @@ pub enum SaveBits {
     Bits32F,
 }
 
+fn already_done() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -47,6 +51,16 @@ pub struct AppSettings {
     pub check_updates: bool,
     /// `general/show_welcome`.
     pub show_welcome: bool,
+    /// The First Steps card was followed or closed. A settings file without the value is the one
+    /// of somebody who already knows AstroT.
+    #[serde(default = "already_done")]
+    pub first_steps_done: bool,
+    /// Warn about the settings and the masters before a stacking or a calibration.
+    pub run_warnings: bool,
+    /// The folder the Calibration window looks for matching masters in.
+    pub masters_dir: String,
+    /// The functions of the start panel of the workspace, by name; empty for the default ones.
+    pub start_panel: Vec<String>,
     /// No time limit on the long operations (AI tools, plate solving, model and database
     /// downloads): off by default, they stop after a generous deadline (never under half an
     /// hour, `limits::FLOOR`); on, they run for as long as they need (`core.no_time_limits`).
@@ -58,6 +72,8 @@ pub struct AppSettings {
     pub stf_24bit: bool,
     /// `display/hide_magnifier`.
     pub hide_magnifier: bool,
+    /// "What would you like to do?" in the workspace.
+    pub show_start_panel: bool,
     /// `Console/autoOpen` ("Auto-open console on log", default true).
     pub console_auto_open: bool,
     /// Windows: a console window opens with the application, printing the log and running the
@@ -76,8 +92,6 @@ pub struct AppSettings {
     pub graxpert_path: String,
     /// `paths/starnet`.
     pub starnet_path: String,
-    /// Optional separately installed StarNet binary that the user confirms is CPU-only.
-    pub starnet_cpu_path: String,
     /// The ASTAP executable of the ASTAP plate solver (`core.astap_exe`); AstroT does not ship
     /// ASTAP, the native solver is the default.
     pub astap_exe: String,
@@ -95,8 +109,6 @@ pub struct AppSettings {
     /// The engine `set16bits` / `set32bits`: sample format used by `save` (32-bit float is the
     /// default of the engine and of AstroT).
     pub save_format: SaveBits,
-    /// The engine swap directory for sequences; empty means the swap facility stays off.
-    pub swap_dir: String,
     // RCAstro: the executable and the compute device. The licenses are activated by the CLI
     // itself and never stored here.
     /// The engine `rcastro.exe_path`.
@@ -139,6 +151,10 @@ impl Default for AppSettings {
             language: Lang::System,
             check_updates: true,
             show_welcome: true,
+            first_steps_done: false,
+            run_warnings: true,
+            masters_dir: String::new(),
+            start_panel: Vec::new(),
             no_time_limits: false,
             // The applied default of the display toolbar: images open in linked Auto Stretch.
             // (the reference's Settings combo prefills "Linear" only for a missing key; every stored
@@ -146,6 +162,7 @@ impl Default for AppSettings {
             default_stretch: DisplayMode::AutoStretch,
             stf_24bit: true,
             hide_magnifier: false,
+            show_start_panel: true,
             console_auto_open: true,
             console_window: false,
             hide_minimized_views: false,
@@ -153,7 +170,6 @@ impl Default for AppSettings {
             auto_conversion: "Ask".into(),
             graxpert_path: String::new(),
             starnet_path: String::new(),
-            starnet_cpu_path: String::new(),
             astap_exe: String::new(),
             astap_database: String::new(),
             astap_extra_args: String::new(),
@@ -161,7 +177,6 @@ impl Default for AppSettings {
             threads: 0,
             fits_ext: "fit".into(),
             save_format: SaveBits::Bits32F,
-            swap_dir: String::new(),
             rcastro_exe: String::new(),
             rcastro_engine: "auto".into(),
             scripts_dir: String::new(),
@@ -381,11 +396,11 @@ impl AppSettings {
         };
         push("core.graxpert_path", &self.graxpert_path);
         push("core.starnet_exe", &self.starnet_path);
-        push("core.starnet_cpu_exe", &self.starnet_cpu_path);
         // The platesolve command reads `core.astap_db` and the reference's `paths.astap_extra` group.
         push("core.astap_exe", &self.astap_exe);
         push("core.astap_db", &self.astap_database);
         push("paths.astap_extra", &self.astap_extra_args);
+        push("paths/project_root", &self.project_root);
         push("rcastro.exe_path", &self.rcastro_exe);
         push("rcastro.engine", &self.rcastro_engine);
         engine.prefs.insert(astrot_engine::limits::PREF.into(), if self.no_time_limits { "1" } else { "0" }.into());
@@ -429,7 +444,6 @@ mod tests {
             threads: 4,
             fits_ext: "fits".into(),
             save_format: SaveBits::Bits32F,
-            swap_dir: "/tmp/swap".into(),
             ..AppSettings::default()
         };
         s.save_to(&path).expect("settings persist");
@@ -534,5 +548,18 @@ mod tests {
         let bak = AppSettings::load_from(&backup_path(&path)).settings;
         assert_eq!(bak.threads, 2, "the backup holds the previous settings");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The folder of the project files chosen in the window reaches the engine, and an empty row
+    /// gives the default back.
+    #[test]
+    fn the_root_of_the_projects_reaches_the_engine() {
+        let mut engine = astrot_engine::Engine::new();
+        let mut settings = AppSettings { project_root: "/projects".into(), ..AppSettings::default() };
+        settings.apply_to_engine(&mut engine);
+        assert_eq!(engine.prefs.get("paths/project_root").map(String::as_str), Some("/projects"));
+        settings.project_root.clear();
+        settings.apply_to_engine(&mut engine);
+        assert!(!engine.prefs.contains_key("paths/project_root"));
     }
 }

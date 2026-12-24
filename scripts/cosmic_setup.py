@@ -27,6 +27,7 @@ calls them and streams their output (pip bars included) to the console.
 
     python cosmic_setup.py            install what is missing
     python cosmic_setup.py --repair   reinstall the AI runtime, then add missing models
+    python cosmic_setup.py --plan     print what is to be downloaded on this system, as JSON
     python cosmic_setup.py --status   print the state and exit (0 ready, 2 not ready)
 """
 
@@ -35,9 +36,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -48,6 +51,22 @@ CORE_MODELS = (
     "deep_denoise_color_AI4",
 )
 MARKER = "torch_installed.json"
+# What the four archives of the models weigh, in MB.
+MODELS_MB = 2810
+# What the AI runtime weighs with its libraries, in MB, for each build of PyTorch the installer
+# of the package picks. The files of the CUDA builds carry the libraries of the card on Windows
+# and take them from separate packages on Linux.
+RUNTIME_MB = {
+    "Windows": {
+        "cu130": 1960, "cu129": 2800, "cu128": 2800, "cu126": 2640, "cu124": 2580, "cu121": 2500, "cu118": 2750,
+        "xpu": 1560, "directml": 250, "cpu": 160,
+    },
+    "Linux": {
+        "cu130": 1990, "cu129": 2820, "cu128": 2820, "cu126": 3540, "cu124": 2960, "cu121": 2960, "cu118": 2960,
+        "xpu": 2680, "rocm": 6270, "cpu": 240,
+    },
+    "Darwin": {"mps": 130, "cpu": 200},
+}
 # pip draws its progress bars only on a terminal; these make it draw them on a pipe too.
 BAR_ENV = {
     "TTY_COMPATIBLE": "1",
@@ -114,6 +133,39 @@ def models_dir() -> Path:
     return Path(model_manager.models_root())
 
 
+def pick_backend() -> str:
+    """The build of PyTorch the installer of the package picks on this system."""
+    from setiastro.saspro import accel_installer, runtime_torch
+
+    system = platform.system()
+    if system == "Darwin":
+        return "mps" if platform.machine().lower() in ("arm64", "aarch64") else "cpu"
+    if accel_installer._has_nvidia():
+        version = runtime_torch._detect_cuda_version(status_cb=lambda *_: None)
+        return (runtime_torch._cuda_ver_to_cu_tag(version) if version else None) or "cpu"
+    if accel_installer._has_intel_arc():
+        return "xpu"
+    if system == "Windows":
+        return "directml"
+    return "rocm" if accel_installer._has_amd_rocm()[0] else "cpu"
+
+
+def download_plan(repair: bool) -> dict:
+    """What is still to be downloaded: the build of the runtime and the MB of the two parts."""
+    runtime_ready = (runtime_dir() / MARKER).is_file() and not repair
+    backend = "" if runtime_ready else pick_backend()
+    sizes = RUNTIME_MB.get(platform.system(), {})
+    return {
+        "backend": backend,
+        "runtime_mb": 0 if runtime_ready else sizes.get(backend, 0),
+        "models_mb": 0 if models_ready(models_dir()) else MODELS_MB,
+    }
+
+
+def size_text(mb: int) -> str:
+    return f"{mb / 1000:.1f} GB" if mb >= 1000 else f"{mb} MB"
+
+
 def install_runtime(repair: bool) -> bool:
     from setiastro.saspro import accel_installer, runtime_torch
 
@@ -125,7 +177,9 @@ def install_runtime(repair: bool) -> bool:
     if (rt / MARKER).is_file():
         say(f"AI runtime: {rt}")
         return True
-    say("Installing the AI runtime (PyTorch); this happens once.")
+    plan = download_plan(repair)
+    weight = f", about {size_text(plan['runtime_mb'])}" if plan["runtime_mb"] else ""
+    say(f"Installing the AI runtime (PyTorch, {plan['backend']}{weight}); this happens once.")
     shim = streaming_subprocess()
     runtime_torch.subprocess = shim
     accel_installer.subprocess = shim
@@ -137,12 +191,21 @@ def install_runtime(repair: bool) -> bool:
     return ok
 
 
+def remove_archives() -> None:
+    """The downloader leaves its archives, several GB, in the temporary folder."""
+    for archive in Path(tempfile.gettempdir()).glob("saspro_models_*.zip"):
+        try:
+            archive.unlink()
+        except OSError as err:
+            say(f"The archive {archive} could not be removed: {err}")
+
+
 def download_models() -> bool:
     folder = models_dir()
     if models_ready(folder):
         say(f"Models: {folder}")
         return True
-    say("Downloading the Cosmic Clarity models (about 2 GB); this happens once.")
+    say(f"Downloading the Cosmic Clarity models (about {size_text(MODELS_MB)}); this happens once.")
     from setiastro.saspro.model_workers import make_models_download_worker
 
     worker = make_models_download_worker()
@@ -154,7 +217,10 @@ def download_models() -> bool:
 
     worker.progress.connect(progress)
     worker.finished.connect(lambda ok, message: outcome.update(ok=bool(ok), message=str(message)))
-    worker.run()
+    try:
+        worker.run()
+    finally:
+        remove_archives()
     say("")
     if not outcome.get("ok") or not models_ready(folder):
         say(f"ERROR: the models were not installed: {outcome.get('message') or 'incomplete download'}")
@@ -169,7 +235,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repair", action="store_true", help="reinstall the AI runtime")
     parser.add_argument("--status", action="store_true", help="print the state and exit")
+    parser.add_argument("--plan", action="store_true", help="print what is to be downloaded and exit")
     args = parser.parse_args()
+    if args.plan:
+        say(json.dumps(download_plan(args.repair)))
+        return 0
     if args.status:
         rt, models = runtime_dir(), models_dir()
         state = {

@@ -168,6 +168,23 @@ pub fn create_one_regular_seq(dir: &Path, root: &str, ext: &str) -> Result<Optio
     Ok(Some(seq))
 }
 
+/// A FITS sequence (one frame per HDU, all of one geometry) named without its `.seq`, as `convert
+/// -fitseq -out=` leaves it: the metadata file is written next to it.
+fn fits_sequence(dir: &Path, name: &str, ext: &str) -> Result<Option<Sequence>> {
+    let known = [ext, ".fit", ".fits", ".fts"];
+    let base = known.iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name);
+    let Some(path) = known.iter().map(|e| dir.join(format!("{base}{e}"))).find(|p| p.is_file()) else { return Ok(None) };
+    let sizes = astrot_fits::image_sizes(&path)?;
+    if sizes.len() < 2 || sizes.iter().any(|s| *s != sizes[0]) {
+        return Ok(None);
+    }
+    let mut seq = Sequence::new_regular(dir.to_path_buf(), base.to_string(), 0, sizes.len() as i32, 0);
+    seq.seq_type = SeqType::FitSeq;
+    seq.check_basic_data()?;
+    seq.write()?;
+    Ok(Some(seq))
+}
+
 /// the engine `load_sequence`: `<name>.seq`, then `<name>_.seq`, else build the `.seq` files of the
 /// directory ([`check_seq`]) and retry; finally `seq_check_basic_data`.
 pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
@@ -189,6 +206,8 @@ pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
         Sequence::read(&file)?
     } else if let Some(a) = alt.as_deref().filter(|p| exists(p)) {
         Sequence::read(a)?
+    } else if let Some(cube) = fits_sequence(dir, base, ext)? {
+        cube
     } else {
         return Err(Error::param("sequence", format!("No sequence `{name}' found.")));
     };
@@ -303,6 +322,12 @@ mod fitseq_tests {
         assert_eq!(seq.image_path(0), Some(path.clone()));
         assert_eq!(seq.image_path(1), Some(path.clone()));
         assert!(seq.image_path(2).is_none());
+        // without its `.seq`, by its name or by the one of the file
+        for name in ["cube", "cube.fit"] {
+            let found = load_sequence(&dir, name, ".fit").expect("the sequence is recognised");
+            assert_eq!((found.seq_type, found.number, found.rx, found.ry), (SeqType::FitSeq, 2, 3, 2));
+            std::fs::remove_file(dir.join("cube.seq")).expect("the metadata file was written");
+        }
         seq.check_basic_data().expect("sequence metadata");
         assert_eq!((seq.rx, seq.ry, seq.nb_layers), (3, 2, 1));
 

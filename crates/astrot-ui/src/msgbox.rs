@@ -44,6 +44,10 @@ pub enum Answer {
     OpenWebObs,
     /// "Close" of a question that can only be declined.
     Close,
+    PlateSolve,
+    ContinueAnyway,
+    Recover,
+    Later,
 }
 
 impl Answer {
@@ -57,6 +61,10 @@ impl Answer {
             Answer::Ok => "OK",
             Answer::OpenWebObs => "Open WebObs",
             Answer::Close => "Close",
+            Answer::PlateSolve => "Plate Solving",
+            Answer::ContinueAnyway => "Continue Anyway",
+            Answer::Recover => "Recover",
+            Answer::Later => "Later",
         }
     }
 }
@@ -90,6 +98,12 @@ pub enum Topic {
     ExitImages(Vec<u64>),
     /// Run the command line on a worker once the user agrees (the downloads).
     RunLine(String),
+    /// The plate solution of `doc` does not fit its stars, found by the calibration of `window`.
+    WrongSolution { window: u64, doc: u64 },
+    /// The unsaved images of a session that crashed.
+    Recovery,
+    /// The download of the AI runtime and of the models of Cosmic Clarity.
+    CosmicDownload,
     /// Open the page in the browser of the system once the user agrees.
     OpenUrl(String),
 }
@@ -234,6 +248,18 @@ impl AstroTApp {
                     self.session.log(crate::session::LogLevel::Warning, format!("Could not open {url}: {e}"));
                 }
             }
+            (Topic::WrongSolution { doc, .. }, Answer::PlateSolve) => {
+                if let Some(window) = self.state.image_window_of(doc) {
+                    self.state.activate(window);
+                }
+                self.pending.push(crate::app::Pending::OpenTool("platesolve".into()));
+            }
+            (Topic::WrongSolution { window, .. }, Answer::ContinueAnyway) => {
+                if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(window).map(|w| &mut w.kind) {
+                    values["nocheck"] = serde_json::json!(true);
+                    self.pending.push(crate::app::Pending::ApplyTool(window));
+                }
+            }
             (Topic::CloseImage(id), Answer::Yes) => {
                 self.closing.entry(id).or_insert(self.time);
             }
@@ -255,6 +281,8 @@ impl AstroTApp {
             (Topic::ExitImages(left), Answer::Yes) => self.exit_images(left),
             // Staying in AstroT also leaves the update for later.
             (Topic::Exit | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
+            (Topic::CosmicDownload, answer) => self.cosmic_download_answered(answer),
+            (Topic::Recovery, answer) => self.recovery_answered(answer),
             (Topic::ProfileMismatch(doc), Answer::Yes) => self.convert_to_workspace(doc),
             _ => {}
         }
@@ -370,10 +398,11 @@ impl AstroTApp {
 
     /// The open message box, modal over the whole window.
     pub(crate) fn message_box_ui(&mut self, ctx: &egui::Context) {
+        self.poll_cosmic_plan(ctx);
         let Some(mb) = self.message_box.clone() else { return };
         let mut chosen: Option<Answer> = None;
-        let modal = egui::Modal::new(egui::Id::unique("astrot.message_box")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
+        let modal = crate::qt::modal(ctx, "astrot.message_box").show(ctx, |ui| {
+            ui.set_width(420.0);
             crate::qt::style(ui);
             ui.label(RichText::new(&mb.title).strong().color(Color32::WHITE));
             ui.add_space(8.0);
@@ -390,7 +419,7 @@ impl AstroTApp {
                 });
             }
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let buttons = |ui: &mut egui::Ui| {
                 for answer in mb.buttons.iter().rev() {
                     let r = ui.add(
                         egui::Button::new(RichText::new(crate::l10n::t(answer.label())).color(Color32::WHITE))
@@ -401,7 +430,8 @@ impl AstroTApp {
                         chosen = Some(*answer);
                     }
                 }
-            });
+            };
+            crate::qt::row(ui, |ui| crate::qt::right(ui, buttons));
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 chosen = mb.buttons.first().copied();
             }

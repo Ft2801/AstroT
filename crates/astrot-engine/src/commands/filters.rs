@@ -1141,7 +1141,8 @@ fn exec_clahe(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if !(0.0..=100.0).contains(&p.opacity) {
         return Err(Error::param("opacity", "Opacity must be between 0 and 100."));
     }
-    let mask = e.mask.clone();
+    // With `-mask` the engine blends the result through the mask, once.
+    let mask = if v.get("mask").and_then(Value::as_bool).unwrap_or(false) { None } else { e.mask.clone() };
     let (pixels, channels) = {
         let src = e.image()?;
         if mask.as_ref().is_some_and(|m| m.len() != src.pixel_count()) {

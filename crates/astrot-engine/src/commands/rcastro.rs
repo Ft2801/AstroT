@@ -864,7 +864,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("rcastro", format!("{label} finished but wrote no output image ({}).", output.display())));
     }
 
-    let mut out_img = astrot_io::load(&output)?;
+    let mut out_img = astrot_io::load_as_stored(&output)?;
     if out_img.channels() == 3 && oc == 1 {
         out_img = Image::from_interleaved(w, h, 1, &astrot_ops::ai_tools::rgb_to_mono(&out_img.to_interleaved()))?;
     }

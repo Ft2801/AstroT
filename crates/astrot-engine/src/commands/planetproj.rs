@@ -309,7 +309,7 @@ fn mask_centroid(m: &[bool], w: usize) -> Option<(f64, f64)> {
             m01 += (i / w) as f64;
         }
     }
-    (m00 > 1e-6).then(|| (m10 / m00, m01 / m00))
+    (m00 > 1e-6).then_some((m10 / m00, m01 / m00))
 }
 
 /// The fixed-point source position of `cv2.warpAffine` for the translation `(dx, dy)` (the

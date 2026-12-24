@@ -48,6 +48,10 @@ pub struct LiveStackForm {
     pub flat: String,
     /// Let the registration rotate the frames as well as shift them (`start_ls -rotate`).
     pub rotate: bool,
+    /// Keep the brightest value of every pixel instead of the average (`start_ls -max`).
+    pub maximum: bool,
+    /// Align every frame on the stars of the first one; off is `start_ls -noreg`.
+    pub align: bool,
     pub running: bool,
     pub frames: usize,
     pub rejected: usize,
@@ -85,6 +89,8 @@ impl Default for LiveStackForm {
             dark: String::new(),
             flat: String::new(),
             rotate: false,
+            maximum: false,
+            align: true,
             running: false,
             frames: 0,
             rejected: 0,
@@ -110,6 +116,8 @@ impl Default for LiveStackForm {
 pub const PALETTES: [(&str, &str); 3] = [("natural", "Natural (from the filters there are)"), ("sho", "SHO (Hubble)"), ("hoo", "HOO")];
 
 /// The hover texts of the settings.
+const TIP_COMBINE: &str = "Average lowers the noise as the frames arrive. Maximum keeps the brightest value of every pixel, so that whatever crosses the field stays: star trails, meteors, lightning. It does not lower the noise.";
+const TIP_ALIGN: &str = "Every frame is moved onto the stars of the first one. Turn it off for star trails, where the stars must leave their trace. Without it the stars are not measured, and the settings of the frame quality and of the filters have no effect.";
 const TIP_ROTATE: &str = "Registers each frame with a rotation as well as a shift: for an alt-azimuth mount, which turns the field during the night, and after a meridian flip.";
 const TIP_FWHM: &str = "A frame whose stars are wider than this, in pixels, is not stacked: passing clouds, wind, a lost focus. The first frame is always kept.";
 const TIP_ROUND: &str =
@@ -186,6 +194,16 @@ impl LiveRun {
     }
 }
 
+/// The lines of the console that say what went wrong, shown in red as in the other stacking windows.
+fn is_error(line: &str) -> bool {
+    ["error", "Cannot start", "Choose the folder", "The stacking session ended", "The stacking worker stopped"]
+        .iter()
+        .any(|s| line.starts_with(s))
+}
+
+/// The size the window opens at: it grows to the height of its settings in its first frames.
+const LIVE_SIZE: [f32; 2] = [980.0, 440.0];
+
 impl AstroTApp {
     /// The reference `Live Stacking...`: the window opens once.
     pub(crate) fn open_live_stacking(&mut self) {
@@ -193,7 +211,7 @@ impl AstroTApp {
             self.state.activate(existing);
             return;
         }
-        self.state.add_window("Live Stacking", WindowKind::LiveStack(Box::default()), [1180.0, 720.0]);
+        self.state.add_window("Live Stacking", WindowKind::LiveStack(Box::default()), LIVE_SIZE);
     }
 
     /// A path row of the window: the text and its Browse button (`key` of the picker).
@@ -216,6 +234,11 @@ impl AstroTApp {
         let busy = f.running;
         let (mut start, mut stop, mut save, mut close) = (false, false, false, false);
         // The settings on the left, what the session does on the right.
+        // The console takes the height the rows around it leave, so that "Frames" rests on the bottom.
+        let (foot_key, rest_key) = (egui::Id::unique(("live.foot", id)), egui::Id::unique(("live.rest", id)));
+        let column_h = ui.available_height() - crate::seqtools::measured(ui, foot_key, 60.0);
+        let log_h = (column_h - crate::seqtools::measured(ui, rest_key, 1000.0)).max(80.0);
+        let top = ui.cursor().min.y;
         ui.columns(2, |cols| {
             cols[0].with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
@@ -230,13 +253,34 @@ impl AstroTApp {
                         self.live_path_row(ui, id, "Master flat:", &mut flat, "live_flat");
                         (f.dark, f.flat) = (dark, flat);
                     });
-                    qt::group(ui, crate::l10n::t("Registration"), |ui| {
-                        qt::check(ui, &mut f.rotate, "Allow rotation (field rotation, meridian flip)")
-                            .on_hover_text(crate::l10n::t(TIP_ROTATE));
+                    qt::group(ui, crate::l10n::t("Stacking"), |ui| {
+                        qt::row(ui, |ui| {
+                            qt::label(ui, "Combination:");
+                            let options = [("average", "Average"), ("maximum", "Maximum (star trails, meteors)")]
+                                .map(|(v, l)| (v.to_string(), crate::l10n::t(l).to_string()));
+                            let mut current = if f.maximum { "maximum" } else { "average" }.to_string();
+                            let (changed, r) = qt::combo_with_response(ui, ("live_combine", id), &mut current, &options, 260.0);
+                            r.on_hover_text(crate::l10n::t(TIP_COMBINE));
+                            if changed {
+                                f.maximum = current == "maximum";
+                            }
+                        });
+                        let r = qt::check(ui, &mut f.align, "Align the frames on the stars").on_hover_text(crate::l10n::t(TIP_ALIGN));
+                        self.note_rect(&format!("window.{id}.align"), r.rect);
+                        ui.add_enabled_ui(f.align, |ui| {
+                            qt::check(ui, &mut f.rotate, "Allow rotation (field rotation, meridian flip)")
+                                .on_hover_text(crate::l10n::t(TIP_ROTATE));
+                        });
                     });
-                    qt::group(ui, crate::l10n::t("Frame Quality"), |ui| {
-                        let limit =
-                            |ui: &mut egui::Ui, on: &mut bool, value: &mut f64, text: &str, range: (f64, f64, usize, f64), tip: &str| {
+                    let (align, maximum) = (f.align, f.maximum);
+                    ui.add_enabled_ui(align, |ui| {
+                        qt::group(ui, crate::l10n::t("Frame Quality"), |ui| {
+                            let limit = |ui: &mut egui::Ui,
+                                         on: &mut bool,
+                                         value: &mut f64,
+                                         text: &str,
+                                         range: (f64, f64, usize, f64),
+                                         tip: &str| {
                                 qt::row(ui, |ui| {
                                     qt::check(ui, on, text).on_hover_text(crate::l10n::t(tip));
                                     ui.add_enabled_ui(*on, |ui| qt::spin_suffix(ui, value, range, 90.0, ""))
@@ -244,46 +288,51 @@ impl AstroTApp {
                                         .on_hover_text(crate::l10n::t(tip));
                                 });
                             };
-                        limit(
-                            ui,
-                            &mut f.cull_fwhm,
-                            &mut f.max_fwhm,
-                            "Leave out frames with a FWHM (px) over",
-                            (1.0, 50.0, 1, 0.5),
-                            TIP_FWHM,
-                        );
-                        limit(
-                            ui,
-                            &mut f.cull_round,
-                            &mut f.min_round,
-                            "Leave out frames with a roundness under",
-                            (0.05, 1.0, 2, 0.05),
-                            TIP_ROUND,
-                        );
-                        limit(
-                            ui,
-                            &mut f.cull_stars,
-                            &mut f.min_stars,
-                            "Leave out frames with fewer stars than",
-                            (1.0, 200.0, 0, 1.0),
-                            TIP_STARS,
-                        );
-                        qt::check(ui, &mut f.weighted, "Weight frames by the sharpness of their stars")
-                            .on_hover_text(crate::l10n::t(TIP_WEIGHT));
-                    });
-                    qt::group(ui, crate::l10n::t("Filters"), |ui| {
-                        qt::check(ui, &mut f.by_filter, "One stack per filter (mono camera), shown in colour")
-                            .on_hover_text(crate::l10n::t(TIP_FILTERS));
-                        ui.add_enabled_ui(f.by_filter, |ui| {
-                            qt::row(ui, |ui| {
-                                qt::label(ui, "Palette:");
-                                let options: Vec<(String, String)> =
-                                    PALETTES.iter().map(|(v, l)| ((*v).to_string(), crate::l10n::t(l).to_string())).collect();
-                                qt::combo_with_response(ui, ("live_palette", id), &mut f.palette, &options, 260.0)
-                                    .1
-                                    .on_hover_text(crate::l10n::t(TIP_PALETTE));
+                            limit(
+                                ui,
+                                &mut f.cull_fwhm,
+                                &mut f.max_fwhm,
+                                "Leave out frames with a FWHM (px) over",
+                                (1.0, 50.0, 1, 0.5),
+                                TIP_FWHM,
+                            );
+                            limit(
+                                ui,
+                                &mut f.cull_round,
+                                &mut f.min_round,
+                                "Leave out frames with a roundness under",
+                                (0.05, 1.0, 2, 0.05),
+                                TIP_ROUND,
+                            );
+                            limit(
+                                ui,
+                                &mut f.cull_stars,
+                                &mut f.min_stars,
+                                "Leave out frames with fewer stars than",
+                                (1.0, 200.0, 0, 1.0),
+                                TIP_STARS,
+                            );
+                            ui.add_enabled_ui(!maximum, |ui| {
+                                qt::check(ui, &mut f.weighted, "Weight frames by the sharpness of their stars")
+                                    .on_hover_text(crate::l10n::t(TIP_WEIGHT));
                             });
-                        });
+                        })
+                    });
+                    ui.add_enabled_ui(align, |ui| {
+                        qt::group(ui, crate::l10n::t("Filters"), |ui| {
+                            qt::check(ui, &mut f.by_filter, "One stack per filter (mono camera), shown in colour")
+                                .on_hover_text(crate::l10n::t(TIP_FILTERS));
+                            ui.add_enabled_ui(f.by_filter, |ui| {
+                                qt::row(ui, |ui| {
+                                    qt::label(ui, "Palette:");
+                                    let options: Vec<(String, String)> =
+                                        PALETTES.iter().map(|(v, l)| ((*v).to_string(), crate::l10n::t(l).to_string())).collect();
+                                    qt::combo_with_response(ui, ("live_palette", id), &mut f.palette, &options, 260.0)
+                                        .1
+                                        .on_hover_text(crate::l10n::t(TIP_PALETTE));
+                                });
+                            });
+                        })
                     });
                 });
             });
@@ -307,18 +356,15 @@ impl AstroTApp {
                     egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt(("live.log", id))
-                            .max_height(110.0)
+                            .max_height(log_h)
                             .stick_to_bottom(true)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                for line in &f.log {
-                                    ui.label(
-                                        egui::RichText::new(crate::l10n::t(line))
-                                            .monospace()
-                                            .size(crate::theme::TEXT)
-                                            .color(egui::Color32::from_gray(200)),
-                                    );
-                                }
+                                let color =
+                                    |l: &str| if is_error(l) { crate::theme::PALETTE.log_error } else { egui::Color32::from_gray(200) };
+                                let runs: Vec<_> = f.log.iter().map(|l| (format!("{}\n", crate::l10n::t_dyn(l)), color(l))).collect();
+                                let font = egui::FontId::monospace(crate::theme::TEXT);
+                                qt::log_text(ui, egui::Id::unique(("live.text", id)), &runs, font);
                             });
                     });
                 });
@@ -339,7 +385,14 @@ impl AstroTApp {
                     });
                     let (series, out) = metric_series(&f.history, f.metric);
                     if series.is_empty() {
-                        qt::label(ui, "The measures of the frames appear from the second frame.");
+                        qt::label(
+                            ui,
+                            if f.align {
+                                "The measures of the frames appear from the second frame."
+                            } else {
+                                "Without the alignment the frames are not measured."
+                            },
+                        );
                     } else {
                         let mut pick = None;
                         crate::seqtools::draw_series_plot(ui, &series, &out, &mut pick);
@@ -365,8 +418,11 @@ impl AstroTApp {
                         }
                     }
                 });
+                let rest = ui.min_rect().max.y - top - log_h;
+                crate::seqtools::measure(ui, rest_key, rest);
             });
         });
+        let foot_top = ui.cursor().min.y;
         ui.add_space(qt::SPACING);
         qt::row(ui, |ui| {
             let (key, button) = if f.running {
@@ -382,6 +438,8 @@ impl AstroTApp {
             });
             qt::right(ui, |ui| close = qt::button(ui, "Close", false).clicked());
         });
+        let foot = ui.cursor().min.y - foot_top;
+        crate::seqtools::measure(ui, foot_key, foot);
         if start {
             self.live_start(id, &mut f);
         }
@@ -420,35 +478,41 @@ impl AstroTApp {
             f.log.push("Choose the folder the frames are written to.".into());
             return;
         }
-        let mut args: Vec<String> = vec!["-watch_files".into()];
+        let mut args: Vec<String> = vec!["start_ls".into(), "-watch_files".into()];
         if !f.dark.trim().is_empty() {
             args.push(format!("-dark={}", f.dark.trim()));
         }
         if !f.flat.trim().is_empty() {
             args.push(format!("-flat={}", f.flat.trim()));
         }
-        if f.rotate {
+        if f.maximum {
+            args.push("-max".into());
+        }
+        if !f.align {
+            args.push("-noreg".into());
+        }
+        if f.align && f.rotate {
             args.push("-rotate".into());
         }
-        if f.cull_fwhm {
+        if f.align && f.cull_fwhm {
             args.push(format!("-maxfwhm={}", f.max_fwhm));
         }
-        if f.cull_round {
+        if f.align && f.cull_round {
             args.push(format!("-minround={}", f.min_round));
         }
-        if f.cull_stars {
+        if f.align && f.cull_stars {
             args.push(format!("-minstars={}", f.min_stars.round()));
         }
-        if f.weighted {
+        if f.align && !f.maximum && f.weighted {
             args.push("-weighted".into());
         }
-        if f.by_filter {
+        if f.align && f.by_filter {
             args.push("-filters".into());
             args.push(format!("-palette={}", f.palette));
         }
         let mut engine = astrot_engine::Engine::new();
         engine.cwd = dir.clone();
-        let out = match engine.exec_line(&format!("start_ls {}", args.join(" "))) {
+        let out = match engine.exec_line(&astrot_engine::words::join(&args)) {
             Ok(out) => out,
             Err(e) => {
                 f.log.push(format!("Cannot start: {e}"));

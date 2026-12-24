@@ -141,6 +141,7 @@ pub(super) fn crop_image(img: &astrot_core::Image, c: [usize; 4], plan_frame: bo
     let mut out = astrot_ops::crop(img, Rect::new(x, row, w, h))?;
     // The world coordinates follow the first row and column kept, in the rows as stored.
     astrot_core::wcs::remap_pixels(&mut out.meta, [1.0, 0.0, 0.0, 1.0], [-(x as f64), -(row as f64)]);
+    super::cfa::move_bayer(&mut out, super::cfa::validated_bayer(img), |cx, cy| (cx + x, cy + row));
     Ok((out, a))
 }
 
@@ -166,7 +167,17 @@ fn exec_autocrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let Some(r) = astrot_ops::autocrop::covered_rect(img, margin) else {
         return Ok(Outcome::msg(format!("Autocrop: no empty border to remove ({iw}x{ih} kept)")));
     };
-    let (out, [x, y, w, h]) = crop_image(img, [r.x, r.y, r.width, r.height], false)?;
+    let area = [r.x, r.y, r.width, r.height];
+    let (out, [x, y, w, h]) = crop_image(img, area, false)?;
+    let mask = match &e.mask {
+        Some(mask) if mask.len() == iw * ih => {
+            let mut frame = Image::from_planar(iw, ih, 1, mask.clone())?;
+            frame.meta = img.meta.clone();
+            Some(crop_image(&frame, area, false)?.0.data().to_vec())
+        }
+        _ => None,
+    };
+    e.mask = mask;
     e.image = Some(out);
     Ok(Outcome::msg(format!("Autocrop: {iw}x{ih} -> {w}x{h} (x={x}, y={y} from the top)")))
 }
@@ -268,6 +279,18 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
 /// tenth (`ImageBuffer::rotate` itself).
 fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let c: CropRotateCmd = de(p)?;
+    // `-left -top -width -height -angle` also name the frame as it is shown.
+    let centred = c.cx.is_some() && c.cy.is_some() && c.crop_w.is_some() && c.crop_h.is_some();
+    if !centred && !e.image()?.meta.display_top_down {
+        let mut mask = e.mask.take();
+        let view = super::top_down::enter(e.image_mut()?, mask.as_mut());
+        e.mask = mask;
+        let done = exec_crop_rotate(e, p);
+        let mut mask = e.mask.take();
+        super::top_down::leave(e.image_mut()?, mask.as_mut(), view);
+        e.mask = mask;
+        return done;
+    }
     let img = e.image()?;
     // `CropRotateDialog::onApply`: `cropRotated(cx, cy, w, h, angle)` in the frame as the viewer
     // shows it. A FITS frame is held with its first row at the bottom: it is turned top down for
@@ -417,7 +440,10 @@ fn exec_mirrory(e: &mut Engine, _: &Value) -> Result<Outcome> {
     // The columns swap left and right: a pixel (x, y) lands at (w + 1 - x, y).
     let w = e.image()?.width() as f64;
     astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [-1.0, 0.0, 0.0, 1.0], [w + 1.0, 0.0]);
-    astrot_ops::mirror_y(e.image_mut()?);
+    let img = e.image_mut()?;
+    let bayer = super::cfa::validated_bayer(img);
+    astrot_ops::mirror_y(img);
+    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - x, y));
     Ok(Outcome::default())
 }
 
@@ -492,13 +518,28 @@ fn parse_rotate(args: &[String]) -> Result<Value> {
 fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The exact turns reuse the lossless kernels of the viewers, WCS included.
     if let Some(turn) = p.get("turn").and_then(Value::as_str) {
+        // The turn is the one seen on the screen: a frame with its first row at the bottom is shown
+        // turned over, and its rows turn the other way.
+        let rows_down = e.image()?.meta.display_top_down;
         return match turn {
-            "cw" => exec_rot90cw(e, p),
-            "ccw" => exec_rot90ccw(e, p),
-            _ => exec_rotatepi(e, p),
+            "180" => exec_rotatepi(e, p),
+            _ if (turn == "cw") == rows_down => exec_rot90cw(e, p),
+            _ => exec_rot90ccw(e, p),
         };
     }
     let c: RotateCmd = de(p)?;
+    // The warp works on frames with their first row at the bottom. The other ones (PNG, TIFF) are
+    // turned over for it and back after: the same angle and the same selection then do the same
+    // on the screen whatever the file.
+    if e.image()?.meta.display_top_down {
+        turn_over(e.image_mut()?);
+        e.image_mut()?.meta.display_top_down = false;
+        let done = exec_rotate(e, p);
+        let img = e.image_mut()?;
+        turn_over(img);
+        img.meta.display_top_down = true;
+        return done;
+    }
     let (w, h, channels) = {
         let img = e.image()?;
         (img.width(), img.height(), img.channels())
@@ -538,8 +579,28 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let m = [k[0], k[1], k[3], k[4]];
     let t = [k[2] + 1.0 - k[0] - k[1], k[5] + 1.0 - k[3] - k[4]];
     astrot_core::wcs::remap_pixels(&mut img.meta, m, t);
+    let bayer = super::cfa::validated_bayer(img);
     let new = img.with_data(tw, th, channels, data)?;
     *img = new;
+    let mut note = "";
+    if bayer.is_some() {
+        if c.degrees % 90.0 == 0.0 {
+            // a quarter turn takes pixels onto pixels: the pattern turns with them
+            let det = m[0] * m[3] - m[1] * m[2];
+            let old = |x: usize, y: usize| {
+                // even places, away from negative coordinates
+                let (dx, dy) = (x as f64 - k[2], y as f64 - k[5]);
+                let at = |v: f64| (v.round() as i64).rem_euclid(2) as usize;
+                (at((m[3] * dx - m[1] * dy) / det), at((m[0] * dy - m[2] * dx) / det))
+            };
+            super::cfa::move_bayer(img, bayer, old);
+        } else {
+            for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF"] {
+                img.meta.remove(key);
+            }
+            note = "; the turned mosaic has no Bayer pattern any more: debayer an image before turning it";
+        }
+    }
     // The engine resets the selection to the new image.
     if selection.is_some() {
         e.selection = None;
@@ -551,7 +612,14 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         Interpolation::Area => "Pixel Area Relation",
         Interpolation::Lanczos4 => "Lanczos4",
     };
-    Ok(Outcome::msg(format!("Rotation ({} interpolation, angle={}): {}x{}", name, c.degrees, tw, th)))
+    Ok(Outcome::msg(format!("Rotation ({} interpolation, angle={}): {}x{}{note}", name, c.degrees, tw, th)))
+}
+
+/// Swaps the first and the last rows, with the world coordinates.
+fn turn_over(img: &mut Image) {
+    let h = img.height() as f64;
+    astrot_core::wcs::remap_pixels(&mut img.meta, [1.0, 0.0, 0.0, -1.0], [0.0, h + 1.0]);
+    astrot_ops::mirror_x(img);
 }
 
 fn exec_rotatepi(e: &mut Engine, _: &Value) -> Result<Outcome> {
@@ -560,7 +628,10 @@ fn exec_rotatepi(e: &mut Engine, _: &Value) -> Result<Outcome> {
         (img.width() as f64, img.height() as f64)
     };
     astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [-1.0, 0.0, 0.0, -1.0], [w + 1.0, h + 1.0]);
-    astrot_ops::rotate180(e.image_mut()?);
+    let img = e.image_mut()?;
+    let bayer = super::cfa::validated_bayer(img);
+    astrot_ops::rotate180(img);
+    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - x, h as usize - 1 - y));
     Ok(Outcome::default())
 }
 fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
@@ -568,7 +639,9 @@ fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let h = e.image()?.height() as f64;
     astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [0.0, -1.0, 1.0, 0.0], [h + 1.0, 0.0]);
     let img = e.image_mut()?;
+    let bayer = super::cfa::validated_bayer(img);
     *img = astrot_ops::rotate90_cw(img)?;
+    super::cfa::move_bayer(img, bayer, |x, y| (y, h as usize - 1 - x));
     Ok(Outcome::default())
 }
 fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
@@ -576,7 +649,9 @@ fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let w = e.image()?.width() as f64;
     astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [0.0, 1.0, -1.0, 0.0], [0.0, w + 1.0]);
     let img = e.image_mut()?;
+    let bayer = super::cfa::validated_bayer(img);
     *img = astrot_ops::rotate90_ccw(img)?;
+    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - y, x));
     Ok(Outcome::default())
 }
 
@@ -935,6 +1010,82 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
 
+    /// The mask of a frame goes with its pixels through every command that moves them.
+    #[test]
+    fn the_mask_moves_with_the_pixels() {
+        let (w, h) = (24usize, 16usize);
+        let data: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 / 40.0 + (i / w) as f32 / 50.0).collect();
+        for top_down in [true, false] {
+            for line in [
+                "crop 3 2 14 9",
+                "mirrorx",
+                "mirrory",
+                "rotate 180",
+                "rot90cw",
+                "rot90ccw",
+                "rotate 17",
+                "rotate 17 -nocrop",
+                "binxy 2",
+                "binxy 2 -sum",
+                "binning 2",
+                "resample 0.5",
+                "resample 1.5",
+                "resizecanvas -width=30 -height=20",
+                "autocrop -margin=2",
+            ] {
+                let mut img = Image::from_planar(w, h, 1, data.clone()).unwrap();
+                img.meta.display_top_down = top_down;
+                img.meta.plan_float = true;
+                let mut e = Engine::new();
+                e.mask = Some(data.clone());
+                e.image = Some(img);
+                e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+                let (out, mask) = (e.image().unwrap(), e.mask.as_ref().unwrap_or_else(|| panic!("{line}: the mask is there")));
+                let scale = if line.contains("-sum") { 4.0 } else { 1.0 };
+                assert!(
+                    mask.len() == out.pixel_count() && mask.iter().zip(out.data()).all(|(m, v)| (m * scale - v).abs() < 1e-4),
+                    "{line} {top_down}"
+                );
+            }
+        }
+    }
+
+    /// The colour of every pixel stays with it when a mosaic is turned, flipped or cut.
+    #[test]
+    fn a_mosaic_keeps_its_colours_when_it_moves() {
+        use crate::commands::cfa;
+        use astrot_core::CardValue::{Int, Str};
+        for (w, h) in [(12usize, 10usize), (13, 10), (12, 11), (13, 11)] {
+            for name in ["RGGB", "BGGR", "GBRG", "GRBG"] {
+                for rows in ["TOP-DOWN", "BOTTOM-UP"] {
+                    let mut img = Image::from_planar(w, h, 1, vec![0.0; w * h]).unwrap();
+                    img.meta.set("BAYERPAT", Str(name.into()), "");
+                    img.meta.set("ROWORDER", Str(rows.into()), "");
+                    img.meta.set("XBAYROFF", Int(1), "");
+                    let p = cfa::validated_bayer(&img).unwrap().compiled();
+                    let data = (0..w * h).map(|i| f32::from(p[(i / w % 2) * 2 + i % w % 2]) / 4.0).collect();
+                    let img = img.with_data(w, h, 1, data).unwrap();
+                    for (command, params) in [
+                        ("mirror", json!({"axis": "x"})),
+                        ("mirror", json!({"axis": "y"})),
+                        ("rotate", json!({"turn": "cw"})),
+                        ("rotate", json!({"turn": "ccw"})),
+                        ("rotate", json!({"turn": "180"})),
+                    ] {
+                        let mut e = Engine::new();
+                        e.image = Some(img.clone());
+                        if command == "mirror" { exec_mirror(&mut e, &params) } else { exec_rotate(&mut e, &params) }.unwrap();
+                        let out = e.image.as_ref().unwrap();
+                        let (ow, q) = (out.width(), cfa::validated_bayer(out).unwrap().compiled());
+                        for (i, &v) in out.data().iter().enumerate() {
+                            assert_eq!(v, f32::from(q[(i / ow % 2) * 2 + i % ow % 2]) / 4.0, "{name} {rows} {w}x{h} {command} {params}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A solved frame with the north pole inside it, a rotation and a distortion term.
     fn solved_at_the_pole(w: usize, h: usize) -> Image {
         use astrot_core::CardValue::{Real, Str};
@@ -956,6 +1107,26 @@ mod tests {
         m.set("A_2_0", Real(2e-6), "");
         m.set("B_0_2", Real(-1.5e-6), "");
         img
+    }
+
+    /// Tools made for mono or colour frames: another number of channels is worked one channel at
+    /// a time, or refused with the image left as it was.
+    #[test]
+    fn frames_of_two_and_four_channels_keep_their_channels() {
+        for n in [2usize, 4] {
+            let (w, h) = (64usize, 48usize);
+            let data: Vec<f32> = (0..w * h * n).map(|i| 0.1 + ((i * 7919) % 997) as f32 / 5000.0 + (i % w) as f32 / 1000.0).collect();
+            let mut e = crate::Engine::new();
+            e.image = Some(astrot_core::Image::from_planar(w, h, n, data.clone()).unwrap());
+            e.exec_line("rotate 90 -nocrop").unwrap();
+            assert_eq!(e.image.as_ref().map(|i| (i.width(), i.channels())), Some((h, n)));
+            e.image = Some(astrot_core::Image::from_planar(w, h, n, data.clone()).unwrap());
+            e.exec_line("multiscale_decomp").unwrap();
+            assert_eq!(e.image.as_ref().map(astrot_core::Image::channels), Some(n));
+            e.image = Some(astrot_core::Image::from_planar(w, h, n, data.clone()).unwrap());
+            assert!(e.exec_line("wavescale_hdr").is_err());
+            assert_eq!(e.image.as_ref().map(|i| i.data().to_vec()), Some(data));
+        }
     }
 
     /// Binning and enlarging keep the sky where it was: the same point of the frame (in
@@ -1155,6 +1326,54 @@ mod tests {
         }
     }
 
+    /// A turn, a crop and a selection do the same on the screen for a frame held with its first
+    /// row at the top (PNG, TIFF) and for one held with it at the bottom (FITS).
+    #[test]
+    fn the_same_line_turns_every_file_the_same_way_on_the_screen() {
+        let (w, h) = (60usize, 40usize);
+        let shown: Vec<f32> = (0..w * h).map(|i| if i % w < 20 && i / w < 8 { 0.9 } else { 0.001 * (i % 97) as f32 }).collect();
+        let rows = |v: &[f32], w: usize| -> Vec<f32> { v.chunks_exact(w).rev().flatten().copied().collect() };
+        for line in [
+            "rot90cw",
+            "rot90ccw",
+            "rotate 90 -nocrop",
+            "rotate 25",
+            "crop_rotate -left=2 -top=3 -width=30 -height=20",
+            "crop_rotate -left=2 -top=3 -width=30 -height=20 -angle=15",
+        ] {
+            for selection in [None, Some(crate::Selection { x: 4, y: 2, w: 30, h: 20 })] {
+                if selection.is_some() && !line.starts_with("rotate ") {
+                    continue;
+                }
+                let run = |top_down: bool| {
+                    let data = if top_down { shown.clone() } else { rows(&shown, w) };
+                    let mut img = Image::from_planar(w, h, 1, data).unwrap();
+                    img.meta.display_top_down = top_down;
+                    let mut e = Engine::new();
+                    e.mask = Some(img.data().to_vec());
+                    e.image = Some(img);
+                    e.selection = selection;
+                    e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+                    let out = e.image().unwrap();
+                    assert_eq!(out.meta.display_top_down, top_down);
+                    let see = |v: &[f32]| if top_down { v.to_vec() } else { rows(v, out.width()) };
+                    if line.starts_with("crop") {
+                        let mask = e.mask.as_ref().unwrap();
+                        assert!(mask.iter().zip(out.data()).all(|(m, v)| (m - v).abs() < 1e-3), "{line}: the mask follows");
+                    }
+                    (out.width(), out.height(), see(out.data()))
+                };
+                let (a, b) = (run(true), run(false));
+                assert_eq!((a.0, a.1), (b.0, b.1), "{line}");
+                let worst = a.2.iter().zip(&b.2).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+                assert!(worst < 2e-3, "{line} {selection:?}: {worst}");
+                if line == "rot90cw" {
+                    assert!(a.2[a.0 - 1] > 0.8 && a.2[0] < 0.2, "the upper left corner goes to the upper right");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rotate180_propagates_the_wcs() {
         let mut engine = Engine::new();
@@ -1173,7 +1392,9 @@ mod tests {
     #[test]
     fn rot90cw_propagates_the_wcs() {
         let mut engine = Engine::new();
-        engine.image = Some(wcs_image(100, 80));
+        let mut img = wcs_image(100, 80);
+        img.meta.display_top_down = true;
+        engine.image = Some(img);
         engine.exec_line("rot90cw").unwrap();
         let wcs = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
         // After 90 CW: new_w=80, new_h=100. new_crpix = (h+1-old_crpix2, old_crpix1) = (81-40, 50) = (41, 50)

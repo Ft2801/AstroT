@@ -91,6 +91,20 @@ pub fn split(line: &str) -> Result<Vec<String>> {
     Ok(words)
 }
 
+/// The line that [`split`] reads back as these words: the ones with blanks, or that begin with a
+/// quote, are quoted.
+pub fn join<S: AsRef<str>>(words: &[S]) -> String {
+    let quoted = |w: &S| {
+        let w = w.as_ref();
+        if !w.contains([' ', '\t']) && !w.starts_with(['"', '\'']) {
+            return w.to_string();
+        }
+        let quote = if w.contains('"') { '\'' } else { '"' };
+        format!("{quote}{w}{quote}")
+    };
+    words.iter().map(quoted).collect::<Vec<_>>().join(" ")
+}
+
 /// GLib `g_shell_unquote`, which the engine applies to a few option values (`-bias=` of
 /// `calibrate`, the `pm` expression, `set -import=`): single and double quoted parts are
 /// unquoted anywhere in the string, a backslash escapes any character outside quotes (an
@@ -244,6 +258,16 @@ mod tests {
         // the engine stops after MAX_COMMAND_WORDS - 1 words.
         let long = (0..60).map(|i| i.to_string()).collect::<Vec<_>>().join(" ");
         assert_eq!(sp(&long).len(), MAX_COMMAND_WORDS - 1);
+    }
+
+    #[test]
+    fn a_joined_line_splits_into_the_same_words() {
+        for line in
+            ["spcc \"-oscsensor=Canon EOS 60D\" -limitmag=5", "cd 'My Data'", "echo 'say \"hi\"' x", "stack s -out=\"a.fit\"", "load a"]
+        {
+            let words = split(line).unwrap();
+            assert_eq!(split(&join(&words)).unwrap(), words, "{line}");
+        }
     }
 
     #[test]

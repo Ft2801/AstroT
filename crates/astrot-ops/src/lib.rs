@@ -97,7 +97,7 @@ pub mod unwarp;
 
 pub use abe::{AbeOptions, abe, abe_with};
 pub use arith::{NegativeMode, fmul, negate, negative, offset};
-pub use cbe::{CbeOptions, compute_gradient_map, extract as catalog_background_extraction};
+pub use cbe::{CbeMatch, CbeOptions, compute_gradient_map, extract as catalog_background_extraction};
 pub use colour::{
     ScnrChannel, ScnrMethod, ScnrParams, ScnrType, extract_channel, merge_channels, scnr, scnr_channel, scnr_method, scnr_u16,
 };

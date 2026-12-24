@@ -213,7 +213,8 @@ pub(super) fn exec_larsen(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let img = e.image()?.clone();
     // The command takes the centre as x, y; the gradient kernel of the reference works with
     // (y, x). Without one the middle of the frame is used, as the dialog starts.
-    let (cx, cy) = p.center.unwrap_or((img.width() as f64 / 2.0, img.height() as f64 / 2.0));
+    // `0,0` is the start value of the window and stands for the middle too.
+    let (cx, cy) = p.center.filter(|c| *c != (0.0, 0.0)).unwrap_or((img.width() as f64 / 2.0, img.height() as f64 / 2.0));
     let center = (cy, cx);
     let operator = if p.divide { LarsonOperator::Divide } else { LarsonOperator::Subtract };
     let out = larson_sekanina(&img, center, if p.radial > 0.0 { Some(p.radial) } else { None }, p.angular, operator)?;

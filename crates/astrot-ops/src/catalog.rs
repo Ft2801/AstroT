@@ -65,13 +65,19 @@ pub struct Entry {
     pub pm: Option<(f64, f64)>,
 }
 
+/// The 109 Caldwell objects, in the format of the other lists: the list is part of the program.
+pub const CALDWELL: &str = include_str!("caldwell.csv");
+const CALDWELL_FILE: &str = "caldwell.csv";
+
 /// The bundled lists, by the names `conesearch` and `catsearch` read them.
-pub const NAMES: &[&str] = &["messier", "ngc", "ic", "ldn", "sh2", "stars", "constellations", "constellationsnames", "celestial"];
+pub const NAMES: &[&str] =
+    &["messier", "ngc", "ic", "ldn", "sh2", "stars", "constellations", "constellationsnames", "caldwell", "celestial"];
 
 /// File of a bundled list inside the data folder.
 pub fn file_of(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "messier" | "m" => Some("messier.csv"),
+        "caldwell" => Some(CALDWELL_FILE),
         "ngc" => Some("ngc.csv"),
         "ic" => Some("ic.csv"),
         "ldn" => Some("ldn.csv"),
@@ -270,6 +276,9 @@ pub fn parse_celestial_catalog(text: &str) -> Result<Vec<Entry>, String> {
 /// Load one bundled list from `dir`, which is the data folder that holds `messier.csv`.
 pub fn load(name: &str, dir: &Path) -> Result<Vec<Entry>, String> {
     let file = file_of(name).ok_or_else(|| format!("unknown catalogue {name}, it is one of {}", NAMES.join(", ")))?;
+    if file == CALDWELL_FILE {
+        return parse_csv(CALDWELL, file);
+    }
     let path = dir.join(file);
     let text = std::fs::read_to_string(&path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
     if file.ends_with("celestial_catalog.csv") { parse_celestial_catalog(&text) } else { parse_csv(&text, file) }
@@ -343,6 +352,21 @@ pub fn to_csv(rows: &[(String, Entry)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Caldwell objects are numbered from north to south: 109 of them, each found by its
+    /// number, by its NGC name and by its common name.
+    #[test]
+    fn the_caldwell_list_is_whole() {
+        let list = load("caldwell", Path::new("")).expect("the list is part of the program");
+        assert_eq!(list.len(), 109);
+        for (i, pair) in list.windows(2).enumerate() {
+            assert_eq!(pair[0].name, format!("C{}", i + 1));
+            assert!(pair[1].dec < pair[0].dec + 0.8, "{} after {}", pair[1].name, pair[0].name);
+        }
+        for query in ["C20", "NGC 7000", "north america nebula"] {
+            assert_eq!(find(&list, query).map(|e| e.name.as_str()), Some("C20"), "{query}");
+        }
+    }
 
     fn data_dir() -> std::path::PathBuf {
         std::env::var_os("ASTROT_DATA_DIR")

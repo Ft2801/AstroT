@@ -5,46 +5,81 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.2.0
+
+- New "What would you like to do?" panel in the workspace, which can be turned off in Settings
+- New First Steps card that guides new users through their first image
+- New Acquisition Summary at the end of a stacking, ready to copy
+- New warning before the start of an operation, if the disk has not enough space
+- New splash screen background
+- Recent images and recent projects in the Open and Project menus
+- Favorites and Recent Tools at the top of the Process menu
+- A right click on an image opens a menu with zoom, copy, save, crop and compare
+- Lock Auto Stretch: every image shown with the same stretch, to compare them
+- Caldwell objects in the Image Annotator and in the search of an object
+- Several nights can be stacked together from the Stacking window
+- Registration can be done on an external reference
+- Live Stacking can keep the maximum and leave the frames unaligned, for star trails and meteors
+- Blink Comparator runs the frames of a folder, to discard the bad ones before the stacking
+- Images not saved can be restored after a crash
+- The Calibration window chooses by itself, from a folder, the masters that match the lights
+- Stacking and Calibration warn about unsuitable settings and masters before the start
+- Calibration, also from the scripts, and Live Stacking warn about a master dark taken at another temperature
+- PCC, SPCC and Narrowband Extraction stop when the plate solution does not fit the stars of the image
+- Before its first use, Cosmic Clarity says what it downloads and how much it weighs on your system
+- Plate Solving searches around the given centre, when the mount wrote a wrong pointing
+- Catalog Background Extraction solves the image by itself, when the plate solution is missing
+- Images extracted from a Bayer frame (Ha, OIII, green, CFA) keep the plate solution
+- The mask of an image follows it when the image is cropped, turned, resized or binned
+- Planet Derotation finds the planet by itself and no longer cuts its edge
+- The installer of an update is deleted once the new version starts
+- Fixed the online star catalogues on crowded fields: the brightest stars are kept
+- Fixed the patch engine of Planet Stacking, which could never end
+- Fixed the opening of TIFF images over 256 MB
+- Fixed Pixel Math on 8-bit images
+- Fixed Convert RAW to FITS without debayering, which cut the darkest values of darks and bias
+- Other minor fixes
+
 ## v1.1.0
 
 - New Compare Images window: swipe, side by side and difference views
 - New Export Animation tool: GIF, APNG and WebP from open images or files
-- Planet Derotation computes the rotation from the times of the frames
-- The Stacking window recognises Seestar and DWARF frames and offers their script
-- Fixed the final flip of the Seestar and OSC Master Dark Bias scripts
-- FFTW settings of the Preferences apply to every tool
 - The History panel saves the steps as a script for the Script Console
 - A folder dropped on Stacking, Calibration, Registration, Planet Stacking or Live Stacking becomes their folder of frames
+- The Stacking window recognises Seestar and DWARF frames and offers their script
 - The taskbar icon flashes when a long task ends while AstroT is in the background
+- Planet Derotation computes the rotation from the times of the frames
+- FFTW settings of the Preferences apply to every tool
 - Large images open one after the other without freezing the window
 - Smoother, more detailed histograms in the stretching windows
+- Fixed the final flip of the Seestar and OSC Master Dark Bias scripts
 - Other minor fixes
 
 ## v1.0.6
 
 - New OSC and Mono mosaic scripts; the Seestar mosaic script stacks now in 32 bits
 - New Auto Crop tool, also as an option of the Stacking window
-- Calibration finds masters saved with FITS compression
 - Portable packages for Windows, MacOS and Linux
+- Calibration finds masters saved with FITS compression
 - Linux: lighter dependencies of the Debian package
 - Windows: readable progress texts in the installer
 - Other minor fixes
 
 ## v1.0.5
 
+- Added missing sections in the Help dialog
+- Slightly larger UI text for better accessibility
 - Removed Trail Detection and the redundant New Stacking Project window
 - Removed an unused galaxy catalogue
-- Slightly larger UI text for better accessibility
-- Added missing sections in the Help dialog
 - Other minor fixes
 
 ## v1.0.4
 
+- New star detection logic in AstroSpike
 - New images created by a tool ask to be saved before closing
+- Stretch tools stay open after Apply
 - Wider panel for the previews of minimized images
 - The installer follows the language of the system
-- Stretch tools stay open after Apply
-- New star detection logic in AstroSpike
 - Other minor fixes
 
 ## v1.0.3
@@ -55,12 +90,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## v1.0.2
 
-- Fixed the RCAstro tools: default strengths, console, clear errors, no stored licenses
-- AI tools always open their result as a new image, also from the console
 - Added Launch AstroT to the last page of the Windows installer
+- AI tools always open their result as a new image, also from the console
 - Sped up the Windows installer by grouping MSI components
-- Fixed the update check: releases publish SHA256SUMS.txt and the package names are recognized
 - Revised some tooltips
+- Fixed the RCAstro tools: default strengths, console, clear errors, no stored licenses
+- Fixed the update check: releases publish SHA256SUMS.txt and the package names are recognized
 
 ## v1.0.1
 

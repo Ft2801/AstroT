@@ -51,10 +51,13 @@ struct PccParams {
     inner: f64,
     outer: f64,
     dist: Option<String>,
+    /// Calibrate even when the plate solution does not fit the stars.
+    #[serde(default)]
+    nocheck: bool,
 }
 
 const USAGE: &str = "pcc [-catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|simbad|local] [-catfile=file.csv] \
-[-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv]";
+[-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv] [-nocheck]";
 
 fn parse_limit(text: &str) -> Result<(f64, bool)> {
     let text = text.trim();
@@ -82,6 +85,7 @@ fn parse(args: &[String]) -> Result<Value> {
         inner: 20.0,
         outer: 30.0,
         dist: None,
+        nocheck: false,
     };
     for a in args {
         if !a.starts_with('-') {
@@ -109,6 +113,7 @@ fn parse(args: &[String]) -> Result<Value> {
             }
             "neutralize" => p.neutralize = true,
             "noneutralize" => p.neutralize = false,
+            "nocheck" => p.nocheck = true,
             "aperture" => p.aperture = words::num(words::opt(args, "aperture").unwrap_or("10"), "aperture")?,
             "annulus" => {
                 let text = words::opt(args, "annulus").unwrap_or("20,30");
@@ -173,6 +178,37 @@ fn read_local(path: &std::path::Path) -> Result<Vec<Star>> {
     Ok(out)
 }
 
+/// A line of the log while the command runs.
+fn say(line: &str) {
+    astrot_core::live::log(line);
+}
+
+/// The Gaia stars the colour calibrations of `img` ask with their usual options, downloaded ahead:
+/// what to run on another thread, once the image is solved. The calibrations then find them on
+/// the disk.
+pub(crate) fn stars_ahead(img: &Image) -> Option<impl FnOnce() + Send + use<>> {
+    if img.channels() < 3 {
+        return None;
+    }
+    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)?;
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let centre = wcs.pixel_to_world([w / 2.0, h / 2.0])?;
+    let p = parse(&[]).ok().and_then(|v| de::<PccParams>(&v).ok())?;
+    let table = astrot_net::table(&p.catalog)?;
+    let limit =
+        |radius: f64, stars: usize| super::catalogue::compute_mag_limit_from_position_and_fov(centre[0], centre[1], radius * 2.0, stars);
+    let pcc = (p.radius, limit(p.radius, p.max * 3).min(20.0), p.max);
+    let scale = wcs.pixel_scale();
+    let radius = (scale[0].abs() + scale[1].abs()) * 0.5 * w.hypot(h) * 0.5 / 3600.0;
+    let count = super::catalogue::BRIGHTEST_STARS * 2;
+    let spcc = (radius.max(0.001), limit(radius, count).min(17.6), count);
+    Some(move || {
+        for (radius, limit, max) in [pcc, spcc] {
+            let _ = super::catalogue::stars_of_cone(true, table, centre, radius, limit, max);
+        }
+    })
+}
+
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PccParams = de(v)?;
     let (w, h, planes, wcs) = {
@@ -192,15 +228,23 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let path = e.resolve(p.catfile.as_deref().unwrap_or(""));
         read_local(&path)?
     } else {
-        e.require_online("pcc")?;
         let table = astrot_net::table(&p.catalog).ok_or_else(|| Error::param("pcc", "the catalogue is not known"))?;
-        let mut limit = p.limitmag.unwrap_or(20.0);
-        if p.relative_mag {
-            limit += 20.0;
-        }
-        // The reference caps the Gaia query at G = 20 and asks for the 3000 brightest rows.
-        limit = limit.min(20.0);
-        let rows = astrot_net::cone_search(table, centre[0], centre[1], p.radius, Some(limit), p.max)
+        // Without a limit the magnitude follows the density of the sky there, with a margin: a cone
+        // down to G = 20 in the Milky Way holds hundreds of thousands of stars.
+        let auto = super::catalogue::compute_mag_limit_from_position_and_fov(centre[0], centre[1], p.radius * 2.0, p.max * 3);
+        let limit = match p.limitmag {
+            Some(offset) if p.relative_mag => auto + offset,
+            // Zero in the window: the same automatic limit.
+            Some(mag) if mag > 0.0 => mag,
+            _ => auto,
+        };
+        // The query stops at G = 20 and keeps the `-max` brightest rows.
+        let limit = limit.min(20.0);
+        say(&format!(
+            "Getting stars from online catalogue {} for PCC, with a radius of {:.2} degrees and limit magnitude {limit:.2}",
+            p.catalog, p.radius
+        ));
+        let rows = super::catalogue::stars_of_cone(e.online, table, centre, p.radius, limit, p.max)
             .map_err(|err| Error::param("pcc", format!("the catalogue query failed: {err}")))?;
         // `photometric_cc`: the stars are projected at the date of the image (proper motions).
         let years = super::catalogue::proper_motion_years(&e.image()?.meta, table.epoch_jd());
@@ -218,8 +262,13 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             })
             .collect()
     };
+    say(&format!("Fetched {} stars from {} catalogue", stars.len(), p.catalog));
     if stars.len() < 5 {
         return Err(Error::param("pcc", format!("only {} catalogue stars in the field, the calibration needs at least five", stars.len())));
+    }
+    if !p.nocheck {
+        let places: Vec<(f64, f64)> = stars.iter().map(|s| (s.ra, s.dec)).collect();
+        super::wcs_check::check_image(e, e.image()?, &wcs, &places, "pcc")?;
     }
     let cfg = ApertureConfig { aperture: p.aperture, inner: p.inner, outer: p.outer, ..ApertureConfig::default() };
     let calibration = calibrate_with_aperture([&planes[0], &planes[1], &planes[2]], w, h, &wcs, &stars, cfg).ok_or_else(|| {

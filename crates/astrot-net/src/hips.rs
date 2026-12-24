@@ -31,12 +31,22 @@ pub mod survey {
     pub const PANSTARRS_DR1_COLOR: &str = "CDS/P/PanSTARRS/DR1/color-z-zg-g";
     /// `HiPSClient::SUR_DSS2_RED`.
     pub const DSS2_RED: &str = "CDS/P/DSS2/red";
+    /// The three DSS2 plates in colour.
+    pub const DSS2_COLOR: &str = "CDS/P/DSS2/color";
+    /// Northern Sky Narrowband Survey DR0.2, visual continuum: linear, wide-field, its background
+    /// kept, north of about -17 degrees. By Stefan Ziegenbalg, CC BY-NC-SA 4.0.
+    pub const NSNS_CONTINUUM: &str = "simg.de/P/NSNS/DR0_2/vc";
     /// `HiPSClient::SUR_UNWISE_COLOR`.
     pub const UNWISE_COLOR: &str = "CDS/P/unWISE/color-W2-W1W2-W1";
 
     /// The entries of the combo, in its order: the label and the identifier sent to the service.
-    pub const ALL: [(&str, &str); 3] =
-        [("Pan-STARRS DR1 color", PANSTARRS_DR1_COLOR), ("DSS2 red", DSS2_RED), ("unWISE color", UNWISE_COLOR)];
+    pub const ALL: [(&str, &str); 5] = [
+        ("Pan-STARRS DR1 color", PANSTARRS_DR1_COLOR),
+        ("DSS2 red", DSS2_RED),
+        ("DSS2 color", DSS2_COLOR),
+        ("NSNS continuum", NSNS_CONTINUUM),
+        ("unWISE color", UNWISE_COLOR),
+    ];
 
     /// The identifier of a label, for a dialog that stores the label instead of the identifier.
     pub fn id_of(label: &str) -> Option<&'static str> {
@@ -314,7 +324,7 @@ impl Cache {
             let path = self.put(cutout, &bytes)?;
             return Ok(path);
         }
-        let body = fetch_url(&cutout.url_with(endpoint), timeout)?;
+        let body = crate::patiently(|| fetch_url(&cutout.url_with(endpoint), timeout))?;
         let path = self.put(cutout, &body)?;
         self.cleanup();
         Ok(path)
@@ -525,6 +535,6 @@ mod tests {
     fn the_combos_labels_map_to_the_identifiers() {
         assert_eq!(survey::id_of("DSS2 red"), Some(survey::DSS2_RED));
         assert_eq!(survey::id_of("nothing"), None);
-        assert_eq!(survey::ALL.len(), 3);
+        assert_eq!(survey::ALL.len(), 5);
     }
 }

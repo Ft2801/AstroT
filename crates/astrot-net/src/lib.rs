@@ -117,6 +117,172 @@ pub fn asu_to_csv(text: &str, columns: &[(&str, &str)]) -> Option<String> {
 /// How long the server of the reference is left aside after it failed to answer.
 pub const PRIMARY_REST: Duration = Duration::from_secs(5 * 60);
 
+/// The pauses before the new attempts of [`patiently`].
+const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(15)];
+
+/// How long a query may have taken so far for [`patiently`] to try it again.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Whether an error of [`fetch`] is one a moment can heal: a server that is overloaded or in
+/// maintenance, a connection that is refused or cut. A name nobody resolves (no network) and a
+/// query the server refuses stay as they are.
+pub fn temporary(err: &str) -> bool {
+    const STATUS: [&str; 8] =
+        ["error 408", "error 425", "error 429", "error 500", "error 502", "error 503", "error 504", "a page instead of a table"];
+    const LINE: [&str; 6] = [
+        "cannot be reached at the moment",
+        "was interrupted",
+        "the request to ",
+        "could not be read",
+        "did not answer a few minutes ago",
+        "no VizieR mirror answers",
+    ];
+    STATUS.iter().chain(&LINE).any(|text| err.contains(text))
+}
+
+/// Runs a query of an online service and asks again, twice at most and after a pause, when it fails
+/// for a reason that passes ([`temporary`]). `ask` goes through its server and its mirrors: before
+/// a new attempt the ones left aside are taken back, so every one gets another chance.
+pub fn patiently<T>(ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    patiently_after(&PAUSES, ask)
+}
+
+fn patiently_after<T>(pauses: &[Duration], mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let start = std::time::Instant::now();
+    let mut answer = ask();
+    for (k, pause) in pauses.iter().enumerate() {
+        let Err(err) = &answer else { break };
+        if !temporary(err) || start.elapsed() > PATIENCE || std::env::var_os("ASTROT_NO_NETWORK").is_some() {
+            break;
+        }
+        astrot_core::live::log(&format!(
+            "The online service does not answer: attempt {} of {} in {} seconds",
+            k + 2,
+            pauses.len() + 1,
+            pause.as_secs()
+        ));
+        let until = std::time::Instant::now() + *pause;
+        while std::time::Instant::now() < until {
+            astrot_core::stop::point();
+            std::thread::sleep(Duration::from_millis(100).min(*pause));
+        }
+        take_back_servers();
+        answer = ask();
+    }
+    answer
+}
+
+/// Runs `ask`, which may wait for the network, so that a stop does not wait with it: the work of a
+/// thread that can be stopped waits here and leaves at once, what was asked ends by its own time.
+fn stoppable<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
+    if !astrot_core::stop::active() {
+        return ask();
+    }
+    let asked = std::thread::spawn(ask);
+    while !asked.is_finished() {
+        astrot_core::stop::point();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    asked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// A server and how it is asked.
+pub struct Source<T> {
+    name: String,
+    ask: Box<dyn FnOnce() -> Result<T, String> + Send>,
+}
+
+impl<T> std::fmt::Debug for Source<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Source").field(&self.name).finish()
+    }
+}
+
+impl<T> Source<T> {
+    /// The server at `url`, shown by its host.
+    pub fn new(url: &str, ask: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+        Self { name: host_port(url).map_or_else(|| url.to_string(), |(host, _)| host), ask: Box::new(ask) }
+    }
+}
+
+/// How long a server has to answer before the next one is asked too.
+const HEAD_START: Duration = Duration::from_secs(6);
+
+type Over = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+thread_local! {
+    /// Set when the answer of this thread is not awaited any more.
+    static OVER: std::cell::RefCell<Option<Over>> = const { std::cell::RefCell::new(None) };
+}
+
+fn nobody_waits() -> bool {
+    OVER.with_borrow(|over| over.as_ref().is_some_and(|o| o.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// Tells the servers still asked, when the query ends in any way, that nobody waits for them.
+struct Ends(Over);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The first good answer of servers that hold the same table. They are asked in their order, the
+/// next one as soon as one fails or has not answered within `head_start`: a server that accepts the
+/// request and stays silent costs seconds, not its whole time.
+pub fn first_answer<T: Send + 'static>(sources: Vec<Source<T>>, head_start: Duration) -> Result<T, String> {
+    let start = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut left = std::collections::VecDeque::from(sources);
+    let mut failures: Vec<String> = Vec::new();
+    let mut asked = 0usize;
+    let mut next = start;
+    let ends = Ends(Over::default());
+    loop {
+        if nobody_waits() {
+            return Err("another server answered first".to_string());
+        }
+        if std::time::Instant::now() >= next
+            && let Some(source) = left.pop_front()
+        {
+            astrot_core::live::log(&format!("Asking {} for the stars", source.name));
+            let (tx, over) = (tx.clone(), ends.0.clone());
+            std::thread::spawn(move || {
+                OVER.set(Some(over));
+                let _ = tx.send((source.name, (source.ask)()));
+            });
+            asked += 1;
+            next = std::time::Instant::now() + head_start;
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok((name, Ok(answer))) => {
+                astrot_core::live::log(&format!("{name} answered in {:.1} s", start.elapsed().as_secs_f64()));
+                return Ok(answer);
+            }
+            Ok((name, Err(err))) => {
+                astrot_core::live::log(&format!("{name} does not give the stars"));
+                failures.push(err);
+                next = std::time::Instant::now();
+            }
+            Err(_) => astrot_core::stop::point(),
+        }
+        if left.is_empty() && failures.len() == asked {
+            return Err(failures.join("; "));
+        }
+    }
+}
+
+/// Forgets which servers failed: the next query asks them all again.
+fn take_back_servers() {
+    if let Ok(mut at) = PRIMARY_FAILED_AT.lock() {
+        *at = None;
+    }
+    if let Ok(mut failed) = MIRROR_FAILED_AT.lock() {
+        *failed = [None; VIZIER_MIRRORS.len()];
+    }
+}
+
 /// When the server of the reference failed last: until [`PRIMARY_REST`] has passed the requests
 /// go straight to the mirrors, instead of waiting for the server once more on every frame of a
 /// sequence.
@@ -177,10 +343,12 @@ where
         });
     }
     drop(tx);
-    let deadline = std::time::Instant::now() + timeout;
+    let mut deadline = std::time::Instant::now() + timeout;
     let mut order = Vec::new();
     while let Ok((k, ok)) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
         if ok {
+            // Once one works the others have a moment more: a silent one does not hold the query.
+            deadline = deadline.min(std::time::Instant::now() + Duration::from_millis(700));
             order.push(k);
         }
     }
@@ -289,44 +457,42 @@ pub fn primary_unreachable() -> bool {
     if PRIMARY_OK_AT.lock().ok().and_then(|at| *at).is_some_and(|at| at.elapsed() < PRIMARY_REST) {
         return false;
     }
-    let ok = primary_probe();
+    let ok = stoppable(primary_probe);
     primary_answered(ok);
     !ok
 }
 
 /// The cone from the mirrors, as CSV, with the name of the mirror that gave it. The mirrors are
-/// asked in the order of the session ([`mirror_order`]): a mirror that serves an error page or
+/// asked in the order of the session ([`mirror_order`]), the next one too when one is slow: a mirror that serves an error page or
 /// nothing is found by the health check and not asked; one that fails a real query rests for
 /// [`PRIMARY_REST`]; the one that answers goes first for the next queries.
 pub fn fetch_from_mirrors(cone: &MirrorCone, timeout: Duration) -> Result<(String, &'static str), String> {
-    let order = mirror_order();
-    let mut failures = Vec::new();
-    for &k in &order {
-        let mirror = VIZIER_MIRRORS[k];
-        match fetch(&cone.url(mirror), timeout) {
-            Ok(body) => match asu_to_csv(&body, cone.columns) {
-                Some(csv) => {
-                    mirror_answered(k, true);
-                    mirror_first(k);
-                    return Ok((csv, mirror));
-                }
-                // A field without stars is an answer: the mirror stays in use.
-                None => failures.push(format!("{mirror} gave no rows")),
-            },
-            Err(err) => {
-                mirror_answered(k, false);
-                failures.push(err);
-            }
-        }
-    }
+    let order = stoppable(mirror_order);
     if order.is_empty() {
         return Err("no VizieR mirror answers a test query at the moment".to_string());
     }
-    if let Ok(mut held) = MIRROR_ORDER.lock() {
-        // every mirror of the order failed: the next query elects again
-        *held = None;
-    }
-    Err(failures.join("; "))
+    let columns: Vec<(String, String)> = cone.columns.iter().map(|(c, a)| ((*c).to_string(), (*a).to_string())).collect();
+    let sources = order
+        .iter()
+        .map(|&k| {
+            let (url, columns, mirror) = (cone.url(VIZIER_MIRRORS[k]), columns.clone(), VIZIER_MIRRORS[k]);
+            Source::new(mirror, move || {
+                let columns: Vec<(&str, &str)> = columns.iter().map(|(c, a)| (c.as_str(), a.as_str())).collect();
+                let body = fetch(&url, timeout).inspect_err(|_| mirror_answered(k, false))?;
+                // A field without stars is an answer: the mirror stays in use.
+                let csv = asu_to_csv(&body, &columns).ok_or_else(|| format!("{mirror} gave no rows"))?;
+                mirror_answered(k, true);
+                mirror_first(k);
+                Ok((csv, mirror))
+            })
+        })
+        .collect();
+    first_answer(sources, HEAD_START).inspect_err(|_| {
+        if let Ok(mut held) = MIRROR_ORDER.lock() {
+            // every mirror of the order failed: the next query elects again
+            *held = None;
+        }
+    })
 }
 
 /// Whether the server of the reference or any mirror of VizieR accepts a connection in time.
@@ -871,6 +1037,9 @@ pub fn download_to_file(
             if n == 0 {
                 break;
             }
+            if astrot_core::stop::token().requested() {
+                return Err("stopped".to_string());
+            }
             written += n as u64;
             if written > max_bytes {
                 return Err(format!("the download exceeded the {max_bytes} byte cap"));
@@ -892,21 +1061,23 @@ pub fn download_to_file(
     result
 }
 
+/// The first readable line of the body of an error answer. A web page has none: its first lines are
+/// style sheets and markup, and the status code already says what happened.
+fn error_excerpt(body: &str) -> String {
+    if body.to_ascii_lowercase().contains("<html") {
+        return String::new();
+    }
+    let line = body.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('<'));
+    line.unwrap_or("").chars().take(200).collect()
+}
+
 /// What went wrong with a request, in words the log can show: a server that answered with an
 /// error status is not a server that cannot be reached.
 fn describe_error(url: &str, err: ureq::Error) -> String {
     let host = url.split("://").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or(url);
     match err {
         ureq::Error::Status(code, response) => {
-            let text = response.into_string().unwrap_or_default();
-            let first = text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with('<'))
-                .unwrap_or("")
-                .chars()
-                .take(200)
-                .collect::<String>();
+            let first = error_excerpt(&response.into_string().unwrap_or_default());
             if first.is_empty() {
                 format!("{host} answered with the error {code}")
             } else {
@@ -925,6 +1096,11 @@ fn describe_error(url: &str, err: ureq::Error) -> String {
 /// Fetch a URL. The timeout is a connect and read timeout; the user agent names AstroT and the
 /// catalogue interfaces it speaks, as the reference identifies itself.
 pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
+    let url = url.to_string();
+    stoppable(move || fetch_here(&url, timeout))
+}
+
+fn fetch_here(url: &str, timeout: Duration) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         // A host that does not accept the connection fails fast, so the mirrors get their turn.
@@ -950,13 +1126,23 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
 
 /// Query a table around a position and parse the answer.
 pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, max: usize) -> Result<Vec<Row>, String> {
-    cone_search_with(t, ra, dec, radius_deg, limit_mag, max, false)
+    patiently(|| cone_search_with(t, ra, dec, radius_deg, limit_mag, max, false))
 }
 
 /// The cone search with the radius written in full instead of the two decimals of the engine
 /// (the queries of the tools that send the radius as they compute it).
 pub fn cone_search_exact(t: &Table, ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result<Vec<Row>, String> {
-    cone_search_with(t, ra, dec, radius_deg, None, max, true)
+    patiently(|| cone_search_with(t, ra, dec, radius_deg, None, max, true))
+}
+
+/// Cuts the rows to `max`, the brightest: the servers answer in no order. The rows without a
+/// magnitude go first, and an answer that fits stays as it came.
+fn keep_brightest(rows: &mut Vec<Row>, max: usize) {
+    if rows.len() > max {
+        let mag = |r: &Row| r.mag.filter(|m| m.is_finite()).unwrap_or(f64::INFINITY);
+        rows.sort_by(|a, b| mag(a).total_cmp(&mag(b)));
+        rows.truncate(max);
+    }
 }
 
 fn cone_search_with(
@@ -971,7 +1157,14 @@ fn cone_search_with(
     if !(ra.is_finite() && dec.is_finite() && radius_deg.is_finite()) || radius_deg <= 0.0 {
         return Err("the cone search needs a finite position and a positive radius".into());
     }
-    let mut url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
+    let mut rows = first_answer(cone_sources(*t, ra, dec, radius_deg, limit_mag, exact), HEAD_START)?;
+    keep_brightest(&mut rows, max.max(1));
+    Ok(rows)
+}
+
+/// The servers that hold table `t`, in the order they are asked.
+fn cone_sources(t: Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, exact: bool) -> Vec<Source<Vec<Row>>> {
+    let mut url = cone_url(&t, ra, dec, radius_deg, limit_mag, 0);
     if exact {
         // the circle of the caller, to the last digit
         let at = url.find("CIRCLE('ICRS',").unwrap_or(url.len());
@@ -979,94 +1172,70 @@ fn cone_search_with(
         let dec_text = format!("{dec:.12}").replace('+', "%2B");
         url.replace_range(at..end, &format!("CIRCLE('ICRS',{ra:.12},{dec_text},{radius_deg:.12}"));
     }
-    let vizier = t.server == server::VIZIER;
-    let answer = if vizier && primary_unreachable() {
-        Err("the catalogue server did not answer a few minutes ago, the mirrors are asked instead".to_string())
-    } else {
-        let answer = fetch(&url, Duration::from_secs(60));
-        if vizier {
-            primary_answered(answer.is_ok());
+    let tap = |url: String| Source::new(&url.clone(), move || fetch(&url, Duration::from_secs(60)).and_then(|body| parse_csv(&body)));
+    let mut sources = Vec::new();
+    match t.server {
+        server::VIZIER => {
+            if !primary_resting() {
+                sources.push(Source::new(server::VIZIER, move || {
+                    let answer = fetch(&url, Duration::from_secs(60));
+                    primary_answered(answer.is_ok());
+                    answer.and_then(|body| parse_csv(&body))
+                }));
+            }
+            sources.push(Source { name: "VizieR".to_string(), ask: Box::new(move || mirror_rows(&t, ra, dec, radius_deg, limit_mag)) });
         }
-        answer
-    };
-    let answer = match answer {
         // SIMBAD: the mirror of the CfA carries the same TAP service.
-        Err(err) if t.server == server::SIMBAD => {
+        server::SIMBAD => {
             let mirror = url.replacen(server::SIMBAD, server::SIMBAD_MIRROR, 1);
-            fetch(&mirror, Duration::from_secs(60)).map_err(|second| format!("{err}; the mirror: {second}"))
-        }
-        other => other,
-    };
-    match answer {
-        Ok(body) => {
-            let mut rows = parse_csv(&body)?;
-            rows.truncate(max.max(1));
-            Ok(rows)
+            sources.extend([tap(url), tap(mirror)]);
         }
         // Gaia DR3 of the ESA archive: the same release is table I/355 of VizieR, on its own TAP
-        // server and on the mirrors.
-        // DR4 is asked to the mirror of Heidelberg first. Then DR3 of VizieR, whose positions are
-        // at J2000: the rows are moved to the epoch of the table asked, as the callers propagate
-        // them from that epoch.
-        Err(err) if t.server == server::GAIA => {
-            let mirror = t
-                .code
-                .starts_with("gaiadr4.")
-                .then(|| fetch(&url.replacen(server::GAIA, server::GAIA_DR4_MIRROR, 1), Duration::from_secs(60)))
-                .map(|answer| answer.and_then(|body| parse_csv(&body)));
-            match (mirror, table("gaiadr3")) {
-                (Some(Ok(mut rows)), _) => {
-                    rows.truncate(max.max(1));
-                    Ok(rows)
-                }
-                (mirror, Some(vizier_gaia)) => {
-                    let err = match mirror {
-                        Some(Err(second)) => format!("{err}; the mirror: {second}"),
-                        _ => err,
-                    };
-                    cone_search(vizier_gaia, ra, dec, radius_deg, limit_mag, max)
-                        .map(|rows| to_epoch(rows, vizier_gaia.epoch_jd(), t.epoch_jd()))
-                        .map_err(|second| format!("{err}; VizieR: {second}"))
-                }
-                (_, None) => Err(err),
+        // server and on the mirrors. DR4 is asked to the mirror of Heidelberg first. Then DR3 of
+        // VizieR, whose positions are at J2000: the rows are moved to the epoch of the table asked,
+        // as the callers propagate them from that epoch.
+        server::GAIA => {
+            let second = t.code.starts_with("gaiadr4.").then(|| url.replacen(server::GAIA, server::GAIA_DR4_MIRROR, 1));
+            sources.push(tap(url));
+            sources.extend(second.map(tap));
+            if let Some(vizier) = table("gaiadr3") {
+                let (from, to) = (vizier.epoch_jd(), t.epoch_jd());
+                sources.extend(
+                    cone_sources(*vizier, ra, dec, radius_deg, limit_mag, false)
+                        .into_iter()
+                        .map(|s| Source { name: s.name, ask: Box::new(move || (s.ask)().map(|rows| to_epoch(rows, from, to))) }),
+                );
             }
         }
-        Err(err) if vizier => {
-            // The mirrors carry the same tables under the same names, but for the Sloan magnitudes: the
-            // TAP server writes the prime of r' as an underscore.
-            let asu = |name: &'static str| if name == "r_mag" { "r'mag" } else { name };
-            let mut columns: Vec<(&str, &str)> = vec![
-                (t.ra, "ra"),
-                (t.dec, "dec"),
-                (asu(t.mag), "mag"),
-                (t.bmag, "bmag"),
-                (t.rpmag, "rpmag"),
-                (t.pmra, "pmra"),
-                (t.pmdec, "pmdec"),
-            ];
-            if let Some(teff) = t.teff {
-                columns.push((teff, "teff"));
-            }
-            if let Some(name) = t.name_col {
-                columns.push((name, "name"));
-            }
-            columns.retain(|c| !c.0.is_empty());
-            let cone = MirrorCone {
-                source: t.code.trim_matches('"'),
-                columns: &columns,
-                mag_column: asu(t.mag),
-                limit: limit_mag.filter(|m| m.is_finite() && !t.mag.is_empty()),
-                ra,
-                dec,
-                radius_arcmin: radius_deg * 60.0,
-            };
-            let (csv, _) = fetch_from_mirrors(&cone, Duration::from_secs(120)).map_err(|mirrors| format!("{err}; {mirrors}"))?;
-            let mut rows = parse_csv(&csv)?;
-            rows.truncate(max.max(1));
-            Ok(rows)
-        }
-        Err(err) => Err(err),
+        _ => sources.push(tap(url)),
     }
+    sources
+}
+
+/// The cone from the mirrors of VizieR. They carry the same tables under the same names, but for the
+/// Sloan magnitudes: the TAP server writes the prime of r' as an underscore.
+fn mirror_rows(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>) -> Result<Vec<Row>, String> {
+    let asu = |name: &'static str| if name == "r_mag" { "r'mag" } else { name };
+    let mut columns: Vec<(&str, &str)> =
+        vec![(t.ra, "ra"), (t.dec, "dec"), (asu(t.mag), "mag"), (t.bmag, "bmag"), (t.rpmag, "rpmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
+    if let Some(teff) = t.teff {
+        columns.push((teff, "teff"));
+    }
+    if let Some(name) = t.name_col {
+        columns.push((name, "name"));
+    }
+    columns.retain(|c| !c.0.is_empty());
+    let cone = MirrorCone {
+        source: t.code.trim_matches('"'),
+        columns: &columns,
+        mag_column: asu(t.mag),
+        limit: limit_mag.filter(|m| m.is_finite() && !t.mag.is_empty()),
+        ra,
+        dec,
+        radius_arcmin: radius_deg * 60.0,
+    };
+    let (csv, _) = fetch_from_mirrors(&cone, Duration::from_secs(60))?;
+    parse_csv(&csv)
 }
 
 /// The CDS name resolver the engine asks for the coordinates of an object (`CDSSESAME`).
@@ -1109,6 +1278,10 @@ pub fn sesame(name: &str) -> Result<(f64, f64), String> {
     if name.is_empty() {
         return Err("no object name".into());
     }
+    patiently(|| sesame_once(name))
+}
+
+fn sesame_once(name: &str) -> Result<(f64, f64), String> {
     // A resolver that did not answer is left aside for [`PRIMARY_REST`], as the catalogue server
     // is: the next lookups go to the one that answers without waiting again.
     static FAILED_AT: std::sync::Mutex<[Option<std::time::Instant>; 3]> = std::sync::Mutex::new([None; 3]);
@@ -1301,14 +1474,17 @@ pub fn simbad_lookup(name: &str) -> Result<SimbadObject, String> {
     }
     let path = format!("/simbad/sim-id?output.format=ASCII&Ident={}", uri_escape(query));
     let urls = [format!("https://simbad.u-strasbg.fr{path}"), format!("https://simbad.harvard.edu{path}")];
-    let mut last_err = String::new();
-    for url in &urls {
-        match fetch(url, Duration::from_secs(30)) {
-            Ok(body) => return parse_simbad_ascii(&body, query),
-            Err(err) => last_err = err,
+    let body = patiently(|| {
+        let mut last_err = String::new();
+        for url in &urls {
+            match fetch(url, Duration::from_secs(30)) {
+                Ok(body) => return Ok(body),
+                Err(err) => last_err = err,
+            }
         }
-    }
-    Err(last_err)
+        Err(last_err)
+    })?;
+    parse_simbad_ascii(&body, query)
 }
 
 /// Ephemeris of a Solar System object returned by IMCCE Miriade (`ephemcc.php`).
@@ -1365,7 +1541,7 @@ pub fn miriade_lookup(prefix: &str, name: &str, date_obs: &str, observer: Option
         uri_escape(date_obs.trim()),
         uri_escape(&obs)
     );
-    let body = fetch(&url, Duration::from_secs(30))?;
+    let body = patiently(|| fetch(&url, Duration::from_secs(30)))?;
     parse_miriade_ephemcc(&body)
 }
 
@@ -1374,9 +1550,9 @@ pub fn exo_cone_search(ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result
     let url = format!(
         "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query=select+pl_name+as+name,ra,dec,sy_vmag+as+mag+from+pscomppars+where+contains(point('ICRS',ra,dec),circle('ICRS',{ra:.6},{dec:.6},{radius_deg:.6}))=1"
     );
-    let body = fetch(&url, Duration::from_secs(60))?;
+    let body = patiently(|| fetch(&url, Duration::from_secs(60)))?;
     let mut rows = parse_csv(&body)?;
-    rows.truncate(max.max(1));
+    keep_brightest(&mut rows, max.max(1));
     Ok(rows)
 }
 
@@ -1418,12 +1594,29 @@ pub fn skybot_cone_search(ra: f64, dec: f64, radius_arcsec: f64, date_obs: &str,
         uri_escape(date_obs.trim()),
         uri_escape(obscode.trim())
     );
-    let body = fetch(&url, Duration::from_secs(60))?;
+    let body = patiently(|| fetch(&url, Duration::from_secs(60)))?;
     parse_skybot_csv(&body)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_error_page_does_not_put_its_style_sheet_in_the_log() {
+        let page = "<!DOCTYPE html>\n<HTML><head><style>\nbody { color: black; }\n</style></head><body>Down</body></HTML>";
+        assert_eq!(super::error_excerpt(page), "");
+        assert_eq!(super::error_excerpt("<?xml version='1.0'?>\n  Unknown column\n"), "Unknown column");
+    }
+
+    #[test]
+    fn a_long_answer_keeps_its_brightest_stars() {
+        let mut rows = parse_csv("ra,dec,mag\n1,0,15.0\n2,0,\n3,0,9.0\n4,0,12.0\n").expect("the rows");
+        let mut whole = rows.clone();
+        keep_brightest(&mut whole, 4);
+        assert_eq!(whole, rows, "an answer that fits keeps its order");
+        keep_brightest(&mut rows, 2);
+        assert_eq!(rows.iter().map(|r| r.ra).collect::<Vec<_>>(), [3.0, 4.0]);
+    }
+
     #[test]
     fn a_table_of_a_mirror_becomes_the_csv_of_the_reference() {
         let columns = [("RAJ2000", "ra"), ("DEJ2000", "dec"), ("Vmag", "mag")];
@@ -1678,5 +1871,108 @@ mod primary_rest_tests {
         assert!(super::primary_resting());
         super::primary_answered(true);
         assert!(!super::primary_resting());
+    }
+}
+
+#[cfg(test)]
+mod patience_tests {
+    use super::{Duration, Source, first_answer, patiently_after};
+
+    #[test]
+    fn a_silent_server_does_not_hold_the_query() {
+        let slow = Source::new("http://slow/", || {
+            std::thread::sleep(Duration::from_secs(20));
+            Ok(1)
+        });
+        let broken = Source::new("http://broken/", || Err("down".to_string()));
+        let good = Source::new("http://good/", || Ok(3));
+        let start = std::time::Instant::now();
+        assert_eq!(first_answer(vec![slow, broken, good], Duration::from_millis(100)), Ok(3));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let all = || vec![Source::<u8>::new("http://a/", || Err("one".into())), Source::new("http://b/", || Err("two".into()))];
+        assert_eq!(first_answer(all(), Duration::from_secs(9)), Err("one; two".to_string()));
+    }
+
+    #[test]
+    fn the_mirrors_are_left_when_another_server_answers() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let mirrors = Source::new("http://mirrors/", move || {
+            let mirror = |_| {
+                let count = count.clone();
+                Source::new("http://mirror/", move || {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_secs(5));
+                    Ok(1)
+                })
+            };
+            first_answer((0..9).map(mirror).collect(), Duration::from_millis(400))
+        });
+        let good = Source::new("http://good/", || {
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(2)
+        });
+        assert_eq!(first_answer(vec![mirrors, good], Duration::from_millis(50)), Ok(2));
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "no other mirror is asked");
+    }
+
+    #[test]
+    fn a_stop_leaves_a_query_that_waits() {
+        let start = std::time::Instant::now();
+        let out = astrot_core::stop::run(|| {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                astrot_core::stop::request();
+            });
+            super::stoppable(|| std::thread::sleep(Duration::from_secs(20)));
+        });
+        assert!(out.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// The words of the errors as they come out of a request: a closed port, a busy server.
+    #[test]
+    fn a_server_that_is_down_or_busy_is_asked_again() {
+        use std::io::{Read, Write};
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a free port").port();
+        let closed = super::fetch(&format!("http://127.0.0.1:{port}/"), Duration::from_secs(5)).expect_err("nobody listens");
+        assert!(super::temporary(&closed), "{closed}");
+
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").expect("a server");
+        let url = format!("http://{}/", busy.local_addr().expect("its address"));
+        let server = std::thread::spawn(move || {
+            for answer in ["503 Service Unavailable", "200 OK"] {
+                let (mut s, _) = busy.accept().expect("a request");
+                let _ = s.read(&mut [0u8; 1024]);
+                let _ = write!(s, "HTTP/1.1 {answer}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nstars");
+            }
+        });
+        let answer = patiently_after(&[Duration::from_millis(1)], || super::fetch(&url, Duration::from_secs(5)));
+        assert_eq!(answer.as_deref(), Ok("stars"));
+        server.join().expect("the server ends");
+    }
+
+    #[test]
+    fn a_query_is_tried_again_only_when_the_error_can_pass() {
+        let pauses = [Duration::from_millis(1); 2];
+        let run = |errors: &[&str]| {
+            let mut asked = 0;
+            let answer = patiently_after(&pauses, || {
+                asked += 1;
+                errors.get(asked - 1).map_or(Ok(asked), |e| Err((*e).to_string()))
+            });
+            (asked, answer)
+        };
+        let busy = "gea.esac.esa.int answered with the error 503: Service Unavailable";
+        assert_eq!(run(&[]), (1, Ok(1)));
+        assert_eq!(run(&[busy]), (2, Ok(2)));
+        assert_eq!(run(&[busy, "vizier.cds.unistra.fr cannot be reached at the moment"]), (3, Ok(3)));
+        assert_eq!(run(&[busy, busy, busy, busy]), (3, Err(busy.to_string())));
+        for lasting in
+            ["simbad answered with the error 400: bad query", "M 999 was not found", "the name of x cannot be resolved (no network)"]
+        {
+            assert_eq!(run(&[lasting]), (1, Err(lasting.to_string())));
+        }
     }
 }

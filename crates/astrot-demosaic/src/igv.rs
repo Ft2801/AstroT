@@ -169,7 +169,8 @@ pub fn igv_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
                     };
                     let nv = limit(&vdif, v1);
                     let ev = limit(&hdif, h1);
-                    let ch = (eg * nv + ng * ev) / (ng + eg);
+                    // both weights vanish where the frame is perfectly even
+                    let ch = if ng + eg > 0.0 { (eg * nv + ng * ev) / (ng + eg) } else { 0.5 * (nv + ev) };
                     let local = u(indx1 - base_idx);
                     crow[local] = ch;
                     r0_row[local] += 65535.0 * ch;
@@ -353,7 +354,8 @@ pub fn igv_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
                 };
                 let nv = limit(&vdif, v1);
                 let ev = limit(&hdif, h1);
-                let ch = (eg * nv + ng * ev) / (ng + eg);
+                // both weights vanish where the frame is perfectly even
+                let ch = if ng + eg > 0.0 { (eg * nv + ng * ev) / (ng + eg) } else { 0.5 * (nv + ev) };
                 chrarray[off(d) + u(indx1)] = ch;
                 rgbarray[u(indx1)] += 65535.0 * ch;
                 col += 2;
@@ -465,4 +467,27 @@ pub fn igv_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
     }
     bayerborder_demosaic(width, height, 8, raw, &mut out, cfarray)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame without any texture leaves every weight at zero: its colours must come out all
+    /// the same.
+    #[test]
+    fn an_even_frame_keeps_its_colours() -> Result<(), Error> {
+        let (w, h) = (40, 36);
+        let cfa = [[0, 1], [1, 2]];
+        let colour = [52428.0f32, 26214.0, 9830.0];
+        let raw: Vec<f32> = (0..w * h).map(|i| colour[fc(&cfa, (i / w) as isize, (i % w) as isize) as usize]).collect();
+        let out = igv_demosaic(w, h, &raw, &cfa)?;
+        for (plane, c) in [&out.red, &out.green, &out.blue].into_iter().zip(colour) {
+            // the frame of the picture, where the differences are not known on every side, aside
+            for y in 14..h - 14 {
+                assert!(plane[y * w + 14..(y + 1) * w - 14].iter().all(|v| (v - c).abs() < 1.0), "{c} on row {y}");
+            }
+        }
+        Ok(())
+    }
 }

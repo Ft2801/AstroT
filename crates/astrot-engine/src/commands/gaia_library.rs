@@ -231,13 +231,13 @@ fn gaia_query(adql: &str) -> std::result::Result<String, String> {
     let query: String = adql.split_whitespace().collect::<Vec<_>>().join("+");
     let url = |server: &str| format!("{server}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}");
     // The sampled XP spectra of DR3 are served by the ESA archive alone.
-    astrot_net::fetch(&url(astrot_net::server::GAIA), Duration::from_secs(120))
+    astrot_net::patiently(|| astrot_net::fetch(&url(astrot_net::server::GAIA), Duration::from_secs(120)))
 }
 
 fn parse_gaia_library(args: &[String]) -> Result<Value> {
     let action = words::positionals(args).first().map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "status".into());
     if !matches!(action.as_str(), "download" | "status" | "clear") {
-        return Err(words::usage_err("gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-xp] [-max=20000]"));
+        return Err(words::usage_err("gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]"));
     }
     let num =
         |k: &str| words::opt(args, k).map(|v| v.parse::<f64>().map_err(|_| Error::param(k, format!("{v} is not a number")))).transpose();
@@ -247,7 +247,7 @@ fn parse_gaia_library(args: &[String]) -> Result<Value> {
         "dec": num("dec")?,
         "radius": num("radius")?.unwrap_or(1.0),
         "mag": num("mag")?.unwrap_or(15.5),
-        "xp": words::flag(args, "xp"),
+        "xp": !words::flag(args, "noxp"),
         "max": num("max")?.unwrap_or(20000.0),
     }))
 }
@@ -321,7 +321,7 @@ fn exec_gaia_library(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 all.len()
             ));
             let mut spectra = 0usize;
-            if p.get("xp").and_then(Value::as_bool).unwrap_or(false) {
+            if p.get("xp").and_then(Value::as_bool).unwrap_or(true) {
                 let ids: Vec<u64> = found.iter().filter(|(_, xp)| *xp).map(|(s, _)| s.id).collect();
                 let xp_dir = library_xp_dir();
                 std::fs::create_dir_all(&xp_dir).map_err(|err| Error::io(&xp_dir, err))?;
@@ -356,7 +356,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "gaia_library",
         aliases: &["gaia_local_library"],
-        usage: "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-xp] [-max=20000]",
+        usage: "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]",
         summary: "Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations",
         origins: &[Origin::Toolkit],
         needs_image: false,

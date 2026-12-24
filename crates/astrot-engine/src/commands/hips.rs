@@ -129,6 +129,9 @@ pub(super) fn reference_for(e: &Engine, survey: &str) -> Result<(Image, Vec<Stri
     let (cutout, warning) =
         astrot_net::hips::Cutout::for_field(survey, wcs.crval[0], wcs.crval[1], fov_x, fov_y, target.width(), target.height(), angle);
     let mut messages = vec!["Requesting reference survey from HiPS...".to_string()];
+    if survey == astrot_net::hips::survey::NSNS_CONTINUUM {
+        messages.push("Northern Sky Narrowband Survey DR0.2 by Stefan Ziegenbalg, CC BY-NC-SA 4.0 (non-commercial use)".to_string());
+    }
     messages.push(format!(
         "HiPS request: {}x{} px, FoV={:.4} deg ({:.4} degx{:.4} deg), rot={:.1} deg, parity={}",
         cutout.width,

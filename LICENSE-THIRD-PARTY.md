@@ -169,7 +169,8 @@ under the terms of their publisher.
 
 ## 4. Bundled fonts and ICC profiles
 
-**Space Grotesk Regular** (`assets/fonts/SpaceGrotesk-Regular.ttf`): the UI typeface of AstroT,
+**Space Grotesk** (`assets/fonts/SpaceGrotesk-Regular.ttf`, the UI typeface of AstroT, and
+`assets/fonts/SpaceGrotesk-Variable.ttf`, the texts of the splash screen),
 Copyright 2020 The Space Grotesk Project Authors (<https://github.com/floriankarsten/space-grotesk>),
 redistributed unmodified under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
 

@@ -36,8 +36,10 @@ use crate::{CatalogObject, Engine, Error, Outcome, Result, words};
 
 /// The catalogues of the dialog, in the order it loads them: the name of the switch, the file of
 /// the data folder and the type the reference gives the objects.
-const CATALOGUES: [(&str, &str, &str); 7] = [
+const CATALOGUES: [(&str, &str, &str); 8] = [
     ("messier", "messier.csv", "Messier"),
+    // part of the program: it comes before the NGC and IC lists, whose objects it names
+    ("caldwell", "", "Caldwell"),
     ("ngc", "ngc.csv", "NGC"),
     ("ic", "ic.csv", "IC"),
     ("ldn", "ldn.csv", "LdN"),
@@ -177,7 +179,7 @@ fn deduplicate(current: &mut Vec<CatalogObject>, incoming: Vec<CatalogObject>, r
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Params {
-    /// The ticked catalogues, comma separated: `messier`, `ngc`, `ic`, `ldn`, `sh2`, `pgc`,
+    /// The ticked catalogues, comma separated: `messier`, `caldwell`, `ngc`, `ic`, `ldn`, `sh2`, `pgc`,
     /// `stars`, `constellations`; empty when none is ticked.
     catalog: String,
     #[serde(default)]
@@ -185,7 +187,7 @@ struct Params {
 }
 
 fn parse(args: &[String]) -> Result<Value> {
-    let usage = "annotate_objects [-catalog=messier,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]";
+    let usage = "annotate_objects [-catalog=messier,caldwell,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]";
     let mut catalogs: Vec<String> = ["messier", "ngc", "ic", "ldn", "sh2", "pgc", "stars"].iter().map(|s| s.to_string()).collect();
     let mut dir = None;
     for a in args {
@@ -206,7 +208,10 @@ fn parse(args: &[String]) -> Result<Value> {
     }
     for c in &catalogs {
         if c != "constellations" && !CATALOGUES.iter().any(|k| k.0 == c) {
-            return Err(Error::param("catalog", format!("{c} is not one of messier, ngc, ic, ldn, sh2, pgc, stars, constellations")));
+            return Err(Error::param(
+                "catalog",
+                format!("{c} is not one of messier, caldwell, ngc, ic, ldn, sh2, pgc, stars, constellations"),
+            ));
         }
     }
     ser(&Params { catalog: catalogs.join(","), dir })
@@ -226,7 +231,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut objects: Vec<CatalogObject> = Vec::new();
     for (name, file, kind) in CATALOGUES {
         if wanted(name) {
-            deduplicate(&mut objects, load_catalogue(&read(file), kind, &wcs, w, h), RADIUS);
+            let text = if file.is_empty() { astrot_ops::catalog::CALDWELL.to_string() } else { read(file) };
+            deduplicate(&mut objects, load_catalogue(&text, kind, &wcs, w, h), RADIUS);
         }
     }
     if wanted("constellations") {
@@ -247,7 +253,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "annotate_objects",
         aliases: &[],
-        usage: "annotate_objects [-catalog=messier,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]",
+        usage: "annotate_objects [-catalog=messier,caldwell,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]",
         summary: "The catalogue objects of the Annotation Tool, merged and drawn over the image",
         origins: &[Origin::Application],
         needs_image: true,

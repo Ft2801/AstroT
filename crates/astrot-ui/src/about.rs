@@ -69,7 +69,7 @@ impl AstroTApp {
                         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(RichText::new(self.tr(label)).color(PALETTE.text));
-                        let link = ui.hyperlink_to(RichText::new(self.tr(text)).color(PALETTE.about_link), url);
+                        let link = ui.hyperlink_to(RichText::new(self.tr(text)).color(PALETTE.text_blue), url);
                         if link.clicked() {
                             crate::updates_ui::open_in_browser(url);
                         }
@@ -100,7 +100,7 @@ impl AstroTApp {
         };
         let mut open: Option<String> = None;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(10.0).show(ui, |ui| {
-            ui.label(RichText::new(crate::l10n::t("All Commands")).size(18.0).strong().color(PALETTE.help_h1));
+            ui.label(RichText::new(crate::l10n::t("All Commands")).size(18.0).strong().color(PALETTE.text_blue));
             ui.horizontal(|ui| {
                 ui.label(crate::l10n::t("Filter"));
                 ui.text_edit_singleline(&mut filter);
@@ -139,20 +139,21 @@ impl AstroTApp {
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(10.0).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("help.text", id))
-                .max_height(ui.available_height() - 40.0)
+                .max_height(ui.available_height() - crate::updates_ui::FOOTER_H - ui.spacing().item_spacing.y)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     crate::help_manual::render(ui, lang);
                     ui.add_space(8.0);
-                    ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.help_h2));
+                    ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.text_blue));
                     for (name, usage, summary) in &cmds {
-                        ui.label(RichText::new(crate::l10n::t(name)).color(PALETTE.help_h3));
+                        ui.label(RichText::new(crate::l10n::t(name)).color(PALETTE.text_blue));
                         ui.label(RichText::new(crate::l10n::t(usage)).monospace().color(PALETTE.help_shortcut));
                         ui.label(RichText::new(self.tr(summary)).color(PALETTE.help_body));
                     }
                 });
         });
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        let footer = egui::vec2(ui.available_width(), crate::updates_ui::FOOTER_H);
+        ui.allocate_ui_with_layout(footer, Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
                     egui::Button::new(RichText::new(self.tr("Close")).color(Color32::WHITE))

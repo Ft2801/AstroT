@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::app::{AstroTApp, Pending};
 use crate::mdi::previewable;
+use crate::seqtools::{columns_for, field, labels_width};
 use crate::session::LogLevel;
 use crate::state::{BrowserMode, WindowKind};
 use crate::theme::PALETTE;
@@ -57,6 +58,15 @@ pub fn overlay_defaults(params: &[Param], mut base: Value) -> Value {
 /// The text fields that stand for a list are split into it by the engine (see
 /// [`astrot_engine::normalize_lists`]); the windows call it before showing a preview too.
 pub use astrot_engine::normalize_lists;
+
+/// The FX window on another effect: its rows take the start values of that effect.
+pub(crate) fn take_effect_defaults(engine: &astrot_engine::Engine, values: &mut Value) {
+    let effect = values.get("effect").and_then(Value::as_str).unwrap_or("orton_glow").to_string();
+    let Some(spec) = engine.commands().iter().find(|s| s.name == "fx") else { return };
+    if let (Ok(Value::Object(start)), Some(map)) = ((spec.parse)(&[format!("-effect={effect}")]), values.as_object_mut()) {
+        map.extend(start.into_iter().filter(|(key, _)| fx_rows(&effect).contains(&key.as_str())));
+    }
+}
 
 /// The rows a window shows: the rows of the other mode of a window with two modes are left out
 /// (the window then fits its height to the rows it shows).
@@ -1186,6 +1196,7 @@ impl AstroTApp {
         // Under the rows: the Preview box when the tool has one, the button row and the padding.
         let below = crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 };
         let params_height = if command == "clahe" { 240.0 } else { (ui.available_height() - below).max(48.0) };
+        let effect = values.get("effect").cloned();
         let scroll =
             egui::ScrollArea::vertical().id_salt(("tool.params", id)).auto_shrink([false, true]).max_height(params_height).show(ui, |ui| {
                 // MaskGenerationDialog draws its own parameter rows (the canvas section above);
@@ -1245,6 +1256,9 @@ impl AstroTApp {
                     }
                 });
             });
+        if command == "fx" && values.get("effect") != effect.as_ref() {
+            take_effect_defaults(&self.session.engine, &mut values);
+        }
         // The window takes over from the command line as soon as one of its controls changes: the
         // structured fields then build the words of the command.
         if matches!(command.as_str(), "subsky" | "seqsubsky")
@@ -1472,6 +1486,7 @@ impl AstroTApp {
             image_top_down: target.and_then(|d| self.session.doc(d)).is_some_and(|d| d.image.meta.display_top_down),
             spcc,
             result,
+            active: self.state.active == Some(id),
             running,
             time: self.time,
             view_dims: if matches!(command.as_str(), "nb_normalization" | "nb_rgb_stars" | "blend" | "continuum_subtract") {
@@ -1806,6 +1821,7 @@ impl AstroTApp {
                     form.disabled.push("brush_redo");
                 }
             }
+            form.running = running;
             let c = form.buttons(ui, layout.buttons, (target.is_some() || !needs_image) && ready);
             changed |= form.changed;
             preview = form.preview;
@@ -1895,6 +1911,9 @@ impl AstroTApp {
         if clicked.action == Some("clear_exclusions") {
             values["exclude"] = json!([]);
             changed = true;
+        }
+        if clicked.stop || (clicked.close && running) {
+            self.stop_work();
         }
         if clicked.close {
             self.closing.entry(id).or_insert(self.time);
@@ -2280,7 +2299,7 @@ impl AstroTApp {
         let options = astrot_stretch::display::DisplayOptions {
             max_width: crate::app::MAX_VIEW_SIDE,
             max_height: crate::app::MAX_VIEW_SIDE,
-            ..self.state.display
+            ..self.state.shown()
         };
         // The dialogs that call `getDisplayImage()` with its defaults show the samples as they are
         // (`Display_Linear`, the identity), whatever the viewer shows.
@@ -3746,11 +3765,54 @@ impl AstroTApp {
         }
     }
 
+    /// The Blink Comparator on the frames of `dir` (of the sequence `seq`, or its images), for the
+    /// Stacking window `window` when it comes from there.
+    pub(crate) fn open_film(&mut self, dir: &str, seq: &str, window: Option<u64>) {
+        let id = match self.open_tool("blink_comparator") {
+            Ok(id) => id,
+            Err(e) => {
+                self.state.status = e;
+                return;
+            }
+        };
+        if let Some(repaint) = &self.repaint {
+            crate::film::forget(repaint, id);
+        }
+        if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind) {
+            values["frames"] = json!(true);
+            values["frames_dir"] = json!(dir);
+            values["frames_home"] = json!(dir);
+            values["frames_seq"] = json!(seq);
+            values["frames_window"] = json!(window);
+        }
+    }
+
     /// `BlinkCanvas`: the shown view on #1a1a1a, the wheel zooming by 1.1 (0.05 to 100) and a left
     /// drag panning; "No Image" without a view. Each view keeps its own texture, so the blink does
     /// not render again.
     fn blink_canvas(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, values: &Value) {
         ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(26, 26, 26));
+        if values.get("frames").and_then(Value::as_bool).unwrap_or(false) {
+            let ctx = ui.ctx().clone();
+            match crate::film::picture(&ctx, id) {
+                Ok((tex, size, top_down, marked)) => {
+                    Self::blink_view(ui, rect, id, &tex, Vec2::new(size[0] as f32, size[1] as f32), top_down);
+                    if marked {
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.0,
+                            egui::Stroke::new(3.0, crate::theme::PALETTE.log_error),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                Err(text) => {
+                    let font = egui::FontId::proportional(13.0);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
+                }
+            }
+            return;
+        }
         let views: Vec<(u64, String)> = crate::parx::map_collect(&self.session.docs[..], |d| (d.id, d.title.clone()));
         let idx = crate::tstar_dialogs::blink_index(ui, id, values, self.time);
         let Some(doc) = crate::tstar_dialogs::blink_doc(values, if idx == 0 { "view1" } else { "view2" }, &views) else {
@@ -3785,6 +3847,14 @@ impl AstroTApp {
             let tex = ui.ctx().load_texture(format!("blink-{slot}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
         }
+        if let Some(tex) = self.aux_textures.get(&slot).map(|t| t.tex.clone()) {
+            Self::blink_view(ui, rect, id, &tex, Vec2::new(src_w, src_h), top_down);
+        }
+    }
+
+    /// A picture of `size` image pixels in the canvas, with its zoom and its pan.
+    fn blink_view(ui: &mut egui::Ui, rect: egui::Rect, id: u64, tex: &egui::TextureHandle, size: Vec2, top_down: bool) {
+        let (src_w, src_h) = (size.x, size.y);
         let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
         let fit = (rect.width() / src_w).min(rect.height() / src_h);
         let mut zoom: f32 = ui.data(|d| d.get_temp(zk)).unwrap_or(fit);
@@ -3805,9 +3875,7 @@ impl AstroTApp {
         }
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
         let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
-        if let Some(t) = self.aux_textures.get(&slot) {
-            ui.painter().with_clip_rect(rect).image(t.tex.id(), image_rect, crate::theme::image_uv(top_down), Color32::WHITE);
-        }
+        ui.painter().with_clip_rect(rect).image(tex.id(), image_rect, crate::theme::image_uv(top_down), Color32::WHITE);
     }
 
     /// The `QGraphicsView` of `CorrectionBrushDialog`: the working copy, the wheel zooming by 1.15
@@ -4550,6 +4618,10 @@ impl AstroTApp {
         // ("<title>_starless", "<title>_cc", ...), as their dialogs of the reference do.
         let new_view =
             ai_result_suffix(&command, &values).and_then(|s| self.session.doc(doc).map(|d| crate::mdi::child_title(&d.title, s)));
+        if crate::tstar_dialogs::keeps_log(&command) {
+            self.tool_results.entry(id).or_default().log =
+                if command == "platesolve" { solve_log_head(&values) } else { vec!["Starting...".to_string()] };
+        }
         if background {
             return self.spawn_tool_job(id, doc, command, title, values, preview, next_ghs, new_view);
         }
@@ -4581,12 +4653,15 @@ impl AstroTApp {
     ) -> Result<(), String> {
         let mut job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
         job.new_view = new_view;
+        astrot_core::stop::clear();
         let mut engine = self.session.lend_engine();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.repaint.clone();
         let worker = job.clone();
         let spawned = std::thread::Builder::new().name("astrot-tool".into()).spawn(move || {
-            let result = astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(&mut engine, &worker));
+            let result =
+                astrot_core::stop::run(|| astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(&mut engine, &worker)))
+                    .unwrap_or(Err(astrot_core::Error::Cancelled));
             let _ = tx.send((engine, result));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
@@ -4614,6 +4689,12 @@ impl AstroTApp {
         mut next_ghs_values: Option<Value>,
         result: astrot_core::Result<astrot_engine::Outcome>,
     ) -> Result<(), String> {
+        // "Continue Anyway" is for one run.
+        if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind)
+            && values.get("nocheck").is_some()
+        {
+            values["nocheck"] = json!(false);
+        }
         match result {
             Ok(out) => {
                 if command.eq_ignore_ascii_case("show") {
@@ -4644,6 +4725,13 @@ impl AstroTApp {
                     });
                 }
                 self.after_geometry_change(doc);
+                // The colour calibrations come next: their stars arrive while the image is looked at.
+                if command == "platesolve"
+                    && self.background_jobs
+                    && let Some(get) = self.session.doc(doc).and_then(|d| self.session.engine.calibration_stars_ahead(&d.image))
+                {
+                    std::thread::spawn(get);
+                }
                 // The isophote fit opens its profile window through the same path as the console.
                 if command.eq_ignore_ascii_case("isophote") {
                     self.update_display_overlays(doc, &command, false, out.data.as_ref());
@@ -4669,13 +4757,15 @@ impl AstroTApp {
                             values["exclude"] = json!([]);
                         }
                     } else if command == "platesolve" {
-                        entry.log = solve_log_head(&values);
                         entry.log.extend(messages);
                         entry.log.push("Solved!".into());
                         if let Some([a, b]) = crval {
                             entry.log.push(format!("CRVAL: {a:.5}, {b:.5}"));
                         }
                     } else {
+                        // The line of the figures as data is for the scripts.
+                        entry.log.extend(messages.into_iter().filter(|m| !m.starts_with('{')));
+                        entry.log.push("Calibration complete.".into());
                         entry.status = "Calibration complete.".into();
                     }
                     entry.data = out.data;
@@ -4697,18 +4787,43 @@ impl AstroTApp {
                 }
                 Ok(())
             }
+            Err(astrot_core::Error::Cancelled) => {
+                self.session.log(LogLevel::Warning, format!("{title}: {}", crate::l10n::t(crate::linejobs::STOPPED)));
+                if let Some(entry) = self.tool_results.get_mut(&id) {
+                    entry.status = crate::linejobs::STOPPED.into();
+                    entry.log.push(crate::linejobs::STOPPED.into());
+                }
+                Ok(())
+            }
             Err(e) => {
                 if command == "platesolve" {
                     let entry = self.tool_results.entry(id).or_default();
-                    entry.log = solve_log_head(&values);
                     entry.log.push(format!("Failed: {e}"));
                 } else if crate::tstar_dialogs::stays_open(&command) {
-                    self.tool_results.entry(id).or_default().status = "Calibration failed.".into();
+                    let entry = self.tool_results.entry(id).or_default();
+                    entry.status = "Calibration failed.".into();
+                    entry.log.push(format!("Failed: {}", plain_error(&e.to_string())));
                 }
                 self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string())));
+                if e.to_string().contains(astrot_engine::WCS_MISMATCH) {
+                    self.ask_about_solution(id, doc);
+                }
                 Err(e.to_string())
             }
         }
+    }
+
+    /// The question of a calibration whose plate solution does not fit the stars.
+    fn ask_about_solution(&mut self, window: u64, doc: u64) {
+        use crate::msgbox::{Answer, MessageBox, Topic};
+        self.message_box = Some(MessageBox {
+            title: self.tr("Wrong Plate Solution").to_string(),
+            text: self
+                .tr("The stars of the image are not where the plate solution puts them. The calibration would take its colours from the wrong stars, with no other sign of it. Plate solve the image again, then repeat the calibration.")
+                .to_string(),
+            buttons: vec![Answer::PlateSolve, Answer::ContinueAnyway, Answer::Cancel],
+            topic: Topic::WrongSolution { window, doc },
+        });
     }
 
     /// The lists of the SPCC database, read on first use.
@@ -5004,8 +5119,8 @@ impl AstroTApp {
                 .show(ui, |ui| {
                     for (is_dir, n) in &entries {
                         let label = if *is_dir { format!("[{n}]") } else { n.clone() };
-                        let r = ui
-                            .selectable_label(name == *n, RichText::new(label).color(if *is_dir { t.log_action } else { t.console_text }));
+                        let r =
+                            ui.selectable_label(name == *n, RichText::new(label).color(if *is_dir { t.text_blue } else { t.console_text }));
                         if r.clicked() && !is_dir {
                             name = n.clone();
                         }
@@ -5073,9 +5188,9 @@ impl AstroTApp {
         }
     }
 
-    /// The Settings dialog (`SettingsDialog`): same two-column layout and the same
-    /// groups (General, Display, Paths and Integrations on the left; Updates, Cosmic Clarity
-    /// Models and the AstroT engine/stacking additions on the right). Changes are edited in a
+    /// The Settings dialog (`SettingsDialog`), in
+    /// groups (General, Paths and Integrations, Cosmic Clarity, the star database, RCAstro, the
+    /// stacking defaults and the engine), one under the other. Changes are edited in a
     /// draft and applied only with OK, as in the Qt accept/reject model.
     pub(crate) fn settings_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let t = PALETTE;
@@ -5103,149 +5218,117 @@ impl AstroTApp {
         egui::ScrollArea::vertical().id_salt(("settings.body", id)).auto_shrink([false, false]).show(ui, |ui| {
             // One column: every group under the one before, so the window never needs a
             // horizontal scroll to reach OK and Cancel.
-                crate::qt::group(ui, self.tr("Updates"), |ui| {
-                ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
-                ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
-                ui.checkbox(&mut d.no_time_limits, self.tr("No time limit on long operations")).on_hover_text(crate::l10n::t(
-                    "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
-                ));
-                // On macOS and Linux the console is the terminal AstroT was started from.
-                if cfg!(windows) {
-                    ui.checkbox(&mut d.console_window, self.tr("Open the console window with AstroT")).on_hover_text(crate::l10n::t(
-                        "A console window next to AstroT prints the log and runs the commands typed in it, as the command line of the Console panel does",
-                    ));
-                }
-                // The reference only checks at start-up; the button opens the update window on
-                // demand, which is the same command the console runs (`check_updates`).
-                ui.horizontal(|ui| {
-                    if ui.button(self.tr("Check for updates now")).clicked() {
-                        check_now = true;
-                    }
-                    if ui.button(self.tr("Welcome to AstroT")).clicked() {
-                        self.pending.push(Pending::Ui(crate::menus::UiAction::WelcomeScreen));
-                    }
-                    if ui.button(self.tr("Open Log Folder")).clicked() {
-                        self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
-                    }
-                });
-                });
-                ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("General"), |ui| {
-                egui::Grid::new(("settings.general", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label(self.tr("Language:"));
-                    let lang_items: Vec<(&str, &str)> = crate::l10n::Lang::ALL.iter().map(|(tag, _)| (*tag, *tag)).collect();
-                    let cur = d.language.tag();
-                    egui::ComboBox::from_id_salt(("settings.lang", id))
-                        .selected_text(if cur == "System" { self.tr("System Default") } else { cur })
-                        .show_ui(ui, |ui| {
-                            for (tag, _) in &lang_items {
-                                let text = if *tag == "System" { self.tr("System Default") } else { tag };
-                                ui.selectable_label(d.language.tag() == *tag, crate::l10n::t(text)).clicked().then(|| d.language = crate::l10n::Lang::from_tag(tag));
-                            }
+                    const NAMES: [&[&str]; 2] =
+                        [&["Language:", "Color profile:"], &["Convert profiles:", "Display stretch:"]];
+                    ui.columns(columns_for(ui, &NAMES, 150.0), |cols| {
+                        let last = cols.len() - 1;
+                        let widths = [labels_width(&cols[0], NAMES[0]), labels_width(&cols[0], NAMES[1])];
+                        let width = if last == 0 { [widths[0].max(widths[1]); 2] } else { widths };
+                        let langs: Vec<(crate::l10n::Lang, String)> = crate::l10n::Lang::ALL
+                            .iter()
+                            .map(|(_, l)| (*l, if *l == crate::l10n::Lang::System { self.tr(l.name()) } else { l.name() }.to_string()))
+                            .collect();
+                        let words = |list: &[&str]| -> Vec<(String, String)> { list.iter().map(|v| (v.to_string(), crate::l10n::t(v).to_string())).collect() };
+                        let modes: Vec<(astrot_stretch::display::DisplayMode, String)> =
+                            astrot_stretch::display::DisplayMode::ALL.iter().map(|(m, name)| (*m, crate::l10n::t(name).to_string())).collect();
+                        field(&mut cols[0], width[0], NAMES[0][0], |ui| list_of(ui, ("settings.lang", id), &langs, &mut d.language));
+                        field(&mut cols[0], width[0], NAMES[0][1], |ui| {
+                            list_of(ui, ("settings.wsp", id), &words(&["sRGB", "AdobeRGB", "ProPhotoRGB", "LinearRGB"]), &mut d.workspace_profile);
                         });
-                    ui.end_row();
-                    ui.label(self.tr("Workspace Color Profile:"));
-                    egui::ComboBox::from_id_salt(("settings.wsp", id)).selected_text(crate::qt::elide(ui, &d.workspace_profile, 220.0)).show_ui(ui, |ui| {
-                        for v in ["sRGB", "AdobeRGB", "ProPhotoRGB", "LinearRGB"] {
-                            ui.selectable_label(d.workspace_profile == v, crate::l10n::t(v)).clicked().then(|| d.workspace_profile = v.to_string());
+                        field(&mut cols[last], width[1], NAMES[1][0], |ui| {
+                            list_of(ui, ("settings.acp", id), &words(&["Ask", "Never", "Always"]), &mut d.auto_conversion);
+                        });
+                        field(&mut cols[last], width[1], NAMES[1][1], |ui| list_of(ui, ("settings.stretch", id), &modes, &mut d.default_stretch));
+                    });
+                    ui.add_space(4.0);
+                    // On macOS and Linux the console is the terminal AstroT was started from.
+                    let boxes: Vec<(&mut bool, &str, &str)> = [
+                        Some((&mut d.check_updates, "Check for updates on startup", "")),
+                        Some((&mut d.show_welcome, "Show welcome screen", "")),
+                        Some((&mut d.show_start_panel, "Show \"What would you like to do?\"", "")),
+                        Some((
+                            &mut d.no_time_limits,
+                            "No time limit on long operations",
+                            "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
+                        )),
+                        Some((&mut d.stf_24bit, "24-bit Autostretch (Smoother gradients)", "")),
+                        Some((
+                            &mut d.hide_magnifier,
+                            "Hide Magnifier Viewer",
+                            "The magnifier follows the pointer over the image; this hides it.",
+                        )),
+                        cfg!(windows).then_some((
+                            &mut d.console_window,
+                            "Open the console window with AstroT",
+                            "A console window next to AstroT prints the log and runs the commands typed in it, as the command line of the Console panel does",
+                        )),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let names: Vec<&str> = boxes.iter().map(|b| b.1).collect();
+                    ui.columns(columns_for(ui, &[&names, &names], 26.0), |cols| {
+                        let across = cols.len();
+                        for (i, (on, name, tip)) in boxes.into_iter().enumerate() {
+                            let r = cols[i % across].checkbox(on, crate::l10n::t(name));
+                            if !tip.is_empty() {
+                                r.on_hover_text(crate::l10n::t(tip));
+                            }
                         }
                     });
-                    ui.end_row();
-                    ui.label(self.tr("Auto-Convert Color Profiles:"));
-                    egui::ComboBox::from_id_salt(("settings.acp", id)).selected_text(crate::qt::elide(ui, self.tr(d.auto_conversion.as_str()), 220.0)).show_ui(ui, |ui| {
-                        for v in ["Ask", "Never", "Always"] {
-                            ui.selectable_label(d.auto_conversion == v, self.tr(v)).clicked().then(|| d.auto_conversion = v.to_string());
+                    ui.add_space(4.0);
+                    // The reference only checks at start-up; the button opens the update window on
+                    // demand, which is the same command the console runs (`check_updates`).
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(self.tr("Check for updates now")).clicked() {
+                            check_now = true;
+                        }
+                        if ui.button(self.tr("Welcome to AstroT")).clicked() {
+                            self.pending.push(Pending::Ui(crate::menus::UiAction::WelcomeScreen));
+                        }
+                        if ui.button(self.tr("Open Log Folder")).clicked() {
+                            self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
                         }
                     });
-                    ui.end_row();
-                });
-                });
-                ui.add_space(4.0);
-                crate::qt::group(ui, self.tr("Display"), |ui| {
-                egui::Grid::new(("settings.display", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label(self.tr("Default Display Stretch:"));
-                    let mode_label = match d.default_stretch {
-                        astrot_stretch::display::DisplayMode::Linear => self.tr("Linear"),
-                        astrot_stretch::display::DisplayMode::AutoStretch => self.tr("Auto Stretch"),
-                        astrot_stretch::display::DisplayMode::Histogram => self.tr("Histogram"),
-                        astrot_stretch::display::DisplayMode::ArcSinh => self.tr("ArcSinh"),
-                        astrot_stretch::display::DisplayMode::Sqrt => self.tr("Square Root"),
-                        astrot_stretch::display::DisplayMode::Log => self.tr("Logarithmic"),
-                    };
-                    egui::ComboBox::from_id_salt(("settings.stretch", id)).selected_text(crate::l10n::t(mode_label)).show_ui(ui, |ui| {
-                        for (mode, label) in astrot_stretch::display::DisplayMode::ALL {
-                            ui.selectable_label(d.default_stretch == mode, self.tr(label)).clicked().then(|| d.default_stretch = mode);
-                        }
-                    });
-                    ui.end_row();
-                    ui.checkbox(&mut d.stf_24bit, self.tr("24-bit Autostretch (Smoother gradients)"));
-                    ui.end_row();
-                    let mag = ui
-                        .checkbox(&mut d.hide_magnifier, self.tr("Hide Magnifier Viewer"))
-                        .on_hover_text(crate::l10n::t("The magnifier follows the pointer over the image; this hides it."));
-                    let _ = mag;
-                    ui.end_row();
-                });
                 });
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Paths and Integrations"), |ui| {
-                egui::Grid::new(("settings.paths", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    for (label, field, want_dir) in [
-                        (self.tr("GraXpert Executable:").to_string(), "graxpert_path", false),
-                        (self.tr("StarNet Executable:").to_string(), "starnet_path", false),
-                        (self.tr("StarNet CPU-only Executable:").to_string(), "starnet_cpu_path", false),
-                        (self.tr("ASTAP Executable:").to_string(), "astap_exe", false),
-                        (self.tr("ASTAP Database Folder:").to_string(), "astap_database", true),
-                        (self.tr("Project Files Root:").to_string(), "project_root", true),
-                    ] {
-                        ui.label(label);
-                        let value = match field {
-                            "graxpert_path" => &mut d.graxpert_path,
-                            "starnet_path" => &mut d.starnet_path,
-                            "starnet_cpu_path" => &mut d.starnet_cpu_path,
-                            "astap_exe" => &mut d.astap_exe,
-                            "astap_database" => &mut d.astap_database,
-                            _ => &mut d.project_root,
-                        };
-                        let download_url = match field {
-                            "graxpert_path" => Some("https://github.com/Steffenhir/GraXpert/releases"),
-                            "starnet_path" => Some("https://starnetastro.com/cli-tools/starnet/"),
-                            "astap_exe" => Some("https://www.hnsky.org/astap.htm"),
-                            _ => None,
-                        };
-                        ui.horizontal(|ui| {
-                            let hint = if field == "project_root" { "Default: inside each project folder" } else { "" };
-                            ui.add_sized([155.0, 18.0], egui::TextEdit::singleline(value).hint_text(crate::l10n::t(hint)));
-                            let program = match field {
-                                "graxpert_path" => Some(Program::GraXpert),
-                                "starnet_path" | "starnet_cpu_path" => Some(Program::StarNet),
-                                "astap_exe" => Some(Program::Astap),
-                                _ => None,
-                            };
-                            match program {
-                                Some(program) => program_mark(ui, value, program),
-                                None => {
-                                    ui.label(path_mark(value, want_dir))
-                                        .on_hover_text(crate::l10n::t("Type a full path, or paste it: green means the path exists on disk."));
-                                }
-                            }
-                            if ui.button(crate::l10n::t("Browse...")).clicked() {
-                                let key = format!("settings_{field}{}", if want_dir { "_dir" } else { "" });
-                                self.pending.push(Pending::PickToolFile { window: id, key });
-                            }
-                            if let Some(url) = download_url {
-                                let dl_tip = crate::l10n::t("Open the official download page in the browser");
-                                if ui.button(crate::l10n::t("Download")).on_hover_text(dl_tip).clicked() {
-                                    crate::updates_ui::open_in_browser(url);
-                                }
-                            }
-                        });
-                        ui.end_row();
+                    const PAGE: &str = "Open the official download page in the browser";
+                    let w = labels_width(
+                        ui,
+                        &[
+                            "GraXpert Executable:",
+                            "StarNet Executable:",
+                            "ASTAP Executable:",
+                            "ASTAP Database Folder:",
+                            "Project Files Root:",
+                            "ASTAP Extra Args:",
+                        ],
+                    );
+                    let mut browse = |field: &str| self.pending.push(Pending::PickToolFile { window: id, key: format!("settings_{field}") });
+                    let row = PathRow { width: w, hint: "", program: None, page: None };
+                    let graxpert = Some(("https://github.com/Steffenhir/GraXpert/releases", PAGE));
+                    if (PathRow { program: Some(Program::GraXpert), page: graxpert, ..row }).show(ui, "GraXpert Executable:", &mut d.graxpert_path) {
+                        browse("graxpert_path");
                     }
-                    ui.label(self.tr("ASTAP Extra Args:"));
-                    ui.add_sized([190.0, 18.0], egui::TextEdit::singleline(&mut d.astap_extra_args));
-                    ui.end_row();
-                });
+                    let starnet = PathRow { program: Some(Program::StarNet), page: Some(("https://starnetastro.com/cli-tools/starnet/", PAGE)), ..row };
+                    if starnet.show(ui, "StarNet Executable:", &mut d.starnet_path) {
+                        browse("starnet_path");
+                    }
+                    let astap = Some(("https://www.hnsky.org/astap.htm", PAGE));
+                    if (PathRow { program: Some(Program::Astap), page: astap, ..row }).show(ui, "ASTAP Executable:", &mut d.astap_exe) {
+                        browse("astap_exe");
+                    }
+                    if row.show(ui, "ASTAP Database Folder:", &mut d.astap_database) {
+                        browse("astap_database_dir");
+                    }
+                    if (PathRow { hint: "Default: the data folder of AstroT", ..row }).show(ui, "Project Files Root:", &mut d.project_root) {
+                        browse("project_root_dir");
+                    }
+                    field(ui, w, "ASTAP Extra Args:", |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut d.astap_extra_args).desired_width(ui.available_width()));
+                    });
                 });
 
                 ui.add_space(4.0);
@@ -5312,28 +5395,19 @@ impl AstroTApp {
                         app.session.engine.prefs.insert("rcastro.exe_path".into(), exe.clone());
                         app.pending.push(Pending::ExecLine(text));
                     };
-                    egui::Grid::new(("settings.rcastro", id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                        ui.label(crate::l10n::t("Executable:"));
-                        ui.horizontal(|ui| {
-                            ui.add_sized([300.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
-                            program_mark(ui, &d.rcastro_exe, Program::RcAstro);
-                            if ui.button(crate::l10n::t("Browse...")).clicked() {
-                                self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
-                            }
-                            let dl_tip = crate::l10n::t("Open the official download page in the browser");
-                            if ui.button(crate::l10n::t("Download")).on_hover_text(dl_tip).clicked() {
-                                crate::updates_ui::open_in_browser("https://www.rc-astro.com/stand-alone-rc-astro-tools-installation-instructions/");
-                            }
-                        });
-                        ui.end_row();
-                        ui.label(crate::l10n::t("Compute Device:"));
-                        egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(crate::qt::elide(ui, &d.rcastro_engine, 220.0)).show_ui(ui, |ui| {
-                            for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
-                                ui.selectable_label(d.rcastro_engine == v, crate::l10n::t(v)).clicked().then(|| d.rcastro_engine = v.to_string());
-                            }
-                        });
-                        ui.end_row();
-                    });
+                    let w = labels_width(ui, &["Executable:", "Compute Device:"]);
+                    let page = "https://www.rc-astro.com/stand-alone-rc-astro-tools-installation-instructions/";
+                    let row = PathRow {
+                        width: w,
+                        hint: "",
+                        program: Some(Program::RcAstro),
+                        page: Some((page, "Open the official download page in the browser")),
+                    };
+                    if row.show(ui, "Executable:", &mut d.rcastro_exe) {
+                        self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
+                    }
+                    let devices = ["auto", "gpu", "cpu", "gpu0", "gpu1"].map(|v| (v.to_string(), crate::l10n::t(v).to_string()));
+                    field(ui, w, "Compute Device:", |ui| list_of(ui, ("settings.rcengine", id), &devices, &mut d.rcastro_engine));
                     ui.horizontal(|ui| {
                         if ui.button(crate::l10n::t("Download All Models")).on_hover_text(crate::l10n::t("Downloads now the AI models of the activated tools. Without it, RCAstro downloads each model the first time the tool runs.")).clicked() {
                             line(self, "rcastro -download_models".into());
@@ -5365,66 +5439,53 @@ impl AstroTApp {
                 });
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
-                egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label(self.tr("Rejection:"));
-                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(crate::qt::elide(ui, crate::l10n::t(&d.stack_rejection), 220.0)).show_ui(ui, |ui| {
-                        for v in ["none", "percentile", "sigma", "mad", "median", "winsorized", "linear", "gesd"] {
-                            ui.selectable_label(d.stack_rejection == v, crate::l10n::t(v)).clicked().then(|| d.stack_rejection = v.to_string());
-                        }
+                    const NAMES: [&[&str]; 2] = [&["Rejection:", "Drizzle scale:"], &["Normalisation:", "Best frames:"]];
+                    ui.columns(columns_for(ui, &NAMES, 150.0), |cols| {
+                        let last = cols.len() - 1;
+                        let width = [labels_width(&cols[0], NAMES[0]), labels_width(&cols[0], NAMES[1])];
+                        let words = |list: &[&str]| -> Vec<(String, String)> { list.iter().map(|v| (v.to_string(), crate::l10n::t(v).to_string())).collect() };
+                        field(&mut cols[0], width[0], NAMES[0][0], |ui| {
+                            let list = words(&["none", "percentile", "sigma", "mad", "median", "winsorized", "linear", "gesd"]);
+                            list_of(ui, ("settings.rej", id), &list, &mut d.stack_rejection);
+                        });
+                        field(&mut cols[0], width[0], NAMES[0][1], |ui| {
+                            ui.add(egui::DragValue::new(&mut d.drizzle_scale).range(0.1..=3.0).speed(0.1));
+                        });
+                        field(&mut cols[last], width[1], NAMES[1][0], |ui| {
+                            let list = words(&["none", "additive", "multiplicative", "additive+scaling", "multiplicative+scaling"]);
+                            list_of(ui, ("settings.norm", id), &list, &mut d.stack_norm);
+                        });
+                        field(&mut cols[last], width[1], NAMES[1][1], |ui| {
+                            ui.add(egui::DragValue::new(&mut d.planet_stack_percent).range(1..=100).suffix(" %"));
+                        });
                     });
-                    ui.end_row();
-                    ui.label(self.tr("Normalisation:"));
-                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(crate::qt::elide(ui, crate::l10n::t(&d.stack_norm), 220.0)).show_ui(ui, |ui| {
-                        for v in ["none", "additive", "multiplicative", "additive+scaling", "multiplicative+scaling"] {
-                            ui.selectable_label(d.stack_norm == v, crate::l10n::t(v)).clicked().then(|| d.stack_norm = v.to_string());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(self.tr("Drizzle scale:"));
-                    ui.add(egui::DragValue::new(&mut d.drizzle_scale).range(0.1..=3.0).speed(0.1));
-                    ui.end_row();
-                    ui.label(self.tr("Stack % best frames:"));
-                    ui.add(egui::DragValue::new(&mut d.planet_stack_percent).range(1..=100));
-                    ui.end_row();
-                });
+                    ui.checkbox(&mut d.run_warnings, self.tr("Warn before stacking and calibration")).on_hover_text(crate::l10n::t(
+                        "Before the run, shows the settings that would spoil the result and the masters that do not match the lights, each with a button that corrects it",
+                    ));
                 });
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Engine"), |ui| {
-                egui::Grid::new(("settings.engine", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label(self.tr("Worker threads (0 = all cores):"));
-                    ui.add(egui::DragValue::new(&mut d.threads).range(0..=256));
-                    ui.end_row();
-                    ui.label(self.tr("FITS extension:"));
-                    ui.add_sized([60.0, 18.0], egui::TextEdit::singleline(&mut d.fits_ext));
-                    ui.end_row();
-                    ui.label(self.tr("Save sample format:"));
-                    egui::ComboBox::from_id_salt(("settings.savebits", id))
-                        .selected_text(match d.save_format {
-                            crate::settings::SaveBits::Bits16 => self.tr("16-bit"),
-                            crate::settings::SaveBits::Bits32F => self.tr("32-bit float"),
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_label(d.save_format == crate::settings::SaveBits::Bits16, self.tr("16-bit"))
-                                .clicked()
-                                .then(|| d.save_format = crate::settings::SaveBits::Bits16);
-                            ui.selectable_label(d.save_format == crate::settings::SaveBits::Bits32F, self.tr("32-bit float"))
-                                .clicked()
-                                .then(|| d.save_format = crate::settings::SaveBits::Bits32F);
+                    const NAMES: [&[&str]; 2] = [&["Threads (0 = all cores):", "FITS extension:"], &["Save format:"]];
+                    ui.columns(columns_for(ui, &NAMES, 110.0), |cols| {
+                        let last = cols.len() - 1;
+                        let width = [labels_width(&cols[0], NAMES[0]), labels_width(&cols[0], NAMES[1])];
+                        field(&mut cols[0], width[0], NAMES[0][0], |ui| {
+                            ui.add(egui::DragValue::new(&mut d.threads).range(0..=256));
                         });
-                    ui.end_row();
-                    ui.label(self.tr("Swap directory (empty = off):"));
-                    ui.horizontal(|ui| {
-                        ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(&mut d.swap_dir));
-                        ui.label(path_mark(&d.swap_dir, true));
+                        field(&mut cols[0], width[0], NAMES[0][1], |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut d.fits_ext).desired_width(60.0));
+                        });
+                        field(&mut cols[last], width[1], NAMES[1][0], |ui| {
+                            use crate::settings::SaveBits;
+                            let list = [(SaveBits::Bits16, self.tr("16-bit").to_string()), (SaveBits::Bits32F, self.tr("32-bit float").to_string())];
+                            list_of(ui, ("settings.savebits", id), &list, &mut d.save_format);
+                        });
                     });
-                    ui.end_row();
-                    ui.label(self.tr("Extra scripts directory:"));
-                    ui.horizontal(|ui| {
-                        ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(&mut d.scripts_dir));
-                        ui.label(path_mark(&d.scripts_dir, true));
-                    });
-                    ui.end_row();
-                });
+                    let width = labels_width(ui, &["Scripts folder:"]);
+                    let row = PathRow { width, hint: "", program: None, page: None };
+                    if row.show(ui, "Scripts folder:", &mut d.scripts_dir) {
+                        self.pending.push(Pending::PickToolFile { window: id, key: "settings_scripts_dir_dir".into() });
+                    }
                 });
         });
 
@@ -5471,7 +5532,13 @@ impl AstroTApp {
     /// a restart here).
     pub(crate) fn apply_settings(&mut self, id: u64, draft: crate::settings::AppSettings) {
         let old_default_stretch = self.settings.default_stretch;
-        self.settings = draft;
+        // The values this window does not show may have changed since it was opened.
+        self.settings = crate::settings::AppSettings {
+            first_steps_done: self.settings.first_steps_done,
+            start_panel: std::mem::take(&mut self.settings.start_panel),
+            masters_dir: std::mem::take(&mut self.settings.masters_dir),
+            ..draft
+        };
         self.settings.apply_to_engine(&mut self.session.engine);
         self.session.engine.save_preferences();
         if self.settings.default_stretch != old_default_stretch {
@@ -5588,7 +5655,8 @@ const SAVE_EXTENSIONS: &[&str] = &["fit", "fits", "fts", "xisf", "tif", "tiff", 
 pub fn save_file_accept(mode: BrowserMode, ext: &str) -> bool {
     match mode {
         BrowserMode::Open => {
-            ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"].contains(&ext) || astrot_io::raw::is_raw_ext(ext)
+            ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"].contains(&ext)
+                || astrot_io::raw::is_raw_ext(ext)
         }
         BrowserMode::Save => SAVE_EXTENSIONS.contains(&ext),
         BrowserMode::Script => ["atsf", "ssf"].contains(&ext),
@@ -5598,6 +5666,57 @@ pub fn save_file_accept(mode: BrowserMode, ext: &str) -> bool {
         BrowserMode::ProjectOpen | BrowserMode::ProjectSave => ext == "astrotproj",
         BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => false,
     }
+}
+
+/// A row of the Settings that names a program or a folder: the text takes all the width its mark
+/// and its buttons leave, up to the right edge of the group.
+#[derive(Clone, Copy)]
+struct PathRow {
+    /// Width of the column of the labels.
+    width: f32,
+    hint: &'static str,
+    /// The program the path must be; none for a folder.
+    program: Option<Program>,
+    /// The page of the Download button and what it says under the pointer.
+    page: Option<(&'static str, &'static str)>,
+}
+
+impl PathRow {
+    /// Draws the row; true when Browse was pressed.
+    fn show(self, ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+        let mut browse = false;
+        field(ui, self.width, label, |ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some((url, tip)) = self.page
+                    && ui.button(crate::l10n::t("Download")).on_hover_text(crate::l10n::t(tip)).clicked()
+                {
+                    crate::updates_ui::open_in_browser(url);
+                }
+                browse = ui.button(crate::l10n::t("Browse...")).clicked();
+                match self.program {
+                    Some(program) => program_mark(ui, value, program),
+                    None => {
+                        ui.label(path_mark(value, true))
+                            .on_hover_text(crate::l10n::t("Type a full path, or paste it: green means the path exists on disk."));
+                    }
+                }
+                ui.add(egui::TextEdit::singleline(value).hint_text(crate::l10n::t(self.hint)).desired_width(ui.available_width()));
+            });
+        });
+        browse
+    }
+}
+
+/// A list of the Settings: each value with the name it shows, up to 220 px.
+fn list_of<T: Clone + PartialEq>(ui: &mut egui::Ui, id: (&str, u64), items: &[(T, String)], value: &mut T) {
+    let shown = items.iter().find(|x| x.0 == *value).map_or("", |x| x.1.as_str());
+    // the gap leaves the next column its own room
+    let width = (ui.available_width() - 14.0).min(220.0);
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
+        for (v, name) in items {
+            ui.selectable_value(value, v.clone(), name);
+        }
+    });
 }
 
 /// Path validity marker of the Paths and Integrations rows: green when the path exists with the
@@ -5655,6 +5774,70 @@ fn solve_log_head(values: &Value) -> Vec<String> {
             g("pixelscale")
         ),
     ]
+}
+
+/// How a reference preview canvas fits, steps and bounds its zoom (screen pixels per image pixel).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CanvasStyle {
+    /// Margin kept on every side by the fit.
+    margin: f32,
+    /// Factor applied to the fit.
+    fit_scale: f32,
+    /// Bounds of the fit.
+    fit_bounds: Option<(f32, f32)>,
+    /// Factor of one wheel notch.
+    wheel: f32,
+    /// Bounds of the zoom.
+    zoom_bounds: Option<(f32, f32)>,
+    /// The wheel zooms about the cursor, the buttons about the centre.
+    at_cursor: bool,
+}
+
+impl CanvasStyle {
+    pub(crate) fn of(command: &str, longest_side: f32) -> Self {
+        match command {
+            // RawEditorCanvas: fitToView (20 px margin, capped at 1:1 on the preview of at most
+            // 2048 px), zoomToPoint by 1.15 per notch, from 0.05 to 20 (preview pixels)
+            "raw_editor" => {
+                let sf = if longest_side > 2048.0 { 2048.0 / longest_side } else { 1.0 };
+                Self {
+                    margin: 10.0,
+                    fit_scale: 1.0,
+                    fit_bounds: Some((0.05 * sf, sf)),
+                    wheel: 1.15,
+                    zoom_bounds: Some((0.05 * sf, 20.0 * sf)),
+                    at_cursor: true,
+                }
+            }
+            // QGraphicsView::fitInView (2 px margin), AnchorUnderMouse, 1.15 per notch
+            "multiscale" | "multiscale_decomp" => {
+                Self { margin: 2.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: None, at_cursor: true }
+            }
+            // AstroSpikeCanvas: 0.95 of the fit, 1.2 per notch about the cursor
+            "astrospike" => Self { margin: 0.0, fit_scale: 0.95, fit_bounds: None, wheel: 1.2, zoom_bounds: None, at_cursor: true },
+            // the eventFilter of the other dialogs: Ctrl + wheel by 1.15, from 0.10 to 10
+            _ => Self { margin: 0.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: Some((0.10, 10.0)), at_cursor: false },
+        }
+    }
+}
+
+/// The paths of the Settings that are empty or do not lead to the program (an installer, a file
+/// that is gone), filled with the programs found on this computer.
+fn fill_found_tools(d: &mut crate::settings::AppSettings, found: &astrot_engine::ToolPaths) {
+    for (field, value, program) in [
+        (&mut d.graxpert_path, &found.graxpert, Some(Program::GraXpert)),
+        (&mut d.starnet_path, &found.starnet, Some(Program::StarNet)),
+        (&mut d.astap_exe, &found.astap_exe, Some(Program::Astap)),
+        (&mut d.astap_database, &found.astap_db, None),
+        (&mut d.rcastro_exe, &found.rcastro, Some(Program::RcAstro)),
+    ] {
+        let unusable = program.is_some_and(|p| !matches!(astrot_engine::check_program(field, p), ProgramPath::Ready(_)));
+        if (field.trim().is_empty() || unusable)
+            && let Some(v) = value
+        {
+            *field = v.clone();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5937,68 +6120,161 @@ mod tests {
         assert!((out.plane(2).unwrap()[0] - 2.0 / 3.0).abs() < 1e-6);
         assert!(new_view_command("perfectpalette"));
     }
-}
 
-/// How a reference preview canvas fits, steps and bounds its zoom (screen pixels per image pixel).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CanvasStyle {
-    /// Margin kept on every side by the fit.
-    margin: f32,
-    /// Factor applied to the fit.
-    fit_scale: f32,
-    /// Bounds of the fit.
-    fit_bounds: Option<(f32, f32)>,
-    /// Factor of one wheel notch.
-    wheel: f32,
-    /// Bounds of the zoom.
-    zoom_bounds: Option<(f32, f32)>,
-    /// The wheel zooms about the cursor, the buttons about the centre.
-    at_cursor: bool,
-}
-
-impl CanvasStyle {
-    pub(crate) fn of(command: &str, longest_side: f32) -> Self {
-        match command {
-            // RawEditorCanvas: fitToView (20 px margin, capped at 1:1 on the preview of at most
-            // 2048 px), zoomToPoint by 1.15 per notch, from 0.05 to 20 (preview pixels)
-            "raw_editor" => {
-                let sf = if longest_side > 2048.0 { 2048.0 / longest_side } else { 1.0 };
-                Self {
-                    margin: 10.0,
-                    fit_scale: 1.0,
-                    fit_bounds: Some((0.05 * sf, sf)),
-                    wheel: 1.15,
-                    zoom_bounds: Some((0.05 * sf, 20.0 * sf)),
-                    at_cursor: true,
-                }
+    /// The value of a start in one spelling: the lists as text, the channels by their letters.
+    fn plain(v: &Value) -> String {
+        match v {
+            Value::Null => String::new(),
+            Value::Array(a) if a.len() == 3 && a.iter().all(Value::is_boolean) => {
+                "rgb".chars().zip(a).filter(|(_, on)| on.as_bool() == Some(true)).map(|(c, _)| c).collect()
             }
-            // QGraphicsView::fitInView (2 px margin), AnchorUnderMouse, 1.15 per notch
-            "multiscale" | "multiscale_decomp" => {
-                Self { margin: 2.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: None, at_cursor: true }
-            }
-            // AstroSpikeCanvas: 0.95 of the fit, 1.2 per notch about the cursor
-            "astrospike" => Self { margin: 0.0, fit_scale: 0.95, fit_bounds: None, wheel: 1.2, zoom_bounds: None, at_cursor: true },
-            // the eventFilter of the other dialogs: Ctrl + wheel by 1.15, from 0.10 to 10
-            _ => Self { margin: 0.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: Some((0.10, 10.0)), at_cursor: false },
+            Value::Array(a) => a.iter().map(plain).collect::<Vec<_>>().join(","),
+            Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |x| format!("{:.6}", x as f32)),
+            Value::String(s) => match s.trim().parse::<f64>() {
+                Ok(x) => format!("{:.6}", x as f32),
+                Err(_) if s.contains([',', '\n']) => s.split([',', '\n']).map(|w| plain(&json!(w.trim()))).collect::<Vec<_>>().join(","),
+                Err(_) => s.trim().to_ascii_lowercase(),
+            },
+            other => other.to_string(),
         }
     }
-}
 
-/// The paths of the Settings that are empty or do not lead to the program (an installer, a file
-/// that is gone), filled with the programs found on this computer.
-fn fill_found_tools(d: &mut crate::settings::AppSettings, found: &astrot_engine::ToolPaths) {
-    for (field, value, program) in [
-        (&mut d.graxpert_path, &found.graxpert, Some(Program::GraXpert)),
-        (&mut d.starnet_path, &found.starnet, Some(Program::StarNet)),
-        (&mut d.astap_exe, &found.astap_exe, Some(Program::Astap)),
-        (&mut d.astap_database, &found.astap_db, None),
-        (&mut d.rcastro_exe, &found.rcastro, Some(Program::RcAstro)),
-    ] {
-        let unusable = program.is_some_and(|p| !matches!(astrot_engine::check_program(field, p), ProgramPath::Ready(_)));
-        if (field.trim().is_empty() || unusable)
-            && let Some(v) = value
-        {
-            *field = v.clone();
+    fn at<'a>(values: &'a Value, key: &str) -> &'a Value {
+        values.get(key).or_else(|| key.split('.').try_fold(values, |v, k| v.get(k))).unwrap_or(&Value::Null)
+    }
+
+    /// What the window of a command opens on.
+    fn window_start(e: &astrot_engine::Engine, spec: &astrot_engine::CommandSpec) -> Option<Value> {
+        let mut window = overlay_defaults(spec.params, e.dialog_defaults(spec.name)?);
+        if let Some(init) = crate::tstar_dialogs::layout_for(spec.name).and_then(|l| l.init) {
+            init(&mut window);
         }
+        Some(window)
+    }
+
+    /// The rows with a start of their own, by command (all of them for an empty list): the example of
+    /// a place, a name or a size to give, and what only a window does (its views, its rectangle).
+    const START_OF_THE_WINDOW: &[(&str, &[&str])] = &[
+        ("astrobin_export", &["out"]),
+        ("background_neutralization", &["width", "height"]),
+        ("boxselect", &["op"]),
+        ("conesearch", &["tag", "log"]),
+        ("convert", &["out"]),
+        ("crop", &["w", "h"]),
+        ("crop_rotate", &["rotated"]),
+        ("curves", &["points"]),
+        ("debayer", &["method"]),
+        ("derotate", &["r"]),
+        ("dynpsf", &["x", "y"]),
+        ("eqcrop", &[]),
+        ("field_rotation", &["ra", "dec"]),
+        ("gaia_library", &["action"]),
+        ("isophote", &["open_views"]),
+        ("profile", &["from", "to"]),
+        ("raw_editor", &["luma_curve", "red_curve", "green_curve", "blue_curve"]),
+        ("register_comet", &[]),
+        ("rgradient", &[]),
+        ("seqprofile", &["from", "to"]),
+        ("seqpsf", &["seq"]),
+        ("seqsubsky", &["seq", "method"]),
+        ("show", &["name"]),
+        ("slap", &[]),
+        ("star_analysis", &["list"]),
+        ("subsky", &["method"]),
+        ("thresh", &[]),
+        ("wcs_mosaic_builder", &["files"]),
+    ];
+
+    /// The rows a bare command leaves empty, and fills with the same value when it runs.
+    const START_IN_THE_COMMAND: &[(&str, &[&str])] = &[
+        ("catquery", &["out"]),
+        ("ccm", &[]),
+        ("cosme", &["hot", "cold"]),
+        ("cosme_cfa", &["hot", "cold"]),
+        ("findstar", &["layer"]),
+        ("histogram", &["bins"]),
+        ("icc_assign", &["intent"]),
+        ("icc_convert_to", &["intent"]),
+        ("import", &["bayer"]),
+        ("larsen", &["center"]),
+        ("makepsf", &[]),
+        ("mpp", &[]),
+        ("nbextract", &[]),
+        ("pcc", &["limitmag"]),
+        ("pm", &["rescale"]),
+        ("psf", &["channel"]),
+        ("register_mpp", &[]),
+        ("resample", &["width", "height"]),
+        ("seqapplyreg", &[]),
+        ("seqccm", &[]),
+        ("seqfindstar", &["layer", "maxstars"]),
+        ("seqpsf", &["channel"]),
+        ("seqrl", &[]),
+        ("setfindstar", &[]),
+        ("spcc", &["rwl", "gwl", "bwl"]),
+        ("stack_mpp", &[]),
+        ("start_ls", &[]),
+        ("trixel", &["p"]),
+    ];
+
+    fn known_start(command: &str, key: &str) -> bool {
+        let listed = |(name, keys): &(&str, &[&str])| *name == command && (keys.is_empty() || keys.contains(&key));
+        START_OF_THE_WINDOW.iter().any(listed) || START_IN_THE_COMMAND.iter().any(listed)
+    }
+
+    #[test]
+    fn a_command_without_options_does_what_its_window_opens_on() {
+        let e = astrot_engine::Engine::new();
+        let mut different = Vec::new();
+        for spec in e.commands().iter().filter(|s| !s.params.is_empty()) {
+            let Some(window) = window_start(&e, spec) else { continue };
+            let Some((words, bare)) = e.bare_values(spec.name) else {
+                different.push(format!("{}: the defaults do not parse", spec.name));
+                continue;
+            };
+            for p in spec.params {
+                let (w, c) = (plain(at(&window, p.key)), plain(at(&bare, p.key)));
+                // An empty row is one to fill: the command holds the word it cannot do without.
+                let to_fill = w.is_empty() && !words.is_empty();
+                let known = known_start(spec.name, p.key) || (spec.name == "fx" && !fx_rows("orton_glow").contains(&p.key));
+                if w != c && !to_fill && !known {
+                    different.push(format!("{}.{}: window `{w}`, command `{c}`", spec.name, p.key));
+                }
+            }
+        }
+        let fx = e.commands().iter().find(|s| s.name == "fx").expect("the effects");
+        for effect in ["orton_glow", "soft_focus", "bloom", "vignette", "split_tone", "film_grain"] {
+            let mut window = window_start(&e, fx).expect("the window");
+            window["effect"] = json!(effect);
+            take_effect_defaults(&e, &mut window);
+            let line = (fx.parse)(&[format!("-effect={effect}")]).expect("the effect");
+            for key in fx_rows(effect) {
+                if plain(&window[*key]) != plain(&line[*key]) {
+                    different.push(format!("fx {effect}.{key}: window {}, command {}", window[*key], line[*key]));
+                }
+            }
+        }
+        assert!(different.is_empty(), "{} differences:\n{}", different.len(), different.join("\n"));
+    }
+
+    #[test]
+    fn a_process_of_the_script_console_starts_as_its_window() {
+        let e = astrot_engine::Engine::new();
+        let mut different = Vec::new();
+        for (id, line) in crate::jsconsole::process_default_lines() {
+            let Ok(mut words) = astrot_engine::words::split(&line) else { continue };
+            let name = words.remove(0);
+            let Ok((canon, values)) = e.parse_words(&name, &words) else { continue };
+            let Some(spec) = e.find(&canon).filter(|s| !s.params.is_empty()) else { continue };
+            let Some(window) = window_start(&e, spec) else { continue };
+            for p in spec.params {
+                let (w, c) = (plain(at(&window, p.key)), plain(at(&values, p.key)));
+                let known = known_start(spec.name, p.key);
+                if w != c && !w.is_empty() && !c.is_empty() && !known {
+                    different.push(format!("{id} ({canon}).{}: window `{w}`, console `{c}`", p.key));
+                }
+            }
+        }
+        assert!(different.is_empty(), "{} differences:\n{}", different.len(), different.join("\n"));
     }
 }

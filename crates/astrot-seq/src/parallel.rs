@@ -101,11 +101,21 @@ where
     use std::sync::atomic::{AtomicUsize, Ordering};
     let workers = workers.min(items.len());
     if workers <= 1 {
-        return items.iter().map(&work).collect();
+        return items
+            .iter()
+            .map(|i| {
+                astrot_core::stop::point();
+                work(i)
+            })
+            .collect();
     }
     let next = AtomicUsize::new(0);
     let slots: Mutex<Vec<Option<T>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    let stop = astrot_core::stop::token();
     let run = || loop {
+        if stop.requested() {
+            break;
+        }
         let i = next.fetch_add(1, Ordering::Relaxed);
         let Some(item) = items.get(i) else { break };
         let out = work(item);
@@ -122,6 +132,8 @@ where
             });
         }
     });
+    // the frames in hand are finished, the other ones are not started
+    stop.point();
     slots.into_inner().unwrap_or_default().into_iter().flatten().collect()
 }
 
@@ -152,6 +164,23 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_leaves_out_the_frames_not_started() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let done = AtomicUsize::new(0);
+        let items: Vec<usize> = (0..200).collect();
+        let out = astrot_core::stop::run(|| {
+            map_ordered(&items, 4, |_| {
+                if done.fetch_add(1, Ordering::SeqCst) == 8 {
+                    astrot_core::stop::request();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            })
+        });
+        assert!(out.is_none());
+        assert!(done.load(Ordering::SeqCst) < 30, "{}", done.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn the_results_keep_the_order_of_the_frames() {

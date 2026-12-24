@@ -27,13 +27,19 @@ pub(super) enum Failure<E> {
 }
 
 /// Run once on the requested device, then at most once on CPU. The caller is
-/// responsible for clearing partial output and for reporting a successful retry.
-pub(super) fn attempt<T, E>(gpu: bool, mut run: impl FnMut(bool) -> Result<T, E>) -> Result<(T, Option<E>), Failure<E>> {
+/// responsible for clearing partial output and for reporting a successful retry. An error that is
+/// the `stop` of the user ends it there.
+pub(super) fn attempt<T, E>(
+    gpu: bool,
+    stop: impl Fn(&E) -> bool,
+    mut run: impl FnMut(bool) -> Result<T, E>,
+) -> Result<(T, Option<E>), Failure<E>> {
     if !gpu {
         return run(false).map(|value| (value, None)).map_err(Failure::Single);
     }
     match run(true) {
         Ok(value) => Ok((value, None)),
+        Err(first) if stop(&first) => Err(Failure::Single(first)),
         Err(first) => match run(false) {
             Ok(value) => Ok((value, Some(first))),
             Err(second) => Err(Failure::Both { gpu: first, cpu: second }),
@@ -48,10 +54,14 @@ mod tests {
     #[test]
     fn gpu_success_does_not_run_cpu() {
         let mut calls = Vec::new();
-        let result = attempt(true, |gpu| {
-            calls.push(gpu);
-            Ok::<_, &'static str>("done")
-        });
+        let result = attempt(
+            true,
+            |_| false,
+            |gpu| {
+                calls.push(gpu);
+                Ok::<_, &'static str>("done")
+            },
+        );
         assert_eq!(result.unwrap(), ("done", None));
         assert_eq!(calls, [true]);
     }
@@ -59,27 +69,50 @@ mod tests {
     #[test]
     fn failed_gpu_restarts_once_on_cpu_and_keeps_warning() {
         let mut calls = Vec::new();
-        let result = attempt(true, |gpu| {
-            calls.push(gpu);
-            if gpu { Err("GPU crashed") } else { Ok("CPU output") }
-        });
+        let result = attempt(
+            true,
+            |_| false,
+            |gpu| {
+                calls.push(gpu);
+                if gpu { Err("GPU crashed") } else { Ok("CPU output") }
+            },
+        );
         assert_eq!(result.unwrap(), ("CPU output", Some("GPU crashed")));
         assert_eq!(calls, [true, false]);
     }
 
     #[test]
+    fn a_stop_is_not_retried_on_cpu() {
+        let mut calls = Vec::new();
+        let result = attempt::<(), _>(
+            true,
+            |e| *e == "stopped",
+            |gpu| {
+                calls.push(gpu);
+                Err("stopped")
+            },
+        );
+        assert!(matches!(result, Err(Failure::Single("stopped"))));
+        assert_eq!(calls, [true]);
+    }
+
+    #[test]
     fn both_errors_are_available() {
-        let result = attempt::<(), _>(true, |gpu| Err(if gpu { "GPU crash" } else { "bad CPU model" }));
+        let result = attempt::<(), _>(true, |_| false, |gpu| Err(if gpu { "GPU crash" } else { "bad CPU model" }));
         assert!(matches!(result, Err(Failure::Both { gpu: "GPU crash", cpu: "bad CPU model" })));
     }
 
     #[test]
     fn explicit_cpu_is_never_retried_on_gpu() {
         let mut calls = Vec::new();
-        let result = attempt::<(), _>(false, |gpu| {
-            calls.push(gpu);
-            Err("bad CPU model")
-        });
+        let result = attempt::<(), _>(
+            false,
+            |_| false,
+            |gpu| {
+                calls.push(gpu);
+                Err("bad CPU model")
+            },
+        );
         assert!(matches!(result, Err(Failure::Single("bad CPU model"))));
         assert_eq!(calls, [false]);
     }

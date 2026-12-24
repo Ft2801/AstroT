@@ -863,7 +863,10 @@ fn compute_bayes_estimate_step1(group3d: &mut [Vec<f32>], mat: &mut MatBuffers, 
     for g in group3d.iter_mut().take(chnls) {
         center_data(g, &mut mat.baricenter, n_sim, sp2);
         covariance_matrix(g, &mut mat.cov_mat, n_sim, sp2);
-        if inverse_matrix(&mut mat.cov_mat, sp2) {
+        // A channel that holds next to nothing beside the noise is flat: a mono frame with a tint
+        // has such a colour channel, whose rounding the inverse would blow up. It stays as it is.
+        let trace: f32 = (0..sp2).map(|k| mat.cov_mat[k * sp2 + k]).sum();
+        if trace > val_diag * sp2 as f32 * 1.0e-6 && inverse_matrix(&mut mat.cov_mat, sp2) {
             product_matrix(&mut mat.group3d_transpose, &mat.cov_mat, g, &mut mat.q0, sp2, sp2, n_sim);
             for (v, t) in g.iter_mut().zip(mat.group3d_transpose.iter()).take(sp2 * n_sim) {
                 *v -= val_diag * t;
@@ -1408,6 +1411,24 @@ mod tests {
                 let expect = if i == j { 1.0 } else { 0.0 };
                 assert!((acc - expect).abs() < 5e-3, "({i},{j}) {acc} vs {expect}");
             }
+        }
+    }
+
+    #[test]
+    fn a_tinted_mono_frame_is_denoised_as_well_as_the_mono_one() {
+        let (w, h) = (64usize, 48usize);
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / 16_777_216.0 - 0.5
+        };
+        let mono: Vec<f32> = (0..w * h).map(|i| 0.12 + 0.05 * (i % w) as f32 / w as f32 + 0.015 * noise()).collect();
+        let size = NlbImageSize { width: w, height: h, channels: 3 };
+        for tint in [[(0.9f32, 0.0f32), (0.75, 0.02), (0.6, 0.03)], [(1.0, 0.0), (0.5, 0.0), (0.1, 0.0)]] {
+            let data: Vec<f32> = tint.iter().flat_map(|&(k, o)| mono.iter().map(move |v| v * k + o)).collect();
+            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 2, |_, _, _| 0.004).unwrap();
+            let worst = out.iter().zip(&data).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(worst < 0.02, "{tint:?}: {worst}");
         }
     }
 

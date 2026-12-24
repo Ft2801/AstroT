@@ -161,8 +161,11 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let mut it = words.iter();
     let name = it.next().ok_or_else(|| Error::param("register_comet", "Sequence name is required as first argument"))?;
     let mut picks: Vec<(i64, f64, f64)> = Vec::new();
+    let mut raw = false;
     for a in it {
-        if let Some(rest) = a.strip_prefix("-at=") {
+        if a == "-raw" {
+            raw = true;
+        } else if let Some(rest) = a.strip_prefix("-at=") {
             let t = parse_at_frame(rest).ok_or_else(|| Error::param("register_comet", format!("Invalid argument {a}, aborting.")))?;
             picks.push(t);
         } else {
@@ -180,6 +183,7 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     if i1 < 1 || i1 > n || i2 < 1 || i2 > n {
         return Err(Error::param("register_comet", "Invalid frame index for this sequence, aborting."));
     }
+    let (mut x1, mut y1, mut x2, mut y2) = (x1, y1, x2, y2);
     // DATE-OBS (seconds) of every frame, like the engine's `seq->imgparam[frame].date_obs`
     let mut dates_s: Vec<f64> = Vec::with_capacity(n as usize);
     for i in 1..=n {
@@ -198,6 +202,27 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let dt_total = t2 - t1;
     if dt_total.abs() < 0.1 {
         return Err(Error::param("register_comet", "Timestamps are too close to derive motion."));
+    }
+    if raw {
+        // The frames still move with the mount: each position goes where the star registration
+        // takes it, so that the motion left is the one of the comet among the stars.
+        let regs = seq.regparam.iter().flatten().next().cloned().unwrap_or_default();
+        let to_reference = |frame: i64, x: f64, y: f64| -> Result<(f64, f64)> {
+            let i = (frame - 1) as usize;
+            let h = regs.get(i).map(|r| r.h).filter(|h| h.iter().any(|v| *v != 0.0)).ok_or_else(|| {
+                Error::param("register_comet", format!("Frame {frame} is not registered: pick the comet on another one."))
+            })?;
+            let path = seq
+                .image_path(i)
+                .ok_or_else(|| Error::param("register_comet", format!("image {frame} of sequence {} not found", seq.name)))?;
+            let img = astrot_io::load(&path)?;
+            let turn = |y: f64| if img.meta.display_top_down { img.height() as f64 - y } else { y };
+            let v = turn(y);
+            let w = h[6] * x + h[7] * v + h[8];
+            Ok(((h[0] * x + h[1] * v + h[2]) / w, turn((h[3] * x + h[4] * v + h[5]) / w)))
+        };
+        (x1, y1) = to_reference(i1, x1, y1)?;
+        (x2, y2) = to_reference(i2, x2, y2)?;
     }
     // velocity in px per second (the reference Qt msecsTo/1000.)
     let vx = (x2 - x1) / dt_total;
@@ -262,8 +287,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "register_comet",
         aliases: &[],
-        usage: "register_comet sequencename -at=frame,x,y -at=frame,x,y",
-        summary: "Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration",
+        usage: "register_comet sequencename -at=frame,x,y -at=frame,x,y [-raw]",
+        summary: "Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration; -raw: the positions were read on the frames before their registration",
         origins: &[Application],
         needs_image: false,
         records_history: false,
@@ -342,6 +367,25 @@ mod tests {
     fn reg_h(e: &crate::Engine, name: &str) -> Vec<[f64; 9]> {
         let seq = load_sequence(e, name).unwrap();
         seq.regparam[0].as_ref().unwrap().iter().map(|r| r.h).collect()
+    }
+
+    /// The positions read on frames that still drift give the motion among the stars.
+    #[test]
+    fn raw_positions_do_not_count_the_drift_of_the_frames() {
+        let dir = scratch("comet_raw");
+        write_frames(&dir, "rock", &tex(64, 64), 64, 64, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let mut e = engine_in(dir.clone());
+        link_and_register(&mut e, "rock");
+        fake_registration(&e, "rock", 4);
+        let before = reg_h(&e, "rock");
+        // a point that stays where the registration puts it: no motion, whatever its raw position
+        let back = |k: usize| (30.0 - before[k][2], 20.0 - before[k][5]);
+        let at = |k: usize| format!("-at={},{},{}", k + 1, back(k).0, back(k).1);
+        exec_register_comet(&mut e, &parse_register_comet(&["rock".into(), at(0), at(3), "-raw".into()]).unwrap()).unwrap();
+        for (a, b) in before.iter().zip(reg_h(&e, "rock")) {
+            assert!((a[2] - b[2]).abs() < 1e-3 && (a[5] - b[5]).abs() < 1e-3, "{a:?} {b:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -74,6 +74,22 @@ pub fn available_memory_bytes() -> Option<u64> {
     }
 }
 
+/// The space left for a file in `dir`, in bytes, on the disk that holds it (the folder may not
+/// exist yet); `None` where the system does not tell, as on some network folders.
+pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
+    let there = dir.ancestors().find(|p| p.exists())?;
+    let full = std::fs::canonicalize(there).ok()?;
+    let text = full.to_string_lossy();
+    // Windows writes the long form of the path of a drive.
+    let full = std::path::Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).to_path_buf();
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| full.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
 /// The load of the processor between two calls of [`CpuMeter::sample`].
 pub struct CpuMeter {
     system: sysinfo::System,
@@ -130,6 +146,13 @@ mod tests {
         let total = total_memory_bytes().unwrap();
         let available = available_memory_bytes().unwrap();
         assert!(total > 0 && available > 0 && available <= total, "{available} of {total}");
+    }
+
+    #[test]
+    fn the_free_space_is_the_one_of_the_disk_of_the_folder() {
+        let dir = std::env::temp_dir();
+        assert!(free_disk_bytes(&dir).unwrap() > 0);
+        assert!(free_disk_bytes(&dir.join("not/there/yet")).is_some());
     }
 
     #[test]

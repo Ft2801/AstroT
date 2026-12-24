@@ -25,7 +25,7 @@ use astrot_core::Image;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::mtf::mtf;
+use crate::mtf::{MtfParams, mtf};
 use crate::stf::{DEFAULT_SHADOWS_CLIP, is_ushort, plan_params_typed};
 
 /// `ImageBuffer::DisplayMode` (toolbar combo order).
@@ -86,6 +86,10 @@ pub struct DisplayOptions {
     /// table; [`burn`] takes every mode at full precision with it.
     #[serde(default = "yes")]
     pub hd: bool,
+    /// The AutoStretch curves of another image, one per channel, in place of the ones of the
+    /// image itself: images drawn with the same curves can be compared.
+    #[serde(default)]
+    pub lock: Option<[MtfParams; 3]>,
 }
 
 fn yes() -> bool {
@@ -104,6 +108,7 @@ impl Default for DisplayOptions {
             max_width: 0,
             max_height: 0,
             hd: true,
+            lock: None,
         }
     }
 }
@@ -274,6 +279,20 @@ fn linked_view(img: &Image, opt: &DisplayOptions) -> bool {
     opt.linked && img.channels() == 3
 }
 
+/// The AutoStretch curves of the view: the locked ones, or the ones of the image.
+fn curves(img: &Image, opt: &DisplayOptions, ushort: bool) -> Vec<MtfParams> {
+    match opt.lock {
+        Some(p) => p.to_vec(),
+        None => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), ushort),
+    }
+}
+
+/// The AutoStretch curves of `img` with `opt`, to draw other images with them ([`DisplayOptions::lock`]).
+pub fn lock_of(img: &Image, opt: &DisplayOptions) -> [MtfParams; 3] {
+    let own = curves(img, &DisplayOptions { lock: None, ..*opt }, is_ushort(img));
+    std::array::from_fn(|c| own.get(c).or(own.last()).copied().unwrap_or_default())
+}
+
 /// The tables [`render`] reads for `img` with `opt`, to draw other images with the same stretch
 /// through [`render_with_tables`].
 pub fn tables(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
@@ -289,7 +308,7 @@ fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
         f32::from(hi) - f32::from(lo)
     };
     match opt.mode {
-        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), ushort)
+        DisplayMode::AutoStretch => curves(img, opt, ushort)
             .into_iter()
             .map(|p| table(|i| round_byte(mtf(i as f32 / 65535.0, p.midtones, p.shadows, p.highlights) * 255.0)))
             .collect(),
@@ -336,8 +355,8 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
     let gray = nc == 1 && !opt.false_color;
     // The 24-bit AutoStretch: the curve of each channel on the sample itself (the reference takes it
     // only when no table of a script replaces the stretch).
-    let direct: Option<Vec<crate::mtf::MtfParams>> = (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch)
-        .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), is_ushort(img)));
+    let direct: Option<Vec<MtfParams>> =
+        (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch).then(|| curves(img, opt, is_ushort(img)));
     // the tables are read only without the direct curve: its statistics are not worked out twice
     let luts = match tables {
         Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
@@ -447,7 +466,7 @@ pub fn burn(img: &Image, opt: &DisplayOptions) -> Image {
     };
     // One transfer per channel (or a single shared one), from a sample to [0, 1].
     let transfer: Vec<Box<dyn Fn(f32) -> f32 + Sync>> = match opt.mode {
-        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), ushort)
+        DisplayMode::AutoStretch => curves(img, opt, ushort)
             .into_iter()
             .map(|p| {
                 // The 24-bit view reads the sample itself, the table view its 16-bit level.
@@ -744,5 +763,26 @@ mod tests {
         let a = render(&img, &DisplayOptions { mode: DisplayMode::Linear, hd: true, ..Default::default() });
         let b = render(&img, &DisplayOptions { mode: DisplayMode::Linear, hd: false, ..Default::default() });
         assert_eq!(a.rgba, b.rgba);
+    }
+
+    /// Two images of different brightness drawn with the curves of the first one: the brighter one
+    /// looks brighter, and the burn gives what the view shows.
+    #[test]
+    fn a_locked_stretch_keeps_the_difference_between_two_images() {
+        let frame = |level: f32| {
+            let data: Vec<f32> = (0..64 * 64).map(|i| level + (i % 13) as f32 * 0.0005).collect();
+            Image::from_planar(64, 64, 1, data).unwrap()
+        };
+        let (a, b) = (frame(0.02), frame(0.03));
+        let own = DisplayOptions::default();
+        let locked = DisplayOptions { lock: Some(lock_of(&a, &own)), ..own };
+        let mean = |img: &Image, o: &DisplayOptions| render(img, o).rgba.iter().step_by(4).map(|v| f64::from(*v)).sum::<f64>() / 4096.0;
+        assert_eq!(render(&a, &own), render(&a, &locked));
+        assert!((mean(&b, &own) - mean(&a, &own)).abs() < 2.0, "each with its own stretch they look the same");
+        assert!(mean(&b, &locked) > mean(&a, &locked) + 20.0);
+        let table = DisplayOptions { hd: false, ..locked };
+        assert!((mean(&b, &table) - mean(&b, &locked)).abs() < 1.0);
+        let shown = burn(&b, &locked).data().iter().map(|v| f64::from(*v) * 255.0).sum::<f64>() / 4096.0;
+        assert!((shown - mean(&b, &locked)).abs() < 1.0);
     }
 }

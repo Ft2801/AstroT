@@ -885,15 +885,18 @@ pub(crate) type LivePair = (Image, SampleFormat, Option<Vec<astrot_seq::SeqStats
 /// `ref_stats` are the statistics of the first frame, put back on image 0 so every later pair is
 /// normalised on the first frame; the statistics of image 0 after this stack are returned.
 /// The result is 32-bit when the sequence is or when `use_32b` (calibrated or demosaiced input
-/// with `start_ls -32bits`).
+/// with `start_ls -32bits`). `maximum` keeps the brightest value of every pixel instead of the
+/// mean, without normalisation and weights.
 pub(crate) fn live_stack_pair(
     e: &Engine,
     seqname: &str,
     ref_stats: Option<&[astrot_seq::SeqStats]>,
     use_32b: bool,
     weights: Option<[f64; 2]>,
+    maximum: bool,
 ) -> Result<LivePair> {
-    let words: Vec<String> = ["mean", "none", "-norm=addscale", "-fastnorm", "-weight=nbstack"].map(String::from).to_vec();
+    let words: &[&str] = if maximum { &["max"] } else { &["mean", "none", "-norm=addscale", "-fastnorm", "-weight=nbstack"] };
+    let words: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
     let p = parse_stack_words(Some(seqname.to_string()), &words, true)?;
     let mut seq = load_sequence(e, seqname)?;
     seq.reference_image = 0;
@@ -1278,6 +1281,404 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec: exec_load_seq,
             params: &[],
         },
+    ]
+}
+
+// ------------------------------------------------------------------------- calibrate
+
+/// An empty file field of the window means no master.
+fn empty_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    let v: Option<String> = Option::deserialize(d)?;
+    Ok(v.filter(|s| !s.trim().is_empty()))
+}
+
+/// Canonical parameters of `calibrate` / `calibrate_single`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct CalibParams {
+    /// Sequence name (`calibrate`) or image file (`calibrate_single`).
+    target: String,
+    /// Master bias file, or a synthetic level expression starting with `=` (`=256`, `=10*$OFFSET`).
+    #[serde(default, deserialize_with = "empty_is_none")]
+    bias: Option<String>,
+    #[serde(default, deserialize_with = "empty_is_none")]
+    dark: Option<String>,
+    #[serde(default, deserialize_with = "empty_is_none")]
+    flat: Option<String>,
+    #[serde(default = "pp_prefix")]
+    prefix: String,
+    /// `-cc=dark [cold hot]`: the two sigmas (-1 disables a side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cc_dark: Option<[f64; 2]>,
+    #[serde(default)]
+    cfa: bool,
+    #[serde(default)]
+    equalize_cfa: bool,
+    /// none | noise | exp
+    #[serde(default = "none_str")]
+    opt: String,
+    #[serde(default)]
+    all: bool,
+    /// `-debayer`: demosaic the calibrated images.
+    #[serde(default)]
+    debayer: bool,
+    /// `-cc=bpm <file>`: an engine bad pixel map (defect list, `apply_cosme_to_image`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bpm: Option<String>,
+    #[serde(default)]
+    fix_xtrans: bool,
+    /// `-fixbanding`: AstroT extension for the reference preprocessing form ("Fix banding").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fix_banding: bool,
+    /// `-bad_lines`: AstroT extension for the reference preprocessing form ("Fix bad lines").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bad_lines: bool,
+    #[serde(default)]
+    fitseq: bool,
+}
+
+fn pp_prefix() -> String {
+    "pp_".into()
+}
+
+fn parse_calibrate_words(args: &[String], is_seq: bool) -> Result<CalibParams> {
+    let target = args.first().ok_or_else(|| Error::param("arguments", "missing sequence or image name"))?.clone();
+    let mut p = CalibParams {
+        target,
+        bias: None,
+        dark: None,
+        flat: None,
+        prefix: pp_prefix(),
+        cc_dark: None,
+        cfa: false,
+        equalize_cfa: false,
+        opt: none_str(),
+        all: false,
+        debayer: false,
+        bpm: None,
+        fix_xtrans: false,
+        fix_banding: false,
+        bad_lines: false,
+        fitseq: false,
+    };
+    let mut i = 1usize;
+    while i < args.len() {
+        let w = args[i].as_str();
+        if let Some(v) = w.strip_prefix("-bias=") {
+            // The engine: `g_shell_unquote` decides whether the value is a synthetic level
+            // (`-bias="=256"`); a file name is taken from the raw word.
+            p.bias = Some(match crate::words::shell_unquote(v) {
+                Some(u) if u.starts_with('=') => u,
+                _ => v.to_string(),
+            });
+        } else if let Some(v) = w.strip_prefix("-dark=") {
+            p.dark = Some(v.to_string());
+        } else if let Some(v) = w.strip_prefix("-flat=") {
+            p.flat = Some(v.to_string());
+        } else if let Some(v) = w.strip_prefix("-prefix=") {
+            if v.is_empty() {
+                return Err(Error::param("-prefix", format!("Missing argument to {w}, aborting.")));
+            }
+            p.prefix = v.to_string();
+        } else if w == "-opt" {
+            p.opt = "noise".into();
+        } else if let Some(v) = w.strip_prefix("-opt=") {
+            if v != "exp" {
+                return Err(Error::param("-opt", format!("Missing or wrong argument to {w}, aborting.")));
+            }
+            p.opt = "exp".into();
+        } else if w == "-all" {
+            p.all = true;
+        } else if w == "-cfa" {
+            p.cfa = true;
+        } else if w == "-equalize_cfa" {
+            p.equalize_cfa = true;
+        } else if w == "-debayer" {
+            p.debayer = true;
+        } else if w == "-fix_xtrans" {
+            p.fix_xtrans = true;
+        } else if w == "-fixbanding" {
+            p.fix_banding = true;
+        } else if w == "-bad_lines" {
+            p.bad_lines = true;
+        } else if is_seq && w == "-fitseq" {
+            p.fitseq = true;
+        } else if let Some(v) = w.strip_prefix("-cc=") {
+            match v {
+                "dark" => {
+                    if p.dark.is_none() {
+                        return Err(Error::param(
+                            "-cc",
+                            "You must specify a masterdark with -dark= before activating this option, aborting.",
+                        ));
+                    }
+                    let mut sig = [-1.0, 3.0];
+                    if i + 2 < args.len()
+                        && let (Ok(a), Ok(b)) = (args[i + 1].parse::<f64>(), args[i + 2].parse::<f64>())
+                    {
+                        sig = [if a == 0.0 { -1.0 } else { a }, if b == 0.0 { -1.0 } else { b }];
+                        i += 2;
+                    }
+                    p.cc_dark = Some(sig);
+                }
+                "bpm" => {
+                    // The engine reads the next word as the map path and consumes it (`i++`).
+                    let file = args
+                        .get(i + 1)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| Error::param("-cc", "You must specify a bad pixel map file with -cc=bpm option, aborting."))?
+                        .clone();
+                    p.bpm = Some(file);
+                    i += 1;
+                }
+                "" => return Err(Error::param("-cc", format!("Missing argument to {w}, aborting."))),
+                _ => return Err(Error::param("-cc", format!("Unknown argument {w}, aborting."))),
+            }
+        } else {
+            return Err(Error::param("arguments", format!("Unknown parameter {w}, aborting.")));
+        }
+        i += 1;
+    }
+    Ok(p)
+}
+
+fn parse_calibrate(args: &[String]) -> Result<Value> {
+    ser(&parse_calibrate_words(args, true)?)
+}
+
+fn parse_calibrate_single(args: &[String]) -> Result<Value> {
+    ser(&parse_calibrate_words(args, false)?)
+}
+
+/// The engine `evaluateoffsetlevel`: `N` or `k*$KEY$`/`$KEY*k` with a header keyword (e.g. OFFSET).
+fn evaluate_offset(expr: &str, header: &astrot_fits::FitsImageReader) -> Result<i32> {
+    let e: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    let bad = || Error::param("-bias", format!("The offset value could not be parsed from expression: {expr}, aborting."));
+    let value = match e.rsplit_once('*') {
+        None => e.parse::<i64>().map_err(|_| bad())?,
+        Some((a, b)) => {
+            let (num, key) = if a.contains('$') { (b, a) } else { (a, b) };
+            let mult: i64 = num.parse().map_err(|_| bad())?;
+            let key = key.trim_matches('$');
+            let kv = header.value(key).and_then(astrot_core::CardValue::as_f64).ok_or_else(bad)?;
+            mult * kv as i64
+        }
+    };
+    if value == 0 {
+        return Err(bad());
+    }
+    Ok(value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
+fn xtrans_pref_box(e: &Engine, name: &str) -> [i64; 4] {
+    std::array::from_fn(|i| {
+        let key = format!("gui_prepro.{name}_{}", ["x", "y", "w", "h"][i]);
+        e.prefs.get(&key).and_then(|value| value.trim().parse().ok()).unwrap_or(0)
+    })
+}
+
+fn calib_config(p: &CalibParams, reffile: &std::path::Path, e: &Engine, reference_hdu: Option<usize>) -> Result<astrot_calib::CalibConfig> {
+    let bias = match &p.bias {
+        None => astrot_calib::BiasSpec::None,
+        Some(b) if b.starts_with('=') => {
+            let r = match reference_hdu {
+                Some(index) => astrot_fits::FitsImageReader::open_image_index(reffile, index)?,
+                None => astrot_fits::FitsImageReader::open(reffile)?,
+            };
+            astrot_calib::BiasSpec::Level(evaluate_offset(&b[1..], &r)?)
+        }
+        Some(b) => astrot_calib::BiasSpec::Master(b.into()),
+    };
+    let opt = match p.opt.as_str() {
+        "none" => astrot_calib::DarkOpt::None,
+        "noise" => astrot_calib::DarkOpt::Noise,
+        "exp" => astrot_calib::DarkOpt::Exposure,
+        o => return Err(Error::param("opt", format!("unknown dark optimisation {o}"))),
+    };
+    Ok(astrot_calib::CalibConfig {
+        force_16bit: e.save_format == SampleFormat::U16,
+        ext: e.fits_ext.clone(),
+        bias,
+        dark: p.dark.as_ref().map(Into::into),
+        flat: p.flat.as_ref().map(Into::into),
+        prefix: p.prefix.clone(),
+        cc_dark: p.cc_dark,
+        cfa: p.cfa,
+        equalize_cfa: p.equalize_cfa,
+        opt,
+        all: p.all,
+        fitseq: p.fitseq,
+        fix_xtrans: p.fix_xtrans,
+        fix_banding: p.fix_banding,
+        bad_lines: p.bad_lines,
+        xtrans_preferences: astrot_calib::xtrans::XtransPreferences {
+            autofocus: xtrans_pref_box(e, "xtrans_af"),
+            sample: xtrans_pref_box(e, "xtrans_sample"),
+        },
+        xtrans_use_bayer_header: e
+            .prefs
+            .get("debayer.use_bayer_header")
+            .map(|value| value.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(true),
+    })
+}
+
+/// The engine `check_for_cosme_file_sanity` at parse time: the map of `-cc=bpm` must be readable
+/// and every line must start with `P `, `C ` or `#`, otherwise `parse_calibrate_args` fails
+/// and the command aborts (the "Could not open file" message).
+fn read_bpm(e: &Engine, name: Option<&str>) -> Result<Option<String>> {
+    let Some(name) = name else { return Ok(None) };
+    let path = e.resolve(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if cosmetic::file_sanity(&text) => Ok(Some(text)),
+        _ => Err(Error::param("calibrate", format!("Could not open file {name}, aborting."))),
+    }
+}
+
+/// `prepro_image_hook` after calibration: `-cc=bpm` cosmetic correction (`apply_cosme_to_image`,
+/// plane 0), then with `-debayer` `debayer_if_needed(TYPEFITS, fit, TRUE)`, whose failure the engine
+/// ignores (the image is saved as it is, after the log line).
+///
+/// The engine only applies the map when `-cc=dark` was not given (`cc_from_dark` stays false), which
+/// the caller decides by passing `None` here.
+fn calib_post_hook(
+    e: &Engine,
+    debayer: bool,
+    bpm: Option<String>,
+    cfa: bool,
+) -> impl Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + use<> {
+    let prefs = super::debayer::DebayerPrefs::from_engine(e);
+    move |mut img: Image, log: &mut Vec<String>| -> Result<Image> {
+        // The engine ignores the return value: malformed lines go to stderr and the frame is
+        // calibrated and saved anyway.
+        if let Some(text) = &bpm {
+            let _bad = super::filters::apply_defects(&mut img, text, cfa);
+        }
+        if !debayer {
+            return Ok(img);
+        }
+        match super::debayer::debayer_if_needed(&img, &prefs, true, log) {
+            Ok(Some(rgb)) => Ok(rgb),
+            Ok(None) => Ok(img),
+            Err(Error::InvalidParameter { reason, .. }) => {
+                log.push(reason);
+                Ok(img)
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// The two lines the engine logs while parsing `-cc=dark` (they precede "Preprocessing...").
+fn cc_dark_messages(sig: [f64; 2]) -> [String; 2] {
+    [
+        if sig[0] > 0.0 {
+            format!("Cosmetic correction from masterdark: using sigma {:.2} for cold pixels.", sig[0])
+        } else {
+            "Cosmetic correction from masterdark: deactivated for cold pixels.".into()
+        },
+        if sig[1] > 0.0 {
+            format!("Cosmetic correction from masterdark: using sigma {:.2} for hot pixels.", sig[1])
+        } else {
+            "Cosmetic correction from masterdark: deactivated for hot pixels.".into()
+        },
+    ]
+}
+
+fn exec_calibrate(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: CalibParams = de(v)?;
+    let mut seq = load_sequence(e, &p.target)?;
+    let reference_index = seq.find_refimage();
+    let reffile = seq
+        .image_path(reference_index)
+        .ok_or_else(|| Error::param("sequence", "Could not load the reference image of the sequence, aborting."))?;
+    let reference_hdu = (seq.seq_type == astrot_seq::SeqType::FitSeq).then_some(reference_index);
+    let cfg = calib_config(&p, &reffile, e, reference_hdu)?;
+    let bpm = read_bpm(e, p.bpm.as_deref())?;
+    let mut messages = Vec::new();
+    // The engine logs this while parsing the options, so before "Preprocessing...".
+    if let Some(name) = p.bpm.as_deref() {
+        messages.push(format!("Cosmetic correction from Bad Pixel Map: {name}."));
+    }
+    messages.push("Preprocessing...".to_string());
+    if cfg.opt == astrot_calib::DarkOpt::None
+        && let Some(dark) = &cfg.dark
+    {
+        messages.extend(astrot_calib::dark_temperature_warning(&astrot_calib::resolve_master(&e.cwd, &dark.to_string_lossy())?, &reffile));
+    }
+    if let Some(sig) = p.cc_dark {
+        messages.extend(cc_dark_messages(sig));
+    }
+    // The engine's hook runs the bad pixel map only when the correction does not come from the dark.
+    let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
+    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
+    astrot_core::live::flush(&mut messages);
+    let out = astrot_calib::calibrate_sequence_with(&mut seq, &cfg, &post)?;
+    let image_count = out.seq.number;
+    messages.extend(out.log);
+    Ok(Outcome { messages, data: Some(json!({"sequence": out.seq.name, "images": image_count})) })
+}
+
+fn exec_calibrate_single(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: CalibParams = de(v)?;
+    if p.fitseq {
+        return Err(Error::unsupported(
+            "calibrate_single -fitseq",
+            "calibrate_single writes one calibrated frame: use `calibrate <sequence> -fitseq` for a FITS multi-HDU sequence",
+        ));
+    }
+    let reffile = astrot_calib::resolve_master(&e.cwd, &p.target)?;
+    let cfg = calib_config(&p, &reffile, e, None)?;
+    let bpm = read_bpm(e, p.bpm.as_deref())?;
+    let mut messages = Vec::new();
+    if let Some(name) = p.bpm.as_deref() {
+        messages.push(format!("Cosmetic correction from Bad Pixel Map: {name}."));
+    }
+    if let Some(sig) = p.cc_dark {
+        messages.extend(cc_dark_messages(sig));
+    }
+    messages.push("Preprocessing...".to_string());
+    if cfg.opt == astrot_calib::DarkOpt::None
+        && let Some(dark) = &cfg.dark
+    {
+        messages.extend(astrot_calib::dark_temperature_warning(&astrot_calib::resolve_master(&e.cwd, &dark.to_string_lossy())?, &reffile));
+    }
+    let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
+    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
+    let (dest, mut log) = astrot_calib::calibrate_single_with(&e.cwd, &p.target, &cfg, &post)?;
+    log.insert(0, format!("Pre-processing image {}", p.target));
+    messages.extend(log);
+    Ok(Outcome { messages, data: Some(json!({"result": dest.to_string_lossy()})) })
+}
+
+pub(super) fn calib_specs() -> Vec<CommandSpec> {
+    use Origin::*;
+    let s = |name, usage, summary, parse, exec| CommandSpec {
+        name,
+        aliases: &[],
+        usage,
+        summary,
+        origins: &[Engine, Application],
+        needs_image: false,
+        records_history: false,
+        parse,
+        exec,
+        params: &[],
+    };
+    vec![
+        s(
+            "calibrate",
+            "calibrate sequencename [-bias=filename|=level] [-dark=filename] [-flat=filename] [-cc=dark [siglo sighi] || -cc=bpm bpmfile] [-cfa] [-debayer] [-fix_xtrans] [-equalize_cfa] [-opt[=exp]] [-all] [-prefix=] [-fitseq]",
+            "Calibrate a sequence with the preprocessing (bias, dark, flat, cosmetic correction)",
+            parse_calibrate,
+            exec_calibrate,
+        ),
+        s(
+            "calibrate_single",
+            "calibrate_single imagename [-bias=filename|=level] [-dark=filename] [-flat=filename] [-cc=dark [siglo sighi] || -cc=bpm bpmfile] [-cfa] [-debayer] [-fix_xtrans] [-equalize_cfa] [-opt[=exp]] [-prefix=]",
+            "Calibrate one image with the preprocessing",
+            parse_calibrate_single,
+            exec_calibrate_single,
+        ),
     ]
 }
 
@@ -2139,392 +2540,4 @@ mod tests {
         assert_eq!(e.sequence.as_deref(), Some("lights_"));
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-// ------------------------------------------------------------------------- calibrate
-
-/// An empty file field of the window means no master.
-fn empty_is_none<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
-    let v: Option<String> = Option::deserialize(d)?;
-    Ok(v.filter(|s| !s.trim().is_empty()))
-}
-
-/// Canonical parameters of `calibrate` / `calibrate_single`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub(crate) struct CalibParams {
-    /// Sequence name (`calibrate`) or image file (`calibrate_single`).
-    target: String,
-    /// Master bias file, or a synthetic level expression starting with `=` (`=256`, `=10*$OFFSET`).
-    #[serde(default, deserialize_with = "empty_is_none")]
-    bias: Option<String>,
-    #[serde(default, deserialize_with = "empty_is_none")]
-    dark: Option<String>,
-    #[serde(default, deserialize_with = "empty_is_none")]
-    flat: Option<String>,
-    #[serde(default = "pp_prefix")]
-    prefix: String,
-    /// `-cc=dark [cold hot]`: the two sigmas (-1 disables a side).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cc_dark: Option<[f64; 2]>,
-    #[serde(default)]
-    cfa: bool,
-    #[serde(default)]
-    equalize_cfa: bool,
-    /// none | noise | exp
-    #[serde(default = "none_str")]
-    opt: String,
-    #[serde(default)]
-    all: bool,
-    /// `-debayer`: demosaic the calibrated images.
-    #[serde(default)]
-    debayer: bool,
-    /// `-cc=bpm <file>`: an engine bad pixel map (defect list, `apply_cosme_to_image`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bpm: Option<String>,
-    #[serde(default)]
-    fix_xtrans: bool,
-    /// `-fixbanding`: AstroT extension for the reference preprocessing form ("Fix banding").
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    fix_banding: bool,
-    /// `-bad_lines`: AstroT extension for the reference preprocessing form ("Fix bad lines").
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    bad_lines: bool,
-    #[serde(default)]
-    fitseq: bool,
-}
-
-fn pp_prefix() -> String {
-    "pp_".into()
-}
-
-fn parse_calibrate_words(args: &[String], is_seq: bool) -> Result<CalibParams> {
-    let target = args.first().ok_or_else(|| Error::param("arguments", "missing sequence or image name"))?.clone();
-    let mut p = CalibParams {
-        target,
-        bias: None,
-        dark: None,
-        flat: None,
-        prefix: pp_prefix(),
-        cc_dark: None,
-        cfa: false,
-        equalize_cfa: false,
-        opt: none_str(),
-        all: false,
-        debayer: false,
-        bpm: None,
-        fix_xtrans: false,
-        fix_banding: false,
-        bad_lines: false,
-        fitseq: false,
-    };
-    let mut i = 1usize;
-    while i < args.len() {
-        let w = args[i].as_str();
-        if let Some(v) = w.strip_prefix("-bias=") {
-            // The engine: `g_shell_unquote` decides whether the value is a synthetic level
-            // (`-bias="=256"`); a file name is taken from the raw word.
-            p.bias = Some(match crate::words::shell_unquote(v) {
-                Some(u) if u.starts_with('=') => u,
-                _ => v.to_string(),
-            });
-        } else if let Some(v) = w.strip_prefix("-dark=") {
-            p.dark = Some(v.to_string());
-        } else if let Some(v) = w.strip_prefix("-flat=") {
-            p.flat = Some(v.to_string());
-        } else if let Some(v) = w.strip_prefix("-prefix=") {
-            if v.is_empty() {
-                return Err(Error::param("-prefix", format!("Missing argument to {w}, aborting.")));
-            }
-            p.prefix = v.to_string();
-        } else if w == "-opt" {
-            p.opt = "noise".into();
-        } else if let Some(v) = w.strip_prefix("-opt=") {
-            if v != "exp" {
-                return Err(Error::param("-opt", format!("Missing or wrong argument to {w}, aborting.")));
-            }
-            p.opt = "exp".into();
-        } else if w == "-all" {
-            p.all = true;
-        } else if w == "-cfa" {
-            p.cfa = true;
-        } else if w == "-equalize_cfa" {
-            p.equalize_cfa = true;
-        } else if w == "-debayer" {
-            p.debayer = true;
-        } else if w == "-fix_xtrans" {
-            p.fix_xtrans = true;
-        } else if w == "-fixbanding" {
-            p.fix_banding = true;
-        } else if w == "-bad_lines" {
-            p.bad_lines = true;
-        } else if is_seq && w == "-fitseq" {
-            p.fitseq = true;
-        } else if let Some(v) = w.strip_prefix("-cc=") {
-            match v {
-                "dark" => {
-                    if p.dark.is_none() {
-                        return Err(Error::param(
-                            "-cc",
-                            "You must specify a masterdark with -dark= before activating this option, aborting.",
-                        ));
-                    }
-                    let mut sig = [-1.0, 3.0];
-                    if i + 2 < args.len()
-                        && let (Ok(a), Ok(b)) = (args[i + 1].parse::<f64>(), args[i + 2].parse::<f64>())
-                    {
-                        sig = [if a == 0.0 { -1.0 } else { a }, if b == 0.0 { -1.0 } else { b }];
-                        i += 2;
-                    }
-                    p.cc_dark = Some(sig);
-                }
-                "bpm" => {
-                    // The engine reads the next word as the map path and consumes it (`i++`).
-                    let file = args
-                        .get(i + 1)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| Error::param("-cc", "You must specify a bad pixel map file with -cc=bpm option, aborting."))?
-                        .clone();
-                    p.bpm = Some(file);
-                    i += 1;
-                }
-                "" => return Err(Error::param("-cc", format!("Missing argument to {w}, aborting."))),
-                _ => return Err(Error::param("-cc", format!("Unknown argument {w}, aborting."))),
-            }
-        } else {
-            return Err(Error::param("arguments", format!("Unknown parameter {w}, aborting.")));
-        }
-        i += 1;
-    }
-    Ok(p)
-}
-
-fn parse_calibrate(args: &[String]) -> Result<Value> {
-    ser(&parse_calibrate_words(args, true)?)
-}
-
-fn parse_calibrate_single(args: &[String]) -> Result<Value> {
-    ser(&parse_calibrate_words(args, false)?)
-}
-
-/// The engine `evaluateoffsetlevel`: `N` or `k*$KEY$`/`$KEY*k` with a header keyword (e.g. OFFSET).
-fn evaluate_offset(expr: &str, header: &astrot_fits::FitsImageReader) -> Result<i32> {
-    let e: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
-    let bad = || Error::param("-bias", format!("The offset value could not be parsed from expression: {expr}, aborting."));
-    let value = match e.rsplit_once('*') {
-        None => e.parse::<i64>().map_err(|_| bad())?,
-        Some((a, b)) => {
-            let (num, key) = if a.contains('$') { (b, a) } else { (a, b) };
-            let mult: i64 = num.parse().map_err(|_| bad())?;
-            let key = key.trim_matches('$');
-            let kv = header.value(key).and_then(astrot_core::CardValue::as_f64).ok_or_else(bad)?;
-            mult * kv as i64
-        }
-    };
-    if value == 0 {
-        return Err(bad());
-    }
-    Ok(value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
-}
-
-fn xtrans_pref_box(e: &Engine, name: &str) -> [i64; 4] {
-    std::array::from_fn(|i| {
-        let key = format!("gui_prepro.{name}_{}", ["x", "y", "w", "h"][i]);
-        e.prefs.get(&key).and_then(|value| value.trim().parse().ok()).unwrap_or(0)
-    })
-}
-
-fn calib_config(p: &CalibParams, reffile: &std::path::Path, e: &Engine, reference_hdu: Option<usize>) -> Result<astrot_calib::CalibConfig> {
-    let bias = match &p.bias {
-        None => astrot_calib::BiasSpec::None,
-        Some(b) if b.starts_with('=') => {
-            let r = match reference_hdu {
-                Some(index) => astrot_fits::FitsImageReader::open_image_index(reffile, index)?,
-                None => astrot_fits::FitsImageReader::open(reffile)?,
-            };
-            astrot_calib::BiasSpec::Level(evaluate_offset(&b[1..], &r)?)
-        }
-        Some(b) => astrot_calib::BiasSpec::Master(b.into()),
-    };
-    let opt = match p.opt.as_str() {
-        "none" => astrot_calib::DarkOpt::None,
-        "noise" => astrot_calib::DarkOpt::Noise,
-        "exp" => astrot_calib::DarkOpt::Exposure,
-        o => return Err(Error::param("opt", format!("unknown dark optimisation {o}"))),
-    };
-    Ok(astrot_calib::CalibConfig {
-        force_16bit: e.save_format == SampleFormat::U16,
-        ext: e.fits_ext.clone(),
-        bias,
-        dark: p.dark.as_ref().map(Into::into),
-        flat: p.flat.as_ref().map(Into::into),
-        prefix: p.prefix.clone(),
-        cc_dark: p.cc_dark,
-        cfa: p.cfa,
-        equalize_cfa: p.equalize_cfa,
-        opt,
-        all: p.all,
-        fitseq: p.fitseq,
-        fix_xtrans: p.fix_xtrans,
-        fix_banding: p.fix_banding,
-        bad_lines: p.bad_lines,
-        xtrans_preferences: astrot_calib::xtrans::XtransPreferences {
-            autofocus: xtrans_pref_box(e, "xtrans_af"),
-            sample: xtrans_pref_box(e, "xtrans_sample"),
-        },
-        xtrans_use_bayer_header: e
-            .prefs
-            .get("debayer.use_bayer_header")
-            .map(|value| value.trim().eq_ignore_ascii_case("true"))
-            .unwrap_or(true),
-    })
-}
-
-/// The engine `check_for_cosme_file_sanity` at parse time: the map of `-cc=bpm` must be readable
-/// and every line must start with `P `, `C ` or `#`, otherwise `parse_calibrate_args` fails
-/// and the command aborts (the "Could not open file" message).
-fn read_bpm(e: &Engine, name: Option<&str>) -> Result<Option<String>> {
-    let Some(name) = name else { return Ok(None) };
-    let path = e.resolve(name);
-    match std::fs::read_to_string(&path) {
-        Ok(text) if cosmetic::file_sanity(&text) => Ok(Some(text)),
-        _ => Err(Error::param("calibrate", format!("Could not open file {name}, aborting."))),
-    }
-}
-
-/// `prepro_image_hook` after calibration: `-cc=bpm` cosmetic correction (`apply_cosme_to_image`,
-/// plane 0), then with `-debayer` `debayer_if_needed(TYPEFITS, fit, TRUE)`, whose failure the engine
-/// ignores (the image is saved as it is, after the log line).
-///
-/// The engine only applies the map when `-cc=dark` was not given (`cc_from_dark` stays false), which
-/// the caller decides by passing `None` here.
-fn calib_post_hook(
-    e: &Engine,
-    debayer: bool,
-    bpm: Option<String>,
-    cfa: bool,
-) -> impl Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + use<> {
-    let prefs = super::debayer::DebayerPrefs::from_engine(e);
-    move |mut img: Image, log: &mut Vec<String>| -> Result<Image> {
-        // The engine ignores the return value: malformed lines go to stderr and the frame is
-        // calibrated and saved anyway.
-        if let Some(text) = &bpm {
-            let _bad = super::filters::apply_defects(&mut img, text, cfa);
-        }
-        if !debayer {
-            return Ok(img);
-        }
-        match super::debayer::debayer_if_needed(&img, &prefs, true, log) {
-            Ok(Some(rgb)) => Ok(rgb),
-            Ok(None) => Ok(img),
-            Err(Error::InvalidParameter { reason, .. }) => {
-                log.push(reason);
-                Ok(img)
-            }
-            Err(err) => Err(err),
-        }
-    }
-}
-
-/// The two lines the engine logs while parsing `-cc=dark` (they precede "Preprocessing...").
-fn cc_dark_messages(sig: [f64; 2]) -> [String; 2] {
-    [
-        if sig[0] > 0.0 {
-            format!("Cosmetic correction from masterdark: using sigma {:.2} for cold pixels.", sig[0])
-        } else {
-            "Cosmetic correction from masterdark: deactivated for cold pixels.".into()
-        },
-        if sig[1] > 0.0 {
-            format!("Cosmetic correction from masterdark: using sigma {:.2} for hot pixels.", sig[1])
-        } else {
-            "Cosmetic correction from masterdark: deactivated for hot pixels.".into()
-        },
-    ]
-}
-
-fn exec_calibrate(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: CalibParams = de(v)?;
-    let mut seq = load_sequence(e, &p.target)?;
-    let reference_index = seq.find_refimage();
-    let reffile = seq
-        .image_path(reference_index)
-        .ok_or_else(|| Error::param("sequence", "Could not load the reference image of the sequence, aborting."))?;
-    let reference_hdu = (seq.seq_type == astrot_seq::SeqType::FitSeq).then_some(reference_index);
-    let cfg = calib_config(&p, &reffile, e, reference_hdu)?;
-    let bpm = read_bpm(e, p.bpm.as_deref())?;
-    let mut messages = Vec::new();
-    // The engine logs this while parsing the options, so before "Preprocessing...".
-    if let Some(name) = p.bpm.as_deref() {
-        messages.push(format!("Cosmetic correction from Bad Pixel Map: {name}."));
-    }
-    messages.push("Preprocessing...".to_string());
-    if let Some(sig) = p.cc_dark {
-        messages.extend(cc_dark_messages(sig));
-    }
-    // The engine's hook runs the bad pixel map only when the correction does not come from the dark.
-    let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
-    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
-    astrot_core::live::flush(&mut messages);
-    let out = astrot_calib::calibrate_sequence_with(&mut seq, &cfg, &post)?;
-    let image_count = out.seq.number;
-    messages.extend(out.log);
-    Ok(Outcome { messages, data: Some(json!({"sequence": out.seq.name, "images": image_count})) })
-}
-
-fn exec_calibrate_single(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: CalibParams = de(v)?;
-    if p.fitseq {
-        return Err(Error::unsupported(
-            "calibrate_single -fitseq",
-            "calibrate_single writes one calibrated frame: use `calibrate <sequence> -fitseq` for a FITS multi-HDU sequence",
-        ));
-    }
-    let reffile = astrot_calib::resolve_master(&e.cwd, &p.target)?;
-    let cfg = calib_config(&p, &reffile, e, None)?;
-    let bpm = read_bpm(e, p.bpm.as_deref())?;
-    let mut messages = Vec::new();
-    if let Some(name) = p.bpm.as_deref() {
-        messages.push(format!("Cosmetic correction from Bad Pixel Map: {name}."));
-    }
-    if let Some(sig) = p.cc_dark {
-        messages.extend(cc_dark_messages(sig));
-    }
-    messages.push("Preprocessing...".to_string());
-    let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
-    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
-    let (dest, mut log) = astrot_calib::calibrate_single_with(&e.cwd, &p.target, &cfg, &post)?;
-    log.insert(0, format!("Pre-processing image {}", p.target));
-    messages.extend(log);
-    Ok(Outcome { messages, data: Some(json!({"result": dest.to_string_lossy()})) })
-}
-
-pub(super) fn calib_specs() -> Vec<CommandSpec> {
-    use Origin::*;
-    let s = |name, usage, summary, parse, exec| CommandSpec {
-        name,
-        aliases: &[],
-        usage,
-        summary,
-        origins: &[Engine, Application],
-        needs_image: false,
-        records_history: false,
-        parse,
-        exec,
-        params: &[],
-    };
-    vec![
-        s(
-            "calibrate",
-            "calibrate sequencename [-bias=filename|=level] [-dark=filename] [-flat=filename] [-cc=dark [siglo sighi] || -cc=bpm bpmfile] [-cfa] [-debayer] [-fix_xtrans] [-equalize_cfa] [-opt[=exp]] [-all] [-prefix=] [-fitseq]",
-            "Calibrate a sequence with the preprocessing (bias, dark, flat, cosmetic correction)",
-            parse_calibrate,
-            exec_calibrate,
-        ),
-        s(
-            "calibrate_single",
-            "calibrate_single imagename [-bias=filename|=level] [-dark=filename] [-flat=filename] [-cc=dark [siglo sighi] || -cc=bpm bpmfile] [-cfa] [-debayer] [-fix_xtrans] [-equalize_cfa] [-opt[=exp]] [-prefix=]",
-            "Calibrate one image with the preprocessing",
-            parse_calibrate_single,
-            exec_calibrate_single,
-        ),
-    ]
 }

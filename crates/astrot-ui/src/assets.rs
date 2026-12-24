@@ -104,9 +104,28 @@ pub fn render_logo(side: u32) -> Option<ColorImage> {
 /// The logo of the reference (window icon).
 pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/images/logo.png");
 
+/// The photograph of the Pleiades behind the splash, 500x320 like the splash window.
+pub const SPLASH_PNG: &[u8] = include_bytes!("../../../assets/images/splash_pleiades.png");
+
 /// Space Grotesk Regular, the UI font (SIL Open Font License 1.1, see `assets/fonts/OFL.txt`,
 /// <https://github.com/floriankarsten/space-grotesk>).
 pub const SPACE_GROTESK_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Regular.ttf");
+
+/// Space Grotesk with its weight axis (300 to 700), for the texts of the splash.
+pub const SPACE_GROTESK_VARIABLE: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Variable.ttf");
+
+/// Name of the family of the SemiBold weight.
+const SEMIBOLD: &str = "semibold";
+
+/// The SemiBold weight at `size`, or the usual face where the fonts of AstroT are not installed.
+pub fn semibold(ctx: &egui::Context, size: f32) -> egui::FontId {
+    let family = egui::FontFamily::Name(SEMIBOLD.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        egui::FontId::new(size, family)
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
 
 /// Install Space Grotesk Regular as the proportional UI font (the monospace family keeps the
 /// egui defaults, used by the console and the numeric readouts).
@@ -116,6 +135,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         fam.insert(0, "space_grotesk".into());
     }
+    let mut semibold = egui::FontData::from_static(SPACE_GROTESK_VARIABLE);
+    semibold.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 600.0)]);
+    fonts.font_data.insert(SEMIBOLD.into(), std::sync::Arc::new(semibold));
+    // the glyphs the face lacks come from the same fonts as in the rest of the interface
+    let mut family = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    family.insert(0, SEMIBOLD.into());
+    fonts.families.insert(egui::FontFamily::Name(SEMIBOLD.into()), family);
     ctx.set_fonts(fonts);
 }
 

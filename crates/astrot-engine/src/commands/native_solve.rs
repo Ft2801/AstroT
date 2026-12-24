@@ -108,6 +108,8 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // the field, the cone kept in the cache, the brightest stars of the frame matched on it.
     let limitmag = p.get("limitmag").and_then(Value::as_f64).filter(|m| *m > 0.0);
     let delta = p.get("limitmag_delta").and_then(Value::as_f64).unwrap_or(0.0);
+    // The radius of the search around the centre, for a pointing that is off.
+    let search = p.get("radius").and_then(Value::as_f64).unwrap_or(4.0).clamp(0.0, 30.0);
     let order = p.get("order").and_then(Value::as_u64).map_or(3, |o| o.clamp(1, 5) as usize);
     // the file names of the astrometry.net exchange, after the image
     let stem =
@@ -119,7 +121,8 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             None if delta != 0.0 => Some(super::seq_platesolve::automatic_limit(img, (ra, dec), scale) + delta),
             other => other,
         };
-        let request = super::seq_platesolve::SingleSolve { centre: (ra, dec), scale, limitmag, order, extras: &extras, stem: &stem };
+        let request =
+            super::seq_platesolve::SingleSolve { centre: (ra, dec), scale, limitmag, order, extras: &extras, stem: &stem, search };
         super::seq_platesolve::solve_single(e, img, &request, &mut messages)?
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {

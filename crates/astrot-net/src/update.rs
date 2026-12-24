@@ -460,6 +460,47 @@ pub fn download_dir() -> PathBuf {
     astrot_core::dirs::cache_home().unwrap_or_else(std::env::temp_dir).join("astrot").join("updates")
 }
 
+/// The version in the name of a package of AstroT or of the log of its installation; nothing for
+/// any other file.
+fn package_version(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let package = [".msi", ".dmg", ".appimage", ".deb", "-portable.zip", ".install.log"].iter().any(|s| name.ends_with(s));
+    let rest = name.strip_prefix("astrot").filter(|_| package)?;
+    let rest = rest.strip_prefix("_setup").unwrap_or(rest).strip_prefix(['-', '_'])?;
+    let version: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let version = version.trim_end_matches('.');
+    // A pre-release label is left alone: `1.3.0-rc1` is not told from `1.3.0-windows`.
+    let label = rest[version.len()..].trim_start_matches('-');
+    let pre = ["rc", "beta", "alpha"].iter().any(|p| label.starts_with(p));
+    (version.contains('.') && !pre).then(|| version.to_string())
+}
+
+/// Deletes the packages in `dir` that the running version no longer needs: its own and the older
+/// ones, with the logs of their installation. A later version, not installed yet, stays. Returns
+/// how many files are still in use and could not be deleted.
+pub fn remove_installed(dir: &Path, current: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.file_name().to_str().and_then(package_version).is_some_and(|v| !is_newer(current, &v)))
+        .filter(|e| std::fs::remove_file(e.path()).is_err())
+        .count()
+}
+
+/// [`remove_installed`] on the folder of the updates, in the background. The installer starts
+/// AstroT before it has let go of its package, so the files in use are tried again for a while.
+pub fn clean_after_update(current: &'static str) {
+    let _ = std::thread::Builder::new().name("update-cleanup".into()).spawn(move || {
+        for _ in 0..30 {
+            if remove_installed(&download_dir(), current) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+}
+
 /// The name a package is saved under: the published name must be a plain file name, since it
 /// comes from the network and is joined to a local directory.
 pub fn package_file_name(name: &str) -> Result<&str, String> {
@@ -785,6 +826,38 @@ mod tests {
         assert!(matches!(verdict("1.0.0", release.clone()), Verdict::Available(_)));
         assert_eq!(verdict("1.2.0", release.clone()), Verdict::UpToDate);
         assert_eq!(verdict("1.3.0", release), Verdict::UpToDate);
+    }
+
+    #[test]
+    fn the_installed_packages_are_deleted_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("astrot-update-clean-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("AstroT-1.0.0-folder.msi")).expect("a folder");
+        let gone = [
+            "AstroT-1.0.2-windows-x86_64.msi",
+            "AstroT-1.2.0-windows-arm64.msi",
+            "AstroT-1.2.0-windows-x86_64.install.log",
+            "AstroT_Setup_1.1.0.msi",
+            "AstroT-1.2.0-macos-arm64.dmg",
+            "AstroT-1.2.0-x86_64.AppImage",
+            "astrot_1.1.0_amd64.deb",
+            "AstroT-1.1.0-windows-x86_64-portable.zip",
+        ];
+        let kept = [
+            "AstroT-1.2.1-windows-x86_64.msi",
+            "AstroT-1.10.0-x86_64.AppImage",
+            "AstroT-1.2.0-rc1-x86_64.AppImage",
+            "notes-1.0.0.msi",
+            "AstroT-1.0.0.fit",
+            "AstroT.msi",
+        ];
+        for name in gone.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"x").expect("a file");
+        }
+        assert_eq!(remove_installed(&dir, "1.2.0"), 0);
+        assert!(gone.iter().all(|n| !dir.join(n).exists()));
+        assert!(kept.iter().all(|n| dir.join(n).is_file()) && dir.join("AstroT-1.0.0-folder.msi").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(remove_installed(&dir, "1.2.0"), 0, "no folder, nothing to do");
     }
 
     #[test]

@@ -31,6 +31,8 @@
 //! change: Rust never fuses a multiply and an add on its own and the vectorizer keeps the order of
 //! every sum, so the wider code computes the same numbers as the baseline one.
 
+pub mod stop;
+
 use multiversion::multiversion;
 use rayon::prelude::*;
 
@@ -171,6 +173,7 @@ fn rows_init<T: Send, S>(
 
 /// `for v in s.iter_mut()`.
 pub fn each_mut<T: Send>(s: &mut [T], f: impl Fn(&mut T) + Sync + Send) {
+    stop::point();
     if s.len() < MIN_LEN {
         kernel_each(s, &f);
     } else {
@@ -180,6 +183,7 @@ pub fn each_mut<T: Send>(s: &mut [T], f: impl Fn(&mut T) + Sync + Send) {
 
 /// `for (i, v) in s.iter_mut().enumerate()`.
 pub fn each_mut_enum<T: Send>(s: &mut [T], f: impl Fn(usize, &mut T) + Sync + Send) {
+    stop::point();
     if s.len() < MIN_LEN {
         kernel_each_enum(s, 0, &f);
     } else {
@@ -189,6 +193,7 @@ pub fn each_mut_enum<T: Send>(s: &mut [T], f: impl Fn(usize, &mut T) + Sync + Se
 
 /// `for (a, b) in s.iter_mut().zip(o.iter())`: as far as the shorter of the two.
 pub fn each_mut_zip<T: Send, U: Sync>(s: &mut [T], o: &[U], f: impl Fn(&mut T, &U) + Sync + Send) {
+    stop::point();
     let n = s.len().min(o.len());
     let (s, o) = (&mut s[..n], &o[..n]);
     if n < MIN_LEN {
@@ -200,6 +205,7 @@ pub fn each_mut_zip<T: Send, U: Sync>(s: &mut [T], o: &[U], f: impl Fn(&mut T, &
 
 /// `for (a, b) in s.iter_mut().zip(o.iter_mut())`.
 pub fn each_mut_zip_mut<T: Send, U: Send>(s: &mut [T], o: &mut [U], f: impl Fn(&mut T, &mut U) + Sync + Send) {
+    stop::point();
     let n = s.len().min(o.len());
     let (s, o) = (&mut s[..n], &mut o[..n]);
     if n < MIN_LEN {
@@ -211,21 +217,25 @@ pub fn each_mut_zip_mut<T: Send, U: Send>(s: &mut [T], o: &mut [U], f: impl Fn(&
 
 /// `for c in s.chunks_exact_mut(n)`.
 pub fn chunks_exact_mut<T: Send>(s: &mut [T], n: usize, f: impl Fn(&mut [T]) + Sync + Send) {
+    stop::point();
     rows(s, n, true, &|_, c: &mut [T]| f(c));
 }
 
 /// `for c in s.chunks_mut(n)`.
 pub fn chunks_mut<T: Send>(s: &mut [T], n: usize, f: impl Fn(&mut [T]) + Sync + Send) {
+    stop::point();
     rows(s, n, false, &|_, c: &mut [T]| f(c));
 }
 
 /// `for (i, c) in s.chunks_mut(n).enumerate()` (a row loop when `n` is the width).
 pub fn chunks_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
+    stop::point();
     rows(s, n, false, &f);
 }
 
 /// `for (i, c) in s.chunks_exact_mut(n).enumerate()`.
 pub fn chunks_exact_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
+    stop::point();
     rows(s, n, true, &f);
 }
 
@@ -236,6 +246,7 @@ pub fn chunks_mut_enum_init<T: Send, S>(
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
 ) {
+    stop::point();
     rows_init(s, n, false, &init, &f);
 }
 
@@ -246,11 +257,13 @@ pub fn chunks_exact_mut_enum_init<T: Send, S>(
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
 ) {
+    stop::point();
     rows_init(s, n, true, &init, &f);
 }
 
 /// Row loop over two slices in lockstep, avoiding per-pixel index division and modulo.
 pub fn chunks_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], n: usize, f: impl Fn(usize, &mut [A], &mut [B]) + Sync + Send) {
+    stop::point();
     if n == 0 {
         return;
     }
@@ -272,6 +285,7 @@ pub fn chunks_mut_enum3<A: Send, B: Send, C: Send>(
     n: usize,
     f: impl Fn(usize, &mut [A], &mut [B], &mut [C]) + Sync + Send,
 ) {
+    stop::point();
     if n == 0 {
         return;
     }
@@ -292,6 +306,7 @@ pub fn chunks_mut_enum3<A: Send, B: Send, C: Send>(
 /// `v.sort_by(f32::total_cmp)`: a total order, so the sorted buffer is the same whichever way it
 /// is sorted; a long one is sorted on every core.
 pub fn sort_total(v: &mut [f32]) {
+    stop::point();
     if v.len() < MIN_LEN {
         v.sort_unstable_by(f32::total_cmp);
     } else {
@@ -305,6 +320,7 @@ pub fn sort_total(v: &mut [f32]) {
 /// samples that compare equal have the same bits, so these are the very values of the sorted
 /// buffer.
 pub fn mid_pair_total(v: &mut [f32]) -> Option<(f32, f32)> {
+    stop::point();
     let n = v.len();
     if n == 0 {
         return None;
@@ -317,6 +333,7 @@ pub fn mid_pair_total(v: &mut [f32]) -> Option<(f32, f32)> {
 
 /// [`mid_pair_total`] for `f64` samples (`f64::total_cmp`).
 pub fn mid_pair_total64(v: &mut [f64]) -> Option<(f64, f64)> {
+    stop::point();
     let n = v.len();
     if n == 0 {
         return None;
@@ -329,6 +346,7 @@ pub fn mid_pair_total64(v: &mut [f64]) -> Option<(f64, f64)> {
 
 /// `v.sort_by(f64::total_cmp)`.
 pub fn sort_total64(v: &mut [f64]) {
+    stop::point();
     if v.len() < MIN_LEN {
         v.sort_unstable_by(f64::total_cmp);
     } else {
@@ -339,6 +357,7 @@ pub fn sort_total64(v: &mut [f64]) {
 /// `v.sort_by(cmp)`: a stable sort gives one order only, so the long buffers are sorted on every
 /// core with the same result.
 pub fn sort_stable<T: Send>(v: &mut [T], cmp: impl Fn(&T, &T) -> std::cmp::Ordering + Sync) {
+    stop::point();
     if v.len() < MIN_LEN {
         v.sort_by(cmp);
     } else {
@@ -348,16 +367,19 @@ pub fn sort_stable<T: Send>(v: &mut [T], cmp: impl Fn(&T, &T) -> std::cmp::Order
 
 /// `(0..n).map(f).collect::<Vec<_>>()`, in order.
 pub fn collect_range<U: Send>(n: usize, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+    stop::point();
     if n < MIN_LEN { (0..n).map(f).collect() } else { (0..n).into_par_iter().with_min_len(BLOCK).map(f).collect() }
 }
 
 /// `s.iter().map(f).collect::<Vec<_>>()`, in order.
 pub fn map_collect<T: Sync, U: Send>(s: &[T], f: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
+    stop::point();
     if s.len() < MIN_LEN { s.iter().map(f).collect() } else { s.par_iter().with_min_len(BLOCK).map(f).collect() }
 }
 
 /// `for i in 0..n { a[i] = ...; b[i] = ...; }` with the two slices written at `i` only.
 pub fn each_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], f: impl Fn(usize, &mut A, &mut B) + Sync + Send) {
+    stop::point();
     let n = a.len().min(b.len());
     let (a, b) = (&mut a[..n], &mut b[..n]);
     if n < MIN_LEN {
@@ -374,6 +396,7 @@ pub fn each_mut_enum3<A: Send, B: Send, C: Send>(
     c: &mut [C],
     f: impl Fn(usize, &mut A, &mut B, &mut C) + Sync + Send,
 ) {
+    stop::point();
     let n = a.len().min(b.len()).min(c.len());
     let (a, b, c) = (&mut a[..n], &mut b[..n], &mut c[..n]);
     if n < MIN_LEN {
@@ -390,6 +413,7 @@ pub fn each_mut_enum3<A: Send, B: Send, C: Send>(
 /// A histogram of `bins` counts: `bin` gives the bin of a sample (or none), and the counts of
 /// the blocks are added together, so the histogram is the same as the one counted in order.
 pub fn histogram<T: Sync>(s: &[T], bins: usize, bin: impl Fn(&T) -> Option<usize> + Sync + Send) -> Vec<u64> {
+    stop::point();
     let count = |part: &[T]| {
         let mut h = vec![0u64; bins];
         for v in part {
@@ -433,6 +457,7 @@ pub fn histogram<T: Sync>(s: &[T], bins: usize, bin: impl Fn(&T) -> Option<usize
 
 /// How many samples `pred` holds for, counted on every core.
 pub fn count<T: Sync>(s: &[T], pred: impl Fn(&T) -> bool + Sync + Send) -> usize {
+    stop::point();
     if s.len() < MIN_LEN { s.iter().filter(|v| pred(v)).count() } else { s.par_iter().filter(|v| pred(v)).count() }
 }
 
@@ -440,6 +465,7 @@ pub fn count<T: Sync>(s: &[T], pred: impl Fn(&T) -> bool + Sync + Send) -> usize
 /// order of a list without NaN is the one `partial_cmp` gives, and a list with NaN still has a
 /// consistent order, which the sorts of the standard library require.
 pub fn cmp_nan_last<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
+    stop::point();
     #[allow(clippy::eq_op)]
     match a.partial_cmp(&b) {
         Some(o) => o,

@@ -56,6 +56,7 @@ pub mod qsort;
 pub mod textfile;
 pub mod time;
 pub mod wcs;
+pub use astrot_par::stop;
 pub use error::{Error, Result, catch_panic};
 pub use geom::Rect;
 pub use image::{Image, MAX_CHANNELS, MAX_DIMENSION};

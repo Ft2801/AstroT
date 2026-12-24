@@ -206,6 +206,23 @@ mod tests {
 
     /// The tooltip every parameter shows, in every language: its catalogue row, else the text of
     /// the engine through the translation tables.
+    /// Every parameter of a tool of the menus has its text, under the pointer and in the help.
+    #[test]
+    fn every_parameter_of_the_menus_has_a_tooltip() {
+        let engine = astrot_engine::Engine::new();
+        let mut missing = Vec::new();
+        for item in crate::menus::MENU {
+            if let crate::menus::Action::Tool(command) = item.action
+                && let Some(spec) = engine.find(command)
+            {
+                for p in spec.params.iter().filter(|p| super::for_param(command, p).is_none()) {
+                    missing.push(format!("{command}.{} ({})", p.key, p.label));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{} without a text: {}", missing.len(), missing.join(", "));
+    }
+
     #[test]
     fn every_parameter_tooltip_is_translated() {
         let engine = astrot_engine::Engine::new();

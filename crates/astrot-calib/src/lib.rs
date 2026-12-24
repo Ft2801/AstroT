@@ -131,6 +131,19 @@ fn exposure_of(r: &astrot_fits::FitsImageReader) -> f64 {
     r.value("EXPTIME").or_else(|| r.value("EXPOSURE")).and_then(CardValue::as_f64).unwrap_or(0.0)
 }
 
+/// Degrees between a master dark and the lights over which the dark no longer removes the right
+/// signal: the dark current of a sensor doubles about every 6 degrees.
+pub const DARK_TEMPERATURE_TOLERANCE: f64 = 3.0;
+
+/// The warning for a master dark taken at another temperature than the lights; `None` when they
+/// agree, or when one of the two files does not carry the temperature.
+pub fn dark_temperature_warning(dark: &Path, light: &Path) -> Option<String> {
+    let read = |p: &Path| astrot_fits::read_metadata(p).ok()?.0.get_f64("CCD-TEMP").filter(|t| t.is_finite());
+    let (d, l) = (read(dark)?, read(light)?);
+    ((d - l).abs() > DARK_TEMPERATURE_TOLERANCE)
+        .then(|| format!("Warning: the master dark was taken at {d:.0} °C and the lights at {l:.0} °C: hot pixels may remain."))
+}
+
 /// Resolve a master path like the engine's path parser in read mode (extension optional).
 pub fn resolve_master(dir: &Path, name: &str) -> Result<PathBuf> {
     // an empty file field of a window names no file (not the working directory)
@@ -1589,5 +1602,34 @@ mod tests {
                 assert_eq!(got_u.to_bits(), exp_u.to_bits(), "u16 noise mismatch for {rx}x{ry} words={words}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod dark_temperature {
+    use super::*;
+
+    /// The warning comes over the tolerance only, and never without both temperatures.
+    #[test]
+    fn a_dark_of_another_temperature_is_reported() {
+        let dir = std::env::temp_dir().join(format!("astrot_darktemp_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, t: Option<f64>| {
+            let mut img = Image::from_planar(4, 4, 1, vec![0.1; 16]).unwrap();
+            if let Some(t) = t {
+                img.meta.set("CCD-TEMP", CardValue::Real(t), "");
+            }
+            let path = dir.join(name);
+            astrot_fits::write_image(&path, &img, SampleFormat::U16).unwrap();
+            path
+        };
+        let light = write("light.fit", Some(-10.0));
+        let warn = |t| dark_temperature_warning(&write("dark.fit", t), &light);
+        assert!(warn(Some(-12.0)).is_none());
+        assert!(warn(None).is_none());
+        let text = warn(Some(5.0)).unwrap();
+        assert!(text.contains("5 °C") && text.contains("-10 °C"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

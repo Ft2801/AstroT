@@ -103,14 +103,14 @@ fn cmd_live(args: &[String]) -> Result<()> {
             i += 1;
             let v = args.get(i).ok_or_else(|| Error::param(a, "missing value"))?;
             ls_args.push(format!("{a}={v}"));
-        } else if a == "-rotate" || a == "-32bits" || a == "-gradient_removal" {
+        } else if a == "-rotate" || a == "-32bits" || a == "-max" || a == "-noreg" || a == "-gradient_removal" {
             ls_args.push(a.clone());
         } else if let Some(v) = a.strip_prefix("-dark=").or_else(|| a.strip_prefix("-flat=")) {
             ls_args.push(a.replace(v, v.trim()));
         } else {
             return Err(Error::param(
                 "live",
-                "usage: astrot-cli live (-session=<script.atsf> | [-dark=file] [-flat=file] [-rotate] [-32bits] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d <dir>] [--quiet]",
+                "usage: astrot-cli live (-session=<script.atsf> | [-dark=file] [-flat=file] [-rotate] [-32bits] [-max] [-noreg] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d <dir>] [--quiet]",
             ));
         }
         i += 1;
@@ -130,7 +130,7 @@ fn cmd_live(args: &[String]) -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(warmup));
     }
-    let line = format!("start_ls {}", ls_args.join(" "));
+    let line = format!("start_ls {}", astrot_engine::words::join(&ls_args));
     let out = e.exec_line(&line)?;
     let Some(rest) = astrot_engine::live_watch_request(&out) else {
         print_outcome(&out);
@@ -169,7 +169,7 @@ fn live_script(e: &mut Engine, session: &str, want: Option<usize>, warmup: u64, 
         .position(|s| s.words.first().is_some_and(|w| w.eq_ignore_ascii_case("start_ls")) && s.words.iter().any(|w| w == "-watch_files"))
         .ok_or_else(|| Error::param("live", "the session script has no `start_ls -watch_files` line"))?;
     for step in &steps[..opening] {
-        print_outcome(&e.exec_line(&step.words.join(" "))?);
+        print_outcome(&e.exec_line(&astrot_engine::words::join(&step.words))?);
     }
     if warmup > 0 {
         if !quiet {
@@ -177,7 +177,7 @@ fn live_script(e: &mut Engine, session: &str, want: Option<usize>, warmup: u64, 
         }
         std::thread::sleep(std::time::Duration::from_millis(warmup));
     }
-    let out = e.exec_line(&steps[opening].words.join(" "))?;
+    let out = e.exec_line(&astrot_engine::words::join(&steps[opening].words))?;
     let Some(rest) = astrot_engine::live_watch_request(&out) else {
         print_outcome(&out);
         return Err(Error::param("live", "the session of the script is not watching the folder"));
@@ -201,7 +201,7 @@ fn live_script(e: &mut Engine, session: &str, want: Option<usize>, warmup: u64, 
     signals::watch_session(None);
     print_outcome(&result?);
     for step in &steps[opening + 1..] {
-        print_outcome(&e.exec_line(&step.words.join(" "))?);
+        print_outcome(&e.exec_line(&astrot_engine::words::join(&step.words))?);
     }
     Ok(())
 }
@@ -326,7 +326,7 @@ fn cmd_script(args: &[String]) -> Result<()> {
     let _ = signals::install();
     // Messages of the lines that ran are printed even when a later line fails (as the engine logs).
     for line in astrot_engine::parse_script(&text)? {
-        run_line(&mut e, &line.words.join(" "))?;
+        run_line(&mut e, &astrot_engine::words::join(&line.words))?;
     }
     Ok(())
 }
@@ -459,6 +459,7 @@ fn cmd_render(args: &[String]) -> Result<()> {
         max_height,
         // `--table`: the 16-bit table of the view with the 24-bit AutoStretch off.
         hd: !args.iter().any(|a| a == "--table"),
+        lock: None,
     };
     let img = astrot_io::load(std::path::Path::new(src))?;
     let d = astrot_stretch::display::render(&img, &opt);

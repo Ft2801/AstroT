@@ -458,6 +458,8 @@ pub fn download_file(
     let mut digest_error = None;
     for url in download.urls() {
         for _ in 0..policy.attempts.max(1) {
+            // what has arrived stays in the `.part`, for the next time
+            astrot_core::stop::point();
             attempts += 1;
             let already = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             let expected = download.bytes;
@@ -475,7 +477,11 @@ pub fn download_file(
             let start = already;
             resumed_from = resumed_from.max(start);
             let written = std::cell::Cell::new(0u64);
+            let stop = astrot_core::stop::token();
             let mut sink = |block: &[u8]| -> Result<(), String> {
+                if stop.requested() {
+                    return Err("stopped".to_string());
+                }
                 file.write_all(block).map_err(|err| format!("{}: {err}", part.display()))?;
                 written.set(written.get() + block.len() as u64);
                 progress(Progress { done: start + written.get(), total: expected });

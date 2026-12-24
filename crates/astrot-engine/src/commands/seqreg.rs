@@ -163,7 +163,8 @@ impl ApplyRegParams {
         if let Some(v) = self.scale {
             w.push(format!("-scale={v}"));
         }
-        if let Some(v) = self.layer {
+        // Below zero in the window: the layer that holds the registration.
+        if let Some(v) = self.layer.filter(|l| *l >= 0) {
             w.push(format!("-layer={v}"));
         }
         if let Some(v) = self.framing.as_deref().filter(|v| !v.is_empty()) {

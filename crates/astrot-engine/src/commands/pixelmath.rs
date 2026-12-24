@@ -180,6 +180,11 @@ struct Operand {
     planes: Vec<Vec<f32>>,
 }
 
+/// The full scale of the words of a frame: 255 for an 8-bit one.
+fn word_scale(img: &Image) -> f32 {
+    if img.meta.source_format == Some(SampleFormat::U8) { 255.0 } else { 65535.0 }
+}
+
 fn load_operand(e: &Engine, name: &str) -> Result<Operand> {
     let path = super::io::find_input(e, name)?;
     let mut image = astrot_io::load(&path)?;
@@ -187,7 +192,7 @@ fn load_operand(e: &Engine, name: &str) -> Result<Operand> {
         .map(|c| match cfa::plan_plane(&image, c) {
             Samples::Floats(v) => v,
             Samples::Words(v) => {
-                let inv = if image.meta.source_format == Some(SampleFormat::U8) { 1.0f32 / 255.0 } else { 1.0f32 / 65535.0 };
+                let inv = 1.0f32 / word_scale(&image);
                 v.into_iter().map(|w| f32::from(w) * inv).collect()
             }
         })
@@ -451,7 +456,7 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let gplanes: Vec<Vec<f64>> = match gfit {
         Some(g) => (0..channels)
             .map(|c| match cfa::plan_plane(g, c) {
-                Samples::Words(v) => v.into_iter().map(|w| f64::from(w) / 65535.0).collect(),
+                Samples::Words(v) => v.into_iter().map(|w| f64::from(w) / f64::from(word_scale(g))).collect(),
                 Samples::Floats(v) => v.into_iter().map(f64::from).collect(),
             })
             .collect(),
@@ -537,6 +542,16 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_eight_bit_frame_keeps_its_level() {
+        let mut e = Engine::new();
+        let mut img = Image::filled(4, 3, 1, 102.0 / 255.0).expect("the frame");
+        img.meta.source_format = Some(SampleFormat::U8);
+        e.image = Some(img);
+        e.exec_line("pm \"$T*0.5\"").expect("pm");
+        assert!(e.image.as_ref().unwrap().data().iter().all(|v| (v - 0.2).abs() < 1e-4), "{:?}", e.image.as_ref().unwrap().data()[0]);
+    }
 
     #[test]
     fn t_replacement_and_variables() {

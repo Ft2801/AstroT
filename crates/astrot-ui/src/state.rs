@@ -155,6 +155,10 @@ pub enum WindowKind {
     IsophoteViewer(Box<crate::isophoteview::IsophoteViewerState>),
     /// Planet stacking window: the multipoint engine of the discs (`planetarystacker`).
     PlanetStacking(Box<crate::seqtools::PlanetForm>),
+    /// The summary of the frames of the last stack, as a text to copy.
+    Acquisition {
+        text: String,
+    },
     /// `AboutDialog`.
     About,
     /// `HelpDialog`.
@@ -224,6 +228,9 @@ pub struct UiState {
     /// The image window whose display [`UiState::display`] holds (the last active view).
     #[serde(default)]
     pub display_owner: Option<u64>,
+    /// The AutoStretch curves every image is shown with, and the name of the image they come from.
+    #[serde(skip)]
+    pub stretch_lock: Option<([astrot_stretch::mtf::MtfParams; 3], String)>,
     /// The values of the tools that remember them per view (`m_ghsStates`,
     /// `m_curvesStates`, `m_satStates`, `m_tempTintStates`), by command and document.
     #[serde(skip)]
@@ -273,6 +280,7 @@ impl Default for UiState {
             right_width: 175.0,
             display: DisplayOptions::default(),
             display_owner: None,
+            stretch_lock: None,
             tool_states: std::collections::HashMap::new(),
             retargeted: Vec::new(),
             display_mode_touched: false,
@@ -342,9 +350,18 @@ impl UiState {
     /// The display a view is drawn with: the toolbar one for the active view, its own otherwise.
     pub fn display_of(&self, id: u64) -> DisplayOptions {
         if self.display_owner == Some(id) {
-            return self.display;
+            return self.shown();
         }
-        self.window(id).and_then(|w| w.display).unwrap_or(self.display)
+        self.with_lock(self.window(id).and_then(|w| w.display).unwrap_or(self.display))
+    }
+
+    /// The display of the active view, with the locked stretch when there is one.
+    pub fn shown(&self) -> DisplayOptions {
+        self.with_lock(self.display)
+    }
+
+    fn with_lock(&self, display: DisplayOptions) -> DisplayOptions {
+        DisplayOptions { lock: self.stretch_lock.as_ref().map(|l| l.0), ..display }
     }
 
     /// Every open tool turns to the active view (`setViewer` / `setTarget` in
@@ -578,6 +595,10 @@ mod tests {
         s.activate(a);
         assert_eq!(s.display.mode, DisplayMode::Log, "the toolbar shows the display of the active view");
         assert_eq!(s.display_of(b).mode, DisplayMode::Linear);
+        s.stretch_lock = Some((Default::default(), "a".into()));
+        assert!(s.display_of(a).lock.is_some() && s.display_of(b).lock.is_some(), "the lock reaches every view");
+        s.stretch_lock = None;
+        assert!(s.shown().lock.is_none());
         let tool = s.add_window(
             "GHS",
             WindowKind::Tool { command: "ghs".into(), target: Some(1), values: serde_json::json!({"d": 2.0}), preview: false },

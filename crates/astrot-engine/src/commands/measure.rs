@@ -160,11 +160,11 @@ fn parse_magnitude_measure(args: &[String]) -> Result<Value> {
         sigma: 5.0,
         clip: 2.5,
         sys: 0.10,
-        cat: None,
+        cat: Some("auto".into()),
         at: None,
         region: None,
         bg: None,
-        bgbox: None,
+        bgbox: Some(50),
         quadrants: false,
         save: None,
         named: None,
@@ -1087,7 +1087,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "magnitude_measure",
         aliases: &["mag_measure", "photometry", "magtool"],
-        usage: "magnitude_measure [-band=L|R|G|B] [-sigma=5] [-clip=2.5] [-sys=0.10] [-cat=stars.csv|auto|gaia|simbad|apass] [-at=x,y] [-region=x,y,w,h|ellipse:x,y,w,h|path:x,y;x,y;...] [-bg=x,y,w,h] [-bgbox=50] [-quadrants] [-save=name] [-named=name] [-forget=name] [-library=file] [-pixscale=arcsec] [-out=table.csv]",
+        usage: "magnitude_measure [-band=L|R|G|B] [-sigma=5] [-clip=2.5] [-sys=0.10] [-cat=auto|gaia|simbad|apass|stars.csv] [-at=x,y] [-region=x,y,w,h|ellipse:x,y,w,h|path:x,y;x,y;...] [-bg=x,y,w,h] [-bgbox=50] [-quadrants] [-save=name] [-named=name] [-forget=name] [-library=file] [-pixscale=arcsec] [-out=table.csv]",
         summary: "magnitude tool: aperture photometry of the stars, photometric zero point, integrated magnitude, surface brightness and Bortle class",
         origins: &[Origin::Toolkit],
         needs_image: true,
@@ -1153,14 +1153,14 @@ mod tests {
         e.cwd = dir.clone();
         e.image = Some(img.clone());
         let run = |e: &mut Engine, line: &str| e.exec_line(line).map(|o| o.data.unwrap_or(Value::Null));
-        let d = run(&mut e, "magnitude_measure -region=40,40,20,16 -bg=2,2,10,10 -save=m42 -library=lib.json").expect("stored");
+        let d = run(&mut e, "magnitude_measure -cat= -region=40,40,20,16 -bg=2,2,10,10 -save=m42 -library=lib.json").expect("stored");
         assert_eq!(d["regions"], json!(["m42"]));
         assert_eq!(d["object"]["area_px"], json!(320));
         // the same field ten columns to the right and five rows up
         img.meta.set("CRPIX1", astrot_core::CardValue::Real(58.5), "");
         img.meta.set("CRPIX2", astrot_core::CardValue::Real(53.5), "");
         e.image = Some(img);
-        let d = run(&mut e, "magnitude_measure -named=m42 -bg=2,2,10,10 -quadrants -bgbox=10 -library=lib.json").expect("measured");
+        let d = run(&mut e, "magnitude_measure -cat= -named=m42 -bg=2,2,10,10 -quadrants -bgbox=10 -library=lib.json").expect("measured");
         let area = d["object"]["area_px"].as_f64().unwrap();
         assert!((area - 320.0).abs() <= 20.0, "{area}");
         let text = d["object"]["region"].as_str().unwrap();

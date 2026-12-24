@@ -134,6 +134,34 @@ pub fn image_header_records(path: impl AsRef<Path>) -> Result<Vec<String>> {
     Err(Error::format("FITS", "no image HDU found"))
 }
 
+/// Width, height and channels of every image HDU of a file, from the headers alone.
+pub fn image_sizes(path: impl AsRef<Path>) -> Result<Vec<[usize; 3]>> {
+    let path = path.as_ref();
+    let mut file = File::open(path).map_err(|e| Error::io(path, e))?;
+    let file_len = file.metadata().map_err(|e| Error::io(path, e))?.len();
+    let mut sizes = Vec::new();
+    let mut start = 0u64;
+    while start + BLOCK as u64 <= file_len {
+        let (cards, data_offset) = read_header(&mut file, path, start)?;
+        let number = |k: &str| cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_i64());
+        let axis = |k: String| usize::try_from(number(&k).unwrap_or(0)).unwrap_or(0);
+        let naxes: Vec<usize> = (1..=number("NAXIS").unwrap_or(0).clamp(0, 999)).map(|i| axis(format!("NAXIS{i}"))).collect();
+        if is_sequence_image_hdu(&cards, &naxes) {
+            let z = if number("ZNAXIS").is_some() { "ZNAXIS" } else { "NAXIS" };
+            sizes.push([axis(format!("{z}1")), axis(format!("{z}2")), axis(format!("{z}3")).max(1)]);
+        }
+        let samples = if naxes.is_empty() { Some(0) } else { naxes.iter().try_fold(1u64, |a, &n| a.checked_mul(n as u64)) };
+        let bytes = samples
+            .and_then(|n| n.checked_add(number("PCOUNT").unwrap_or(0).max(0) as u64))
+            .and_then(|n| n.checked_mul(number("GCOUNT").unwrap_or(1).max(1) as u64))
+            .and_then(|n| n.checked_mul(number("BITPIX").unwrap_or(8).unsigned_abs() / 8))
+            .and_then(|n| n.div_ceil(BLOCK as u64).checked_mul(BLOCK as u64))
+            .and_then(|n| n.checked_add(data_offset));
+        start = bytes.ok_or_else(|| Error::format("FITS", "data size overflow"))?;
+    }
+    Ok(sizes)
+}
+
 /// Samples read at a time by the row readers.
 const CHUNK_SAMPLES: usize = 1 << 18;
 
@@ -351,18 +379,20 @@ impl FitsImageReader {
         Ok(out)
     }
 
-    /// Rows `y0 .. y0 + h` of one channel of a 16-bit integer file as the engine `WORD` values
-    /// (the stored value shifted by 32768, with or without `BZERO`), `None` for any other file.
+    /// Rows `y0 .. y0 + h` of one channel of a 16-bit integer file as the engine `WORD` values,
+    /// `None` for any other file. The values are the ones of the file (stored value plus `BZERO`);
+    /// a signed file, without the offset, can hold negative ones, which a word brings to 0.
     pub fn read_rows_words(&mut self, channel: usize, y0: usize, h: usize) -> Result<Option<Vec<u16>>> {
-        self.rows_of_words(channel, y0, h, |w| w)
+        self.rows_of_words(channel, y0, h, |v| v.max(0) as u16)
     }
 
-    /// [`Self::read_rows_words`] as `word * scale` floats.
+    /// The rows of a 16-bit integer file as `value * scale` floats, the negative ones of a signed
+    /// file kept.
     pub fn read_rows_words_scaled(&mut self, channel: usize, y0: usize, h: usize, scale: f32) -> Result<Option<Vec<f32>>> {
-        self.rows_of_words(channel, y0, h, |w| f32::from(w) * scale)
+        self.rows_of_words(channel, y0, h, |v| v as f32 * scale)
     }
 
-    fn rows_of_words<T: Copy + Default>(&mut self, channel: usize, y0: usize, h: usize, map: impl Fn(u16) -> T) -> Result<Option<Vec<T>>> {
+    fn rows_of_words<T: Copy + Default>(&mut self, channel: usize, y0: usize, h: usize, map: impl Fn(i32) -> T) -> Result<Option<Vec<T>>> {
         if self.bitpix != 16 || self.bscale != 1.0 || !(self.bzero == 0.0 || self.bzero == 32768.0) || self.owned.is_some() {
             return Ok(None);
         }
@@ -376,12 +406,13 @@ impl FitsImageReader {
         let n = h * self.width;
         self.file.seek(SeekFrom::Start(self.data_offset + (first * 2) as u64)).map_err(|e| Error::io(&self.path, e))?;
         let mut out = vec![T::default(); n];
+        let zero = self.bzero as i32;
         let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * 2];
         for part in out.chunks_mut(CHUNK_SAMPLES) {
             let buf = &mut raw[..part.len() * 2];
             self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
             for (o, b) in part.iter_mut().zip(buf.as_chunks::<2>().0.iter()) {
-                *o = map(u16::from_be_bytes([b[0], b[1]]) ^ 0x8000);
+                *o = map(i32::from(i16::from_be_bytes([b[0], b[1]])) + zero);
             }
         }
         Ok(Some(out))

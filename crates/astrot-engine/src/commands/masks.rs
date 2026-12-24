@@ -735,8 +735,7 @@ pub(crate) fn blend_processed(e: &mut Engine, original: &[Vec<f32>], use_byte_de
         return;
     }
     let max = if use_byte_depth { 255.0f32 } else { 65535.0f32 };
-    let float_image = img.meta.plan_float;
-    let integer_blend = use_byte_depth || !float_image;
+    let integer_blend = use_byte_depth || super::plan_ushort(img);
     for (c, plane) in img.planes_mut().enumerate() {
         let Some(orig) = original.get(c) else { continue };
         if orig.len() != plane.len() {
@@ -917,6 +916,25 @@ mod tests {
         assert!((values[1] - 0.5).abs() < 1e-6, "{values:?}");
         assert!((values[2] - 0.75).abs() < 1e-6, "{values:?}");
         assert!((values[3] - 0.625).abs() < 1e-6, "{values:?}");
+    }
+
+    /// A 32-bit file just opened keeps its precision and its values above one.
+    #[test]
+    fn the_mask_flag_keeps_the_precision_of_a_float_file() {
+        let mut e = Engine::new();
+        let mut img = Image::new(3, 1, 1).expect("image");
+        img.data_mut().copy_from_slice(&[0.002_712_3, 0.002_712_3, 0.6]);
+        img.meta.source_format = Some(astrot_core::SampleFormat::F32);
+        e.image = Some(img);
+        e.mask = Some(vec![0.0, 0.5, 1.0]);
+        assert_eq!(run(&mut e, "gauss 0.01 -mask"), "");
+        assert!((e.image.as_ref().expect("image").data()[0] - 0.002_712_3).abs() < 1e-9);
+        assert_eq!(run(&mut e, "fmul 2 -mask"), "");
+        let v = e.image.as_ref().expect("image").data().to_vec();
+        assert!((v[1] - 0.004_068_45).abs() < 1e-7 && (v[2] - 1.2).abs() < 1e-6, "{v:?}");
+        for line in ["curves -points=0:0,1:1 -mask", "abe -mask", "crop 0 0 1 1 -mask"] {
+            assert!(run(&mut e, line).contains("-mask"), "{line}");
+        }
     }
 
     /// The same on a 16-bit integer image: the reference blends WORDs,

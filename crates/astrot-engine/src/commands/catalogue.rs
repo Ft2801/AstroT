@@ -184,11 +184,140 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
         astrot_net::cone_search(table, ra, dec, radius, limit, 3000)
     }
     .map_err(|err| Error::param("catquery", format!("the catalogue query failed: {err}")))?;
-    let target = e.resolve(&p.out);
+    // The window leaves the name empty for the usual one.
+    let target = e.resolve(if p.out.trim().is_empty() { "cat.csv" } else { &p.out });
     std::fs::write(&target, astrot_net::to_csv(table, &rows))
         .map_err(|err| Error::param("catquery", format!("could not write {}: {err}", target.display())))?;
     messages.push(format!("{} stars written to {}", rows.len(), target.display()));
     Ok(Outcome { messages, data: Some(json!({ "rows": rows.len() })) })
+}
+
+/// The cones of stars kept on the disk, one file each: the calibrations of a field ask the servers
+/// once, whatever the tool and the session.
+mod kept {
+    use astrot_net::{Row, Table};
+    use std::path::{Path, PathBuf};
+
+    /// Centre, radius and magnitude limit of a cone.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Cone {
+        pub ra: f64,
+        pub dec: f64,
+        pub radius: f64,
+        pub limit: f64,
+    }
+
+    impl Cone {
+        fn separation(&self, ra: f64, dec: f64) -> f64 {
+            let (d1, d2) = (self.dec.to_radians(), dec.to_radians());
+            let half = |x: f64| (x / 2.0).sin().powi(2);
+            let a = half(d2 - d1) + d1.cos() * d2.cos() * half((ra - self.ra).to_radians());
+            2.0 * a.sqrt().min(1.0).asin().to_degrees()
+        }
+
+        fn holds(&self, other: &Self) -> bool {
+            self.limit >= other.limit - 1e-6 && self.separation(other.ra, other.dec) + other.radius <= self.radius + 1e-6
+        }
+
+        fn file(&self, t: &Table) -> String {
+            format!("stars_{}_{:.5}_{:.5}_{:.4}_{:.2}.csv", t.name.replace('_', "-"), self.ra, self.dec, self.radius, self.limit)
+        }
+
+        fn of_file(name: &str, t: &Table) -> Option<Self> {
+            let rest = name.strip_prefix("stars_")?.strip_suffix(".csv")?.strip_prefix(&t.name.replace('_', "-"))?.strip_prefix('_')?;
+            let v: Vec<f64> = rest.split('_').map(str::parse).collect::<Result<_, _>>().ok()?;
+            let [ra, dec, radius, limit] = v[..] else { return None };
+            Some(Self { ra, dec, radius, limit })
+        }
+
+        /// The stars of `rows` inside the cone.
+        pub fn cut(&self, rows: Vec<Row>) -> Vec<Row> {
+            rows.into_iter().filter(|r| r.mag.is_none_or(|m| m <= self.limit) && self.separation(r.ra, r.dec) <= self.radius).collect()
+        }
+    }
+
+    /// The stars of a kept cone that holds this one.
+    pub fn read(dir: &Path, t: &Table, cone: &Cone) -> Option<Vec<Row>> {
+        let files = std::fs::read_dir(dir).ok()?.flatten();
+        let found = files.filter(|f| f.file_name().to_str().and_then(|n| Cone::of_file(n, t)).is_some_and(|c| c.holds(cone)));
+        let smallest = found.min_by_key(|f| f.metadata().map_or(u64::MAX, |m| m.len()))?;
+        let rows = astrot_net::parse_csv(&std::fs::read_to_string(smallest.path()).ok()?).ok()?;
+        Some(cone.cut(rows)).filter(|r| !r.is_empty())
+    }
+
+    pub fn write(dir: &Path, t: &Table, cone: &Cone, rows: &[Row]) -> std::io::Result<PathBuf> {
+        let cell = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
+        let mut text = String::from("name,ra,dec,mag,bmag,rpmag,pmra,pmdec,teff\n");
+        for r in rows {
+            let name = r.name.replace([',', '"', '\n'], " ");
+            let cells = [r.mag, r.bmag, r.rpmag, r.pmra, r.pmdec, r.teff].map(cell).join(",");
+            text.push_str(&format!("{name},{},{},{cells}\n", r.ra, r.dec));
+        }
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(cone.file(t));
+        // Whole or not at all: another window may read the folder now.
+        let part = path.with_extension("part");
+        std::fs::write(&part, text)?;
+        std::fs::rename(&part, &path)?;
+        Ok(path)
+    }
+}
+
+/// One download at a time: a calibration started while the stars of its field are on their way waits
+/// for them instead of asking again.
+static DOWNLOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The `max` brightest stars of a cone down to `limit`: from the disk when a kept cone holds them,
+/// from the servers otherwise.
+pub(super) fn stars_of_cone(
+    online: bool,
+    t: &'static astrot_net::Table,
+    centre: [f64; 2],
+    radius: f64,
+    limit: f64,
+    max: usize,
+) -> std::result::Result<Vec<astrot_net::Row>, String> {
+    // The query carries two decimals of the radius and one of the limit.
+    let round = |v: f64, k: f64| (v * k).round() / k;
+    let cone = kept::Cone { ra: centre[0], dec: centre[1], radius: round(radius, 100.0).max(0.01), limit: round(limit, 10.0) };
+    let dir = super::seq_platesolve::cache_folder();
+    let kept = || dir.as_ref().and_then(|d| kept::read(d, t, &cone));
+    let brightest = |mut rows: Vec<astrot_net::Row>| {
+        let mag = |r: &astrot_net::Row| r.mag.unwrap_or(f64::INFINITY);
+        rows.sort_by(|a, b| mag(a).total_cmp(&mag(b)));
+        rows.truncate(max.max(1));
+        rows
+    };
+    let from_disk = |rows: Vec<astrot_net::Row>| {
+        astrot_core::live::log(&format!("Using already downloaded catalogue {}", t.name));
+        brightest(rows)
+    };
+    if let Some(rows) = kept() {
+        return Ok(from_disk(rows));
+    }
+    if !online {
+        return Err("the session is offline: run `online` to allow the network".to_string());
+    }
+    let _one = loop {
+        match DOWNLOAD.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                astrot_core::stop::point();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    if let Some(rows) = kept() {
+        return Ok(from_disk(rows));
+    }
+    // A little wider than asked: a new plate solution moves the centre by a few arcseconds.
+    let wide = kept::Cone { radius: cone.radius + 0.02, ..cone };
+    let rows = astrot_net::cone_search(t, wide.ra, wide.dec, wide.radius, Some(wide.limit), usize::MAX)?;
+    if let Some(d) = dir.as_ref().filter(|_| !rows.is_empty() && rows.len() < 300_000) {
+        let _ = kept::write(d, t, &wide, &rows);
+    }
+    Ok(brightest(cone.cut(rows)))
 }
 
 /// `BRIGHTEST_STARS`, the star count the solver and the photometry aim for.
@@ -255,5 +384,29 @@ mod tests {
         assert!(parse_catquery(&cat_args(&["-ra=10"])).is_err(), "the pair goes together");
         assert!(parse_catquery(&cat_args(&["-obscode=AB"])).is_err(), "three letters");
         assert!(parse_catquery(&cat_args(&["-out="])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::kept::{Cone, read, write};
+
+    #[test]
+    fn a_kept_cone_gives_the_smaller_ones_inside_it() {
+        let dir = std::env::temp_dir().join(format!("astrot-kept-{}", std::process::id()));
+        let dir = dir.as_path();
+        let t = astrot_net::table("gaia").expect("the table");
+        let star = |ra: f64, mag: f64| {
+            let mut rows = astrot_net::parse_csv(&format!("ra,dec,mag,bmag,rpmag\n{ra},10.5,{mag},9.25,8.125\n")).expect("a star");
+            rows.remove(0)
+        };
+        let rows = vec![star(100.0, 9.0), star(100.9, 10.0), star(100.1, 14.0)];
+        write(dir, t, &Cone { ra: 100.0, dec: 10.5, radius: 1.0, limit: 14.5 }, &rows).expect("the file");
+        let small = Cone { ra: 100.01, dec: 10.5, radius: 0.5, limit: 13.0 };
+        assert_eq!(read(dir, t, &small), Some(vec![rows[0].clone()]), "the faint and the far star are left out");
+        assert_eq!(read(dir, t, &Cone { limit: 15.0, ..small }), None, "too faint for the file");
+        assert_eq!(read(dir, t, &Cone { ra: 101.0, ..small }), None, "past its edge");
+        assert_eq!(read(dir, astrot_net::table("gaiadr3").expect("the other table"), &small), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

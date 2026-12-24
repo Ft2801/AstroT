@@ -145,6 +145,28 @@ pub fn validated_bayer(img: &Image) -> Option<Bayer> {
     Some(p.offset(xoff, yoff))
 }
 
+/// The Bayer pattern of a mosaic whose pixels were moved (a flip, a quarter turn, a crop):
+/// `before` is the pattern the frame had, `from` gives the old place of a new pixel. The header
+/// keeps the order of its rows, so the pattern is written the way it is read back.
+pub(super) fn move_bayer(img: &mut Image, before: Option<Bayer>, from: impl Fn(usize, usize) -> (usize, usize)) {
+    let Some(p) = before else { return };
+    let mut name = String::new();
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let (sx, sy) = from(x, y);
+        name.push(['R', 'G', 'B'][usize::from(p.cell(sy, sx))]);
+    }
+    let Some(mut q) = Bayer::parse(&name) else { return };
+    if img.meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP") {
+        q = q.flipped(img.height());
+    }
+    img.meta.set("BAYERPAT", CardValue::Str(q.name().into()), "Bayer color pattern");
+    for key in ["XBAYROFF", "YBAYROFF"] {
+        if img.meta.card(key).is_some() {
+            img.meta.set(key, CardValue::Int(0), "");
+        }
+    }
+}
+
 // ------------------------------------------------------------------------- samples
 
 /// One plane as the engine holds it.
@@ -283,14 +305,25 @@ fn update_sampling(m: &mut Metadata, factor: f64) {
     }
 }
 
-/// Metadata of an image derived from a CFA frame: `copy_fits_metadata` (no HISTORY),
-/// sampling, filter, `free_wcs` (unless `keep_wcs`), one HISTORY line.
-fn child_meta(src: &Metadata, factor: f64, filter: Option<&str>, history: &str, keep_wcs: bool) -> Metadata {
+/// Where the pixels of a derived image lie on its parent: the place of the first one (from zero,
+/// in the memory order of the engine) and the step from one to the next.
+#[derive(Clone, Copy)]
+struct Grid {
+    first: [f64; 2],
+    step: f64,
+}
+
+/// Metadata of an image derived from a CFA frame of `rows` rows: `copy_fits_metadata` (no
+/// HISTORY), sampling, filter, one HISTORY line; the plate solution follows the pixels.
+fn child_meta(src: &Metadata, rows: usize, factor: f64, filter: Option<&str>, history: &str, grid: Grid) -> Metadata {
     let mut m = src.clone();
     m.cards.retain(|c| c.key != "HISTORY");
-    if !keep_wcs {
-        free_wcs_cards(&mut m);
+    if src.display_top_down {
+        // the samples are taken with the rows turned over
+        astrot_core::wcs::remap_pixels(&mut m, [1.0, 0.0, 0.0, -1.0], [0.0, rows as f64 + 1.0]);
     }
+    let s = 1.0 / grid.step;
+    astrot_core::wcs::remap_pixels(&mut m, [s, 0.0, 0.0, s], grid.first.map(|f| 1.0 - (1.0 + f) * s));
     m.history = if history.is_empty() { Vec::new() } else { vec![history.to_string()] };
     update_sampling(&mut m, factor);
     if let Some(f) = filter {
@@ -353,7 +386,14 @@ pub fn split_cfa(img: &Image) -> Result<[Image; 4]> {
     };
     let mut out = Vec::with_capacity(4);
     for (k, p) in planes.into_iter().enumerate() {
-        let meta = child_meta(&img.meta, 2.0, Some(&format!("CFA{k}")), &format!("CFA{k} Bayer channel\n"), false);
+        let meta = child_meta(
+            &img.meta,
+            h,
+            2.0,
+            Some(&format!("CFA{k}")),
+            &format!("CFA{k} Bayer channel\n"),
+            Grid { first: [(k % 2) as f64, (k / 2) as f64], step: 2.0 },
+        );
         out.push(image_from(w2, h2, p, meta)?);
     }
     out.try_into().map_err(|_| Error::param("split_cfa", "internal: four planes expected"))
@@ -382,7 +422,7 @@ pub fn extract_green(img: &Image, p: Bayer) -> Result<Image> {
             (d[a] + d[b]) * 0.5
         })),
     };
-    let meta = child_meta(&img.meta, 2.0, Some("G"), "Extraction: extract Green channel\n", false);
+    let meta = child_meta(&img.meta, h, 2.0, Some("G"), "Extraction: extract Green channel\n", Grid { first: [0.5; 2], step: 2.0 });
     image_from(w2, h2, s, meta)
 }
 
@@ -394,6 +434,14 @@ fn red_offset(p: Bayer, rx: usize) -> usize {
         Bayer::Grbg => 1,
         Bayer::Gbrg => rx,
     }
+}
+
+/// The place of the red samples, `doubled` when they are resized to the size of the mosaic (the
+/// edges of the frame stay on the edges).
+fn red_grid(p: Bayer, doubled: bool) -> Grid {
+    let off = red_offset(p, 2);
+    let first = [(off % 2) as f64, (off / 2) as f64];
+    if doubled { Grid { first: first.map(|f| f - 0.5), step: 1.0 } } else { Grid { first, step: 2.0 } }
 }
 
 /// `verbose_resize_gaussian(fit, nw, nh, OPENCV_LANCZOS4, TRUE)` on a derived image, in the
@@ -425,7 +473,7 @@ pub fn extract_ha(img: &Image, p: Bayer, upscale: bool) -> Result<Image> {
         Samples::Words(d) => Samples::Words(crate::parx::collect_range(n2, |i| d[at(i)])),
         Samples::Floats(d) => Samples::Floats(crate::parx::collect_range(n2, |i| d[at(i)])),
     };
-    let meta = child_meta(&img.meta, if upscale { 1.0 } else { 2.0 }, Some("Ha"), "Ha channel", false);
+    let meta = child_meta(&img.meta, h, if upscale { 1.0 } else { 2.0 }, Some("Ha"), "Ha channel", red_grid(p, upscale));
     let ha = image_from(w2, h2, s, meta)?;
     if upscale { lanczos_resize(&ha, w2 * 2, h2 * 2) } else { Ok(ha) }
 }
@@ -545,13 +593,14 @@ fn crop_even(img: &Image) -> Result<Option<Image>> {
     }
     let mut out = img.with_data(nw, nh, img.channels(), data)?;
     out.meta = img.meta.clone();
+    astrot_core::wcs::remap_pixels(&mut out.meta, [1.0, 0.0, 0.0, 1.0], [0.0, -(first as f64)]);
     Ok(Some(out))
 }
 
 /// the engine `extractHaOIII_ushort` / `extractHaOIII_float`. Returns `(Ha, OIII, cropped input)`:
 /// odd-sized inputs are cropped first and the engine keeps the cropped image as the loaded one.
 /// `-resample=ha` upsamples Ha to the OIII size, `-resample=oiii` downsamples OIII to the Ha
-/// size (Lanczos4 with clamping); only the downsampled OIII keeps the WCS keywords.
+/// size (Lanczos4 with clamping).
 pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Image, Image, Option<Image>)> {
     require_mono(img)?;
     let cropped = crop_even(img)?;
@@ -624,8 +673,14 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
         Resample::Oiii => (2.0, 2.0),
         Resample::None => (2.0, 1.0),
     };
-    let mut ha = image_from(rx / 2, ry / 2, ha_s, child_meta(&src.meta, fha, Some("Ha"), "Ha channel\n", false))?;
-    let mut oiii = image_from(rx, ry, oiii_s, child_meta(&src.meta, foiii, Some("OIII"), "OIII channel\n", resample == Resample::Oiii))?;
+    let oiii_grid = if resample == Resample::Oiii { Grid { first: [0.5; 2], step: 2.0 } } else { Grid { first: [0.0; 2], step: 1.0 } };
+    let mut ha = image_from(
+        rx / 2,
+        ry / 2,
+        ha_s,
+        child_meta(&src.meta, ry, fha, Some("Ha"), "Ha channel\n", red_grid(p, resample == Resample::Ha)),
+    )?;
+    let mut oiii = image_from(rx, ry, oiii_s, child_meta(&src.meta, ry, foiii, Some("OIII"), "OIII channel\n", oiii_grid))?;
     match resample {
         Resample::Ha => ha = lanczos_resize(&ha, rx, ry)?,
         Resample::Oiii => oiii = lanczos_resize(&oiii, rx / 2, ry / 2)?,
@@ -634,9 +689,9 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
     Ok((ha, oiii, cropped))
 }
 
-/// the engine `merge_cfa`: interleave four half-size planes into a Bayer mosaic. The command form
-/// (`process_rebayer`) frees the WCS, the sequence hook keeps the first frame's.
-pub fn merge_cfa(c: [&Image; 4], p: Bayer, free_wcs: bool) -> Result<Image> {
+/// the engine `merge_cfa`: interleave four half-size planes into a Bayer mosaic, with the
+/// solution of the first one.
+pub fn merge_cfa(c: [&Image; 4], p: Bayer) -> Result<Image> {
     let (w, h) = (c[0].width(), c[0].height());
     let s: Vec<Samples> = crate::parx::map_collect(&c[..], |i| plan_samples(i));
     let same_kind = s.iter().all(|x| matches!(x, Samples::Words(_))) || s.iter().all(|x| matches!(x, Samples::Floats(_)));
@@ -674,8 +729,8 @@ pub fn merge_cfa(c: [&Image; 4], p: Bayer, free_wcs: bool) -> Result<Image> {
         }
         _ => return Err(Error::param("merge_cfa", "Input files not all the same bit depth")),
     };
-    // copy_fits_metadata(cfa0), update_sampling_information(0.5), Bayer pattern set, free_wcs.
-    let mut meta = child_meta(&c[0].meta, 0.5, None, "", !free_wcs);
+    // copy_fits_metadata(cfa0), update_sampling_information(0.5), Bayer pattern set.
+    let mut meta = child_meta(&c[0].meta, h, 0.5, None, "", Grid { first: [0.0; 2], step: 0.5 });
     meta.set("BAYERPAT", CardValue::Str(p.name().into()), "Bayer color pattern");
     // `clear_Bayer_information` (in `update_sampling_information`) leaves the offsets at 0, which
     // the new pattern makes the engine write.
@@ -826,7 +881,7 @@ fn exec_merge_cfa(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let path = super::io::find_input(e, &super::io::expand_home(f)).map_err(|_| Error::param("files", "Error loading files!"))?;
         imgs.push(astrot_io::load(&path)?);
     }
-    let out = merge_cfa([&imgs[0], &imgs[1], &imgs[2], &imgs[3]], mp.pattern, true)?;
+    let out = merge_cfa([&imgs[0], &imgs[1], &imgs[2], &imgs[3]], mp.pattern)?;
     let msg = format!("Bayer pattern produced: 1 layer, {}x{} pixels", out.width(), out.height());
     e.image = Some(out);
     e.image_path = None;
@@ -1027,7 +1082,7 @@ fn exec_seq_merge_cfa(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 s.image_path(i).ok_or_else(|| Error::param("sequence", format!("image {} of sequence {} not found", i + 1, s.name)))?;
             rest.push(astrot_io::load(&path)?);
         }
-        Ok(vec![merge_cfa([&img0, &rest[0], &rest[1], &rest[2]], p.pattern, false)?])
+        Ok(vec![merge_cfa([&img0, &rest[0], &rest[1], &rest[2]], p.pattern)?])
     })
 }
 
@@ -1152,6 +1207,44 @@ mod tests {
     }
 
     #[test]
+    fn the_solution_follows_the_extracted_pixels() {
+        let (w, h) = (10usize, 8usize);
+        let mut img = Image::new(w, h, 1).unwrap();
+        for (i, v) in img.data_mut().iter_mut().enumerate() {
+            *v = 0.1 + (i % 7) as f32 * 0.05;
+        }
+        for (k, v) in [
+            ("CRVAL1", 83.0),
+            ("CRVAL2", 22.0),
+            ("CRPIX1", 4.0),
+            ("CRPIX2", 3.0),
+            ("CD1_1", -3e-4),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 3e-4),
+        ] {
+            img.meta.set(k, CardValue::Real(v), "");
+        }
+        img.meta.set("BAYERPAT", CardValue::Str("BGGR".into()), "");
+        let at = |i: &Image| ["CRPIX1", "CRPIX2", "CD2_2"].map(|k| i.meta.get_f64(k).unwrap_or(f64::NAN));
+        let near = |i: &Image, want: [f64; 3]| {
+            let got = at(i);
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?} instead of {want:?}");
+        };
+        // the pixel (4, 3) is the second column and the first row of the cell (2, 2)
+        let split = split_cfa(&img).unwrap();
+        near(&split[1], [2.0, 2.0, 6e-4]);
+        near(&split[2], [2.5, 1.5, 6e-4]);
+        near(&extract_green(&img, Bayer::Bggr).unwrap(), [2.25, 1.75, 6e-4]);
+        near(&extract_ha(&img, Bayer::Bggr, false).unwrap(), [2.0, 1.5, 6e-4]);
+        near(&extract_ha(&img, Bayer::Bggr, true).unwrap(), [3.5, 2.5, 3e-4]);
+        let (ha, oiii, _) = extract_ha_oiii(&img, Bayer::Bggr, Resample::None).unwrap();
+        near(&ha, [2.0, 1.5, 6e-4]);
+        near(&oiii, [4.0, 3.0, 3e-4]);
+        near(&merge_cfa([&split[0], &split[1], &split[2], &split[3]], Bayer::Bggr).unwrap(), [4.0, 3.0, 3e-4]);
+    }
+
+    #[test]
     fn split_order_and_odd_sizes() {
         // 5x3: the last column and row are dropped, like the engine's `< rx - 1` loops.
         let img = cfa(5, 3, "RGGB", |v| v as f32);
@@ -1209,7 +1302,7 @@ mod tests {
     fn merge_inverts_split() {
         let img = cfa(6, 4, "GBRG", |i| (i as f32 * 0.37).fract());
         let s = split_cfa(&img).unwrap();
-        let m = merge_cfa([&s[0], &s[1], &s[2], &s[3]], Bayer::Gbrg, true).unwrap();
+        let m = merge_cfa([&s[0], &s[1], &s[2], &s[3]], Bayer::Gbrg).unwrap();
         assert_eq!(m.data(), img.data());
         assert_eq!(m.meta.get_str("BAYERPAT"), Some("GBRG"));
     }

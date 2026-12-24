@@ -133,7 +133,7 @@ pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
     if p.is_file() {
         return Ok(p);
     }
-    for ext in [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"] {
+    for ext in [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"] {
         let cand = e.resolve(&format!("{name}.{ext}"));
         if cand.is_file() {
             return Ok(cand);
@@ -897,7 +897,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "load",
             &[],
             "load filename[.ext]",
-            "Load an image (FITS, XISF, TIFF, PNG, JPEG, camera RAW)",
+            "Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, JXL, camera RAW)",
             &[Engine, Application, Toolkit],
             false,
             parse_load,

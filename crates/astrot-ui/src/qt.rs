@@ -89,6 +89,12 @@ pub fn label(ui: &mut Ui, text: &str) -> Response {
 
 /// A `QDoubleSpinBox` (or a `QSpinBox` with `decimals == 0`): the value on the field background,
 /// the up and down arrows in a column of their own, wheel and drag to change it.
+/// A paragraph of explanation, wrapped at the width of its column.
+pub fn note(ui: &mut Ui, text: &str) {
+    let text = crate::l10n::t_dyn(text);
+    ui.add(egui::Label::new(egui::RichText::new(text.as_ref()).color(Color32::from_rgb(0xaa, 0xaa, 0xaa))).wrap());
+}
+
 pub fn spin(ui: &mut Ui, value: &mut f64, min: f64, max: f64, decimals: usize, step: f64, width: f32) -> Response {
     spin_suffix(ui, value, (min, max, decimals, step), width, "")
 }
@@ -647,6 +653,11 @@ pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+/// A message that darkens the rest of the window, with air around its text.
+pub fn modal(ctx: &egui::Context, name: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(name)).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20))
 }
 
 /// The right part of a row after `addStretch()`.

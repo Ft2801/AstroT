@@ -571,6 +571,10 @@ mod tests {
         assert_eq!(out.data.as_ref().and_then(|d| d["outputs"].as_array()).map(Vec::len), Some(4), "{:?}", out.data);
         let map = astrot_io::load(dir.join("aps.fit")).unwrap();
         assert_eq!((map.width(), map.height(), map.channels()), (w, h, 3));
+        // the picture under the boxes keeps its details, also from a film of 8 bits
+        let white = map.data()[..w * h].iter().filter(|v| **v >= 0.999).count();
+        assert!(white < w * h / 50, "{white} burnt pixels");
+        assert!(map.data()[72 * w + 80] > 0.5);
         // An explicit share keeps one file; `-ap-only` stops after Stage A and writes `<seq>_aps.fit`.
         e.exec_line("planetarystacker cap -profile=solar -keep=50 -half-box=10 -ap-step=12 -min-brightness=0 -out=one").unwrap();
         assert!(dir.join("one.fit").exists());

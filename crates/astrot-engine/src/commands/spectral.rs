@@ -553,6 +553,8 @@ pub struct SpccArgs {
     pub matrix: bool,
     /// Degree of the chromatic gradient surface removed after the calibration (`-gradient=`).
     pub gradient: Option<u8>,
+    /// Calibrate even when the plate solution does not fit the stars (`-nocheck`).
+    pub nocheck: bool,
 }
 
 impl Default for SpccArgs {
@@ -579,6 +581,7 @@ impl Default for SpccArgs {
             bg_method: super::spcc_options::BgMethod::None,
             matrix: false,
             gradient: None,
+            nocheck: false,
         }
     }
 }
@@ -680,6 +683,8 @@ fn parse_spcc(args: &[String]) -> Result<Value> {
                 "poly3" => Some(3),
                 _ => return Err(Error::param("spcc", format!("Invalid argument to {arg}, aborting."))),
             };
+        } else if arg == "-nocheck" {
+            p.nocheck = true;
         } else if arg == "-atmos" {
             p.atmos = true;
         } else if arg == "-slp" {
@@ -751,6 +756,8 @@ struct SpccArgsJson {
     matrix: bool,
     #[serde(default)]
     gradient: String,
+    #[serde(default)]
+    nocheck: bool,
 }
 
 impl From<&SpccArgs> for SpccArgsJson {
@@ -792,6 +799,7 @@ impl From<&SpccArgs> for SpccArgsJson {
             },
             matrix: p.matrix,
             gradient: p.gradient.map(|d| format!("poly{d}")).unwrap_or_default(),
+            nocheck: p.nocheck,
         }
     }
 }
@@ -831,6 +839,7 @@ fn args_from_json(value: &Value) -> Result<SpccArgs> {
             "poly3" => Some(3),
             _ => None,
         },
+        nocheck: j.nocheck,
     })
 }
 
@@ -882,7 +891,7 @@ pub fn resolve(database: &SpccDatabase, args: &SpccArgs) -> Result<Selection> {
         return Err(Error::param("spcc", format!("The filter \"{filter}\" is not in the database, aborting.")));
     }
     let is_dslr = database.osc_sensors[sensor_index].is_dslr;
-    let lpf = args.osc_lpf.clone().unwrap_or_else(|| "Full spectrum".to_string());
+    let lpf = args.osc_lpf.clone().unwrap_or_else(|| "Full spectrum (no filter)".to_string());
     if (args.osc_lpf.is_some() || is_dslr) && find_object(&database.osc_lpf, &lpf).is_none() {
         return Err(Error::param("spcc", format!("The LPF \"{lpf}\" is not in the database, aborting.")));
     }
@@ -1237,20 +1246,26 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
         )
         .map_err(|err| Error::param("spcc", format!("the local Gaia catalogue: {err}")))?
     } else {
-        e.require_online("spcc")?;
         let gaia_table = astrot_net::table("gaia")
             .or_else(|| astrot_net::table("gaiadr3"))
             .ok_or_else(|| Error::param("spcc", "the Gaia catalogue is not available; check the network"))?;
-        astrot_net::cone_search(
+        astrot_core::live::flush(&mut messages);
+        super::catalogue::stars_of_cone(
+            e.online,
             gaia_table,
-            centre_world[0],
-            centre_world[1],
+            centre_world,
             radius.max(0.001),
-            Some(limit_mag),
+            limit_mag,
             super::catalogue::BRIGHTEST_STARS * 2,
         )
         .map_err(|err| Error::param("spcc", format!("the Gaia query failed: {err}")))?
     };
+    // Both sources are Gaia DR3 positions at J2016.0: the archive and the local library.
+    let years = super::catalogue::proper_motion_years(&img.meta, astrot_net::J2016);
+    if !args.nocheck {
+        let places: Vec<(f64, f64)> = rows.iter().map(|r| r.moved(years)).collect();
+        super::wcs_check::check_image(e, img, &wcs, &places, "spcc")?;
+    }
     let table = load_xp_table();
     if !table.is_empty() {
         messages.push(format!("{} Gaia XP spectra read from the local table", table.len()));
@@ -1288,8 +1303,6 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
             messages.push("Background model removed before the measurement of the stars.".to_string());
         }
     }
-    // Both sources are Gaia DR3 positions at J2016.0: the archive and the local library.
-    let years = super::catalogue::proper_motion_years(&img.meta, astrot_net::J2016);
     let measured = measure_catalogue_stars(&planes, w, h, &wcs, &rows, years, &table, &responses, &ranges, config);
     let samples = measured.samples.clone();
     let offered = measured.offered;
@@ -1377,7 +1390,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             usage: "spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] \
                 { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } \
                 [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] \
-                [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]]",
+                [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]] [-nocheck]",
             summary: "Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars",
             origins: &[Origin::Engine],
             needs_image: true,
@@ -1542,6 +1555,17 @@ mod tests {
         assert!(bad(&["-obsheight=high"]));
         assert!(bad(&["-pressure"]));
         assert!(bad(&["stray"]));
+    }
+
+    /// A DSLR named without its filters finds the default ones in the database of AstroT.
+    #[test]
+    fn a_dslr_without_filters_resolves_in_the_shipped_database() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/spcc-database");
+        if !root.is_dir() {
+            return;
+        }
+        let db = load_database(&root).unwrap();
+        resolve(&db, &spcc_args(&["-oscsensor=Canon EOS 60D"])).unwrap();
     }
 
     #[test]

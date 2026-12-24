@@ -1014,275 +1014,6 @@ pub fn fill_circle(mask: &mut [u8], w: usize, h: usize, cx: i64, cy: i64, radius
     }
 }
 
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn the_filled_circle_is_the_one_of_opencv() {
-        // cv2.circle(np.zeros((9, 9)), (4, 4), 3, 1, -1)
-        let mut m = vec![0u8; 81];
-        super::fill_circle(&mut m, 9, 9, 4, 4, 3, 1);
-        let rows: Vec<String> = m.chunks(9).map(|r| r.iter().map(|v| if *v == 1 { '#' } else { '.' }).collect()).collect();
-        assert_eq!(
-            rows,
-            [".........", "....#....", "..#####..", "..#####..", ".#######.", "..#####..", "..#####..", "....#....", "........."]
-        );
-        // Clipped at a corner, and a zero radius is one pixel.
-        let mut c = vec![0u8; 16];
-        super::fill_circle(&mut c, 4, 4, 0, 0, 2, 1);
-        assert_eq!(c.iter().filter(|v| **v == 1).count(), 6);
-        let mut z = vec![0u8; 9];
-        super::fill_circle(&mut z, 3, 3, 1, 1, 0, 1);
-        assert_eq!(z, [0, 0, 0, 0, 1, 0, 0, 0, 0]);
-    }
-
-    use super::BayerCode;
-    use super::mpp_bayer_to_rgb_u16;
-
-    #[test]
-    fn every_bayer_code_gives_back_the_colours_of_a_flat_scene() {
-        let (w, h) = (8usize, 8usize);
-        let (r, g, b) = (1000u16, 2000u16, 3000u16);
-        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
-            let p = pat.as_bytes();
-            let src: Vec<u16> = (0..w * h)
-                .map(|i| match p[((i / w) & 1) * 2 + ((i % w) & 1)] {
-                    b'R' => r,
-                    b'B' => b,
-                    _ => g,
-                })
-                .collect();
-            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
-            let at = (3 * w + 3) * 3;
-            assert_eq!((rgb[at], rgb[at + 1], rgb[at + 2]), (r, g, b), "{pat}");
-        }
-    }
-
-    #[test]
-    fn the_luma_by_columns_is_the_luma_site_by_site() {
-        for (w, h) in [(37usize, 29usize), (2, 2), (3, 5), (64, 48)] {
-            let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
-            for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
-                let p = pat.as_bytes();
-                let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap_or_default();
-                for y in 0..h {
-                    let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
-                    let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
-                    for x in 0..w {
-                        let (r, g, b) = super::bilinear_site(r0, r1, r2, p, y, x, w);
-                        let want = (0.299 * r + 0.587 * g + 0.114 * b + 0.5).clamp(0.0, 65535.0) as u16;
-                        assert_eq!(got[y * w + x], want, "{pat} {w}x{h} ({x}, {y})");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_luma_of_the_mosaic_is_the_luma_of_the_bilinear_demosaic() {
-        let (w, h) = (37usize, 29usize);
-        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
-        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
-            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
-            let mut want = vec![0u16; w * h];
-            super::rgb_to_gray_u16(&rgb, w, h, true, &mut want);
-            let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap();
-            let mut bad = 0;
-            for y in 1..h - 1 {
-                for x in 1..w - 1 {
-                    let (a, b) = (i32::from(want[y * w + x]), i32::from(got[y * w + x]));
-                    if (a - b).abs() > 2 {
-                        bad += 1;
-                    }
-                }
-            }
-            assert_eq!(bad, 0, "{pat}");
-        }
-    }
-
-    #[test]
-    fn the_bilinear_colours_of_the_mosaic_are_the_bilinear_demosaic() {
-        let (w, h) = (37usize, 29usize);
-        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
-        // the whole frame and a rectangle inside it
-        for (x0, y0, rw, rh) in [(0usize, 0usize, w, h), (5, 3, 20, 17)] {
-            for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)]
-            {
-                let want = mpp_bayer_to_rgb_u16(&src, w, h, code);
-                let mut got = vec![0f32; rw * rh * 3];
-                assert!(super::bayer_bilinear_rows_f32(&src, w, h, pat, x0, y0, rw, rh, &mut got));
-                for y in 0..rh {
-                    for x in 0..rw {
-                        let (fx, fy) = (x0 + x, y0 + y);
-                        if fx == 0 || fy == 0 || fx == w - 1 || fy == h - 1 {
-                            continue;
-                        }
-                        for c in 0..3 {
-                            let v = f32::from(want[(fy * w + fx) * 3 + c]);
-                            assert!((v - got[(y * 3 + c) * rw + x]).abs() <= 1.0, "{pat} {fx} {fy} {c}");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_rectangle_of_the_resize_is_the_resize_bit_for_bit() {
-        let (sw, sh, dw, dh) = (23usize, 17usize, 1013usize, 746usize);
-        let src: Vec<f32> = (0..sw * sh).map(|i| ((i * 2_654_435_761usize) % 1000) as f32 * 0.0137 - 4.0).collect();
-        for cubic in [false, true] {
-            let full = if cubic { super::resize_cubic_f32(&src, sw, sh, dw, dh) } else { super::resize_linear_f32(&src, sw, sh, dw, dh) };
-            let (xt, yt) = (super::ResizeTaps::new(sw, dw, cubic), super::ResizeTaps::new(sh, dh, cubic));
-            let mut tmp = Vec::new();
-            for &(x0, x1, y0, y1) in &[(0, dw, 0, dh), (17, 402, 333, 745), (900, 1013, 0, 5)] {
-                let mut out = vec![0f32; (x1 - x0) * (y1 - y0)];
-                super::resize_rect_f32(&src, sw, sh, &xt, &yt, x0, x1, y0, y1, &mut tmp, &mut out);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        assert_eq!(out[(y - y0) * (x1 - x0) + x - x0].to_bits(), full[y * dw + x].to_bits(), "cubic {cubic} ({x}, {y})");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_16_bit_laplacian_matches_its_reference_bit_for_bit() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed >> 48) as u16
-        };
-        for (w, h) in [(1, 1), (2, 5), (3, 3), (4, 7), (64, 33), (513, 129)] {
-            let src: Vec<u16> = (0..w * h).map(|_| next()).collect();
-            let (mut a, mut b) = (vec![0f32; w * h], vec![0f32; w * h]);
-            super::laplacian_1_u16_f32(&src, w, h, &mut a);
-            super::laplacian_1_u16_f32_reference(&src, w, h, &mut b);
-            assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{w}x{h}");
-        }
-    }
-
-    #[test]
-    fn mpp_bayer_constant_fields_are_exact() {
-        // Mosaic 8x8: R=1000, G=2000, B=3000 (site-valued, RGGB pattern:
-        // row parity 0 -> R,G ; parity 1 -> G,B).
-        let w = 8;
-        let h = 8;
-        let mut src = vec![0u16; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                src[y * w + x] = match (y & 1, x & 1) {
-                    (0, 0) => 1000, // R
-                    (1, 1) => 3000, // B
-                    _ => 2000,      // G
-                };
-            }
-        }
-        let rgb = mpp_bayer_to_rgb_u16(&src, w, h, BayerCode::Rggb);
-        // Interior pixel (3,3) is a blue site in RGGB at odd/odd.
-        let i3 = (3 * w + 3) * 3;
-        assert_eq!(rgb[i3], 1000); // R from the diagonal average of R sites
-        assert_eq!(rgb[i3 + 1], 2000); // G cross average
-        assert_eq!(rgb[i3 + 2], 3000); // B sample
-        // (4,4) is a red site.
-        let i4 = (4 * w + 4) * 3;
-        assert_eq!(rgb[i4..i4 + 3], [1000, 2000, 3000]);
-        // Border replication: row 0 == row 1, column-0 pixel == column-1 pixel.
-        assert_eq!(rgb[0..w * 3], rgb[w * 3..2 * w * 3]);
-        assert_eq!(rgb[w * 3], rgb[w * 3 + 3]);
-    }
-
-    #[test]
-    fn mpp_bayer_gradient_matches_hand_computed() {
-        // Gradient x*4 + y*32 (all under 65535 for 16x16), RGGB.
-        let w = 16;
-        let h = 16;
-        let src: Vec<u16> = (0..h * w).map(|i| ((i % w) * 4 + (i / w) * 32) as u16).collect();
-        let rgb = mpp_bayer_to_rgb_u16(&src, w, h, BayerCode::Rggb);
-        // At an even/even red site the bilinear averages along the gradient:
-        // R=(x left+right)/2 -> exact on linear ramp; G cross -> exact; B diag -> exact.
-        let (x, y) = (4usize, 4usize);
-        let s = x * 4 + y * 32;
-        let i = (y * w + x) * 3;
-        assert_eq!(rgb[i], s as u16);
-        assert_eq!(rgb[i + 1], s as u16);
-        assert_eq!(rgb[i + 2], s as u16);
-    }
-
-    use super::*;
-
-    #[test]
-    fn rgb_to_gray_u16_exact() {
-        // Pure green, no swap: Y = descale(G*19235, 15) = round(65535*19235/32768 + 0.5)
-        let src = [0u16, 65535, 0];
-        let mut dst = [0u16];
-        rgb_to_gray_u16(&src, 1, 1, false, &mut dst);
-        // (65535*19235 + 16384) >> 15 = 38466
-        assert_eq!(dst[0], ((65535i64 * 19235 + 16384) >> 15) as u16);
-
-        // Saturating white: (65535*32768 + 16384)>>15 = 65535 (sum of coeffs == 32768).
-        let src = [65535u16; 3];
-        let mut dst = [0u16];
-        rgb_to_gray_u16(&src, 1, 1, false, &mut dst);
-        assert_eq!(dst[0], 65535);
-    }
-
-    #[test]
-    fn laplacian_interior() {
-        // Ramp: 2nd derivative zero -> Laplacian zero except at edges/kinks.
-        let w = 8;
-        let h = 8;
-        let mut src = vec![0u16; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                src[y * w + x] = (x as u16) * 100;
-            }
-        }
-        let mut dst = vec![0f32; w * h];
-        laplacian_1_u16_f32(&src, w, h, &mut dst);
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                assert_eq!(dst[y * w + x], 0.0);
-            }
-        }
-    }
-
-    #[test]
-    fn ccoeff_constant_patches_zero() {
-        let img = vec![1.0f32; 16 * 16];
-        let tpl = vec![1.0f32; 8 * 8];
-        let out = match_template_ccoeff_normed_f32(&img, 16, 16, &tpl, 8, 8);
-        assert!(out.iter().all(|&v| v.abs() < 1e-12));
-    }
-
-    #[test]
-    fn resize_area_half_mean() {
-        // 4x4 constant -> any window equals the constant.
-        let src = vec![3.0f32; 16];
-        let out = resize_area_f32(&src, 4, 4, 2, 2);
-        assert!(out.iter().all(|&v| v == 3.0));
-    }
-
-    #[test]
-    fn resize_cubic_preserves_constant_and_matches_opencv_bicubic() {
-        let src: Vec<f32> = (0..64).map(|i| 1.5 + 0.25 * (i % 8) as f32 + 0.5 * (i / 8) as f32).collect();
-        let out = resize_cubic_f32(&src, 8, 8, 32, 32);
-        let c = resize_cubic_f32(&vec![2.25f32; 64], 8, 8, 32, 32);
-        assert!(c.iter().all(|&v| (v - 2.25).abs() < 1e-5));
-        // OpenCV INTER_CUBIC (A = -0.75): exact value at midpoint (fx = 0.5, e.g. x=0,4,8.. doesn't hit 0.5,
-        // wait: (x+0.5)*0.25 - 0.5 == 1.5 at x=7.5; adjacent pixels stay monotonic within ramp bounds).
-        assert!((out[6 * 32 + 6] - 2.374_511_7).abs() < 1e-4, "{}", out[6 * 32 + 6]);
-        for y in 6..26 {
-            for x in 6..26 {
-                assert!(out[y * 32 + x] >= 1.5 && out[y * 32 + x] <= 7.5);
-            }
-        }
-    }
-}
-
 /// Multi-channel variants of [`resize_linear_f32`] / [`resize_cubic_f32`]:
 /// channel-interleaved `src` scaled per-channel through the f32 path.
 pub fn resize_linear_channels_f32(src: &[f32], sw: usize, sh: usize, channels: usize, dw: usize, dh: usize) -> Vec<f32> {
@@ -1334,6 +1065,10 @@ pub fn resize_cubic_channels_f32(src: &[f32], sw: usize, sh: usize, channels: us
 pub fn sobel_3x3_xy_32f(src: &[f32], width: usize, height: usize) -> (Vec<f32>, Vec<f32>) {
     let mirror = |p: i64, len: usize| -> usize {
         let li = len as i64;
+        // One sample has no neighbour to mirror.
+        if li <= 1 {
+            return 0;
+        }
         let mut q = p;
         while q < 0 || q >= li {
             if q < 0 {
@@ -1695,4 +1430,283 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
 pub fn rgb_to_gray_f32_411(src: &[f32]) -> Vec<f32> {
     use crate::fops::fma;
     src.as_chunks::<3>().0.iter().map(|p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn a_strip_of_one_pixel_has_a_gradient() {
+        for (w, h) in [(1usize, 5usize), (5, 1), (1, 1)] {
+            let src: Vec<f32> = (0..w * h).map(|i| i as f32).collect();
+            let (gx, gy) = sobel_3x3_xy_32f(&src, w, h);
+            assert_eq!((gx.len(), gy.len()), (w * h, w * h));
+            assert!(w > 1 || gx.iter().all(|v| *v == 0.0));
+        }
+    }
+
+    #[test]
+    fn the_filled_circle_is_the_one_of_opencv() {
+        // cv2.circle(np.zeros((9, 9)), (4, 4), 3, 1, -1)
+        let mut m = vec![0u8; 81];
+        super::fill_circle(&mut m, 9, 9, 4, 4, 3, 1);
+        let rows: Vec<String> = m.chunks(9).map(|r| r.iter().map(|v| if *v == 1 { '#' } else { '.' }).collect()).collect();
+        assert_eq!(
+            rows,
+            [".........", "....#....", "..#####..", "..#####..", ".#######.", "..#####..", "..#####..", "....#....", "........."]
+        );
+        // Clipped at a corner, and a zero radius is one pixel.
+        let mut c = vec![0u8; 16];
+        super::fill_circle(&mut c, 4, 4, 0, 0, 2, 1);
+        assert_eq!(c.iter().filter(|v| **v == 1).count(), 6);
+        let mut z = vec![0u8; 9];
+        super::fill_circle(&mut z, 3, 3, 1, 1, 0, 1);
+        assert_eq!(z, [0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    }
+
+    use super::BayerCode;
+    use super::mpp_bayer_to_rgb_u16;
+
+    #[test]
+    fn every_bayer_code_gives_back_the_colours_of_a_flat_scene() {
+        let (w, h) = (8usize, 8usize);
+        let (r, g, b) = (1000u16, 2000u16, 3000u16);
+        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
+            let p = pat.as_bytes();
+            let src: Vec<u16> = (0..w * h)
+                .map(|i| match p[((i / w) & 1) * 2 + ((i % w) & 1)] {
+                    b'R' => r,
+                    b'B' => b,
+                    _ => g,
+                })
+                .collect();
+            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
+            let at = (3 * w + 3) * 3;
+            assert_eq!((rgb[at], rgb[at + 1], rgb[at + 2]), (r, g, b), "{pat}");
+        }
+    }
+
+    #[test]
+    fn the_luma_by_columns_is_the_luma_site_by_site() {
+        for (w, h) in [(37usize, 29usize), (2, 2), (3, 5), (64, 48)] {
+            let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+            for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+                let p = pat.as_bytes();
+                let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap_or_default();
+                for y in 0..h {
+                    let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                    let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
+                    for x in 0..w {
+                        let (r, g, b) = super::bilinear_site(r0, r1, r2, p, y, x, w);
+                        let want = (0.299 * r + 0.587 * g + 0.114 * b + 0.5).clamp(0.0, 65535.0) as u16;
+                        assert_eq!(got[y * w + x], want, "{pat} {w}x{h} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_luma_of_the_mosaic_is_the_luma_of_the_bilinear_demosaic() {
+        let (w, h) = (37usize, 29usize);
+        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
+            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
+            let mut want = vec![0u16; w * h];
+            super::rgb_to_gray_u16(&rgb, w, h, true, &mut want);
+            let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap();
+            let mut bad = 0;
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let (a, b) = (i32::from(want[y * w + x]), i32::from(got[y * w + x]));
+                    if (a - b).abs() > 2 {
+                        bad += 1;
+                    }
+                }
+            }
+            assert_eq!(bad, 0, "{pat}");
+        }
+    }
+
+    #[test]
+    fn the_bilinear_colours_of_the_mosaic_are_the_bilinear_demosaic() {
+        let (w, h) = (37usize, 29usize);
+        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+        // the whole frame and a rectangle inside it
+        for (x0, y0, rw, rh) in [(0usize, 0usize, w, h), (5, 3, 20, 17)] {
+            for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)]
+            {
+                let want = mpp_bayer_to_rgb_u16(&src, w, h, code);
+                let mut got = vec![0f32; rw * rh * 3];
+                assert!(super::bayer_bilinear_rows_f32(&src, w, h, pat, x0, y0, rw, rh, &mut got));
+                for y in 0..rh {
+                    for x in 0..rw {
+                        let (fx, fy) = (x0 + x, y0 + y);
+                        if fx == 0 || fy == 0 || fx == w - 1 || fy == h - 1 {
+                            continue;
+                        }
+                        for c in 0..3 {
+                            let v = f32::from(want[(fy * w + fx) * 3 + c]);
+                            assert!((v - got[(y * 3 + c) * rw + x]).abs() <= 1.0, "{pat} {fx} {fy} {c}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rectangle_of_the_resize_is_the_resize_bit_for_bit() {
+        let (sw, sh, dw, dh) = (23usize, 17usize, 1013usize, 746usize);
+        let src: Vec<f32> = (0..sw * sh).map(|i| ((i * 2_654_435_761usize) % 1000) as f32 * 0.0137 - 4.0).collect();
+        for cubic in [false, true] {
+            let full = if cubic { super::resize_cubic_f32(&src, sw, sh, dw, dh) } else { super::resize_linear_f32(&src, sw, sh, dw, dh) };
+            let (xt, yt) = (super::ResizeTaps::new(sw, dw, cubic), super::ResizeTaps::new(sh, dh, cubic));
+            let mut tmp = Vec::new();
+            for &(x0, x1, y0, y1) in &[(0, dw, 0, dh), (17, 402, 333, 745), (900, 1013, 0, 5)] {
+                let mut out = vec![0f32; (x1 - x0) * (y1 - y0)];
+                super::resize_rect_f32(&src, sw, sh, &xt, &yt, x0, x1, y0, y1, &mut tmp, &mut out);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        assert_eq!(out[(y - y0) * (x1 - x0) + x - x0].to_bits(), full[y * dw + x].to_bits(), "cubic {cubic} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_16_bit_laplacian_matches_its_reference_bit_for_bit() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 48) as u16
+        };
+        for (w, h) in [(1, 1), (2, 5), (3, 3), (4, 7), (64, 33), (513, 129)] {
+            let src: Vec<u16> = (0..w * h).map(|_| next()).collect();
+            let (mut a, mut b) = (vec![0f32; w * h], vec![0f32; w * h]);
+            super::laplacian_1_u16_f32(&src, w, h, &mut a);
+            super::laplacian_1_u16_f32_reference(&src, w, h, &mut b);
+            assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn mpp_bayer_constant_fields_are_exact() {
+        // Mosaic 8x8: R=1000, G=2000, B=3000 (site-valued, RGGB pattern:
+        // row parity 0 -> R,G ; parity 1 -> G,B).
+        let w = 8;
+        let h = 8;
+        let mut src = vec![0u16; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * w + x] = match (y & 1, x & 1) {
+                    (0, 0) => 1000, // R
+                    (1, 1) => 3000, // B
+                    _ => 2000,      // G
+                };
+            }
+        }
+        let rgb = mpp_bayer_to_rgb_u16(&src, w, h, BayerCode::Rggb);
+        // Interior pixel (3,3) is a blue site in RGGB at odd/odd.
+        let i3 = (3 * w + 3) * 3;
+        assert_eq!(rgb[i3], 1000); // R from the diagonal average of R sites
+        assert_eq!(rgb[i3 + 1], 2000); // G cross average
+        assert_eq!(rgb[i3 + 2], 3000); // B sample
+        // (4,4) is a red site.
+        let i4 = (4 * w + 4) * 3;
+        assert_eq!(rgb[i4..i4 + 3], [1000, 2000, 3000]);
+        // Border replication: row 0 == row 1, column-0 pixel == column-1 pixel.
+        assert_eq!(rgb[0..w * 3], rgb[w * 3..2 * w * 3]);
+        assert_eq!(rgb[w * 3], rgb[w * 3 + 3]);
+    }
+
+    #[test]
+    fn mpp_bayer_gradient_matches_hand_computed() {
+        // Gradient x*4 + y*32 (all under 65535 for 16x16), RGGB.
+        let w = 16;
+        let h = 16;
+        let src: Vec<u16> = (0..h * w).map(|i| ((i % w) * 4 + (i / w) * 32) as u16).collect();
+        let rgb = mpp_bayer_to_rgb_u16(&src, w, h, BayerCode::Rggb);
+        // At an even/even red site the bilinear averages along the gradient:
+        // R=(x left+right)/2 -> exact on linear ramp; G cross -> exact; B diag -> exact.
+        let (x, y) = (4usize, 4usize);
+        let s = x * 4 + y * 32;
+        let i = (y * w + x) * 3;
+        assert_eq!(rgb[i], s as u16);
+        assert_eq!(rgb[i + 1], s as u16);
+        assert_eq!(rgb[i + 2], s as u16);
+    }
+
+    use super::*;
+
+    #[test]
+    fn rgb_to_gray_u16_exact() {
+        // Pure green, no swap: Y = descale(G*19235, 15) = round(65535*19235/32768 + 0.5)
+        let src = [0u16, 65535, 0];
+        let mut dst = [0u16];
+        rgb_to_gray_u16(&src, 1, 1, false, &mut dst);
+        // (65535*19235 + 16384) >> 15 = 38466
+        assert_eq!(dst[0], ((65535i64 * 19235 + 16384) >> 15) as u16);
+
+        // Saturating white: (65535*32768 + 16384)>>15 = 65535 (sum of coeffs == 32768).
+        let src = [65535u16; 3];
+        let mut dst = [0u16];
+        rgb_to_gray_u16(&src, 1, 1, false, &mut dst);
+        assert_eq!(dst[0], 65535);
+    }
+
+    #[test]
+    fn laplacian_interior() {
+        // Ramp: 2nd derivative zero -> Laplacian zero except at edges/kinks.
+        let w = 8;
+        let h = 8;
+        let mut src = vec![0u16; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * w + x] = (x as u16) * 100;
+            }
+        }
+        let mut dst = vec![0f32; w * h];
+        laplacian_1_u16_f32(&src, w, h, &mut dst);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                assert_eq!(dst[y * w + x], 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn ccoeff_constant_patches_zero() {
+        let img = vec![1.0f32; 16 * 16];
+        let tpl = vec![1.0f32; 8 * 8];
+        let out = match_template_ccoeff_normed_f32(&img, 16, 16, &tpl, 8, 8);
+        assert!(out.iter().all(|&v| v.abs() < 1e-12));
+    }
+
+    #[test]
+    fn resize_area_half_mean() {
+        // 4x4 constant -> any window equals the constant.
+        let src = vec![3.0f32; 16];
+        let out = resize_area_f32(&src, 4, 4, 2, 2);
+        assert!(out.iter().all(|&v| v == 3.0));
+    }
+
+    #[test]
+    fn resize_cubic_preserves_constant_and_matches_opencv_bicubic() {
+        let src: Vec<f32> = (0..64).map(|i| 1.5 + 0.25 * (i % 8) as f32 + 0.5 * (i / 8) as f32).collect();
+        let out = resize_cubic_f32(&src, 8, 8, 32, 32);
+        let c = resize_cubic_f32(&vec![2.25f32; 64], 8, 8, 32, 32);
+        assert!(c.iter().all(|&v| (v - 2.25).abs() < 1e-5));
+        // OpenCV INTER_CUBIC (A = -0.75): exact value at midpoint (fx = 0.5, e.g. x=0,4,8.. doesn't hit 0.5,
+        // wait: (x+0.5)*0.25 - 0.5 == 1.5 at x=7.5; adjacent pixels stay monotonic within ramp bounds).
+        assert!((out[6 * 32 + 6] - 2.374_511_7).abs() < 1e-4, "{}", out[6 * 32 + 6]);
+        for y in 6..26 {
+            for x in 6..26 {
+                assert!(out[y * 32 + x] >= 1.5 && out[y * 32 + x] <= 7.5);
+            }
+        }
+    }
 }

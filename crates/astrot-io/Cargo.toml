@@ -44,6 +44,7 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 png = "0.17"
 rawloader = "0.37.2"
 webp = "0.3"
+image = { version = "0.25", default-features = false, features = ["bmp"] }
 gif = "0.13"
 jxl-encoder = "0.1"
 # The SIMD crates the JPEG XL encoder pulls in (through its butteraugli quality loop) are held at
@@ -53,9 +54,9 @@ archmage = "=0.9.15"
 archmage-macros = "=0.9.15"
 magetypes = "=0.9.15"
 zune-jpeg = "0.5"
+jxl-oxide = "0.12.6"
 
 [dev-dependencies]
-jxl-oxide = "0.12.6"
 astrot-color.workspace = true
 
 [lints]

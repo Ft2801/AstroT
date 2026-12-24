@@ -551,6 +551,7 @@ impl AstroTApp {
         self.set_project_pref_value("file", &file.display().to_string());
         self.set_project_pref_value("name", &stem);
         self.set_project_pref_value("snapshotDir", &data_dir.display().to_string());
+        self.recent.add_project(file);
         self.project_baseline = None;
         // `setModified(false)` on every viewer.
         for d in &mut self.session.docs {
@@ -614,6 +615,7 @@ impl AstroTApp {
                 return;
             }
         };
+        self.recent.add_project(file);
         let stem = stem_of(file);
         let base_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         // The snapshots: the folder in the file, else the project root, else beside the file.

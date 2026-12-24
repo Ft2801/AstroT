@@ -36,6 +36,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-par.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 serde.workspace = true

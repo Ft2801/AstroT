@@ -72,6 +72,8 @@ pub enum Btn {
 pub struct Clicked {
     pub apply: bool,
     pub close: bool,
+    /// The Cancel button of a window whose command is running.
+    pub stop: bool,
     pub reset: bool,
     /// Where the buttons are (the names of the control protocol and of the tests).
     pub rects: Vec<(&'static str, egui::Rect)>,
@@ -116,6 +118,8 @@ pub struct Form<'a> {
     pub decimals: Vec<(&'static str, usize)>,
     /// Names of the buttons of the row that are greyed out.
     pub disabled: Vec<&'static str>,
+    /// The command of the window is running: its Cancel button stops it.
+    pub running: bool,
 }
 
 impl<'a> Form<'a> {
@@ -139,6 +143,7 @@ impl<'a> Form<'a> {
             ranges: Vec::new(),
             decimals: Vec::new(),
             disabled: Vec::new(),
+            running: false,
         }
     }
 
@@ -433,8 +438,8 @@ impl Form<'_> {
                     Btn::Action(t, a) => (*a, *t, false),
                 };
                 let enabled = !self.disabled.contains(&name)
-                    && (!matches!(b, Btn::Apply(_) | Btn::ApplyGreen | Btn::Run(_) | Btn::RunWide(_) | Btn::RunBold(_) | Btn::Idle(_))
-                        || (apply_enabled && !matches!(b, Btn::Idle(_))));
+                    && (!matches!(b, Btn::Apply(_) | Btn::ApplyGreen | Btn::Run(_) | Btn::RunWide(_) | Btn::RunBold(_)) || apply_enabled)
+                    && (!matches!(b, Btn::Idle(_)) || (self.running && !astrot_core::stop::requested()));
                 let w = if matches!(b, Btn::RunWide(_)) { wide_w } else { btn_w };
                 let w = if shared { text_w(text) + pad + share_extra } else { w.max(text_w(text) + pad) };
                 let label = egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE);
@@ -443,6 +448,8 @@ impl Form<'_> {
                 let r = ui.add_enabled(enabled, button);
                 match b {
                     Btn::Reset => c.reset = r.clicked(),
+                    Btn::Idle(_) => c.stop = r.clicked(),
+                    Btn::Cancel if self.running => c.stop = r.clicked(),
                     Btn::Cancel | Btn::Close => c.close = r.clicked(),
                     Btn::Apply(_) | Btn::ApplyGreen | Btn::Run(_) | Btn::RunWide(_) | Btn::RunBold(_) => c.apply = r.clicked(),
                     Btn::Exec(_, line) if r.clicked() => c.exec = Some(line),
@@ -622,6 +629,8 @@ pub struct DialogCtx {
     pub result: Option<ToolResult>,
     /// The tool of the window runs on the worker thread.
     pub running: bool,
+    /// The window is the active one: the keys are for it.
+    pub active: bool,
     /// The open images that carry a plate solution (WCS Mosaic Builder).
     pub wcs_views: Vec<(u64, String)>,
     /// The size of every open view (the status labels of the channel dialogs).
@@ -722,12 +731,12 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "recombine_luminance" => ("Recombine Luminance", [450.0, 200.0], false, recombine_luminance, CLOSE_APPLY),
         "spcc" => (
             "Spectrophotometric Color Calibration",
-            [600.0, 820.0],
+            [600.0, 900.0],
             false,
             spcc,
             &[Close, Stretch, Reset, Btn::Idle("Cancel"), Btn::RunBold("Apply")],
         ),
-        "platesolve" => ("Plate Solving", [406.0, 416.0], false, platesolve, &[Close, Stretch, Btn::Idle("Cancel"), Btn::Run("Solve")]),
+        "platesolve" => ("Plate Solving", [406.0, 616.0], false, platesolve, &[Close, Stretch, Btn::Idle("Cancel"), Btn::Run("Solve")]),
         "abe" => (
             "Auto Background Extraction",
             [306.0, 296.0],
@@ -832,7 +841,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         }
         "wavescale_hdr" => ("Wavescale HDR", [1106.0, 746.0], false, wavescale_hdr, &[]),
         "solar_process" => ("Solar Post-Processing", [1300.0, 820.0], false, solar_process_dialog, &[]),
-        "pcc" => ("Photometric Color Calibration", [400.0, 180.0], false, pcc, &[Cancel, Btn::RunWide("Run PCC")]),
+        "pcc" => ("Photometric Color Calibration", [480.0, 380.0], false, pcc, &[Cancel, Btn::RunWide("Run PCC")]),
         "denoise" => ("Denoise", [420.0, 330.0], false, denoise, &[Stretch, Close, Apply(false)]),
         // HeaderEditorDialog: 700 x 600, the Add/Update row, the table of the cards and its buttons.
         "header_edit" => (
@@ -860,7 +869,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "curves" => ("Curves Transformation", [650.0, 500.0], true, curves, &[Reset, PreviewCheck, Stretch, Cancel, Apply(false)]),
         "graxpert" => ("GraXpert", [356.0, 286.0], false, graxpert, &[Stretch, Cancel, Btn::Run("OK")]),
         "cosmic_clarity" => ("Cosmic Clarity", [506.0, 536.0], false, cosmic_clarity, &[Stretch, Cancel, Btn::Run("OK")]),
-        "starnet" => ("Remove Stars (StarNet)", [406.0, 236.0], false, starnet, &[Stretch, Close, Btn::Run("Run")]),
+        "starnet" => ("Remove Stars (StarNet)", [406.0, 212.0], false, starnet, &[Stretch, Close, Btn::Run("Run")]),
         "rar" => ("Aberration Remover", [406.0, 336.0], false, rar, &[Stretch, Close, Btn::Run("Run")]),
         "cbe" => (
             "Catalog Background Extraction",
@@ -872,21 +881,8 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         _ => return None,
     };
     let init: Option<fn(&mut Value)> = match command {
-        // `ImageBuffer::applyArcSinh(stretch, blackPoint, humanLuminance)` clamps every channel on
-        // its own: the Clip mode of the engine (its RGB blend stays among the extra options).
-        "asinh" => Some(|v| v["clip_mode"] = json!("Clip")),
-        // `CBEDialog`: Protect Stars checked, the survey combo on its second entry (DSS2 Red).
-        "cbe" => Some(|v| {
-            v["protect_stars"] = json!(true);
-            v["survey"] = json!("CDS/P/DSS2/red");
-        }),
         // `CurvesGraph::reset`: the identity, two end points.
         "curves" => Some(|v| v["points"] = json!("0,0,1,1")),
-        // The shared Smoothing/Strength spin box of GraXpertDialog opens on 0.10.
-        "graxpert" => Some(|v| {
-            v["smoothing"] = json!(0.1);
-            v["strength"] = json!(0.1);
-        }),
         // `SelectiveColorDialog::onReset`, run when the dialog opens: the Red preset, smoothness 10,
         // minimum chroma 0.05.
         "selective_color" => Some(|v| {
@@ -896,13 +892,13 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             v["smoothness"] = json!(10.0);
             v["minchroma"] = json!(0.05);
         }),
-        // The boxes of `AnnotationToolDialog`: every catalogue but the constellations, the grid and
-        // the compass at the centre, the Select tool and yellow.
+        // Every catalogue but the constellations and the Caldwell list (which renames the NGC and
+        // IC objects), the grid and the compass at the centre, the Select tool and yellow.
         "annotate" => Some(|v| {
             v["tool"] = json!(0);
             v["color"] = json!("Yellow");
             for (key, ..) in ANNOT_CATALOGS {
-                v[*key] = json!(*key != "cat_constellations");
+                v[*key] = json!(!matches!(*key, "cat_constellations" | "cat_caldwell"));
             }
             v["wcs_grid"] = json!(true);
             v["show_compass"] = json!(true);
@@ -923,11 +919,10 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "pm" => Some(|v| v["expression"] = json!("")),
         // `m_applyTargetCombo` opens on "Overwrite active view".
         "star_halo_removal" | "morphology" => Some(|v| v["apply_to"] = json!("0")),
-        // `m_fov = new QLineEdit("3.0")`.
-        "platesolve" => Some(|v| v["radius"] = json!(3.0)),
         "starnet" => Some(|v| {
             v["linear"] = json!(true);
-            v["gpu"] = json!(true);
+            // The window opens its result; the files are for the scripts.
+            v["files"] = json!("");
         }),
         _ => None,
     };
@@ -1885,17 +1880,16 @@ fn debayer(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 }
 
 /// `CBEDialog` ("Catalog Background Extraction", min width 380): the form with "HiPS
-/// Survey:" and "Smoothing Scale:", "Protect Stars (Morphological filter)" and "Output Background
+/// Survey:" and "Smoothing Scale:", "Protect Stars" and "Output Background
 /// Map"; Clear Cache, then Cancel, Close and Apply.
 fn cbe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let w = Form::form_width(ui, &["HiPS Survey:", "Smoothing Scale:"]);
     f.form_row(ui, w, "HiPS Survey:", |f, ui| {
         let width = ui.available_width();
-        // The reference lists the three surveys; the reference image on disk is the AstroT addition.
         let labels: &[(&str, &str)] = &[
-            ("CDS/P/PanSTARRS/DR1/color-z-zg-g", "PanSTARRS DR1 (Color)"),
             ("CDS/P/DSS2/red", "DSS2 Red (Optical)"),
-            ("CDS/P/unWISE/color-W2-W1W2-W1", "unWISE (Infrared)"),
+            ("CDS/P/DSS2/color", "DSS2 Color (Optical)"),
+            ("simg.de/P/NSNS/DR0_2/vc", "NSNS (Optical, northern sky)"),
             ("", "Reference image on disk"),
         ];
         f.combo(ui, "survey", Some(labels), width - 8.0);
@@ -1906,7 +1900,7 @@ fn cbe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         f.file_field(ui, "reference");
     }
     f.form_row(ui, w, "Smoothing Scale:", |f, ui| f.spin(ui, "smoothing", 90.0));
-    f.check(ui, "Protect Stars (Morphological filter)", "protect_stars");
+    f.check(ui, "Protect Stars", "protect_stars");
     f.check(ui, "Output Background Map", "gradient");
 }
 
@@ -2069,7 +2063,6 @@ fn starnet(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         f.check(ui, "Linear Data (Pre-stretch)", "linear");
         f.check(ui, "Generate Star Mask", "mask");
-        f.check(ui, "Use GPU", "gpu");
         qt::row(ui, |ui| {
             qt::label(ui, "Stride:");
             let w = ui.available_width();
@@ -2821,6 +2814,8 @@ fn pcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.action = Some("pcc_distribution");
         }
     });
+    let h = ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve;
+    run_log(f, ui, ctx, h.max(120.0));
 }
 
 /// One list of the SPCC database.
@@ -2846,6 +2841,8 @@ fn spcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.add_space(8.0);
     spcc_results(ui, ctx);
     spcc_extras(f, ui);
+    ui.add_space(8.0);
+    run_log(f, ui, ctx, 130.0);
 }
 
 /// The left column of `SPCCDialog`: the Step 1 row, "Equipment / Filters" and "Options".
@@ -3317,21 +3314,27 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             d.insert_temp(pixel_key, pixel);
         });
     });
-    // The log: read only, at most 180 px, over the room the buttons leave.
-    let mut lines: Vec<String> = ctx.result.as_ref().map(|r| r.log.clone()).unwrap_or_default();
-    if ctx.running {
-        lines.push("Starting Solver...".into());
-    }
-    let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).clamp(40.0, 180.0);
+    // The log: read only, over the room the buttons leave.
+    let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(240.0);
+    run_log(f, ui, ctx, h);
+}
+
+/// The dialogs with the log of their run in the window.
+pub fn keeps_log(command: &str) -> bool {
+    matches!(command, "pcc" | "spcc" | "platesolve")
+}
+
+/// The log of the runs of a window, read only, `h` tall and as wide as the window.
+fn run_log(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx, h: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
     f.notes.push(("log", rect));
     ui.painter().rect_filled(rect, 2.0, qt::BASE);
     ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, qt::OUTLINE), egui::StrokeKind::Inside);
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(4.0)));
-    egui::ScrollArea::vertical().id_salt(("tstar.plate.log", id)).stick_to_bottom(true).auto_shrink([false, false]).show(
+    egui::ScrollArea::vertical().id_salt(("tstar.run.log", f.id)).stick_to_bottom(true).auto_shrink([false, false]).show(
         &mut inner,
         |ui| {
-            for line in &lines {
+            for line in ctx.result.iter().flat_map(|r| &r.log) {
                 ui.label(egui::RichText::new(crate::l10n::t_dyn(line)).color(egui::Color32::WHITE));
             }
         },
@@ -4908,6 +4911,7 @@ pub const ANNOT_COLORS: &[(&str, [u8; 3])] =
 /// The catalogue boxes of "Catalogs & Grid" (key, label, engine catalogue).
 pub const ANNOT_CATALOGS: &[(&str, &str, &str)] = &[
     ("cat_messier", "Messier", "messier"),
+    ("cat_caldwell", "Caldwell", "caldwell"),
     ("cat_ngc", "NGC", "ngc"),
     ("cat_ic", "IC", "ic"),
     ("cat_ldn", "LdN", "ldn"),
@@ -5003,23 +5007,19 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         let check = |f: &mut Form, ui: &mut Ui, key: &'static str, text: &str, w: f32| {
             ui.scope(|ui| {
                 ui.set_width(w);
-                let mut v = f.values.get(key).and_then(Value::as_bool).unwrap_or(true);
+                let mut v = f.values.get(key).and_then(Value::as_bool).unwrap_or(key != "cat_caldwell");
                 if qt::check(ui, &mut v, text).changed() {
                     f.set(key, json!(v));
                 }
             });
         };
-        for row in ANNOT_CATALOGS[..6].chunks(3) {
+        for row in ANNOT_CATALOGS.chunks(3) {
             qt::row(ui, |ui| {
                 for (key, text, _) in row {
                     check(f, ui, key, text, col);
                 }
             });
         }
-        qt::row(ui, |ui| {
-            check(f, ui, "cat_stars", "Stars", col);
-            check(f, ui, "cat_constellations", "Constellations", 2.0 * col);
-        });
         qt::row(ui, |ui| {
             check(f, ui, "wcs_grid", "WCS Grid (RA/Dec)", col);
             check(f, ui, "show_compass", "Compass", col);
@@ -5082,7 +5082,8 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let show_key = egui::Id::unique(("tstar.blink.show", id));
     let mut playing = ui.data(|d| d.get_temp::<bool>(play_key)).unwrap_or(false);
     let idx = blink_index(ui, id, f.values, ctx.time);
-    if playing {
+    let frames = f.values.get("frames").and_then(Value::as_bool).unwrap_or(false);
+    if playing && !frames {
         ui.ctx().request_repaint();
     }
     let views = &ctx.views;
@@ -5092,13 +5093,22 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.vertical(|ui| {
             ui.set_width(260.0 + qt::column_extra(ui));
             ui.set_min_height(h);
-            let bar = 2.0 * qt::ROW_H + 3.0 * qt::SPACING;
+            // The film has only the zoom under its column.
+            let rows = if frames { 1.0 } else { 2.0 };
+            let bar = rows * qt::ROW_H + (rows + 1.0) * qt::SPACING;
             egui::ScrollArea::vertical()
                 .id_salt(("tstar.column", id))
                 .max_height((ui.available_height() - bar).max(60.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(246.0 + qt::column_extra(ui));
+                    if crate::film::mode_ui(f, ui) {
+                        crate::film::column(f, ui, ctx.time, ctx.active);
+                        for key in ["file", "mode", "gain"] {
+                            f.mark(key);
+                        }
+                        return;
+                    }
                     let options: Vec<(String, String)> =
                         crate::parx::map_collect(&views[..], |(d, t)| (d.to_string(), t.trim_end_matches('*').to_string()));
                     for (label, key, cur) in [("View 1:", "view1", v1), ("View 2:", "view2", v2)] {
@@ -5180,7 +5190,11 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             if room > 0.0 {
                 ui.add_space(room);
             }
-            f.inner_clicked = Some(f.buttons(ui, &[Stretch, Apply(false)], ctx.target.is_some()));
+            if frames {
+                f.inner_clicked = Some(Default::default());
+            } else {
+                f.inner_clicked = Some(f.buttons(ui, &[Stretch, Apply(false)], ctx.target.is_some()));
+            }
             qt::row(ui, |ui| {
                 let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
                 let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
@@ -5210,9 +5224,12 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width().max(220.0);
             let shown = if idx == 0 { v1 } else { v2 };
-            let name = shown
-                .and_then(|d| views.iter().find(|v| v.0 == d))
-                .map_or("No Image".to_string(), |v| v.1.trim_end_matches('*').to_string());
+            let name = if frames {
+                crate::film::title(ui.ctx(), id)
+            } else {
+                shown.and_then(|d| views.iter().find(|v| v.0 == d)).map(|v| v.1.trim_end_matches('*').to_string())
+            };
+            let name = name.unwrap_or_else(|| crate::l10n::t("No Image").to_string());
             // `m_filenameLabel`: bold 14 px, #eee on #222, a 1 px #444 rule under it.
             let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
             let p = ui.painter();
@@ -5662,27 +5679,6 @@ fn spike_canvas_point(
     let y = if top_down { at.y } else { ih as f32 - at.y };
     let point = [at.x.round() as i32, y.round() as i32];
     (point[0] >= 0 && point[1] >= 0 && point[0] < iw as i32 && point[1] < ih as i32).then_some(point)
-}
-
-#[cfg(test)]
-mod astrospike_point_tests {
-    use super::spike_canvas_point;
-
-    #[test]
-    fn bottom_origin_fits_mirrors_the_vertical_coordinate() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
-        let top = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 25.0)).unwrap();
-        let bottom = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 75.0)).unwrap();
-        assert_eq!(top, [50, 75]);
-        assert_eq!(bottom, [50, 25]);
-    }
-
-    #[test]
-    fn top_origin_rasters_keep_the_vertical_coordinate() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
-        let point = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, true, egui::pos2(50.0, 25.0)).unwrap();
-        assert_eq!(point, [50, 25]);
-    }
 }
 
 /// `createSlider`: the name and the value (one decimal and the unit) on a row, the slider under it,
@@ -7405,5 +7401,26 @@ pub fn min_size_for(command: &str) -> [f32; 2] {
         "wcs_mosaic_builder" => [480.0, 380.0],
         "align_views" => [380.0, 380.0],
         _ => [crate::mdi::MIN_WINDOW_WIDTH, crate::mdi::MIN_WINDOW_HEIGHT],
+    }
+}
+
+#[cfg(test)]
+mod astrospike_point_tests {
+    use super::spike_canvas_point;
+
+    #[test]
+    fn bottom_origin_fits_mirrors_the_vertical_coordinate() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
+        let top = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 25.0)).unwrap();
+        let bottom = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 75.0)).unwrap();
+        assert_eq!(top, [50, 75]);
+        assert_eq!(bottom, [50, 25]);
+    }
+
+    #[test]
+    fn top_origin_rasters_keep_the_vertical_coordinate() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
+        let point = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, true, egui::pos2(50.0, 25.0)).unwrap();
+        assert_eq!(point, [50, 25]);
     }
 }

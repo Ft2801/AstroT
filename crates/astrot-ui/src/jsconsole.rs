@@ -2930,6 +2930,12 @@ fn process_default_line(spec: &ProcSpec) -> String {
     join_line(&parts, &positional)
 }
 
+/// The line of every process of the console that runs a command, with its name.
+#[cfg(test)]
+pub(crate) fn process_default_lines() -> Vec<(&'static str, String)> {
+    PROCESSES.iter().filter(|s| !s.cmd.is_empty() && !s.cmd.starts_with('@')).map(|s| (s.id, process_default_line(s))).collect()
+}
+
 /// Read the process class tag + its property values and serialise them as a
 /// CLI line interpreted by the engine command dispatcher.
 fn build_command_line(obj: &JsObject, cx: &mut Context) -> JsResult<String> {
@@ -3394,11 +3400,11 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         // ---------- Raw / geometry ----------
         "debayer" => match lp.as_str() {
             "pattern" => flag!("pattern"),
-            // JSDebayerProcess: 0=Bilinear, 1=VNG, 2=AHD (the reference has no PPG kernel).
+            // 0=Bilinear, 1=VNG, 2=AHD, 4=Edge-aware, the start value of the window.
             "method" => {
                 // `JSDebayerProcess`: bilinear, VNG, AHD, PPG (PPG is not in the engine: the
                 // command reports the method it does not know instead of falling back silently).
-                if let Some(name) = ["bilinear", "vng", "ahd", "ppg"].get(val.parse::<usize>().unwrap_or(0)) {
+                if let Some(name) = ["bilinear", "vng", "ahd", "ppg", "edge"].get(val.parse::<usize>().unwrap_or(0)) {
                     parts.push(format!("-method={name}"));
                 }
             }
@@ -3521,11 +3527,6 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             }
             "generatemask" => bflag!("-mask"),
             "upsample" => flag!("upsample"),
-            "usegpu" => {
-                if val == "false" {
-                    parts.push("-cpu".into());
-                }
-            }
             _ => (),
         },
         "cosmic_clarity" => match lp.as_str() {
@@ -4087,7 +4088,7 @@ Console.log('ok children');"#,
     #[test]
     fn process_constructs_with_defaults_ghs() {
         let (_st, out) = run_code("var p = new GHS(); Console.log([p.D,p.B,p.SP,p.LP,p.HP,p.BP].join(':'));");
-        assert!(out.iter().any(|(_, t)| t == "0:0.5:0:0:1:0"), "GHS defaults: {:?}", out);
+        assert!(out.iter().any(|(_, t)| t == "0:0:0:0:1:0"), "GHS defaults: {:?}", out);
     }
 
     #[test]
@@ -4176,14 +4177,14 @@ Console.log('ok children');"#,
 
 // ---------------------------------------------------------------------------
 // JS syntax highlighting for the editor (port of `JSSyntaxHighlighter.cpp`'s
-// rule set: keywords purple/bold, literals blue, the reference globals teal/bold,
+// rule set: keywords purple/bold, literals blue, the reference globals blue/bold,
 // identifiers-before-`(` yellow, numbers light green, strings orange,
 // comments green/italic).
 // ---------------------------------------------------------------------------
 
 const KW_COLOR: egui::Color32 = egui::Color32::from_rgb(0xc5, 0x86, 0xc0);
-const LIT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x56, 0x9c, 0xd6);
-const TS_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4e, 0xc9, 0xb0);
+const LIT_COLOR: egui::Color32 = crate::theme::PALETTE.text_blue;
+const TS_COLOR: egui::Color32 = crate::theme::PALETTE.text_blue;
 const CALL_COLOR: egui::Color32 = egui::Color32::from_rgb(0xdc, 0xdc, 0xaa);
 const NUM_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb5, 0xce, 0xa8);
 const STR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xce, 0x91, 0x78);

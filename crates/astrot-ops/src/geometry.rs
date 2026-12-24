@@ -357,12 +357,12 @@ pub fn bin_block(img: &Image, factor: usize) -> Result<Image> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Interpolation {
     // The windows name the kernels in lower case.
-    #[serde(alias = "nearest")]
+    #[serde(alias = "nearest", alias = "none")]
     Nearest,
-    #[serde(alias = "bilinear")]
+    #[serde(alias = "bilinear", alias = "linear")]
     Bilinear,
     #[default]
-    #[serde(alias = "bicubic")]
+    #[serde(alias = "bicubic", alias = "cubic")]
     Bicubic,
     /// Pixel-area averaging (exact for integer downscales).
     #[serde(alias = "area")]

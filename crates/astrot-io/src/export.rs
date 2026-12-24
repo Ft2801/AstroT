@@ -226,7 +226,8 @@ pub fn jxl_bytes(img: &Image, quality: f64, effort: u8, lossless: bool, reverse_
     let distance = jxl_encoder::quality_to_distance(quality.clamp(0.0, 100.0) as f32);
     // The highest quality is a distance of zero, which is the lossless form of the format.
     let bytes = if lossless || distance <= 0.0 {
-        jxl_encoder::LosslessConfig::new().with_effort(effort).encode(&buf, w as u32, h as u32, layout)
+        // with the ANS coder the lossless files of the encoder end too early and do not open again
+        jxl_encoder::LosslessConfig::new().with_effort(effort).with_ans(false).encode(&buf, w as u32, h as u32, layout)
     } else {
         // distances under a hundredth are written as a hundredth, the smallest of the format
         jxl_encoder::LossyConfig::new(distance.max(0.01)).with_effort(effort).encode(&buf, w as u32, h as u32, layout)
@@ -289,6 +290,25 @@ mod tests {
             }
         }
         assert_eq!(jxl_bytes(&img, 100.0, 7, false, false).unwrap(), jxl_bytes(&img, 100.0, 7, true, false).unwrap());
+    }
+
+    #[test]
+    fn a_lossless_jxl_of_a_noisy_picture_reads_back() {
+        let (w, h) = (300, 200);
+        let mut seed = 7u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from((seed >> 24) as u8) / 255.0
+        };
+        let data: Vec<f32> = (0..w * h * 3).map(|_| noise()).collect();
+        let img = Image::from_planar(w, h, 3, data.clone()).unwrap();
+        for effort in [1, 3, 7, 9] {
+            let bytes = jxl_bytes(&img, 100.0, effort, true, false).unwrap();
+            let read = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&bytes[..])).unwrap();
+            let frame = read.render_frame(0).unwrap_or_else(|e| panic!("effort {effort}: {e}")).image_all_channels();
+            let same = frame.buf().iter().enumerate().all(|(i, v)| (v - data[i % 3 * w * h + i / 3]).abs() < 1e-3);
+            assert!(same, "effort {effort}");
+        }
     }
 
     #[test]

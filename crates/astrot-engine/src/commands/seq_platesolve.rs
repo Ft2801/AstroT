@@ -352,7 +352,7 @@ impl Cone {
     }
 }
 
-fn cache_folder() -> Option<PathBuf> {
+pub(super) fn cache_folder() -> Option<PathBuf> {
     astrot_core::dirs::cache_home().map(|d| d.join("astrot").join("download_cache"))
 }
 
@@ -375,6 +375,47 @@ fn parse_catalogue(text: &str) -> Vec<CatStar> {
     stars
 }
 
+/// The table of the cone from the server of the reference, else from a mirror of `VizieR`, whose name
+/// comes along: the mirrors carry the same tables.
+fn download_cone(cone: &Cone, log: &mut Vec<String>) -> std::result::Result<(String, Option<&'static str>), String> {
+    let url = cone.url();
+    // A server that failed a few minutes ago is left aside: the mirrors answer at once
+    // instead of every frame of a sequence waiting for it again.
+    let answer = if astrot_net::primary_unreachable() {
+        Err("the server did not answer a few minutes ago".to_string())
+    } else {
+        let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(120));
+        astrot_net::primary_answered(answer.is_ok());
+        answer
+    };
+    let err = match answer {
+        Ok(body) => return Ok((body, None)),
+        Err(err) => err,
+    };
+    log.push(format!("URL retrieval failed. {err}"));
+    log.push("Trying the mirrors of VizieR".to_string());
+    astrot_core::live::flush(log);
+    let mirror_cone = astrot_net::MirrorCone {
+        source: cone.catalogue.code.trim_start_matches("%22").trim_end_matches("%22"),
+        columns: cone.catalogue.columns,
+        mag_column: cone.catalogue.mag_column,
+        limit: Some(cone.limit),
+        ra: cone.ra,
+        dec: cone.dec,
+        radius_arcmin: cone.radius,
+    };
+    match astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(120)) {
+        Ok((body, mirror)) => Ok((body, Some(mirror))),
+        Err(second) => {
+            log.push(format!(
+                "Error: unable to retrieve the remote catalogue from the server at {url}. This is not a bug: it means the server is not available."
+            ));
+            astrot_core::live::flush(log);
+            Err(format!("{err}; {second}"))
+        }
+    }
+}
+
 /// `download_catalog`, `catalog_conesearch` and `sort_cat_items_by_mag`: the stars of the cone,
 /// the brightest first, and the lines of the log. The file is downloaded only once.
 fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<CatStar>> {
@@ -391,60 +432,16 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         }
         log.push("Contacting server".to_string());
         astrot_core::live::flush(log);
-        let url = cone.url();
-        // A server that failed a few minutes ago is left aside: the mirrors answer at once
-        // instead of every frame of a sequence waiting for it again.
-        let answer = if astrot_net::primary_unreachable() {
-            Err("the server did not answer a few minutes ago".to_string())
-        } else {
-            let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(120));
-            astrot_net::primary_answered(answer.is_ok());
-            answer
-        };
-        match answer {
-            Ok(body) => {
-                if let (Some(d), Some(p)) = (&dir, &path) {
-                    let _ = std::fs::create_dir_all(d);
-                    let _ = std::fs::write(p, &body);
-                }
-                body
-            }
-            Err(err) => {
-                log.push(format!("URL retrieval failed. {err}"));
-                // The server of the reference does not answer: the mirrors of VizieR carry the same
-                // tables, and what they give goes in the cache under the same name.
-                log.push("Trying the mirrors of VizieR".to_string());
-                astrot_core::live::flush(log);
-                let columns = cone.catalogue.columns;
-                let mirror_cone = astrot_net::MirrorCone {
-                    source: cone.catalogue.code.trim_start_matches("%22").trim_end_matches("%22"),
-                    columns,
-                    mag_column: cone.catalogue.mag_column,
-                    limit: Some(cone.limit),
-                    ra: cone.ra,
-                    dec: cone.dec,
-                    radius_arcmin: cone.radius,
-                };
-                if let Ok((body, mirror)) = astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(120)) {
-                    log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
-                    if let (Some(d), Some(p)) = (&dir, &path) {
-                        let _ = std::fs::create_dir_all(d);
-                        let _ = std::fs::write(p, &body);
-                    }
-                    let mut stars = parse_catalogue(&body);
-                    if stars.is_empty() {
-                        return None;
-                    }
-                    astrot_core::qsort::qsort(&mut stars, |a, b| crate::parx::cmp_nan_last(a.mag, b.mag));
-                    log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
-                    return Some(stars);
-                }
-                log.push(format!(
-                    "Error: unable to retrieve the remote catalogue from the server at {url}. This is not a bug: it means the server is not available."
-                ));
-                return None;
-            }
+        // The server and its mirrors are asked again after a pause when none of them answers.
+        let (body, mirror) = astrot_net::patiently(|| download_cone(cone, log)).ok()?;
+        if let (Some(d), Some(p)) = (&dir, &path) {
+            let _ = std::fs::create_dir_all(d);
+            let _ = std::fs::write(p, &body);
         }
+        if let Some(mirror) = mirror {
+            log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
+        }
+        body
     };
     let mut stars = parse_catalogue(&text);
     if stars.is_empty() {
@@ -793,10 +790,12 @@ pub(super) struct SingleSolve<'a> {
     pub order: usize,
     pub extras: &'a SolverExtras,
     pub stem: &'a std::path::Path,
+    /// How far from the centre the field is searched when it is not there, in degrees.
+    pub search: f64,
 }
 
 pub(super) fn solve_single(e: &Engine, img: &Image, request: &SingleSolve<'_>, log: &mut Vec<String>) -> Result<Option<SolveOutcome>> {
-    let SingleSolve { centre, scale, limitmag, order, extras, stem } = *request;
+    let SingleSolve { centre, scale, limitmag, order, extras, stem, search } = *request;
     let (rx, ry) = (img.width(), img.height());
     let (fov, area) = solve_area(scale, rx, ry, extras.autocrop && !extras.asnet);
     let mut stars = solver_stars(e, img, area, extras.downsample, log)?;
@@ -828,8 +827,81 @@ pub(super) fn solve_single(e: &Engine, img: &Image, request: &SingleSolve<'_>, l
         s.xpos -= x0;
         s.ypos = y0 - s.ypos;
     }
-    Ok(match_catalog(&stars, &cat, (cone.ra, cone.dec), scale, order)
-        .map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec)))
+    let mut found = match_catalog(&stars, &cat, (cone.ra, cone.dec), scale, order);
+    if found.is_none() && search > 0.0 {
+        found = search_around(e.online, &stars, &cone, search, (scale, order), log);
+    }
+    Ok(found.map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec)))
+}
+
+/// How many stars of a field the search around the centre uses.
+const SEARCH_STARS: usize = 400;
+
+/// The distance between two positions, in degrees.
+fn separation(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (d1, d2) = (a.1 * DEGTORAD, b.1 * DEGTORAD);
+    let half = |v: f64| (v * 0.5).sin().powi(2);
+    2.0 * (half(d1 - d2) + d1.cos() * d2.cos() * half((a.0 - b.0) * DEGTORAD)).clamp(0.0, 1.0).sqrt().asin() * RADTODEG
+}
+
+/// The centres to try around `centre`, up to `radius` degrees from it and `step` apart, the
+/// nearest first and without the centre itself.
+fn centres_around(centre: (f64, f64), radius: f64, step: f64) -> Vec<(f64, f64)> {
+    let n = (radius / step).ceil() as i32;
+    let mut out = Vec::new();
+    for j in -n..=n {
+        for i in -n..=n {
+            let dec = centre.1 + f64::from(j) * step;
+            if (i, j) == (0, 0) || dec.abs() >= 90.0 {
+                continue;
+            }
+            let ra = (centre.0 + f64::from(i) * step / (dec * DEGTORAD).cos().max(0.01)).rem_euclid(360.0);
+            let d = separation(centre, (ra, dec));
+            if d <= radius + step * 0.5 {
+                out.push((d, (ra, dec)));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, c)| c).collect()
+}
+
+/// The field looked for around the given centre, as a mount can write a pointing that is a few
+/// degrees off: the bright stars of the whole region are downloaded once, then the frame is
+/// matched on one overlapping field after the other, the nearest first. The field that answers is
+/// solved again on all the stars around its true centre.
+fn search_around(
+    online: bool,
+    stars: &[PsfStar],
+    cone: &Cone,
+    search: f64,
+    (scale, order): (f64, usize),
+    log: &mut Vec<String>,
+) -> Option<(Trans, f64, f64)> {
+    let field = cone.radius / 60.0;
+    // Past ten fields the region holds more stars than a server gives in one answer.
+    let search = search.min(field * 10.0);
+    log.push(format!("No match at the given centre: searching up to {search:.1} degrees around it"));
+    astrot_core::live::flush(log);
+    let limit = limit_magnitude(cone.ra, cone.dec, 2.0 * field, SEARCH_STARS).min(cone.limit);
+    let bright = Cone { catalogue: catalogue_for(limit, 120.0 * field), radius: (search + field) * 60.0, limit, ..cone.clone() };
+    let region = cone_stars(online, &bright, log)?;
+    let near = |centre: (f64, f64), radius: f64| -> Vec<CatStar> {
+        region.iter().filter(|s| (s.dec - centre.1).abs() <= radius && separation(centre, (s.ra, s.dec)) <= radius).copied().collect()
+    };
+    let centres = centres_around((cone.ra, cone.dec), search, field * 0.6);
+    for batch in centres.chunks(16) {
+        let tried = crate::parx::map_collect(batch, |&centre| {
+            let cat = near(centre, field);
+            if cat.len() < AT_MATCH_STARTN_LINEAR { None } else { match_catalog(stars, &cat, centre, scale, 1) }
+        });
+        if let Some((trans, ra, dec)) = tried.into_iter().flatten().next() {
+            log.push(format!("Field found {:.2} degrees from the given centre", separation((cone.ra, cone.dec), (ra, dec))));
+            let whole = cone_stars(online, &Cone { ra, dec, ..cone.clone() }, log);
+            return whole.and_then(|cat| match_catalog(stars, &cat, (ra, dec), scale, order)).or(Some((trans, ra, dec)));
+        }
+    }
+    None
 }
 
 /// What `seqplatesolve` was asked.
@@ -1200,5 +1272,18 @@ mod tests {
     fn the_limit_magnitude_of_this_field_is_the_one_in_the_cache_names() {
         let limit = limit_magnitude(271.5292, -24.3044, 2.44, BRIGHTEST_STARS);
         assert_eq!(format!("{limit:.1}"), "12.9");
+    }
+
+    #[test]
+    fn the_centres_of_the_search_cover_the_region_from_the_nearest() {
+        let centre = (359.5, 60.0);
+        let list = centres_around(centre, 3.0, 0.6);
+        let far: Vec<f64> = list.iter().map(|c| separation(centre, *c)).collect();
+        assert!(far.windows(2).all(|w| w[0] <= w[1]) && far[0] > 0.1 && *far.last().unwrap() <= 3.31, "{far:?}");
+        // Every point of the region is within one step of a centre, across the zero of the RA too.
+        for (dra, ddec) in [(2.0, 0.0), (-4.0, 1.5), (0.0, -2.9), (5.0, -1.0)] {
+            let p = ((centre.0 + dra).rem_euclid(360.0), centre.1 + ddec);
+            assert!(list.iter().any(|c| separation(*c, p) < 0.6), "{p:?}");
+        }
     }
 }

@@ -162,9 +162,7 @@ pub fn compute_luminance(
                     *wv /= sum_w;
                 }
             } else {
-                for wv in &mut weights {
-                    *wv = 1.0 / c as f32;
-                }
+                weights.fill(1.0 / c as f32);
             }
         }
         _ => {

@@ -551,17 +551,17 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
                 .map(|(k, &i)| {
                     let (dx, dy) = tr(r, i);
                     match cfg.method {
-                        // median_and_mean.c: offset = (xmin, -ymin), shift = (d - offset) * scale,
+                        // median_and_mean.c: offset = (xmin, -ymin), shift = d * scale - offset,
                         // applied to areas counted from the top of the frame (the partial FITS
                         // reads flip them): in memory rows the frame is read at
                         // y - (shifty + canvas_h - frame_h).
                         Method::Mean | Method::Median => {
                             let ch = (ymax as i32 - ymin as i32 + 1).max(1);
                             (
-                                // `shift = (d - offset) * scale`, with the offset already on the
-                                // upscaled grid: the reference applies the scale to it again.
-                                round_to_int((dx - f64::from(xmin as i32)) * sc),
-                                round_to_int((dy + f64::from(ymin as i32)) * sc) + ch - sizes[k].1 as i32 * sc as i32,
+                                // the offset is already on the upscaled grid: only the shift of
+                                // the frame is scaled, or the frames would leave the canvas
+                                round_to_int(dx * sc - f64::from(xmin as i32)),
+                                round_to_int(dy * sc + f64::from(ymin as i32)) + ch - sizes[k].1 as i32 * sc as i32,
                             )
                         }
                         // sum.c, stackminmax.c: offset = (xmin, -ymax) and dy -= ry.
@@ -715,7 +715,15 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     // canvas placement of the reference (`update_wcs`; max/min share the sum.c path through
     // the stackminmax.c 1.5 rewrite into generic args). `has_wcs` == CRPIX cards present.
     if let (Some(off), Some(r)) = (plan.wcs_offset, reg.as_deref()) {
-        reframe_result_crpix(&mut image.meta, r, plan.ref_image, off, plan.orig_ry, canvas.1);
+        if plan.scale > 1 {
+            // the frames are doubled, then laid on the canvas: the solution of the reference follows
+            let s = plan.scale as f64;
+            let (dx, dy) = plan.shifts[plan_ref_position(&plan.indices, plan.ref_image)];
+            let edge = (1.0 - s) / 2.0;
+            astrot_core::wcs::remap_pixels(&mut image.meta, [s, 0.0, 0.0, s], [edge + f64::from(dx), edge + f64::from(dy)]);
+        } else {
+            reframe_result_crpix(&mut image.meta, r, plan.ref_image, off, plan.orig_ry, canvas.1);
+        }
     }
     image.meta.history.push(history_line(cfg, &plan, seq));
     let rejmaps = rejmaps
@@ -858,6 +866,7 @@ pub fn drizzle_weight_path(seq: &Sequence, i: usize) -> std::path::PathBuf {
 fn open_frames(seq: &Sequence, p: &Plan) -> Result<Vec<Frame>> {
     let mut frames = Vec::with_capacity(p.indices.len());
     for (k, &i) in p.indices.iter().enumerate() {
+        astrot_core::stop::point();
         let f = Frame::open_sequence(seq, i)?;
         if f.width() != p.sizes[k].0 || f.height() != p.sizes[k].1 {
             return Err(Error::param(
@@ -1049,7 +1058,9 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let live = astrot_core::live::active();
     let rows_done = std::sync::atomic::AtomicUsize::new(0);
     let rows_total = (layers * h + 2) as f64;
+    let stop = astrot_core::stop::token();
     let row_done = || {
+        stop.point();
         if live {
             let k = rows_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if k.is_multiple_of(16) {
@@ -2276,6 +2287,8 @@ mod tests {
         img.meta.source_format = Some(SampleFormat::U16);
         img.meta.set("CRPIX1", CardValue::Real(48.0), "Axis1 reference pixel");
         img.meta.set("CRPIX2", CardValue::Real(48.0), "Axis2 reference pixel");
+        img.meta.set("CRVAL1", CardValue::Real(83.0), "");
+        img.meta.set("CRVAL2", CardValue::Real(22.0), "");
         img.meta.set("CD1_1", CardValue::Real(-3.0e-4), "");
         img.meta.set("CD2_2", CardValue::Real(3.0e-4), "");
         img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
@@ -2326,6 +2339,47 @@ mod tests {
         // sum.c:411-418 offsets (int dx, int dy) = (2, 1): the reference keeps the fractions of
         // its shift, 0.4 to the right and 0.6 up in the rows of the memory.
         assert!((c1 - 48.4).abs() < 1e-12 && (c2 - 48.6).abs() < 1e-12, "CRPIX ({c1}, {c2})");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `-upscale -maximize` with frames on both sides of the reference: the whole of every frame
+    /// lies on the canvas.
+    #[test]
+    fn upscale_with_maximize_keeps_the_frames_on_the_canvas() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_upneg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        for name in ["s_00001.fit", "s_00002.fit"] {
+            u16_frame(&dir, name, 12, 12, |_, _| 20000);
+        }
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(-4.0, -3.0)])];
+        let cfg = StackConfig { method: Method::Mean, upscale: true, maximize: true, ..Default::default() };
+        let img = stack(&mut seq, &cfg).expect("the stack runs").image;
+        let (w, h) = (img.width(), img.height());
+        assert_eq!((w, h), (33, 31));
+        let covered = img.data().iter().filter(|v| **v > 0.0).count();
+        // two squares of 24 pixels, 8 columns and 6 rows apart
+        assert_eq!(covered, 2 * 24 * 24 - 16 * 18);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `-upscale` doubles the frames: the solution of the result has half the pixel scale, and a
+    /// star keeps its place on the sky.
+    #[test]
+    fn upscale_scales_the_reference_wcs() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_wcsup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        wcs_frame(&dir, "s_00001.fit", 96, 96, 1000);
+        u16_frame(&dir, "s_00002.fit", 96, 96, |_, _| 1000);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(3.0, 1.0)])];
+        let cfg = StackConfig { method: Method::Mean, upscale: true, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the upscaled stack runs");
+        let get = |k: &str| out.image.meta.get_f64(k).unwrap();
+        assert_eq!((out.image.width(), get("CRPIX1"), get("CRPIX2")), (192, 95.5, 95.5));
+        assert!((get("CD1_1") + 1.5e-4).abs() < 1e-15 && (get("CD2_2") - 1.5e-4).abs() < 1e-15);
         std::fs::remove_dir_all(&dir).ok();
     }
 

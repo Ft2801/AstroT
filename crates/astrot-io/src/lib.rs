@@ -40,6 +40,7 @@ mod exif;
 pub mod export;
 pub mod jpeg;
 pub mod jpeg_turbo;
+mod picture;
 pub mod raw;
 pub mod ser;
 
@@ -62,6 +63,12 @@ pub enum FileFormat {
     Tiff,
     Png,
     Jpeg,
+    /// Read only: `savewebp` writes it with its own options.
+    Webp,
+    /// Read only.
+    Bmp,
+    /// Read only: `savejxl` writes it with its own options.
+    Jxl,
 }
 
 impl FileFormat {
@@ -73,7 +80,15 @@ impl FileFormat {
             Self::Tiff => "tif",
             Self::Png => "png",
             Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Jxl => "jxl",
         }
+    }
+
+    /// Whether the file starts from the top row of the picture (FITS and XISF keep their own order).
+    pub fn top_row_first(self) -> bool {
+        matches!(self, Self::Tiff | Self::Png | Self::Jpeg | Self::Webp | Self::Bmp | Self::Jxl)
     }
 
     /// Format from a file extension (case-insensitive).
@@ -84,6 +99,9 @@ impl FileFormat {
             "tif" | "tiff" => Self::Tiff,
             "png" => Self::Png,
             "jpg" | "jpeg" => Self::Jpeg,
+            "webp" => Self::Webp,
+            "bmp" => Self::Bmp,
+            "jxl" => Self::Jxl,
             _ => return None,
         })
     }
@@ -94,7 +112,7 @@ pub fn detect(path: &Path) -> Option<FileFormat> {
     if let Some(f) = path.extension().and_then(|e| e.to_str()).and_then(FileFormat::from_extension) {
         return Some(f);
     }
-    let mut head = [0u8; 8];
+    let mut head = [0u8; 12];
     let n = std::io::Read::read(&mut File::open(path).ok()?, &mut head).ok()?;
     let head = &head[..n];
     if head.starts_with(b"SIMPLE") {
@@ -107,6 +125,13 @@ pub fn detect(path: &Path) -> Option<FileFormat> {
         Some(FileFormat::Png)
     } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some(FileFormat::Jpeg)
+    } else if head.starts_with(b"RIFF") && n >= 12 && &head[8..12] == b"WEBP" {
+        Some(FileFormat::Webp)
+    } else if head.starts_with(b"BM") {
+        Some(FileFormat::Bmp)
+    } else if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(&[0, 0, 0, 12, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A]) {
+        // the bare codestream, or the container
+        Some(FileFormat::Jxl)
     } else {
         None
     }
@@ -132,9 +157,39 @@ pub fn load_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Result<Im
         FileFormat::Tiff => read_tiff(path)?,
         FileFormat::Png => read_png(path)?,
         FileFormat::Jpeg => jpeg::read_jpeg(path)?,
+        FileFormat::Webp => picture::read_webp(path)?,
+        FileFormat::Bmp => picture::read_bmp(path)?,
+        FileFormat::Jxl => picture::read_jxl(path)?,
     };
     img.meta.history.clear();
+    if fmt.top_row_first() {
+        hold_bottom_up(&mut img);
+    }
     Ok(img)
+}
+
+/// Load an image with its rows in the order of the file, whatever the format: the files a program
+/// started by the application wrote from a frame that was handed over row by row.
+pub fn load_as_stored(path: impl AsRef<Path>) -> Result<Image> {
+    let path = path.as_ref();
+    let mut img = load(path)?;
+    if detect(path).is_some_and(FileFormat::top_row_first) {
+        flip_rows(&mut img);
+        img.meta.display_top_down = true;
+        img.meta.remove("ROWORDER");
+    }
+    Ok(img)
+}
+
+/// A picture file starts from its top row, a FITS frame from the bottom one. The picture is turned
+/// over as it is read, so that every frame is held the same way: pictures and FITS frames can be
+/// combined, and what is written as FITS is upright.
+fn hold_bottom_up(img: &mut Image) {
+    if img.meta.display_top_down {
+        flip_rows(img);
+        img.meta.display_top_down = false;
+        img.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
+    }
 }
 
 /// The engine `INV_USHRT_MAX_SINGLE` (decimal literal in the main header of the engine).
@@ -224,8 +279,7 @@ fn plan_normalise(mut img: Image) -> Result<Option<Image>> {
     let datamax = img.meta.get_f64("DATAMAX").unwrap_or(0.0);
     match img.meta.source_format {
         Some(SampleFormat::U8) => img.map_inplace(|v| v * INV_UCHAR_MAX_SINGLE),
-        Some(SampleFormat::U16) => img.map_inplace(|v| v * INV_USHRT_MAX_SINGLE),
-        Some(SampleFormat::I16) => img.map_inplace(|v| (32768.0 + v) * INV_USHRT_MAX_SINGLE),
+        Some(SampleFormat::U16 | SampleFormat::I16) => img.map_inplace(|v| v * INV_USHRT_MAX_SINGLE),
         Some(SampleFormat::F32 | SampleFormat::F64) => {
             if datamax > 10.0 {
                 img.map_inplace(|v| v * INV_USHRT_MAX_SINGLE);
@@ -322,6 +376,9 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
             let bytes = export::jpeg_bytes(img, opts.jpeg_quality, false)?;
             astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
         }
+        FileFormat::Webp | FileFormat::Bmp | FileFormat::Jxl => {
+            Err(Error::unsupported("save", format!("{} files are only read here: {}", fmt.extension(), path.display())))
+        }
     }
 }
 
@@ -342,11 +399,26 @@ fn tiff_err(e: tiff::TiffError) -> Error {
     Error::format("TIFF", e.to_string())
 }
 
+/// The limits of the TIFF decoder for a file of `length` bytes. The ones of the library stop at
+/// 256 MiB, less than one colour stack in 32 bits; no compression of the format goes much past
+/// one thousand to one, so a damaged header still cannot ask for more than the file can hold.
+fn tiff_limits(length: u64) -> tiff::decoder::Limits {
+    const GIB: usize = 1 << 30;
+    let defaults = tiff::decoder::Limits::default();
+    let most = usize::try_from(length.saturating_mul(1100)).unwrap_or(usize::MAX);
+    let mut limits = tiff::decoder::Limits::unlimited();
+    limits.decoding_buffer_size = most.clamp(defaults.decoding_buffer_size, 16 * GIB);
+    limits.intermediate_buffer_size = most.clamp(defaults.intermediate_buffer_size, 16 * GIB);
+    limits.ifd_value_size = 64 * defaults.ifd_value_size;
+    limits
+}
+
 fn read_tiff(path: &Path) -> Result<Image> {
     use tiff::ColorType;
-    use tiff::decoder::{Decoder, DecodingResult, Limits};
+    use tiff::decoder::{Decoder, DecodingResult};
     let f = File::open(path).map_err(|e| Error::io(path, e))?;
-    let mut dec = Decoder::new(BufReader::new(f)).map_err(tiff_err)?.with_limits(Limits::default());
+    let length = f.metadata().map_err(|e| Error::io(path, e))?.len();
+    let mut dec = Decoder::new(BufReader::new(f)).map_err(tiff_err)?.with_limits(tiff_limits(length));
     let (w, h) = dec.dimensions().map_err(tiff_err)?;
     let ct = dec.colortype().map_err(tiff_err)?;
     let spp = match ct {
@@ -708,13 +780,18 @@ mod tests {
         for (name, sample) in [("f32.tif", SampleFormat::F32), ("u16.tif", SampleFormat::U16)] {
             let path = dir.join(name);
             save(&path, &img, &SaveOptions { sample, ..Default::default() }).expect("the TIFF is written");
-            let back = load(&path).expect("the TIFF is read");
+            let back = load_as_stored(&path).expect("the TIFF is read");
+            assert!(back.meta.display_top_down);
             assert_eq!(back.meta.icc_profile.as_deref(), Some(profile.as_slice()), "{name}: the profile comes back byte for byte");
             // The samples are the ones written, without a conversion through the profile.
             let tolerance = if sample == SampleFormat::U16 { 0.5 / 65535.0 + 1e-6 } else { 0.0 };
             let error = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(error <= tolerance, "{name}: {error}");
         }
+        // Opened as a picture, it is held like a FITS frame: the top row of the file comes last.
+        let opened = load(dir.join("f32.tif")).expect("the TIFF is read");
+        assert!(!opened.meta.display_top_down && opened.meta.get_str("ROWORDER") == Some("BOTTOM-UP"));
+        assert_eq!(opened.data()[5 * 8..6 * 8], img.data()[..8]);
         // A frame without a profile does not invent one.
         img.meta.icc_profile = None;
         let path = dir.join("none.tif");
@@ -813,7 +890,7 @@ mod tests {
         ] {
             let p = dir.join(name);
             save(&p, &img, &SaveOptions { sample, ..Default::default() }).unwrap();
-            let back = load(&p).unwrap();
+            let back = load_as_stored(&p).unwrap();
             assert_eq!((back.width(), back.height(), back.channels()), (9, 5, 3), "{name}");
             let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(err <= tol, "{name}: {err}");
@@ -843,7 +920,7 @@ mod tests {
                     let Ok(()) = saved else {
                         panic!("{ext} {sample:?} x{ch}: not written: {saved:?}");
                     };
-                    let back = load(&p).unwrap_or_else(|e| panic!("{ext} {sample:?} x{ch}: not read: {e}"));
+                    let back = load_as_stored(&p).unwrap_or_else(|e| panic!("{ext} {sample:?} x{ch}: not read: {e}"));
                     assert_eq!((back.width(), back.height(), back.channels()), (13, 7, ch), "{ext} {sample:?}");
                     let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
                     assert!(err <= tol, "{ext} {sample:?} x{ch}: {err}");
@@ -855,5 +932,14 @@ mod tests {
         save(&p, &img, &SaveOptions { format: Some(FileFormat::Xisf), ..Default::default() }).unwrap();
         assert_eq!(detect(&p), Some(FileFormat::Xisf));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_large_tiff_stack_is_within_the_limits() {
+        // 6000 x 4000 in three channels of 32 bits: 288 MB.
+        let limits = tiff_limits(240_000_000);
+        assert!(limits.decoding_buffer_size > 6000 * 4000 * 3 * 4 && limits.intermediate_buffer_size > 6000 * 4000 * 3 * 4);
+        // A tiny file does not ask for gigabytes.
+        assert!(tiff_limits(1000).decoding_buffer_size <= 256 * 1024 * 1024);
     }
 }

@@ -79,7 +79,7 @@ Also: `annotator`, `draw_annotations`. Needs a loaded image.
 ## annotate_objects
 
 ```text
-annotate_objects [-catalog=messier,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]
+annotate_objects [-catalog=messier,caldwell,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]
 ```
 
 The catalogue objects of the Annotation Tool, merged and drawn over the image
@@ -267,7 +267,7 @@ Needs a loaded image.
 ## burn_display
 
 ```text
-burn_display [-mode=linear|autostretch|histogram|arcsinh|sqrt|log] [-target=] [-linked] [-inverted] [-falsecolor] [-channel=rgb|r|g|b] [-table]
+burn_display [-mode=linear|autostretch|histogram|arcsinh|sqrt|log] [-target=] [-linked] [-inverted] [-falsecolor] [-channel=rgb|r|g|b] [-table] [-curves=shadows,midtones,highlights]
 ```
 
 Burn the display view into the pixels, at full precision (24-bit or finer) in every mode
@@ -955,7 +955,7 @@ Also: `field_curvature`, `tilt_analysis`. Needs a loaded image.
 ## freqsep
 
 ```text
-freqsep [-method=gaussian|median|bilateral] [-radius=10] [-tolerance=50] [-sharpen=1] [-wavelet] [-level=2] [-boost=1.2] [-denoise] [-strength=3] [-passes=1] [-lf=file] [-hf=file] [-output=combined|lf|hf] [-offset=0]
+freqsep [-method=gaussian|median|bilateral] [-radius=10] [-tolerance=50] [-sharpen=1] [-nowavelet] [-level=2] [-boost=1.2] [-denoise] [-strength=3] [-passes=1] [-lf=file] [-hf=file] [-output=combined|lf|hf] [-offset=0]
 ```
 
 Frequency Separation: low and high frequencies split, the high ones enhanced, and put together again
@@ -975,7 +975,7 @@ Needs a loaded image.
 ## gaia_library
 
 ```text
-gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-xp] [-max=20000]
+gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]
 ```
 
 Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations
@@ -1031,7 +1031,7 @@ Also: `payne`. Needs a loaded image.
 ## graxpert
 
 ```text
-graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]
+graxpert [-denoise] [-smoothing=0.1] [-strength=0.1] [-ai_version=...] [-cpu]
 ```
 
 GraXpert: background extraction or denoising by the external GraXpert tool
@@ -1388,7 +1388,7 @@ Live stack the incoming frames
 load filename[.ext]
 ```
 
-Load an image (FITS, XISF, TIFF, PNG, JPEG, camera RAW)
+Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, JXL, camera RAW)
 
 ## load_seq
 
@@ -1431,7 +1431,7 @@ Needs a loaded image.
 ## magnitude_measure
 
 ```text
-magnitude_measure [-band=L|R|G|B] [-sigma=5] [-clip=2.5] [-sys=0.10] [-cat=stars.csv|auto|gaia|simbad|apass] [-at=x,y] [-region=x,y,w,h|ellipse:x,y,w,h|path:x,y;x,y;...] [-bg=x,y,w,h] [-bgbox=50] [-quadrants] [-save=name] [-named=name] [-forget=name] [-library=file] [-pixscale=arcsec] [-out=table.csv]
+magnitude_measure [-band=L|R|G|B] [-sigma=5] [-clip=2.5] [-sys=0.10] [-cat=auto|gaia|simbad|apass|stars.csv] [-at=x,y] [-region=x,y,w,h|ellipse:x,y,w,h|path:x,y;x,y;...] [-bg=x,y,w,h] [-bgbox=50] [-quadrants] [-save=name] [-named=name] [-forget=name] [-library=file] [-pixscale=arcsec] [-out=table.csv]
 ```
 
 magnitude tool: aperture photometry of the stars, photometric zero point, integrated magnitude, surface brightness and Bortle class
@@ -1729,7 +1729,7 @@ Also: `nbtorgb`.
 ## nbextract
 
 ```text
-nbextract [-preset=ha_oiii|sii_oiii|sii_hb|custom] [-line1=name] [-line2=name] [-center1=nm] [-center2=nm] [-bw1=nm] [-bw2=nm] [-maxstars=300] [-sigma=5] [-matrix=r1,r2,g1,g2,b1,b2] [-q1=0..1] [-q2=0..1] [-nomatch] [-fallback] [-calibrate] [-out=prefix]
+nbextract [-preset=ha_oiii|sii_oiii|sii_hb|custom] [-line1=name] [-line2=name] [-center1=nm] [-center2=nm] [-bw1=nm] [-bw2=nm] [-maxstars=300] [-sigma=5] [-matrix=r1,r2,g1,g2,b1,b2] [-q1=0..1] [-q2=0..1] [-nomatch] [-fallback] [-calibrate] [-nocheck] [-out=prefix]
 ```
 
 Narrowband extraction: the two emission lines a dual band colour frame is a mixture of, calibrated on its stars
@@ -1811,7 +1811,7 @@ The name a sentence of keywords stands for
 ## pcc
 
 ```text
-pcc [-catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|simbad|local] [-catfile=file.csv] [-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv]
+pcc [-catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|simbad|local] [-catfile=file.csv] [-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv] [-nocheck]
 ```
 
 Photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit
@@ -2013,10 +2013,10 @@ Global star registration of a sequence (star alignment, RANSAC fitting and warpP
 ## register_comet
 
 ```text
-register_comet sequencename -at=frame,x,y -at=frame,x,y
+register_comet sequencename -at=frame,x,y -at=frame,x,y [-raw]
 ```
 
-Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration
+Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration; -raw: the positions were read on the frames before their registration
 
 ## register_mpp
 
@@ -2709,7 +2709,7 @@ Also: `solar_post`, `lrsharpen`. Needs a loaded image.
 ## spcc
 
 ```text
-spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]]
+spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]] [-nocheck]
 ```
 
 Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars
@@ -2803,7 +2803,7 @@ Needs a loaded image.
 ## star_recomposition
 
 ```text
-star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]
+star_recomposition star_layer [-stretch=0] [-b=0] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]
 ```
 
 Star Recomposition: a stretched star layer blended back by screen or add at a ratio
@@ -2833,7 +2833,7 @@ Needs a loaded image.
 ## starnet
 
 ```text
-starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu] | starnet seqname
+starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname
 ```
 
 Star removal: the external StarNet++ engine on the image or on a whole sequence
@@ -2843,7 +2843,7 @@ Also: `removestars`, `seqstarnet`, `starremoval`, `star_removal`.
 ## start_ls
 
 ```text
-start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files] [-maxfwhm=px] [-minround=r] [-minstars=n] [-weighted] [-filters] [-palette=natural|sho|hoo]
+start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-max] [-noreg] [-gradient_removal] [-watch_files] [-maxfwhm=px] [-minround=r] [-minstars=n] [-weighted] [-filters] [-palette=natural|sho|hoo]
 ```
 
 Start a live stacking session

@@ -180,7 +180,7 @@ pub fn child_title(parent: &str, suffix: &str) -> String {
     let mut t = parent.strip_suffix('*').unwrap_or(parent);
     if let Some(dot) = t.rfind('.') {
         let ext = t[dot + 1..].to_ascii_lowercase();
-        if ["fits", "fit", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "bmp"].contains(&ext.as_str()) {
+        if ["fits", "fit", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "webp", "bmp", "jxl"].contains(&ext.as_str()) {
             t = &t[..dot];
         }
     }
@@ -254,10 +254,10 @@ pub const MIN_WINDOW_HEIGHT: f32 = 350.0;
 fn min_window_size(kind: &WindowKind) -> [f32; 2] {
     match kind {
         WindowKind::Tool { command, .. } => crate::tstar_dialogs::min_size_for(command),
-        WindowKind::Stacking(_) => [700.0, 460.0],
+        WindowKind::Stacking(_) => [800.0, 460.0],
         WindowKind::PlanetStacking(_) => [740.0, 460.0],
-        WindowKind::Preprocessing(_) => [580.0, 440.0],
-        WindowKind::Registration(_) => [640.0, 460.0],
+        WindowKind::Preprocessing(_) => [860.0, 440.0],
+        WindowKind::Registration(_) => [800.0, 460.0],
         WindowKind::ScriptRunner(_) => [580.0, 440.0],
         WindowKind::Bundles(_) => [600.0, 420.0],
         WindowKind::Compare(_) => [760.0, 480.0],
@@ -543,7 +543,7 @@ const WINDOW_HELP_BROWSER: [&str; 2] = [
     "Double-click a folder to enter it, pick a file or type its name, then confirm.",
 ];
 const WINDOW_HELP_SETTINGS: [&str; 2] = [
-    "The preferences of the application: general options, display, paths and integrations on the left; updates, models and engine options on the right.",
+    "The preferences of the application: general options, paths of the programs, models, stacking defaults and engine.",
     "The changes take effect only when you press OK; Cancel discards them.",
 ];
 const WINDOW_HELP_MASK_PREVIEW: [&str; 2] = [
@@ -699,7 +699,7 @@ impl AstroTApp {
     /// have none.
     fn window_help_text(&self, kind: &WindowKind, title: &str) -> Option<String> {
         let section = match kind {
-            WindowKind::Stacking(_) => "Image Stacking",
+            WindowKind::Stacking(_) | WindowKind::Acquisition { .. } => "Image Stacking",
             WindowKind::Preprocessing(_) => "Image Calibration",
             WindowKind::Registration(_) => "Image Registration",
             WindowKind::Combine(_) => "Combine Channels",
@@ -1267,6 +1267,7 @@ impl AstroTApp {
             WindowKind::AnimExport(_) => self.anim_window_ui(ui, id),
             WindowKind::SpectralViewer(_) => self.spectral_viewer_ui(ui, id),
             WindowKind::IsophoteViewer(_) => self.isophote_viewer_ui(ui, id),
+            WindowKind::Acquisition { .. } => self.acquisition_ui(ui, id),
             WindowKind::About => self.about_ui(ui, id),
             WindowKind::Help => self.help_ui(ui, id),
             WindowKind::Welcome => self.welcome_ui(ui, id),
@@ -2335,6 +2336,7 @@ impl AstroTApp {
         if resp.clicked() || resp.drag_started() {
             self.state.activate(id);
         }
+        self.image_menu(&resp, id);
         // `ImageViewer::mouseMoveEvent`: over the image the pointer is a cross, a closed
         // hand while the drag pans. The tool modes below set their own pointer after this one.
         if resp.dragged() {
@@ -2676,14 +2678,59 @@ impl AstroTApp {
                     self.state.pixel_info = if img.channels() == 3 {
                         let v = |c| img.get(x, y, c).unwrap_or(0.0);
                         format!("x:{x} y:{y}  R:{:.4} G:{:.4} B:{:.4}", v(0), v(1), v(2))
-                    } else {
+                    } else if img.channels() == 1 {
                         format!("x:{x} y:{y}  K:{:.4}", img.get(x, y, 0).unwrap_or(0.0))
+                    } else {
+                        let all = (0..img.channels()).map(|c| format!("{}:{:.4}", c + 1, img.get(x, y, c).unwrap_or(0.0)));
+                        format!("x:{x} y:{y}  {}", all.collect::<Vec<_>>().join(" "))
                     };
                 }
             }
         } else if self.state.active == Some(id) {
             self.state.pixel_info.clear();
         }
+    }
+}
+
+impl AstroTApp {
+    /// The menu of a right click on an image: how it is shown, where it goes, and the two tools
+    /// that start from it.
+    fn image_menu(&mut self, resp: &egui::Response, id: u64) {
+        use crate::menus::UiAction;
+        if resp.secondary_clicked() {
+            self.state.activate(id);
+        }
+        const ROWS: [(&str, &str, &str); 6] = [
+            ("fit", "Fit to Screen", " (Ctrl+0)"),
+            ("zoom100", "Zoom 100%", " (Ctrl+1)"),
+            ("copy", "Copy Display Snapshot to Clipboard", ""),
+            ("save", "Save...", " (Ctrl+S)"),
+            ("crop", "Rotate & Crop", ""),
+            ("compare", "Compare Images...", ""),
+        ];
+        resp.context_menu(|ui| {
+            let texts: Vec<String> = ROWS.iter().map(|(_, text, keys)| format!("{}{keys}", crate::l10n::t(text))).collect();
+            Self::menu_width(ui, &texts.iter().map(String::as_str).collect::<Vec<_>>(), 0.0);
+            for ((name, ..), text) in ROWS.iter().zip(&texts) {
+                if matches!(*name, "copy" | "crop") {
+                    ui.separator();
+                }
+                let r = Self::menu_row(ui, text, true);
+                self.note_rect(&format!("image.menu.{name}"), r.rect);
+                if r.clicked() {
+                    self.state.activate(id);
+                    self.pending.push(match *name {
+                        "fit" => Pending::Ui(UiAction::FitToScreen),
+                        "zoom100" => Pending::Ui(UiAction::Zoom100),
+                        "copy" => Pending::Ui(UiAction::ClipboardSnapshot),
+                        "save" => Pending::Ui(UiAction::SaveFile),
+                        "crop" => Pending::OpenTool("crop_rotate".into()),
+                        _ => Pending::Ui(UiAction::CompareImages),
+                    });
+                    ui.close();
+                }
+            }
+        });
     }
 }
 

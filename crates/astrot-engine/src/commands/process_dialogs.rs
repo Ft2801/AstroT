@@ -304,7 +304,19 @@ fn align_with(
     let planes: Vec<Vec<f32>> = image.planes().map(<[f32]>::to_vec).collect();
     let warped =
         astrot_register::global::transform_planes(&planes, width, height, width, height, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
-    Ok(AlignFit { image: image.with_data(width, height, channels, warped.concat())?, matrix: hh, stars, messages })
+    let mut out = image.with_data(width, height, channels, warped.concat())?;
+    // The pixels lie on the grid of the reference now: its solution, when it has one, is the one
+    // of the result; without it the image's own solution follows the pixels.
+    let same_rows = reference.meta.display_top_down == image.meta.display_top_down && reference.height() == height;
+    match astrot_core::wcs::Wcs::from_meta(&reference.meta) {
+        Some(wcs) if same_rows => astrot_core::wcs::write(&mut out.meta, &wcs),
+        _ => {
+            let k = astrot_register::global::prepare_h(&hh, 1.0, height, height);
+            let m = [k[0], k[1], k[3], k[4]];
+            astrot_core::wcs::remap_pixels(&mut out.meta, m, [k[2] + 1.0 - m[0] - m[1], k[5] + 1.0 - m[2] - m[3]]);
+        }
+    }
+    Ok(AlignFit { image: out, matrix: hh, stars, messages })
 }
 
 /// The inverse of a 3x3 matrix, as the warp of the alignment applies it.
@@ -1121,8 +1133,8 @@ const SELECTIVE_KEYS: [&str; 9] = ["cyan", "magenta", "yellow", "red", "green", 
 
 fn parse_selective_color(args: &[String]) -> Result<Value> {
     let mut p = json!({
-        "huestart": opt_num(args, "huestart", 0.0)?,
-        "hueend": opt_num(args, "hueend", 360.0)?,
+        "huestart": opt_num(args, "huestart", 340.0)?,
+        "hueend": opt_num(args, "hueend", 20.0)?,
         "smoothness": opt_num(args, "smoothness", 10.0)?,
         "minchroma": opt_num(args, "minchroma", 0.05)?,
         "intensity": opt_num(args, "intensity", 1.0)?,
@@ -1254,6 +1266,8 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
 // ---- abe ---------------------------------------------------------------------------------
 
 pub(crate) fn parse_abe(args: &[String]) -> Result<Value> {
+    // The start values of the window, which are the ones of the engine.
+    let d = astrot_ops::AbeOptions::default();
     let int = |name: &str, default: f64| -> Result<i64> {
         Ok(match words::opt(args, name) {
             Some(v) => words::num(v, name)?.round() as i64,
@@ -1287,9 +1301,9 @@ pub(crate) fn parse_abe(args: &[String]) -> Result<Value> {
         }
     }
     Ok(json!({
-        "degree": int("degree", 4.0)?, "samples": int("samples", 20.0)?,
-        "down": int("down", 2.0)?, "patch": int("patch", 5.0)?, "normalize": normalize,
-        "rbf": switch("rbf", false)?, "smooth": smooth, "show_bg": switch("showbg", false)?,
+        "degree": int("degree", f64::from(d.degree))?, "samples": int("samples", f64::from(d.samples))?,
+        "down": int("down", f64::from(d.down))?, "patch": int("patch", f64::from(d.patch))?, "normalize": normalize,
+        "rbf": switch("rbf", d.rbf)?, "smooth": smooth, "show_bg": switch("showbg", false)?,
         "exclude": exclude,
     }))
 }
@@ -1298,12 +1312,13 @@ pub(crate) fn parse_abe(args: &[String]) -> Result<Value> {
 /// the field outside the exclusion polygons, the radial model of what it leaves, then subtracted
 /// with every channel brought back to the floor of the dimmest one by default, or shown.
 pub(crate) fn exec_abe(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let d = astrot_ops::AbeOptions::default();
     let opts = astrot_ops::AbeOptions {
-        degree: get_i(p, "degree", 4) as i32,
-        samples: get_i(p, "samples", 20) as i32,
-        down: get_i(p, "down", 2).max(1) as i32,
-        patch: get_i(p, "patch", 5) as i32,
-        rbf: get_b(p, "rbf", false),
+        degree: get_i(p, "degree", i64::from(d.degree)) as i32,
+        samples: get_i(p, "samples", i64::from(d.samples)) as i32,
+        down: get_i(p, "down", i64::from(d.down)).max(1) as i32,
+        patch: get_i(p, "patch", i64::from(d.patch)) as i32,
+        rbf: get_b(p, "rbf", d.rbf),
         smooth: get_f(p, "smooth", 1.0),
         normalize: get_b(p, "normalize", true),
         show_background: get_b(p, "show_bg", false),
@@ -1438,7 +1453,7 @@ fn parse_star_recomposition(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
         return Err(words::usage_err(
-            "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
+            "star_recomposition star_layer [-stretch=0] [-b=0] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
         ));
     };
     let mode = match words::opt(args, "mode").unwrap_or("ghs").to_ascii_lowercase().as_str() {
@@ -1474,14 +1489,14 @@ fn parse_star_recomposition(args: &[String]) -> Result<Value> {
         return Err(Error::param("ratio", "the blend ratio runs from 0 to 1"));
     }
     Ok(json!({
-        "file": file, "stretch": opt_num(args, "stretch", 0.0)?, "b": opt_num(args, "b", 0.5)?,
+        "file": file, "stretch": opt_num(args, "stretch", 0.0)?, "b": opt_num(args, "b", 0.0)?,
         "sp": opt_num(args, "sp", 0.0)?, "mode": mode, "color": color, "clip": clip, "blend": blend, "ratio": ratio,
     }))
 }
 
 /// `StarRecompositionRunner::run`: a generalised hyperbolic stretch of the star layer
 /// (only `D` is reachable from the process, the other parameters keep the defaults of the
-/// dialog: B 0.5, no symmetry point, no protection, no black point, channels independent) and
+/// dialog: B 0, no symmetry point, no protection, no black point, channels independent) and
 /// then a screen blend with the starless image, `a + b - a b` clamped to [0, 1]. The Add Stars
 /// tool of the reference suite is the same tool with two more controls (`_blend_add_stars`):
 /// Add (`a + b`) in place of Screen, and the blend ratio `r`, `(1 - r) a + r blend` clamped; at
@@ -1495,7 +1510,7 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let np = w * h;
     let (base_c, star_c) = (img.channels(), layer.channels());
     let out_c = base_c.max(star_c);
-    let (b, sp) = (get_f(p, "b", 0.5), get_f(p, "sp", 0.0));
+    let (b, sp) = (get_f(p, "b", 0.0), get_f(p, "sp", 0.0));
     let stretch = match get_i(p, "mode", 0) {
         0 => astrot_stretch::ght::StretchType::PayneNormal,
         1 => astrot_stretch::ght::StretchType::PayneInverse,
@@ -2827,7 +2842,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             aliases: &["add_stars"],
             ..s(
                 "star_recomposition",
-                "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
+                "star_recomposition star_layer [-stretch=0] [-b=0] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
                 "Star Recomposition: a stretched star layer blended back by screen or add at a ratio",
                 true,
                 parse_star_recomposition,
@@ -3106,8 +3121,8 @@ mod tests {
         let p = parse_selective_color(&words(&[])).expect("the defaults parse");
         assert_eq!(p["smoothness"], json!(10.0));
         assert_eq!(p["minchroma"], json!(0.05));
-        assert_eq!(p["huestart"], json!(0.0));
-        assert_eq!(p["hueend"], json!(360.0));
+        assert_eq!(p["huestart"], json!(340.0));
+        assert_eq!(p["hueend"], json!(20.0));
         assert_eq!(p["intensity"], json!(1.0));
         // and an explicit value still wins over the default
         let p = parse_selective_color(&words(&["-smoothness=0", "-minchroma=0"])).expect("the words parse");

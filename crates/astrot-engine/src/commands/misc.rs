@@ -290,6 +290,8 @@ fn exec_mirrorx_single(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if img.meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP") {
         return Ok(Outcome::msg("Image data is already bottom-up"));
     }
+    let h = img.height() as f64;
+    astrot_core::wcs::remap_pixels(&mut img.meta, [1.0, 0.0, 0.0, -1.0], [0.0, h + 1.0]);
     astrot_ops::mirror_x(&mut img);
     img.meta.set("ROWORDER", CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
     img.meta.push_history("TOP-DOWN mirror");

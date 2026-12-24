@@ -106,3 +106,23 @@ pub fn step_slider(
     let changed = r.changed() && user;
     (r, changed)
 }
+
+/// A five-pointed star, full or in outline.
+pub fn star(p: &egui::Painter, center: egui::Pos2, radius: f32, color: egui::Color32, full: bool) {
+    let at = |k: usize| {
+        let r = if k.is_multiple_of(2) { radius } else { radius * 0.42 };
+        let a = std::f32::consts::PI * (k as f32 / 5.0 - 0.5);
+        center + egui::Vec2::new(a.cos(), a.sin()) * r
+    };
+    if full {
+        // the points around the middle: a star is not convex
+        let inner: Vec<egui::Pos2> = (0..5).map(|k| at(2 * k + 1)).collect();
+        p.add(egui::Shape::convex_polygon(inner, color, egui::Stroke::NONE));
+        for k in 0..5 {
+            let tip = vec![at((2 * k + 9) % 10), at(2 * k), at(2 * k + 1)];
+            p.add(egui::Shape::convex_polygon(tip, color, egui::Stroke::NONE));
+        }
+    } else {
+        p.add(egui::Shape::closed_line((0..10).map(at).collect(), egui::Stroke::new(1.2, color)));
+    }
+}

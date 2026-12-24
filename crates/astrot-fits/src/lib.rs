@@ -42,7 +42,7 @@ mod siril_header;
 pub use siril_header::known_comment;
 pub mod tilecomp;
 
-pub use reader::{FitsImageReader, image_header_records};
+pub use reader::{FitsImageReader, image_header_records, image_sizes};
 
 pub use card::{format_card, parse_card, record_value_string};
 pub use tilecomp::{CompressPlan, CompressType, DitherMethod, read_zimage, write_zimage};

@@ -66,6 +66,7 @@ pub const LAYERS: &[(&str, u8)] = &[
 /// Same-layer dependencies that are allowed (processing crates reusing each other's kernels).
 const SAME_LAYER_OK: &[(&str, &str)] = &[
     // The loops on every core are shared by every compute crate, the statistics included.
+    ("astrot-core", "astrot-par"),
     ("astrot-stats", "astrot-par"),
     ("astrot-calib", "astrot-ops"),
     ("astrot-register", "astrot-ops"),

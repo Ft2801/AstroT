@@ -74,7 +74,6 @@ pub struct ApplyJob {
     /// The title of the new view the result opens in, the document left as it was (the reference
     /// `StarNetDialog`); `None` changes the document.
     pub new_view: Option<String>,
-    clears_mask: bool,
     before_mask: Option<Vec<f32>>,
 }
 
@@ -295,29 +294,6 @@ fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Imag
     }
 }
 
-/// Geometry transforms need to move the mask with the pixels. Until each mask transform is
-/// ported, clear it rather than applying stale weights in the wrong coordinates.
-fn changes_mask_geometry(command: &str) -> bool {
-    matches!(
-        command,
-        "crop"
-            | "crop_rotate"
-            // The consolidated geometry tools: the aliases of the old spellings all resolve to
-            // these two canonical names, so one entry per tool is enough.
-            | "mirror"
-            | "mirrorx"
-            | "mirrory"
-            | "rotate"
-            | "rotatepi"
-            | "rot90cw"
-            | "rot90ccw"
-            | "rot180"
-            | "binxy"
-            | "binning"
-            | "resample"
-    )
-}
-
 impl Session {
     pub fn new() -> Self {
         Self {
@@ -475,13 +451,12 @@ impl Session {
         let spec = self.engine.find(command).ok_or_else(|| Error::UnknownCommand(command.to_string()))?;
         let canon = spec.name.to_string();
         let params = &self.engine.with_alias_params(command, params)?;
-        let clears_mask = changes_mask_geometry(&canon);
         let (image, path, before_mask) = self.doc_mut(doc).map(|d| (d.image.clone(), d.path.clone(), d.mask.clone()))?;
         self.engine.image = Some(image);
         self.engine.image_path = path;
         self.engine.mask = before_mask.clone();
         self.engine.extra_views.clear();
-        Ok(ApplyJob { doc, canon, params: params.clone(), new_view: None, clears_mask, before_mask })
+        Ok(ApplyJob { doc, canon, params: params.clone(), new_view: None, before_mask })
     }
 
     /// The engine of the session handed to a worker thread for `job`; the session keeps a view of
@@ -499,7 +474,7 @@ impl Session {
     /// The second half of [`Session::apply`]: the new image replaces the one of the document, with
     /// an undo step and a history line, or the failure leaves the document as it was.
     pub fn finish_apply(&mut self, job: ApplyJob, result: Result<Outcome>) -> Result<Outcome> {
-        let ApplyJob { doc, canon, params, new_view, clears_mask, before_mask } = job;
+        let ApplyJob { doc, canon, params, new_view, before_mask } = job;
         let new_image = self.engine.image.take();
         let next_mask = self.engine.mask.clone();
         let extra = std::mem::take(&mut self.engine.extra_views);
@@ -532,7 +507,7 @@ impl Session {
         };
         if let Some(new_image) = new_image {
             let next_mask = match next_mask {
-                Some(mask) if !clears_mask && mask.len() == new_image.pixel_count() => Some(mask),
+                Some(mask) if mask.len() == new_image.pixel_count() => Some(mask),
                 Some(_) => {
                     out.messages
                         .push("Mask dropped: the operation changes the image geometry, so the mask of the previous frame no longer covers these pixels.".into());
@@ -542,7 +517,9 @@ impl Session {
             };
             let d = self.doc_mut(doc)?;
             let mut new_image = new_image;
+            // With `-mask` the engine has blended already.
             if TSTAR_MASK_BLEND.contains(&canon.as_str())
+                && params.get("mask") != Some(&Value::Bool(true))
                 && let Some(mask) = before_mask.as_deref()
             {
                 blend_result(&mut new_image, &d.image, mask);
@@ -867,7 +844,8 @@ impl Session {
         if p.exists() || p.extension().is_some() {
             return p;
         }
-        for ext in [self.engine.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"] {
+        for ext in [self.engine.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"]
+        {
             let c = p.with_extension(ext);
             if c.exists() {
                 return c;
@@ -1165,9 +1143,8 @@ mod tests {
         assert_eq!(s.doc(first).unwrap().mask.as_ref().unwrap(), &before_mask);
         s.redo(first).unwrap();
         assert_eq!(s.doc(first).unwrap().mask.as_ref().unwrap(), &inverted);
-        let geometry = s.apply(first, "rot180", &json!({ "turn": "180" })).unwrap();
-        assert!(s.doc(first).unwrap().mask.is_none(), "a mask is not left at stale coordinates after a geometry operation");
-        assert!(geometry.messages.iter().any(|message| message.contains("Mask dropped")));
+        s.apply(first, "rot180", &json!({ "turn": "180" })).unwrap();
+        assert_eq!(&s.doc(first).unwrap().mask.as_ref().unwrap()[..4], &[0.0, 0.5, 0.75, 1.0], "the mask turns with the pixels");
         s.undo(first).unwrap();
         assert_eq!(s.doc(first).unwrap().mask.as_ref().unwrap(), &inverted, "undo restores the source mask with the pixels");
 

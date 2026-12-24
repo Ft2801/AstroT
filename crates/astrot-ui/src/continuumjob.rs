@@ -84,6 +84,10 @@ fn run_passes(engine: &mut Engine, id: u64, passes: Vec<Pass>) -> Made {
             let _ = std::fs::remove_file(&path);
             let out = match result {
                 Ok(out) => out,
+                Err(astrot_core::Error::Cancelled) => {
+                    made.error = Some(crate::linejobs::STOPPED.into());
+                    return Ok(());
+                }
                 Err(e) => {
                     made.error = Some(format!("{label}: {e}"));
                     return Ok(());
@@ -120,11 +124,13 @@ impl AstroTApp {
             self.continuum_done(ctx, window, made);
             return;
         }
+        astrot_core::stop::clear();
         let mut engine = self.session.lend_engine();
         let (tx, rx) = channel();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("astrot-continuum".into()).spawn(move || {
-            let made = run_passes(&mut engine, window, passes);
+            let made = astrot_core::stop::run(|| run_passes(&mut engine, window, passes))
+                .unwrap_or_else(|| Made { error: Some(crate::linejobs::STOPPED.into()), ..Made::default() });
             let _ = tx.send((engine, made));
             repaint.request_repaint();
         });

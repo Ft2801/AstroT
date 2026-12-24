@@ -128,7 +128,7 @@ fn exec_pedestal(e: &mut Engine, p: &Value) -> Result<Outcome> {
 /// `Convolution with the built-in elliptical Gaussian PSF (the engine Convo/Deconvo "convo" side):
 /// radius, kurtosis, aspect and rotation of the kernel.`
 fn parse_convo(args: &[String]) -> Result<Value> {
-    let mut radius = 3.0f64;
+    let mut radius = 5.0f64;
     let mut kurtosis = 2.0f64;
     let mut aspect = 1.0f64;
     let mut rotation = 0.0f64;
@@ -385,7 +385,11 @@ fn parse_deconv_unified(args: &[String]) -> Result<Value> {
         "-ls_angular=",
     ];
     let no_method = !args.iter().any(|a| a.starts_with("-method="));
-    if args.iter().any(|a| a.starts_with("-psf_source="))
+    // Without a method the command runs what the window opens on, Richardson-Lucy on a parametric
+    // PSF; a sigma, or the old spelling of the iterations, asks for the Gaussian kernel.
+    let gaussian = args.iter().any(|a| a.starts_with("-sigma=") || a.starts_with("-iterations="));
+    if (no_method && !gaussian)
+        || args.iter().any(|a| a.starts_with("-psf_source="))
         || (no_method && args.iter().any(|a| WINDOW_ONLY.iter().any(|k| a.starts_with(k))))
     {
         return parse_deconv_window(args);
@@ -461,8 +465,14 @@ fn flatten_named(key: &str, value: &str, sub: Value) -> Value {
 /// The line of the Convolution / Deconvolution window: the algorithm, the PSF source and the rows of
 /// every kernel, each under its own name (`-alpha=`, `-wiener_alpha=`, `-vc_iters=`...).
 fn parse_deconv_window(args: &[String]) -> Result<Value> {
-    let mut out = serde_json::Map::new();
-    out.insert("mul".into(), json!(false));
+    let Value::Object(mut out) = json!({
+        "method": "rl", "psf_source": "parametric", "psf_radius": 3.0, "psf_kurtosis": 2.0, "psf_aspect": 1.0,
+        "psf_rotation": 0.0, "iters": 10, "sigma": 2.0, "alpha": 3000.0, "reg": "none", "mul": false, "gdstep": 0.0003,
+        "sb_iters": 1, "wiener_alpha": 500.0, "vc_iters": 10, "relax": 1.0, "ls_radial": 0.0, "ls_angular": 1.0,
+        "ls_op": "divide", "ls_blend": "softlight", "strength": 1.0,
+    }) else {
+        return Err(Error::param("deconv", "bad parameters"));
+    };
     for a in args {
         if a == "-mul" {
             out.insert("mul".into(), json!(true));
@@ -1355,13 +1365,17 @@ mod tests {
         assert_ne!(e.image.as_ref().unwrap().data(), src.data(), "the frame was rotated");
         assert!(e.image.as_ref().unwrap().width() > 0 && e.image.as_ref().unwrap().height() > 0);
 
-        let mut e = Engine::new();
-        e.image = Some(rgb_image(7, 12, 10));
-        let src = e.image.as_ref().unwrap().clone();
-        e.exec_line("rot90cw").expect("the alias of the quarter turn");
-        let expected = astrot_ops::rotate90_cw(&src).unwrap();
-        assert_eq!(e.image.as_ref().unwrap().data(), expected.data());
-        assert_eq!(e.image.as_ref().unwrap().width(), src.height(), "a quarter turn swaps the sides");
+        // Clockwise as shown: a frame with its first row at the bottom turns the other way in memory.
+        for top_down in [true, false] {
+            let mut e = Engine::new();
+            let mut src = rgb_image(7, 12, 10);
+            src.meta.display_top_down = top_down;
+            e.image = Some(src.clone());
+            e.exec_line("rot90cw").expect("the alias of the quarter turn");
+            let expected = if top_down { astrot_ops::rotate90_cw(&src) } else { astrot_ops::rotate90_ccw(&src) }.unwrap();
+            assert_eq!(e.image.as_ref().unwrap().data(), expected.data());
+            assert_eq!(e.image.as_ref().unwrap().width(), src.height(), "a quarter turn swaps the sides");
+        }
     }
 
     /// The PSF window measures the star picked on it, and refuses a point outside the frame.

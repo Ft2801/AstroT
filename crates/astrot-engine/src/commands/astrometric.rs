@@ -219,7 +219,15 @@ impl TanWcs {
             let pc = [get("PC1_1").unwrap_or(1.0), get("PC1_2").unwrap_or(0.0), get("PC2_1").unwrap_or(0.0), get("PC2_2").unwrap_or(1.0)];
             return Self::new(crpix, crval, [c1, c2], pc);
         }
-        let cd = [get("CD1_1")?, get("CD1_2")?, get("CD2_1")?, get("CD2_2")?];
+        // an element that is not written is zero, when another one is
+        let cd = ["CD1_1", "CD1_2", "CD2_1", "CD2_2"].map(get);
+        if cd.iter().all(Option::is_none) {
+            return None;
+        }
+        let cd = cd.map(|v| v.unwrap_or(0.0));
+        if cd[0] * cd[3] - cd[1] * cd[2] == 0.0 {
+            return None;
+        }
         let (cdelt, pc) = decompose_cd(&cd);
         Self::new(crpix, crval, cdelt, pc)
     }

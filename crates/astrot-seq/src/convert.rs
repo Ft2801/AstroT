@@ -335,6 +335,8 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     let mut first_out = None;
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
     let staged = stage_colliding_inputs(&files, &crate::parx::map_collect(&dests[..], |(_, d)| d.clone()))?;
+    // the inputs have a temporary name until the end
+    let _hold = staged.is_some().then(astrot_core::stop::hold);
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("Converting files", 0.0);
     // The frames are placed by parallel workers, as the conversion of the reference; the report
@@ -394,7 +396,7 @@ fn succeeded(n: usize) -> String {
 /// source path.
 /// `test_if_symlink_is_ok`: symbolic links ask for the Developer Mode on Windows.
 #[cfg(windows)]
-fn symlinks_allowed() -> bool {
+pub fn symlinks_allowed() -> bool {
     use std::os::windows::process::CommandExt;
     static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -407,8 +409,9 @@ fn symlinks_allowed() -> bool {
     })
 }
 
+/// Symbolic links are always there on this system.
 #[cfg(not(windows))]
-fn symlinks_allowed() -> bool {
+pub fn symlinks_allowed() -> bool {
     true
 }
 
@@ -790,6 +793,8 @@ fn run_raw(
     messages.push(format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" }));
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
     let staged = stage_colliding_inputs(files, &crate::parx::map_collect(&dests[..], |(_, d)| d.clone()))?;
+    // the inputs have a temporary name until the end
+    let _hold = staged.is_some().then(astrot_core::stop::hold);
     // Every file is decoded and saved by its own worker, as the conversion of the reference runs
     // on all the cores; the report and the log keep the order of the files.
     {

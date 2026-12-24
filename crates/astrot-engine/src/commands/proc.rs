@@ -120,6 +120,7 @@ pub(crate) fn run_live_watch(
         push(&buf, &mut lines, cr);
         lines
     });
+    let stop = astrot_core::stop::token();
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -130,6 +131,13 @@ pub(crate) fn run_live_watch(
                     let _ = child.wait();
                     let _ = pump.join();
                     return Err(timed_out());
+                }
+                if stop.requested() {
+                    astrot_core::children::stop(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = pump.join();
+                    return Err(Error::Cancelled);
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }

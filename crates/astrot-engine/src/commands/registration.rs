@@ -1118,7 +1118,8 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 || w.starts_with("-layer=")
                 || **w == "-selected"
         })
-        .cloned()
+        // the frames left out of the registration stay out of the drizzle
+        .map(|w| if w == "-selected" { "-filter-incl".to_string() } else { w.clone() })
         .collect();
     if o.two_pass {
         messages.push("Registration: processing using method: Two-Pass Global Star Alignment (deep-sky)".into());
@@ -1591,9 +1592,11 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 || w.starts_with("-flat=")
                 || w.starts_with("-scale=")
                 || w.starts_with("-layer=")
-                || w == "-selected"
             {
                 words2.push(w.clone());
+            } else if w == "-selected" {
+                // the frames left out of the registration stay out of the drizzle
+                words2.push("-filter-incl".into());
             }
         }
         words2.push(format!("-prefix={}", o.prefix));
@@ -2986,6 +2989,15 @@ mod tests {
         assert!(!seq.is_drizzle, "the input sequence keeps drizzle 0 on its S line");
         assert!(load_sequence(&e, "r_stars").unwrap().is_drizzle, "the output sequence carries the drizzle flag");
         assert!(seq.regparam[0].is_some(), "the registration data of the two-pass flow is kept");
+        // with one or two passes, a frame left out by `-selected` is not drizzled either
+        e.exec_line("unselect stars 4 4").unwrap();
+        for (prefix, pass) in [("a_", None), ("b_", Some("-2pass"))] {
+            let mut args =
+                vec!["stars".to_string(), "-drizzle".into(), "-selected".into(), "-minpairs=4".into(), format!("-prefix={prefix}")];
+            args.extend(pass.map(String::from));
+            exec_register(&mut e, &parse_register(&args).unwrap()).expect("register -drizzle -selected");
+            assert_eq!(load_sequence(&e, &format!("{prefix}stars")).unwrap().number, 3, "{prefix}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

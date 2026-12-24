@@ -124,7 +124,7 @@ view.refresh();",
         desc: r"Generalised Hyperbolic Stretch - flexible non-linear histogram transform.",
         props: &[
             Prop { name: r"D", ty: r"D", dflt: r"0.0" },
-            Prop { name: r"B", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"B", ty: r"D", dflt: r"0.0" },
             Prop { name: r"SP", ty: r"D", dflt: r"0.0" },
             Prop { name: r"LP", ty: r"D", dflt: r"0.0" },
             Prop { name: r"HP", ty: r"D", dflt: r"1.0" },
@@ -188,7 +188,7 @@ view.refresh();",
         props: &[
             Prop { name: r"stretchFactor", ty: r"D", dflt: r"1.0" },
             Prop { name: r"blackPoint", ty: r"D", dflt: r"0.0" },
-            Prop { name: r"humanLuminance", ty: r"B", dflt: r"true" },
+            Prop { name: r"humanLuminance", ty: r"B", dflt: r"false" },
         ],
         example: r"var a = new ArcsinhStretch();
 a.stretchFactor = 100; a.blackPoint = 0.01;
@@ -217,7 +217,7 @@ view.refresh();",
         cmd: r"star_stretch",
         desc: r"Specialized non-linear growth pipeline for star images.",
         props: &[
-            Prop { name: r"stretchAmount", ty: r"D", dflt: r"1.0" },
+            Prop { name: r"stretchAmount", ty: r"D", dflt: r"5.0" },
             Prop { name: r"colorBoost", ty: r"D", dflt: r"1.0" },
             Prop { name: r"scnr", ty: r"B", dflt: r"false" },
         ],
@@ -232,7 +232,7 @@ view.refresh();",
         desc: r"Removes magenta halos from stars.",
         props: &[
             Prop { name: r"amount", ty: r"D", dflt: r"0.5" },
-            Prop { name: r"threshold", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"threshold", ty: r"D", dflt: r"0.1" },
             Prop { name: r"withStarMask", ty: r"B", dflt: r"false" },
         ],
         example: r"var m = new MagentaCorrection();
@@ -256,8 +256,8 @@ view.refresh();",
         desc: r"AI-powered background extraction and advanced noise reduction.",
         props: &[
             Prop { name: r"isDenoise", ty: r"B", dflt: r"false" },
-            Prop { name: r"strength", ty: r"D", dflt: r"0.5" },
-            Prop { name: r"smoothing", ty: r"D", dflt: r"1" },
+            Prop { name: r"strength", ty: r"D", dflt: r"0.1" },
+            Prop { name: r"smoothing", ty: r"D", dflt: r"0.1" },
             Prop { name: r"aiVersion", ty: r"S", dflt: "\"Latest (auto)\"" },
             Prop { name: r"useGpu", ty: r"B", dflt: r"true" },
         ],
@@ -274,7 +274,6 @@ gx.executeOn(view.image);",
             Prop { name: r"isLinear", ty: r"B", dflt: r"true" },
             Prop { name: r"generateMask", ty: r"B", dflt: r"false" },
             Prop { name: r"upsample", ty: r"D", dflt: r"1.0" },
-            Prop { name: r"useGpu", ty: r"B", dflt: r"true" },
         ],
         example: r"var sn = new StarNet();
 sn.stride = 256; sn.generateMask = true;
@@ -311,7 +310,7 @@ cc.executeOn(view.image);",
             Prop { name: r"strength", ty: r"D", dflt: r"1.0" },
             Prop { name: r"modelPath", ty: r"S", dflt: "\"\"" },
             Prop { name: r"patchSize", ty: r"I", dflt: r"512" },
-            Prop { name: r"overlap", ty: r"I", dflt: r"32" },
+            Prop { name: r"overlap", ty: r"I", dflt: r"64" },
             Prop { name: r"provider", ty: r"I", dflt: r"3" },
         ],
         example: r"var rar = new RAR();
@@ -348,17 +347,17 @@ view.refresh();",
         cmd: r"abe",
         desc: r"Automatic Background Extraction - removes gradients from the image.",
         props: &[
-            Prop { name: r"degree", ty: r"I", dflt: r"4" },
-            Prop { name: r"samples", ty: r"I", dflt: r"20" },
-            Prop { name: r"down", ty: r"I", dflt: r"2" },
-            Prop { name: r"patch", ty: r"I", dflt: r"5" },
-            Prop { name: r"rbf", ty: r"B", dflt: r"false" },
-            Prop { name: r"smooth", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"degree", ty: r"I", dflt: r"2" },
+            Prop { name: r"samples", ty: r"I", dflt: r"100" },
+            Prop { name: r"down", ty: r"I", dflt: r"4" },
+            Prop { name: r"patch", ty: r"I", dflt: r"15" },
+            Prop { name: r"rbf", ty: r"B", dflt: r"true" },
+            Prop { name: r"smooth", ty: r"D", dflt: r"1.0" },
             Prop { name: r"normalize", ty: r"B", dflt: r"true" },
         ],
         example: r"var p = new ABE();
-p.degree = 4;
-p.samples = 20;
+p.degree = 2;
+p.samples = 100;
 p.executeOn(view.image);",
     },
     ProcSpec {
@@ -366,14 +365,14 @@ p.executeOn(view.image);",
         cmd: r"cbe",
         desc: r"Catalog Background Extraction.",
         props: &[
-            Prop { name: r"survey", ty: r"S", dflt: "\"CDS/P/DSS2/color\"" },
-            Prop { name: r"scale", ty: r"I", dflt: r"128" },
+            Prop { name: r"survey", ty: r"S", dflt: "\"CDS/P/DSS2/red\"" },
+            Prop { name: r"scale", ty: r"I", dflt: r"256" },
             Prop { name: r"protectStars", ty: r"B", dflt: r"true" },
             Prop { name: r"gradientMap", ty: r"B", dflt: r"false" },
         ],
         example: r"var p = new CBE();
 p.survey = 'CDS/P/DSS2/color';
-p.scale = 128;
+p.scale = 256;
 p.executeOn(view.image);",
     },
     ProcSpec {
@@ -399,11 +398,11 @@ view.refresh();",
             Prop { name: r"bFilter", ty: r"S", dflt: "\"(None)\"" },
             Prop { name: r"lpFilter1", ty: r"S", dflt: "\"(None)\"" },
             Prop { name: r"lpFilter2", ty: r"S", dflt: "\"(None)\"" },
-            Prop { name: r"bgMethod", ty: r"S", dflt: "\"Simple\"" },
+            Prop { name: r"bgMethod", ty: r"S", dflt: "\"None\"" },
             Prop { name: r"sepThreshold", ty: r"D", dflt: r"5" },
             Prop { name: r"maxStars", ty: r"I", dflt: r"300" },
             Prop { name: r"gaiaFallback", ty: r"B", dflt: r"true" },
-            Prop { name: r"useFullMatrix", ty: r"B", dflt: r"true" },
+            Prop { name: r"useFullMatrix", ty: r"B", dflt: r"false" },
             Prop { name: r"linearMode", ty: r"B", dflt: r"true" },
             Prop { name: r"runGradient", ty: r"B", dflt: r"false" },
             Prop { name: r"gradientMethod", ty: r"S", dflt: "\"poly3\"" },
@@ -433,10 +432,10 @@ p.executeOn(view.image);",
         cmd: r"selective_color",
         desc: r"Hue-targeted colour adjustment.",
         props: &[
-            Prop { name: r"hueStart", ty: r"D", dflt: r"0" },
-            Prop { name: r"hueEnd", ty: r"D", dflt: r"30" },
-            Prop { name: r"smoothness", ty: r"D", dflt: r"1" },
-            Prop { name: r"minChroma", ty: r"D", dflt: r"0" },
+            Prop { name: r"hueStart", ty: r"D", dflt: r"340" },
+            Prop { name: r"hueEnd", ty: r"D", dflt: r"20" },
+            Prop { name: r"smoothness", ty: r"D", dflt: r"10" },
+            Prop { name: r"minChroma", ty: r"D", dflt: r"0.05" },
             Prop { name: r"intensity", ty: r"D", dflt: r"1" },
             Prop { name: r"invert", ty: r"B", dflt: r"false" },
             Prop { name: r"cyan", ty: r"I", dflt: r"0" },
@@ -472,7 +471,7 @@ view.refresh();",
         id: r"Debayer",
         cmd: r"debayer",
         desc: r"Debayer (demosaic) a raw Bayer-pattern image to RGB.",
-        props: &[Prop { name: r"pattern", ty: r"S", dflt: "\"RGGB\"" }, Prop { name: r"method", ty: r"I", dflt: r"0" }],
+        props: &[Prop { name: r"pattern", ty: r"S", dflt: "\"AUTO\"" }, Prop { name: r"method", ty: r"I", dflt: r"4" }],
         example: r"var p = new Debayer();
 p.pattern = 'RGGB'; p.method = 1;
 p.executeOn(view.image);",
@@ -563,7 +562,7 @@ p.executeOn(view.image);",
         props: &[
             Prop { name: r"raHint", ty: r"D", dflt: r"0" },
             Prop { name: r"decHint", ty: r"D", dflt: r"0" },
-            Prop { name: r"radius", ty: r"D", dflt: r"5" },
+            Prop { name: r"radius", ty: r"D", dflt: r"4" },
             Prop { name: r"pixelScale", ty: r"D", dflt: r"0" },
         ],
         example: r"var p = new PlateSolving();
@@ -574,7 +573,7 @@ p.executeOn(view.image);",
         id: r"Upscale",
         cmd: r"resample",
         desc: r"Resample the image: nearest, bilinear, bicubic or Lanczos4.",
-        props: &[Prop { name: r"factor", ty: r"D", dflt: r"2.0" }, Prop { name: r"method", ty: r"I", dflt: r"1" }],
+        props: &[Prop { name: r"factor", ty: r"D", dflt: r"2.0" }, Prop { name: r"method", ty: r"I", dflt: r"3" }],
         example: r"var p = new Upscale();
 p.factor = 2;
 p.executeOn(view.image);",
@@ -632,19 +631,19 @@ p.executeOn(view.image);",
         desc: r"Add synthetic diffraction spikes to bright stars.",
         props: &[
             Prop { name: r"quantity", ty: r"I", dflt: r"4" },
-            Prop { name: r"angle", ty: r"D", dflt: r"0" },
-            Prop { name: r"length", ty: r"D", dflt: r"100" },
+            Prop { name: r"angle", ty: r"D", dflt: r"45" },
+            Prop { name: r"length", ty: r"D", dflt: r"300" },
             Prop { name: r"spikeWidth", ty: r"D", dflt: r"1" },
             Prop { name: r"globalScale", ty: r"D", dflt: r"1" },
-            Prop { name: r"intensity", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"intensity", ty: r"D", dflt: r"1" },
             Prop { name: r"colorSaturation", ty: r"D", dflt: r"1" },
             Prop { name: r"hueShift", ty: r"D", dflt: r"0" },
-            Prop { name: r"secondaryIntensity", ty: r"D", dflt: r"0" },
-            Prop { name: r"secondaryLength", ty: r"D", dflt: r"50" },
+            Prop { name: r"secondaryIntensity", ty: r"D", dflt: r"0.3" },
+            Prop { name: r"secondaryLength", ty: r"D", dflt: r"120" },
             Prop { name: r"secondaryOffset", ty: r"D", dflt: r"45" },
             Prop { name: r"enableHalo", ty: r"B", dflt: r"false" },
             Prop { name: r"haloIntensity", ty: r"D", dflt: r"0.5" },
-            Prop { name: r"haloScale", ty: r"D", dflt: r"10" },
+            Prop { name: r"haloScale", ty: r"D", dflt: r"5" },
         ],
         example: r"var p = new AstroSpike();
 p.quantity = 4; p.length = 100;
@@ -666,8 +665,8 @@ p.executeOn(view.image);",
         props: &[
             Prop { name: r"scenario", ty: r"I", dflt: r"0" },
             Prop { name: r"mode", ty: r"I", dflt: r"1" },
-            Prop { name: r"shadowBoost", ty: r"D", dflt: r"0.0" },
-            Prop { name: r"highlights", ty: r"D", dflt: r"0.0" },
+            Prop { name: r"shadowBoost", ty: r"D", dflt: r"0.25" },
+            Prop { name: r"highlights", ty: r"D", dflt: r"1.0" },
         ],
         example: r"var p = new NarrowbandNormalization();
 p.scenario = 0;
@@ -692,7 +691,7 @@ p.executeOn(view.image);",
         id: r"MultiscaleDecomp",
         cmd: r"multiscale_decomp",
         desc: r"Multi-scale wavelet decomposition and reconstruction.",
-        props: &[Prop { name: r"layers", ty: r"I", dflt: r"5" }, Prop { name: r"detailAmount", ty: r"D", dflt: r"1.0" }],
+        props: &[Prop { name: r"layers", ty: r"I", dflt: r"4" }, Prop { name: r"detailAmount", ty: r"D", dflt: r"1.0" }],
         example: r"var p = new MultiscaleDecomp();
 p.layers = 5;
 p.executeOn(view.image);",
@@ -1396,8 +1395,8 @@ view.refresh();",
         ],
         methods: &[],
         example: r"var p = new ABE();
-p.degree = 4;
-p.samples = 20;
+p.degree = 2;
+p.samples = 100;
 p.executeOn(view.image);",
     },
     ApiEntry {
@@ -1586,7 +1585,10 @@ p.executeOn(view.image);",
         name: r"Debayer",
         desc: r"Debayer (demosaic) a raw Bayer-pattern image to RGB.",
         ty: r"process",
-        props: &[(r"pattern", r"Bayer pattern string ('RGGB', 'BGGR', 'GRBG', 'GBRG')."), (r"method", r"0=Bilinear, 1=VNG, 2=AHD, 3=PPG.")],
+        props: &[
+            (r"pattern", r"Bayer pattern string ('RGGB', 'BGGR', 'GRBG', 'GBRG')."),
+            (r"method", r"0=Bilinear, 1=VNG, 2=AHD, 3=PPG, 4=Edge-aware."),
+        ],
         methods: &[],
         example: r"var p = new Debayer();
 p.pattern = 'RGGB'; p.method = 1;

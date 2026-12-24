@@ -194,7 +194,7 @@ fn run_tool_in(folder: Option<&Path>, program: &str, args: &[String], timeout_ms
 /// catch the error. Restart the complete external operation once on CPU, after
 /// the caller removes any partial result. Keep both errors if CPU also fails.
 fn run_with_cpu_retry<T>(gpu: bool, label: &str, run: impl FnMut(bool) -> Result<T>) -> Result<(T, Option<String>)> {
-    match super::gpu_retry::attempt(gpu, run) {
+    match super::gpu_retry::attempt(gpu, |e| matches!(e, Error::Cancelled), run) {
         Ok((value, first)) => {
             Ok((value, first.map(|e| format!("WARNING: {label} GPU attempt failed; restarted on CPU. First error: {e}"))))
         }
@@ -218,8 +218,8 @@ fn remove_partial(path: &Path) -> Result<()> {
 // ----------------------------------------------------------------- starnet
 
 /// `JSStarNetProcess`: star removal with StarNet++. `-nostretch` sends the data as it is
-/// instead of applying the auto-stretch on linear input. The external program controls its own
-/// GPU; `-cpu` and process-level fallback require a separately configured CPU-only executable.
+/// instead of applying the auto-stretch on linear input. The external program uses
+/// the graphics card, or the processor when there is none.
 /// The one star-removal tool. `-method=net` runs the external StarNet++ binary and
 /// `-method=sequence` the same removal over a whole sequence.
 fn parse_starnet_unified(args: &[String]) -> Result<Value> {
@@ -271,7 +271,6 @@ fn flatten(head: Value, sub: Value) -> Value {
 fn parse_starnet(args: &[String]) -> Result<Value> {
     let linear = !words::flag(args, "nostretch");
     let mask = words::flag(args, "mask");
-    let gpu = !words::flag(args, "cpu");
     let stride = opt_int(args, "stride", 256)?;
     // The engine `-upscale` is the 2x enlargement; `-upsample=` gives the factor itself.
     let upsample = if words::flag(args, "upscale") { 2.0 } else { opt_num(args, "upsample", 1.0)? };
@@ -279,9 +278,24 @@ fn parse_starnet(args: &[String]) -> Result<Value> {
         return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
     }
     if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu]"));
+        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask]"));
     }
-    Ok(json!({ "linear": linear, "mask": mask, "gpu": gpu, "stride": stride, "upsample": upsample }))
+    // The files a script reads after this line: `starless_<name>` and `starmask_<name>`.
+    let files = if words::flag(args, "nostarmask") { "starless" } else { "both" };
+    Ok(json!({ "linear": linear, "mask": mask, "stride": stride, "upsample": upsample, "files": files }))
+}
+
+/// Writes `image` in the working folder as `<prefix><name of the loaded file>`; an image that comes
+/// from no file has no name to give.
+fn save_beside(e: &mut Engine, prefix: &str, image: Image) -> Result<Vec<String>> {
+    let Some(stem) = e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()) else {
+        return Ok(Vec::new());
+    };
+    let (shown, path) = (e.image.replace(image), e.image_path.clone());
+    let saved = e.exec_json("save", &json!({ "path": format!("{prefix}{stem}") }));
+    e.image = shown;
+    e.image_path = path;
+    Ok(saved?.messages)
 }
 
 /// The limits of the StarNet scale factor (the engine `-upscale` is 2).
@@ -295,30 +309,14 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if !(upsample.is_finite() && (MIN_UPSAMPLE..=MAX_UPSAMPLE).contains(&upsample)) {
         return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
     }
-    let cpu_exe = tool_path(e, "core.starnet_cpu_exe", "ASTROT_STARNET_CPU_EXE").and_then(|x| match check_program(&x, Program::StarNet) {
-        ProgramPath::Ready(p) => Some(p.to_string_lossy().into_owned()),
-        _ => None,
-    });
     let mut messages: Vec<String> = Vec::new();
-    let mut gpu = get_b(p, "gpu", true);
-    let mut gpu_exe = None;
-    if gpu {
-        match resolve_program(tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE").as_deref(), Program::StarNet) {
-            Ok((exe, note)) => {
-                messages.extend(note);
-                gpu_exe = Some(exe);
-            }
-            // the CPU-only program, when it is the one configured, does the work
-            Err(_) if cpu_exe.is_some() => gpu = false,
-            Err(problem) => return Err(Error::param("starnet", problem)),
+    let program = match resolve_program(tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE").as_deref(), Program::StarNet) {
+        Ok((exe, note)) => {
+            messages.extend(note);
+            exe
         }
-    }
-    if !gpu && cpu_exe.is_none() {
-        return Err(Error::param(
-            "starnet",
-            "A CPU-only StarNet executable is required for -cpu. Configure it in Settings or ASTROT_STARNET_CPU_EXE.",
-        ));
-    }
+        Err(problem) => return Err(Error::param("starnet", problem)),
+    };
 
     let img = e.image()?;
     let (ow, oh, oc) = (img.width(), img.height(), img.channels());
@@ -383,26 +381,15 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     astrot_io::write_tiff_words(&input_file, run_w, run_h, 3, &export_words)?;
 
     messages.push("Running StarNet++...".into());
-    // The legacy StarNet CLI has no portable CPU switch. Only a separately
-    // configured CPU-only executable can implement a reliable process retry.
     let converter = bridge_script("starnet_converter.py").ok_or_else(|| Error::param("starnet", "Converter script not found."))?;
     let raw_output = dir.path().join("starnet_output.raw");
     let python = python_exe(e)?;
     let expected_rgb = run_w * run_h * 3 * 4;
     let expected_mono = run_w * run_h * 4;
-    let run = |use_gpu: bool| {
+    let program = &program;
+    let run = || {
         remove_partial(&output_file)?;
         remove_partial(&raw_output)?;
-        let program = if use_gpu {
-            gpu_exe.as_ref().ok_or_else(|| Error::param("starnet", "GPU/default StarNet executable not configured."))?
-        } else {
-            cpu_exe.as_ref().ok_or_else(|| {
-                Error::param(
-                    "starnet",
-                    "CPU retry requires a separately configured CPU-only StarNet executable in Settings or ASTROT_STARNET_CPU_EXE.",
-                )
-            })?
-        };
         let args = ai_tools::starnet_args_for_executable(program, &input_file.to_string_lossy(), &output_file.to_string_lossy(), stride);
         // the older StarNet reads its weights from the current folder: it starts from its own
         let home = Path::new(program).parent().filter(|d| d.is_dir());
@@ -428,12 +415,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         Ok((log, bytes))
     };
-    // A second attempt on the CPU only when there is a program for it: its absence would cover
-    // the error of the first one.
-    let ((log, bytes), warning) = if gpu && cpu_exe.is_none() { (run(true)?, None) } else { run_with_cpu_retry(gpu, "StarNet", run)? };
-    if let Some(warning) = warning {
-        messages.push(warning);
-    }
+    let (log, bytes) = run()?;
     messages.extend(log);
     let c = if bytes.len() == expected_rgb {
         3
@@ -486,9 +468,19 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             messages.push("ERR: Dimension mismatch for mask.".into());
         }
     }
+    let files = p.get("files").and_then(Value::as_str).unwrap_or_default();
+    if files == "both" && out.len() == interleaved.len() {
+        let mut stars = e.image()?.clone();
+        stars.replace_data(ow, oh, oc, Image::from_interleaved(ow, oh, oc, &ai_tools::star_mask(&interleaved, &out))?.into_data())?;
+        messages.extend(save_beside(e, "starmask_", stars)?);
+    }
     let out = Image::from_interleaved(ow, oh, out_c, &out)?;
     let img = e.image_mut()?;
     img.replace_data(ow, oh, out_c, out.into_data())?;
+    if !files.is_empty() {
+        let starless = e.image()?.clone();
+        messages.extend(save_beside(e, "starless_", starless)?);
+    }
     Ok(Outcome { messages, data: Some(json!({ "channels": out_c, "stride": stride })) })
 }
 
@@ -498,11 +490,11 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn parse_graxpert(args: &[String]) -> Result<Value> {
     let denoise = words::flag(args, "denoise");
     let gpu = !words::flag(args, "cpu");
-    let smoothing = opt_num(args, "smoothing", 1.0)?;
-    let strength = opt_num(args, "strength", 0.5)?;
+    let smoothing = opt_num(args, "smoothing", 0.1)?;
+    let strength = opt_num(args, "strength", 0.1)?;
     let ai_version = words::opt(args, "ai_version").unwrap_or("Latest (auto)").to_string();
     if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]"));
+        return Err(words::usage_err("graxpert [-denoise] [-smoothing=0.1] [-strength=0.1] [-ai_version=...] [-cpu]"));
     }
     Ok(json!({ "denoise": denoise, "smoothing": smoothing, "strength": strength, "ai_version": ai_version, "gpu": gpu }))
 }
@@ -920,7 +912,7 @@ pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> 
         if !output.is_file() {
             return Err(Error::param("cosmic_clarity", "Cosmic Clarity wrote no output image."));
         }
-        let out = astrot_io::load(&output)?;
+        let out = astrot_io::load_as_stored(&output)?;
         ensure_finite("cosmic_clarity", out.data())?;
         Ok((log, out))
     });
@@ -1400,7 +1392,7 @@ pub(crate) fn astap_database(e: &Engine) -> Option<String> {
     candidates.iter().find_map(|p| usable(p)).map(|p| p.to_string_lossy().into_owned())
 }
 
-fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
+pub(crate) fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if p.get("solver").and_then(Value::as_str) == Some("native") {
         return super::native_solve::exec(e, p);
     }
@@ -1614,7 +1606,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             needs_image: false,
             ..s(
                 "starnet",
-                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu] | starnet seqname",
+                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname",
                 "Star removal: the external StarNet++ engine on the image or on a whole sequence",
                 true,
                 parse_starnet_unified,
@@ -1623,7 +1615,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         },
         s(
             "graxpert",
-            "graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]",
+            "graxpert [-denoise] [-smoothing=0.1] [-strength=0.1] [-ai_version=...] [-cpu]",
             "GraXpert: background extraction or denoising by the external GraXpert tool",
             true,
             parse_graxpert,

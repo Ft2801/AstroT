@@ -283,7 +283,7 @@ fn affine(samples: impl Iterator<Item = (f64, f64)>) -> Option<(f32, f32)> {
         sxy += x * y;
     }
     let det = n * sxx - sx * sx;
-    (det.abs() >= 1e-12).then(|| (((n * sxy - sx * sy) / det) as f32, ((sxx * sy - sx * sxy) / det) as f32))
+    (det.abs() >= 1e-12).then_some((((n * sxy - sx * sy) / det) as f32, ((sxx * sy - sx * sxy) / det) as f32))
 }
 
 /// `starBasedWhiteBalance`: stars of the green plane (the engine finder at `threshold` sigma, at most

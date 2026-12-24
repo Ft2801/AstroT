@@ -376,6 +376,9 @@ fn debayer_tstar(img: &Image, method: &str, pattern: usize) -> Result<Image> {
     data.extend(rgb.green);
     data.extend(rgb.blue);
     let mut out = img.with_data(ow, oh, 3, data)?;
+    if ow != w {
+        super::geometry::scale_wcs(&mut out.meta, (2, 2), (1, 1));
+    }
     // The reference's ImageBuffer remains float-backed after demosaicing. Keep the result in that
     // precision domain so Engine's the engine USHORT post-processing cannot quantize it to words.
     out.meta.plan_float = true;
@@ -513,7 +516,15 @@ fn resolve_pattern(img: &Image, p: &DebayerParams, prefs: &DebayerPrefs, message
     if p.pattern == "auto"
         && let Some(idx) = detect_pattern_from_header(img).and_then(|name| pattern_index(&name))
     {
-        return Ok(idx);
+        if idx > 3 {
+            return Ok(idx);
+        }
+        // The pattern of the header is the one of the first row of the picture: the order of the
+        // rows and the offsets of the file bring it to the first row stored, as calibration does.
+        let (top_down, _, _) = debayer_orientation(img, prefs);
+        let offset = |key: &str, pref: i64| img.meta.get_i64(key).unwrap_or(pref);
+        let idx = if top_down { idx } else { flip_pattern(idx, img.height()) };
+        return Ok(offset_pattern(idx, offset("XBAYROFF", prefs.xoff), offset("YBAYROFF", prefs.yoff)));
     }
     // The reference's "Auto (from header)" scores only when the header has no supported Bayer pattern;
     // `-pattern=detect` asks for scoring even when the header does have one.
@@ -636,6 +647,23 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
     use astrot_core::CardValue;
+
+    #[test]
+    fn the_automatic_pattern_follows_the_rows_and_the_offsets() {
+        let mut img = Image::from_planar(8, 6, 1, vec![0.5; 48]).unwrap();
+        img.meta.set("BAYERPAT", CardValue::Str("RGGB".into()), "");
+        img.meta.set("ROWORDER", CardValue::Str("TOP-DOWN".into()), "");
+        let p: DebayerParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        let prefs = DebayerPrefs::from_engine(&Engine::new());
+        let name = |img: &Image| FILTER_PATTERN[resolve_pattern(img, &p, &prefs, &mut Vec::new()).unwrap()];
+        assert_eq!(name(&img), "RGGB");
+        img.meta.set("XBAYROFF", CardValue::Int(1), "");
+        assert_eq!(name(&img), "GRBG");
+        img.meta.set("YBAYROFF", CardValue::Int(1), "");
+        assert_eq!(name(&img), "BGGR");
+        img.meta.set("ROWORDER", CardValue::Str("BOTTOM-UP".into()), "");
+        assert_eq!(name(&img), "GRBG");
+    }
 
     #[test]
     fn pattern_adjustments() {

@@ -226,7 +226,9 @@ pub(crate) fn leave(img: &mut Image, mask: Option<&mut Vec<f32>>, view: View) {
     astrot_ops::mirror_x(img);
     img.meta.display_top_down = false;
     if let Some(m) = mask {
-        flip_mask(m, view.mask_width);
+        // the command may have cut the mask with the frame
+        let width = if m.len() == img.width() * h { img.width() } else { view.mask_width };
+        flip_mask(m, width);
     }
 }
 

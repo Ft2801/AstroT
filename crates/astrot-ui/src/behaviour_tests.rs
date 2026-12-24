@@ -721,6 +721,7 @@ fn settings_browse_fills_the_row() {
             (|d: &crate::settings::AppSettings| d.project_root.clone()) as fn(&crate::settings::AppSettings) -> String,
         ),
         ("settings_astap_database_dir", |d| d.astap_database.clone()),
+        ("settings_scripts_dir_dir", |d| d.scripts_dir.clone()),
         ("settings_graxpert_path", |d| d.graxpert_path.clone()),
     ] {
         let dir = std::env::temp_dir().display().to_string();
@@ -736,6 +737,22 @@ fn settings_browse_fills_the_row() {
         let Some(WindowKind::Settings { draft }) = app.state.window(id).map(|w| &w.kind) else { panic!("settings closed") };
         assert_eq!(read(draft), dir, "{key}");
     }
+}
+
+/// The Settings window edits a copy: what it does not show keeps the value it has when OK is
+/// pressed, not the one of when the window was opened.
+#[test]
+fn the_settings_window_keeps_what_it_does_not_show() {
+    let mut app = AstroTApp::new();
+    app.settings_persist = false;
+    let id = app.open_settings_window();
+    app.settings.masters_dir = "/masters".into();
+    app.settings.start_panel = vec!["x".into()];
+    app.settings.first_steps_done = true;
+    let Some(WindowKind::Settings { draft }) = app.state.window(id).map(|w| w.kind.clone()) else { panic!("no settings") };
+    app.apply_settings(id, crate::settings::AppSettings { hide_magnifier: !app.settings.hide_magnifier, ..*draft });
+    assert_eq!((app.settings.masters_dir.as_str(), app.settings.start_panel.len()), ("/masters", 1));
+    assert!(app.settings.first_steps_done);
 }
 
 /// The complete sweep of the interface: every entry of the menus and every button of the toolbar

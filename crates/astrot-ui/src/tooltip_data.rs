@@ -18,7 +18,7 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 909;
+pub(crate) const TOOLTIP_COUNT: usize = 908;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -135,11 +135,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "convert_raw_fits",
         "debayer",
         [
-            "Reconstructs RGB channels from CFA-mosaic data from colour cameras. Turn this off to keep the mosaic without debayering.",
-            "Ricostruisce i canali RGB dai dati a mosaico CFA delle fotocamere a colori. Disattivalo per conservare il mosaico senza debayerizzazione.",
-            "Reconstruye los canales RGB a partir de los datos del mosaico CFA de las cámaras en color. Desactívalo para conservar el mosaico sin debayerizar.",
-            "Reconstruit les canaux RGB à partir des données en mosaïque CFA des caméras couleur. Désactivez cette option pour conserver la mosaïque sans dématriçage.",
-            "Rekonstruiert RGB-Kanäle aus CFA-Mosaikdaten von Farbkameras. Deaktivieren, um das Mosaik ohne Debayering zu erhalten.",
+            "Reconstructs RGB channels from CFA-mosaic data from colour cameras. Turn this off for frames to calibrate: the mosaic keeps the original values of the sensor.",
+            "Ricostruisce i canali RGB dai dati a mosaico CFA delle fotocamere a colori. Disattivalo per i frame da calibrare: il mosaico conserva i valori originali del sensore.",
+            "Reconstruye los canales RGB a partir de los datos del mosaico CFA de las cámaras en color. Desactívalo para las tomas que vas a calibrar: el mosaico conserva los valores originales del sensor.",
+            "Reconstruit les canaux RGB à partir des données en mosaïque CFA des caméras couleur. Désactivez cette option pour les images à calibrer : la mosaïque conserve les valeurs d'origine du capteur.",
+            "Rekonstruiert RGB-Kanäle aus CFA-Mosaikdaten von Farbkameras. Für zu kalibrierende Aufnahmen deaktivieren: Das Mosaik behält die Originalwerte des Sensors.",
         ],
     ), // tip011
     (
@@ -1906,11 +1906,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cbe",
         "protect_stars",
         [
-            "Leaves a little room around bright stars so they do not leave dark halos.",
-            "Lascia un po' di margine attorno alle stelle luminose così non lasciano aloni scuri.",
-            "Deja algo de margen alrededor de las estrellas brillantes para que no dejen halos oscuros.",
-            "Garde une marge autour des étoiles brillantes pour éviter des halos sombres.",
-            "Lässt etwas Abstand um helle Sterne, damit keine dunklen Höfe entstehen.",
+            "Leaves the bright stars and their halos out of the gradient model, so they do not leave dark rings.",
+            "Esclude dal modello del gradiente le stelle luminose e i loro aloni, così non lasciano anelli scuri.",
+            "Deja fuera del modelo del gradiente las estrellas brillantes y sus halos, para que no dejen anillos oscuros.",
+            "Exclut du modèle du gradient les étoiles brillantes et leurs halos, pour éviter des anneaux sombres.",
+            "Lässt helle Sterne und ihre Höfe aus dem Verlaufsmodell heraus, damit keine dunklen Ringe entstehen.",
         ],
     ), // tip172
     (
@@ -3434,17 +3434,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Öffnet die entfernten Sterne zusätzlich als eigenes Bild, um sie später wieder einzufügen.",
         ],
     ), // tip313
-    (
-        "starnet",
-        "gpu",
-        [
-            "Uses the graphics card, which is much faster, if you have a compatible one.",
-            "Usa la scheda video, molto più veloce, se ne hai una compatibile.",
-            "Usa la tarjeta gráfica, mucho más rápida, si tienes una compatible.",
-            "Utilise la carte graphique, beaucoup plus rapide, si elle est compatible.",
-            "Nutzt die Grafikkarte, viel schneller, falls eine kompatible vorhanden ist.",
-        ],
-    ), // tip314
     (
         "starnet",
         "stride",

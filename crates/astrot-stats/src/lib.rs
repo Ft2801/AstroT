@@ -109,7 +109,7 @@ pub fn avg_dev(data: &[f32], center: f64) -> Option<f64> {
         acc += (f64::from(v) - center).abs();
         n += 1;
     }
-    (n > 0).then(|| acc / n as f64)
+    (n > 0).then_some(acc / n as f64)
 }
 
 /// Mean and population RMS sigma, the engine `FnMeanSigma_float` semantics:

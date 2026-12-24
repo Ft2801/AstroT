@@ -286,7 +286,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "24-Bit Anzeige-Stretch",
     ),
     ("2x2", "2x2", "2x2", "2x2", "2x2"),
-    ("32-bit float", "32 bit float", "32 bits flotante", "32 bits flottant", "32 Bit Flaeche"),
+    ("32-bit float", "32 bit float", "32 bits flotante", "32 bits flottant", "32 Bit Float"),
     ("32-bit Integer", "32-bit Intero", "32-bit Entero", "32-bit Entier", "32-bit Ganzzahl"),
     ("32-bit output", "Output a 32-bit", "Salida de 32 bits", "Sortie 32 bits", "32-Bit Ausgabe"),
     ("3x3", "3x3", "3x3", "3x3", "3x3"),
@@ -886,7 +886,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Aligns a sequence of calibrated images to a common reference frame using star-based registration with sub-pixel accuracy:",
         "Allinea una sequenza di immagini calibrate a un fotogramma di riferimento comune usando la registrazione basata su stelle con precisione sub-pixel:",
         "Alinea una secuencia de imágenes calibradas a un fotograma de referencia común usando registro basado en estrellas con precisión sub-píxel:",
-        "Aligne une séquence d'images calibrées sur un image de référence commune en utilisant l'enregistrement basé sur les étoiles avec une précision sub-pixel :",
+        "Aligne une séquence d'images calibrées sur une image de référence commune en utilisant l'alignement basé sur les étoiles avec une précision sub-pixel :",
         "Richtet eine Sequenz kalibrierter Bilder an einem gemeinsamen Referenzbild aus, indem durch Sterne basierte Registrierung mit Sub-Pixel-Genauigkeit verwendet wird:",
     ),
     (
@@ -900,7 +900,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Aligns multiple open images to a reference using star registration:",
         "Allinea più immagini aperte a un riferimento tramite registrazione stellare:",
         "Alinea múltiples imágenes abiertas a una referencia usando registro de estrellas:",
-        "Aligne plusieurs images ouvertes sur une référence par enregistrement stellaire :",
+        "Aligne plusieurs images ouvertes sur une référence par alignement stellaire :",
         "Richtet mehrere geöffnete Bilder mithilfe von Sternregistrierung an einer Referenz aus:",
     ),
     ("All / RGB", "Tutti / RGB", "Todos / RGB", "Tous / RGB", "Alle / RGB"),
@@ -979,13 +979,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Amount (Mod B):", "Quantità (Mod B):", "Cantidad (Mod B):", "Quantité (Mod B) :", "Menge (Mod B):"),
     ("Amount:", "Quantità:", "Cantidad:", "Quantité :", "Menge:"),
     ("Analysis", "Analisi", "Análisis", "Analyse", "Analyse"),
-    (
-        "Analyzes the difference between your image and the reference to build a highly accurate gradient model",
-        "Analizza la differenza tra la tua immagine e il riferimento per costruire un modello di gradiente altamente accurato",
-        "Analiza la diferencia entre su imagen y la referencia para construir un modelo de gradiente altamente preciso",
-        "Analyse la différence entre votre image et la référence pour construire un modèle de gradient très précis",
-        "Analysiert den Unterschied zwischen Ihrem Bild und der Referenz, um ein hochgenaues Gradientenmodell zu erstellen",
-    ),
     (
         "Analyzing image %1/%2...",
         "Analisi immagine %1/%2...",
@@ -1086,7 +1079,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Apply Registration to Sequence (seqapplyreg)",
         "Applica la Registrazione alla Sequenza (seqapplyreg)",
         "Aplicar el Registro a la Secuencia (seqapplyreg)",
-        "Appliquer l'Enregistrement à la Séquence (seqapplyreg)",
+        "Appliquer l'Alignement à la Séquence (seqapplyreg)",
         "Registrierung auf Sequenz anwenden (seqapplyreg)",
     ),
     (
@@ -1516,13 +1509,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Auto White Balance (white patch)",
     ),
     ("Auto-calculated", "Calcolato automaticamente", "Calculado automáticamente", "Calculé automatiquement", "Automatisch berechnet"),
-    (
-        "Auto-Convert Color Profiles:",
-        "Converti Automaticamente Profili Colore:",
-        "Convertir Automáticamente Perfiles de Color:",
-        "Convertir Automatiquement Profils de Couleur :",
-        "Farbprofile automatisch konvertieren:",
-    ),
     (
         "Auto-converted image '%1' to workspace profile.",
         "Immagine '%1' convertita automaticamente nel profilo del workspace.",
@@ -2027,7 +2013,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Kalibriert Farben mit Sternkatalogdaten:",
     ),
     ("Calibrating dark frame", "Calibrazione frame dark", "Calibrando frame oscuro", "Étalonnage du frame sombre", "Kalibriere Dark Frame"),
-    ("Calibrating flat frame", "Calibrazione frame flat", "Calibrando frame plano", "Étalonnage du frame plat", "Kalibriere Flat Frame"),
+    ("Calibrating flat frame", "Calibrazione frame flat", "Calibrando frame flat", "Étalonnage du frame flat", "Kalibriere Flat Frame"),
     ("Calibrating frames...", "Calibrazione frame...", "Calibrando tomas...", "Calibration des images...", "Kalibriere Frames..."),
     (
         "Calibrating image %1 (%2/%3)...",
@@ -2875,7 +2861,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Calculer décalages comète",
         "Kometenverschiebung berechnen",
     ),
-    ("Compute Device:", "Dispositivo di calcolo:", "Dispositivo de calculo:", "Dispositif de calcul:", "Rechengerat:"),
+    ("Compute Device:", "Dispositivo di calcolo:", "Dispositivo de cálculo:", "Dispositif de calcul:", "Rechengerät:"),
     (
         "Compute optimal stretch parameters from image statistics",
         "Calcola parametri stretching ottimali dalle statistiche immagine",
@@ -3351,8 +3337,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Cosmic Clarity models are not installed yet.",
         "I modelli Cosmic Clarity non sono ancora installati.",
-        "Los modelos Cosmic Clarity aun no estan instalados.",
-        "Les modeles Cosmic Clarity ne sont pas encore installes.",
+        "Los modelos Cosmic Clarity aún no están instalados.",
+        "Les modèles Cosmic Clarity ne sont pas encore installés.",
         "Cosmic-Clarity-Modelle sind noch nicht installiert.",
     ),
     (
@@ -3627,7 +3613,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Ctrl+Z / Ctrl+Shift+Z: undo / redo",
         "Ctrl+Z / Ctrl+Maiusc+Z: annulla / ripeti",
-        "Ctrl+Z / Ctrl+Mayus+Z: deshacer / rehacer",
+        "Ctrl+Z / Ctrl+Mayús+Z: deshacer / rehacer",
         "Ctrl+Z / Ctrl+Maj+Z: annuler / refaire",
         "Ctrl+Z / Ctrl+Umschalt+Z: rückgängig / wiederherstellen",
     ),
@@ -3759,13 +3745,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Deconvolve L* Only", "Deconvolvi Solo L*", "Deconvolucionar Solo L*", "Déconvoluer L* Uniquement", "Nur L* dekonvolvieren"),
     (
-        "Default Display Stretch:",
-        "Display Stretch Predefinito:",
-        "Display Stretch Predeterminado:",
-        "Display Stretch par Défaut :",
-        "Standard Display Stretch:",
-    ),
-    (
         "Default FITS Extension (setext)",
         "Default FITS Extension (setext)",
         "Default FITS Extension (setext)",
@@ -3773,11 +3752,11 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Default FITS Extension (setext)",
     ),
     (
-        "Default: inside each project folder",
-        "Predefinito: all'interno di ogni cartella progetto",
-        "Predeterminado: en cada carpeta de proyecto",
-        "Par défaut : à l'intérieur de chaque dossier de projet",
-        "Standard: in jedem Projektordner",
+        "Default: the data folder of AstroT",
+        "Predefinito: la cartella dati di AstroT",
+        "Predeterminado: la carpeta de datos de AstroT",
+        "Par défaut : le dossier de données d'AstroT",
+        "Standard: der Datenordner von AstroT",
     ),
     (
         "Define Selection (boxselect)",
@@ -4024,7 +4003,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Download All Models",
         "Scarica tutti i modelli",
         "Descargar todos los modelos",
-        "Telecharger tous les modeles",
+        "Télécharger tous les modèles",
         "Alle Modelle herunterladen",
     ),
     (
@@ -4062,8 +4041,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Download Latest Aberration Model (GitHub)",
         "Scarica ultimo modello aberrazione (GitHub)",
-        "Descargar ultimo modelo de aberracion (GitHub)",
-        "Telecharger le dernier modele d'aberration (GitHub)",
+        "Descargar último modelo de aberración (GitHub)",
+        "Télécharger le dernier modèle d'aberration (GitHub)",
         "Neuestes Aberrationsmodell herunterladen (GitHub)",
     ),
     (
@@ -4190,7 +4169,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Drizzle ACTIVÉ : Échelle=%1x, PixFrac=%2, Mode=%3",
         "Drizzle AKTIVIERT: Skalierung=%1x, PixFrac=%2, Modus=%3",
     ),
-    ("Drizzle scale:", "Scala drizzle:", "Escala drizzle:", "Echelle drizzle:", "Drizzle-Skalierung:"),
+    ("Drizzle scale:", "Scala drizzle:", "Escala drizzle:", "Échelle drizzle :", "Drizzle-Skalierung:"),
     (
         "Drizzle: Frame %1 rejection: %2%",
         "Drizzle: scarto Frame %1: %2%",
@@ -4580,13 +4559,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("External Tools", "Strumenti esterni", "Herramientas externas", "Outils externes", "Externe Werkzeuge"),
     ("External Tools:", "Strumenti Esterni:", "Herramientas Externas:", "Outils Externes :", "Externe Werkzeuge:"),
-    (
-        "Extra scripts directory:",
-        "Cartella script aggiuntiva:",
-        "Carpeta de scripts extra:",
-        "Dossier de scripts supplementaire:",
-        "Zusaetzliches Skript-Verzeichnis:",
-    ),
     ("Extract", "Estrai", "Extraer", "Extraire", "Extrahieren"),
     ("Extract Background:", "Estrai Sfondo:", "Extraer Fondo:", "Extraire le Fond :", "Hintergrund extrahieren:"),
     ("Extract Channels", "Estrai Canali", "Extraer Canales", "Extraire Canaux", "Kanäle extrahieren"),
@@ -4932,7 +4904,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Failed to save %1",
         "Salvataggio di %1 fallito",
         "Error al guardar %1",
-        "Échec de'enregistrement de %1",
+        "Échec de l'enregistrement de %1",
         "Fehler beim Speichern von %1",
     ),
     (
@@ -5200,7 +5172,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "FITS Compression (setcompress)",
         "FITS Compression (setcompress)",
     ),
-    ("FITS extension:", "Estensione FITS:", "Extension FITS:", "Extension FITS:", "FITS-Erweiterung:"),
+    ("FITS extension:", "Estensione FITS:", "Extensión FITS:", "Extension FITS :", "FITS-Erweiterung:"),
     (
         "FITS Files (*.fit *.fits *.fts);;TIFF Files (*.tif *.tiff);;All Files (*)",
         "File FITS (*.fit *.fits *.fts);;File TIFF (*.tif *.tiff);;Tutti i file (*)",
@@ -5425,8 +5397,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("G", "G", "G", "G", "G"),
     ("G Filter:", "Filtro G:", "Filtro G:", "Filtre G :", "G-Filter:"),
-    ("Gain", "Guadagno", "Ganancia", "Gain", "Gewinn"),
-    ("Gain:", "Guadagno:", "Ganancia:", "Gain :", "Gewinn:"),
+    ("Gain", "Guadagno", "Ganancia", "Gain", "Verstärkung"),
+    ("Gain:", "Guadagno:", "Ganancia:", "Gain :", "Verstärkung:"),
     ("Gamma Correction (CLI)", "Gamma Correction (CLI)", "Gamma Correction (CLI)", "Gamma Correction (CLI)", "Gamma Correction (CLI)"),
     ("gamma, CLI)", "gamma, CLI)", "gamma, CLI)", "gamma, CLI)", "gamma, CLI)"),
     ("Gaussian", "Gaussiana", "Gaussiana", "Gaussienne", "Gaußförmig"),
@@ -6153,7 +6125,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Bilder (*.png *.tif *.tiff *.fits *.fit *.xisf)",
     ),
     ("Images to Align", "Immagini da Allineare", "Imágenes a alinear", "Images à aligner", "Bilder zum Ausrichten"),
-    ("Images:", "Immagini:", "Imagenes:", "Images:", "Bilder:"),
+    ("Images:", "Immagini:", "Imágenes:", "Images:", "Bilder:"),
     ("Import Header", "Importa intestazione", "Importar encabezado", "Importer l'en-tête", "Header importieren"),
     (
         "Import mapped RGB view",
@@ -6632,7 +6604,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("LINKED", "COLLEGATO", "VINCULADO", "LIÉ", "VERKNÜPFT"),
     ("Linked channels", "Canali collegati", "Canales vinculados", "Canaux liés", "Verknüpfte Kanäle"),
     ("Linked RGB", "RGB collegato", "RGB vinculado", "RVB lié", "Verknüpftes RGB"),
-    ("List Devices", "Elenca dispositivi", "Listar dispositivos", "Lister les dispositifs", "Gerate auflisten"),
+    ("List Devices", "Elenca dispositivi", "Listar dispositivos", "Lister les dispositifs", "Geräte auflisten"),
     ("List Directory (ls)", "List Directory (ls)", "List Directory (ls)", "List Directory (ls)", "List Directory (ls)"),
     (
         "Live Mask Preview",
@@ -7245,7 +7217,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Minimum number of matching stars required for successful registration",
         "Numero minimo di stelle corrispondenti richieste per la registrazione riuscita",
         "Número mínimo de estrellas coincidentes requeridas para registro exitoso",
-        "Nombre minimum d'étoiles correspondantes requis pour l'enregistrement réussi",
+        "Nombre minimum d'étoiles correspondantes requis pour un alignement réussi",
         "Minimale Anzahl übereinstimmender Sterne, die für erfolgreiche Registrierung erforderlich sind",
     ),
     (
@@ -7315,7 +7287,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Model directory (Cosmic Clarity/RCastro):",
         "Cartella modelli (Cosmic Clarity/RCastro):",
         "Carpeta de modelos (Cosmic Clarity/RCastro):",
-        "Dossier des modeles (Cosmic Clarity/RCastro):",
+        "Dossier des modèles (Cosmic Clarity/RCastro) :",
         "Modell-Verzeichnis (Cosmic Clarity/RCastro):",
     ),
     (
@@ -7753,7 +7725,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Keine offenen Bilder zum Kombinieren.",
     ),
     ("No open images.", "Nessuna immagine aperta.", "Sin imágenes abiertas.", "Aucune image ouverte.", "Keine geöffneten Bilder."),
-    ("No open views.", "Nessuna vista aperta.", "Ninguna vista abierta.", "Aucune vue ouverte.", "Keine geoeffneten Ansichten."),
+    ("No open views.", "Nessuna vista aperta.", "Ninguna vista abierta.", "Aucune vue ouverte.", "Keine geöffneten Ansichten."),
     (
         "No OSC stars loaded.",
         "Nessuna stella OSC caricata.",
@@ -7887,7 +7859,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Normal, Produit, Superposition, Incrustation, Ajouter, Soustraire, Différence, Lumière Tamisée, Lumière Intense.",
         "Normal, Multiplizieren, Negativ Multiplizieren, Ineinanderkopieren, Addieren, Subtrahieren, Differenz, Weiches Licht, Hartes Licht.",
     ),
-    ("Normalisation:", "Normalizzazione:", "Normalizacion:", "Normalisation:", "Normalisierung:"),
+    ("Normalisation:", "Normalizzazione:", "Normalización:", "Normalisation :", "Normalisierung:"),
     ("Normalization", "Normalizzazione", "Normalización", "Normalisation", "Normalisierung"),
     (
         "Normalization failed.",
@@ -8087,7 +8059,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ouvrez plusieurs vues d'image dans des sous-fenêtres indépendantes avec conservation du ratio",
         "Öffnen Sie mehrere Bildansichten in unabhängigen Unterfenstern bei erhaltenem Seitenverhältnis",
     ),
-    ("Open Project", "Apri Progetto", "Abrir Proyecto", "Ouvrir un Projet", "Projekt oeffnen"),
+    ("Open Project", "Apri Progetto", "Abrir Proyecto", "Ouvrir un Projet", "Projekt öffnen"),
     ("Open Project...", "Apri Progetto...", "Abrir Proyecto...", "Ouvrir un projet...", "Projekt öffnen..."),
     (
         "Open Spectral Viewer",
@@ -8520,7 +8492,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Output: Calibrated light frames ready for registration",
         "Output: Fotogrammi light calibrati pronti per la registrazione",
         "Output: Fotogramas de luz calibrados listos para registro",
-        "Output : Images de lumière calibrées prêtes pour l'enregistrement",
+        "Output : Images de lumière calibrées prêtes pour l'alignement",
         "Ausgabe: Kalibrierte Hellbilder bereit für die Registrierung",
     ),
     ("Overlap:", "Sovrapposizione:", "Superposición:", "Chevauchement :", "Überlappung:"),
@@ -8556,7 +8528,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Panel widget qui calcule et affiche les statistiques globales des pixels, la FWHM, la rondeur et la photométrie de l'image active.",
         "Widget-Panel zur Berechnung und Anzeige globaler Pixelstatistiken, FWHM, Rundheit und Photometrie für das aktive Bild.",
     ),
-    ("PanSTARRS DR1 (Color)", "PanSTARRS DR1 (Colore)", "PanSTARRS DR1 (Color)", "PanSTARRS DR1 (Couleur)", "PanSTARRS DR1 (Farbe)"),
     ("Parameters", "Parametri", "Parámetros", "Paramètres", "Parameter"),
     (
         "Parameters: RA=%1, Dec=%2, Radius=%3, PixelScale=%4",
@@ -8718,7 +8689,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Planetenprojektion (abstandstreu)",
     ),
     ("Planet Stacking...", "Stacking planetario...", "Apilado planetario...", "Empilement planétaire...", "Planeten-Stacking..."),
-    ("Planetary stacking", "Stacking planetario", "Apilado planetario", "Empilement planetaire", "Planetarisches Stacking"),
+    ("Planetary stacking", "Stacking planetario", "Apilado planetario", "Empilement planétaire", "Planetarisches Stacking"),
     (
         "Plate Solved! Center: RA %1, Dec %2",
         "Plate Solved! Centro: RA %1, Dec %2",
@@ -9022,7 +8993,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Print Working Directory (pwd)",
         "Print Working Directory (pwd)",
     ),
-    ("Probe Version", "Verifica versione", "Comprobar version", "Verifier la version", "Version prufen"),
+    ("Probe Version", "Verifica versione", "Comprobar versión", "Vérifier la version", "Version prüfen"),
     ("Process", "Processo", "Proceso", "Traitement", "Prozess"),
     ("Process RGB Separately", "Processa RGB Separatamente", "Procesar RGB Separado", "Traiter RGB Séparément", "RGB getrennt verarbeiten"),
     (
@@ -9100,7 +9071,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Project loaded: %1", "Progetto caricato: %1", "Proyecto cargado: %1", "Projet chargé : %1", "Projekt geladen: %1"),
     ("Project Location", "Posizione Progetto", "Ubicación del Proyecto", "Emplacement du projet", "Projektort"),
-    ("Project Location:", "Posizione del Progetto:", "Ubicacion del Proyecto:", "Emplacement du Projet:", "Projektort:"),
+    ("Project Location:", "Posizione del Progetto:", "Ubicación del Proyecto:", "Emplacement du Projet:", "Projektort:"),
     ("Project Name:", "Nome Progetto:", "Nombre del Proyecto:", "Nom du projet :", "Projektname:"),
     (
         "Project Save Error",
@@ -9137,13 +9108,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Proteger sombras/luces del recorte",
         "Protéger les ombres/hautes lumières de l'écrêtage",
         "Schatten/Lichter vor Clipping schützen",
-    ),
-    (
-        "Protect Stars (Morphological filter)",
-        "Proteggi Stelle (Filtro morfologico)",
-        "Proteger Estrellas (Filtro morfológico)",
-        "Protéger les Étoiles (Filtre morphologique)",
-        "Sterne schützen (Morphologischer Filter)",
     ),
     ("Protection", "Protezione", "Protección", "Protection", "Schutz"),
     ("Protection Method:", "Metodo Protezione:", "Método Protección:", "Méthode Protection :", "Schutzmethode:"),
@@ -9274,7 +9238,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("RBF Smooth:", "Levigatura RBF:", "Suavizado RBF:", "Lissage RBF :", "RBF Glättung:"),
     ("RBF)", "RBF)", "RBF)", "RBF)", "RBF)"),
-    ("RCAstro Executable:", "Eseguibile RCAstro:", "Ejecutable RCAstro:", "Executable RCAstro:", "RCAstro-Programm:"),
+    ("RCAstro Executable:", "Eseguibile RCAstro:", "Ejecutable RCAstro:", "Exécutable RCAstro :", "RCAstro-Programm:"),
     ("RCAstro...", "RCAstro...", "RCAstro...", "RCAstro...", "RCAstro..."),
     (
         "Read Preference Variable (get)",
@@ -9308,7 +9272,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Ready to draw", "Pronto a disegnare", "Listo para dibujar", "Prêt à dessiner", "Bereit zum Zeichnen"),
     ("Ready to Install", "Pronto per l'installazione", "Listo para instalar", "Prêt à être installé", "Bereit zur Installation"),
     ("Ready!", "Pronto!", "¡Listo!", "Prêt !", "Fertig!"),
-    ("Ready.", "Pronto.", "Listo.", "Pret.", "Bereit."),
+    ("Ready.", "Pronto.", "Listo.", "Prêt.", "Bereit."),
     (
         "Ready. Cached stars: %1",
         "Pronto. Stelle cache: %1",
@@ -9665,13 +9629,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Erforderlich für PCC und Annotationswerkzeuge",
     ),
     (
-        "Requires a plate-solved image to accurately determine the sky region",
-        "Richiede un'immagine risolta astrometricamente per determinare accuratamente la regione di cielo",
-        "Requiere una imagen resuelta astrométricamente para determinar con precisión la región del cielo",
-        "Nécessite une image résolue astrométriquement pour déterminer précisément la région du ciel",
-        "Erfordert ein plattenaufgelöstes Bild, um die Himmelsregion genau zu bestimmen",
-    ),
-    (
         "Requires external Cosmic Clarity installation",
         "Richiede installazione esterna di Cosmic Clarity",
         "Requiere instalación externa de Cosmic Clarity",
@@ -9756,8 +9713,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Restart not required: settings apply immediately.",
         "Nessun riavvio richiesto: le impostazioni si applicano subito.",
         "No hace falta reiniciar: los ajustes se aplican al instante.",
-        "Pas de redemarrage: les parametres s'appliquent immediatement.",
-        "Kein Neustart noetig: Die Einstellungen wirken sofort.",
+        "Pas de redémarrage : les paramètres s'appliquent immédiatement.",
+        "Kein Neustart nötig: Die Einstellungen wirken sofort.",
     ),
     ("Restart Required", "Riavvio Richiesto", "Reinicio Requerido", "Redémarrage Requis", "Neustart erforderlich"),
     (
@@ -9947,7 +9904,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Run Script", "Esegui Script", "Ejecutar Script", "Exécuter le script", "Skript ausführen"),
     ("Run Script...", "Esegui Script...", "Ejecutar Script...", "Exécuter le script...", "Skript ausführen..."),
-    ("Run Selected", "Esegui selezionato", "Ejecutar seleccionado", "Executer la selection", "Auswahl ausfuehren"),
+    ("Run Selected", "Esegui selezionato", "Ejecutar seleccionado", "Exécuter la sélection", "Auswahl ausführen"),
     ("Run SEP Extraction", "Esegui Estrazione SEP", "Ejecutar Extracción SEP", "Exécuter l'Extraction SEP", "SEP-Extraktion ausführen"),
     (
         "Run StarNet++ star removal",
@@ -10076,13 +10033,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Save PNG (CLI)", "Save PNG (CLI)", "Save PNG (CLI)", "Save PNG (CLI)", "Save PNG (CLI)"),
     ("Save PNM (CLI)", "Save PNM (CLI)", "Save PNM (CLI)", "Save PNM (CLI)", "Save PNM (CLI)"),
     ("Save PSF…", "Salva PSF…", "Guardar PSF…", "Enregistrer la PSF…", "PSF speichern…"),
-    (
-        "Save sample format:",
-        "Formato campioni in salvataggio:",
-        "Formato de muestras al guardar:",
-        "Format d'echantillons en sauvegarde:",
-        "Speicherformat der Samples:",
-    ),
     ("Save Script", "Salva Script", "Guardar Script", "Enregistrer le script", "Skript speichern"),
     ("Save Stacked Image", "Salva Immagine Stackata", "Guardar Imagen Apilada", "Enregistrer image empilée", "Gestacktes Bild speichern"),
     ("Save TIFF (CLI)", "Save TIFF (CLI)", "Save TIFF (CLI)", "Save TIFF (CLI)", "Save TIFF (CLI)"),
@@ -10332,8 +10282,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Select a script to preview it.",
         "Seleziona uno script per vederne l'anteprima.",
         "Selecciona un script para previsualizarlo.",
-        "Selectionnez un script pour l'apercevoir.",
-        "Skript zur Vorschau auswaehlen.",
+        "Sélectionnez un script pour l'apercevoir.",
+        "Skript zur Vorschau auswählen.",
     ),
     (
         "Select a valid reference image.",
@@ -10936,10 +10886,10 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Settings restored.",
         "Impostazioni ripristinate.",
         "Ajustes restaurados.",
-        "Parametres restaures.",
+        "Paramètres restaurés.",
         "Einstellungen wiederhergestellt.",
     ),
-    ("Settings saved.", "Impostazioni salvate.", "Ajustes guardados.", "Parametres sauvegardes.", "Einstellungen gespeichert."),
+    ("Settings saved.", "Impostazioni salvate.", "Ajustes guardados.", "Paramètres enregistrés.", "Einstellungen gespeichert."),
     ("Shadow (LP):", "Ombra (LP):", "Sombra (LP):", "Ombre (LP) :", "Schatten (LP):"),
     ("Shadows", "Ombre", "Sombras", "Ombres", "Tiefen"),
     ("Shadows Tint", "Tinta Ombre", "Matiz de Sombras", "Teinte des Ombres", "Tönung der Schatten"),
@@ -11317,13 +11267,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("sr_psf_opt_lr=", "sr_psf_opt_lr=", "sr_psf_opt_lr=", "sr_psf_opt_lr=", "sr_psf_opt_lr="),
     ("sr_sigma=", "sr_sigma=", "sr_sigma=", "sr_sigma=", "sr_sigma="),
     ("sRGB IEC61966-2.1", "sRGB IEC61966-2.1", "sRGB IEC61966-2.1", "sRGB IEC61966-2.1", "sRGB IEC61966-2.1"),
-    (
-        "Stack % best frames:",
-        "Percentuale frame migliori da impilare:",
-        "Porcentaje de mejores tomas a apilar:",
-        "Pourcentage des meilleures images:",
-        "Prozent bester Frames zum Stapeln:",
-    ),
     ("Stack a sequence", "Esegui stacking di una sequenza", "Apilar una secuencia", "Empiler une séquence", "Eine Sequenz stacken"),
     ("Stack Count", "Conteggio Stack", "Conteo de Apilado", "Nombre de Piles", "Stack-Anzahl"),
     ("Stack Sequence (CLI)", "Stack Sequence (CLI)", "Stack Sequence (CLI)", "Stack Sequence (CLI)", "Stack Sequence (CLI)"),
@@ -11362,8 +11305,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Stacking defaults",
         "Impostazioni predefinite stacking",
         "Valores por defecto de apilado",
-        "Valeurs par defaut d'empilement",
-        "Standardwerte fuer Stacking",
+        "Valeurs par défaut de l'empilement",
+        "Standardwerte für Stacking",
     ),
     ("Stacking failed", "Stacking fallito", "Fallo en Apilado", "Échec de l'empilement", "Stacking fehlgeschlagen"),
     (
@@ -11384,9 +11327,9 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     (
         "Stacking project: use the Image Stacking window (Stacking menu).",
         "Progetto di stacking: usa la finestra Image Stacking (menu Stacking).",
-        "Proyecto de apilado: usa la ventana Image Stacking (menu Stacking).",
-        "Projet d'empilement: utilisez la fenetre Image Stacking (menu Stacking).",
-        "Stacking-Projekt: Image-Stacking-Fenster verwenden (Menu Stacking).",
+        "Proyecto de apilado: usa la ventana Image Stacking (menú Stacking).",
+        "Projet d'empilement: utilisez la fenêtre Image Stacking (menu Stacking).",
+        "Stacking-Projekt: Image-Stacking-Fenster verwenden (Menü Stacking).",
     ),
     ("Stacking Suite...", "Stacking Suite...", "Stacking Suite...", "Stacking Suite...", "Stacking Suite..."),
     (
@@ -11530,13 +11473,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "StarNet completado. Validando...",
         "StarNet terminé. Validation...",
         "StarNet abgeschlossen. Validiere...",
-    ),
-    (
-        "StarNet CPU-only Executable:",
-        "Eseguibile StarNet solo CPU:",
-        "Ejecutable StarNet solo CPU:",
-        "Exécutable StarNet CPU uniquement :",
-        "StarNet-Ausführung nur CPU:",
     ),
     ("StarNet Error", "Errore StarNet", "Error StarNet", "Erreur StarNet", "StarNet Fehler"),
     ("StarNet Executable:", "Eseguibile StarNet:", "Ejecutable StarNet:", "Exécutable StarNet :", "StarNet ausführbare Datei:"),
@@ -11879,7 +11815,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Étape 2 : Exécuter l'Étalonnage",
         "Schritt 2: Kalibrierung ausführen",
     ),
-    ("Stop", "Arresto", "Parada", "Arrêt", "Stopp"),
+    ("Stop", "Ferma", "Detener", "Arrêter", "Anhalten"),
     (
         "Stop Live Stacking (stop_ls)",
         "Stop Live Stacking (stop_ls)",
@@ -12064,13 +12000,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Swap Colour Channels (CLI)",
         "Swap Colour Channels (CLI)",
         "Swap Colour Channels (CLI)",
-    ),
-    (
-        "Swap directory (empty = off):",
-        "Cartella swap (vuoto = disattivo):",
-        "Carpeta de swap (vacio = desactivado):",
-        "Dossier swap (vide = desactive):",
-        "Swap-Verzeichnis (leer = aus):",
     ),
     ("Swap Red and Blue", "Scambia rosso e blu", "Intercambiar rojo y azul", "Échanger rouge et bleu", "Rot und Blau tauschen"),
     (
@@ -12369,7 +12298,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Tip: Registration must be completed before stacking; misaligned frames will produce low-quality stacks",
         "Suggerimento: La registrazione deve essere completata prima dello stacking; i fotogrammi disallineati produrranno stack di bassa qualità",
         "Consejo: El registro debe completarse antes del apilamiento; los fotogramas desalineados producirán pilas de baja calidad",
-        "Conseil : L'enregistrement doit être terminé avant le stacking; les images mal alignées produiront des stacks de faible qualité",
+        "Conseil : L'alignement doit être terminé avant le stacking; les images mal alignées produiront des stacks de faible qualité",
         "Tipps: Die Registrierung muss vor dem Stacking abgeschlossen sein; Falsch ausgerichtete Bilder erzeugen Stacks von niedriger Qualität",
     ),
     (
@@ -12719,7 +12648,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Redresser (supprimer la distorsion SIP)...",
         "Entzerren (SIP-Verzeichnung entfernen)...",
     ),
-    ("unWISE (Infrared)", "unWISE (Infrarosso)", "unWISE (Infrarrojo)", "unWISE (Infrarouge)", "unWISE (Infrarot)"),
     (
         "Update a FITS Keyword (update_key)",
         "Aggiorna una Parola Chiave FITS (update_key)",
@@ -12770,7 +12698,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Upgrade RCAstro CLI",
         "Aggiorna la CLI di RCAstro",
         "Actualizar CLI de RCAstro",
-        "Mettre a jour la CLI de RCAstro",
+        "Mettre à jour la CLI de RCAstro",
         "RCAstro-CLI aktualisieren",
     ),
     ("Upper Limit", "Limite Superiore", "Límite Superior", "Limite Supérieure", "Obergrenze"),
@@ -12965,7 +12893,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Visual Inspection: Inspect for comet trails, airplane tracks, or registration errors",
         "Ispezione Visiva: Ispeziona per scie di comete, tracce di aerei o errori di registrazione",
         "Inspección Visual: Inspecciona rastros de cometas, rastros de aviones o errores de registro",
-        "Inspection Visuelle : Inspectez les traînées de comète, les traces d'avion ou les erreurs d'enregistrement",
+        "Inspection Visuelle : Inspectez les traînées de comète, les traces d'avion ou les erreurs d'alignement",
         "Visuelle Inspektion: Überprüfen Sie auf Kometenschweifen, Flugspuren oder Registrierungsfehler",
     ),
     (
@@ -13206,13 +13134,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Winsorized Sigma", "Sigma winsorizzato", "Sigma winsorizado", "Sigma winsorisé", "Winsorisiertes Sigma"),
     ("Winsorized Sigma:", "Sigma winsorizzato:", "Sigma winsorizado:", "Sigma winsorisé :", "Winsorisiertes Sigma:"),
-    (
-        "Worker threads (0 = all cores):",
-        "Thread di lavoro (0 = tutti i core):",
-        "Hilos de trabajo (0 = todos los nucleos):",
-        "Threads de travail (0 = tous les coeurs):",
-        "Arbeits-Threads (0 = alle Kerne):",
-    ),
     ("Worker Threads (setcpu)", "Worker Threads (setcpu)", "Worker Threads (setcpu)", "Worker Threads (setcpu)", "Worker Threads (setcpu)"),
     ("Working with Projects", "Lavorare con Progetti", "Trabajar con Proyectos", "Travailler avec les Projets", "Arbeiten mit Projekten"),
     ("Working...", "Elaborazione in corso...", "Procesando...", "Traitement en cours...", "Arbeite..."),
@@ -13236,13 +13157,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Gestión de Color del Espacio de Trabajo",
         "Gestion des Couleurs de l'Espace de Travail",
         "Workspace-Farbmanagement",
-    ),
-    (
-        "Workspace Color Profile:",
-        "Profilo Colore Workspace:",
-        "Perfil de Color de Workspace:",
-        "Profil de Couleur de l'Espace :",
-        "Arbeitsbereich-Farbprofil:",
     ),
     (
         "Workspace profile updated to:",
@@ -13364,4 +13278,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3311;
+pub(crate) const TABLE_LEN: usize = 3297;

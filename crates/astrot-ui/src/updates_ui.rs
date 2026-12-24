@@ -92,6 +92,9 @@ fn fetch_release() -> Result<Release, String> {
     Ok(release)
 }
 
+/// Height of the row of buttons under the text of the welcome and help windows.
+pub(crate) const FOOTER_H: f32 = 26.0;
+
 impl AstroTApp {
     /// Starts the check in a worker thread. `manual` says whether the user asked for it, which
     /// only changes the log line: an automatic check that finds nothing does not disturb.
@@ -215,6 +218,7 @@ impl AstroTApp {
             self.state.add_window("Welcome to AstroT", WindowKind::Welcome, [700.0, 520.0]);
             ctx.request_repaint();
         }
+        self.offer_first_steps();
         if !self.update_started && self.settings.check_updates {
             self.update_started = true;
             self.start_update_check(false);
@@ -257,9 +261,9 @@ impl AstroTApp {
         let mut close = false;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
             // The scroll area leaves the room of the Close row below it.
-            let room = (ui.available_height() - 40.0).max(60.0);
+            let room = (ui.available_height() - FOOTER_H - ui.spacing().item_spacing.y).max(60.0);
             egui::ScrollArea::vertical().id_salt(("welcome", id)).max_height(room).auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(RichText::new(self.tr("Welcome to AstroT")).size(22.0).strong().color(PALETTE.help_h1));
+                ui.label(RichText::new(self.tr("Welcome to AstroT")).size(22.0).strong().color(PALETTE.text_blue));
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!("AstroT {} - {}", env!("CARGO_PKG_VERSION"), self.tr("Astrophotography Processing Suite")))
@@ -272,13 +276,17 @@ impl AstroTApp {
                     if ui.button(self.tr("Help & Tutorial")).clicked() {
                         self.pending.push(Pending::Ui(crate::menus::UiAction::Help));
                     }
+                    if ui.button(self.tr("First Steps")).clicked() {
+                        self.start_first_steps();
+                        close = true;
+                    }
                     if ui.button(self.tr("Check for updates now")).clicked() {
                         self.start_update_check(true);
                     }
                 });
             });
         });
-        ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), FOOTER_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let mut dont_show = !self.settings.show_welcome;
             if ui.checkbox(&mut dont_show, self.tr("Do not show this welcome screen again")).changed() {
                 self.settings.show_welcome = !dont_show;
@@ -334,15 +342,15 @@ impl AstroTApp {
             ui.set_min_width(ui.available_width());
             match &state {
                 UpdateState::Idle => {
-                    title(ui, self.tr("Check for updates"), PALETTE.help_h1);
+                    title(ui, self.tr("Check for updates"), PALETTE.text_blue);
                     body(ui, &running);
                 }
                 UpdateState::Checking => {
-                    title(ui, self.tr("Checking for updates..."), PALETTE.help_h2);
+                    title(ui, self.tr("Checking for updates..."), PALETTE.text_blue);
                     ui.add(egui::Spinner::new());
                 }
                 UpdateState::UpToDate { latest } => {
-                    title(ui, self.tr("AstroT is up to date"), PALETTE.help_h1);
+                    title(ui, self.tr("AstroT is up to date"), PALETTE.text_blue);
                     body(ui, &format!("{running} ({latest})"));
                 }
                 UpdateState::Failed(err) => {
@@ -350,7 +358,7 @@ impl AstroTApp {
                     body(ui, err);
                 }
                 UpdateState::Available(release) => {
-                    title(ui, &format!("{}: {}", self.tr("Update Available"), release.version), PALETTE.help_h1);
+                    title(ui, &format!("{}: {}", self.tr("Update Available"), release.version), PALETTE.text_blue);
                     body(ui, &running);
                     match package_of(release) {
                         Some((name, size, _)) => {
@@ -364,7 +372,7 @@ impl AstroTApp {
                         }
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(self.tr("What's New:")).strong().color(PALETTE.help_h2));
+                    ui.label(RichText::new(self.tr("What's New:")).strong().color(PALETTE.text_blue));
                     let room = crate::qt::fill_height(ui, fill, 60.0, 120.0);
                     egui::Frame::NONE.fill(PALETTE.panel_bg).inner_margin(8.0).corner_radius(3.0).show(ui, |ui| {
                         egui::ScrollArea::vertical()
@@ -381,7 +389,7 @@ impl AstroTApp {
                     });
                 }
                 UpdateState::Downloading { done, total, name } => {
-                    title(ui, self.tr("Downloading update..."), PALETTE.help_h2);
+                    title(ui, self.tr("Downloading update..."), PALETTE.text_blue);
                     let fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
                     ui.add(egui::ProgressBar::new(fraction).text(format!(
                         "{:.1} / {:.1} MB",
@@ -391,7 +399,7 @@ impl AstroTApp {
                     ui.label(RichText::new(name).monospace().color(PALETTE.help_body));
                 }
                 UpdateState::Ready { path } => {
-                    title(ui, self.tr("Ready to Install"), PALETTE.help_h1);
+                    title(ui, self.tr("Ready to Install"), PALETTE.text_blue);
                     ui.label(RichText::new(path).monospace().color(PALETTE.help_body));
                     body(ui, self.tr("The checksum of the package matches the one the release publishes."));
                     body(ui, self.tr("Close AstroT, then start the installer. The downloaded file stays in the folder shown above."));

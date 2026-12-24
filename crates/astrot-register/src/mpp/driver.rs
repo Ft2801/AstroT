@@ -352,10 +352,51 @@ pub fn seed_from_translations(layers: &[Vec<(f64, f64)>]) -> Vec<(f64, f64)> {
     Vec::new()
 }
 
-pub type ProgressFn<'a> = dyn FnMut(f64, Option<&str>) + 'a;
+pub type ProgressFn<'a> = dyn FnMut(f64, Option<&str>) + Send + 'a;
 pub type LogFn<'a> = dyn FnMut(&str) + 'a;
 
 const MPP_PROG_READ_END: f64 = 0.60;
+
+/// The progress of a stage whose workers take the frames in any order: each frame counts once, when
+/// a worker takes it, and the report moves by one percent at a time.
+struct FrameCount<'a, 'b> {
+    total: usize,
+    seen: Vec<std::sync::atomic::AtomicBool>,
+    state: std::sync::Mutex<(usize, usize, &'a mut ProgressFn<'b>)>,
+}
+
+impl<'a, 'b> FrameCount<'a, 'b> {
+    /// `used`: the frames the stage reads.
+    fn new(used: &[bool], progress: &'a mut ProgressFn<'b>) -> Self {
+        Self {
+            total: used.iter().filter(|&&u| u).count().max(1),
+            seen: used.iter().map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
+            state: std::sync::Mutex::new((0, 0, progress)),
+        }
+    }
+
+    fn take(&self, frame: usize) {
+        if self.seen.get(frame).is_none_or(|s| s.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
+        let Ok(mut s) = self.state.lock() else { return };
+        s.0 += 1;
+        let percent = (s.0 * 100 / self.total).min(100);
+        if percent > s.1 {
+            s.1 = percent;
+            (s.2)(percent as f64 / 100.0, None);
+        }
+    }
+}
+
+/// The frames at least one alignment point uses, among those of the sequence that are included.
+fn frames_used(apqs: &[&ApQualities], included: &[u8]) -> Vec<bool> {
+    included
+        .iter()
+        .enumerate()
+        .map(|(f, &i)| i != 0 && apqs.iter().any(|q| q.used_alignment_points.get(f).is_some_and(|u| !u.is_empty())))
+        .collect()
+}
 
 /// Stage A: mpp_analyze. `read_analysis` returns the mono analysis frame
 /// (u16; 8-bit sources arrive with 0..255 content, upscaling happens in
@@ -731,7 +772,9 @@ pub fn mpp_compute_shifts(
     // Cache blurred frames for Stage B when refining reference so Pass 2 never re-blurs or re-reads.
     let blur_slots: Vec<std::sync::Mutex<Option<Vec<u16>>>> =
         if cfg.alignment_points_refine_reference { (0..n).map(|_| std::sync::Mutex::new(None)).collect() } else { Vec::new() };
+    let count = FrameCount::new(&frames_used(&[&apq], &incl), &mut *progress);
     let blurred_provider = |f: usize| -> Option<Vec<u16>> {
+        count.take(f);
         if let Some(b) = cache_ptr.and_then(|c| c.blurred_frames.get(f)).and_then(Option::as_ref) {
             return Some(b.clone());
         }
@@ -780,7 +823,6 @@ pub fn mpp_compute_shifts(
                 log(&format!(
                     "Register: refined reference stacked from the top {k_ref} frames per alignment point - re-measuring shifts against it"
                 ));
-                progress(0.0, Some("Register: correlating per-AP boxes (pass 2)"));
                 let shifts2 = stack_compute_shifts_streamed(
                     &blurred_provider,
                     n,
@@ -1041,6 +1083,11 @@ pub fn mpp_stack_apply(
 
     let w = frame_src_w;
     let h = frame_src_h;
+    let count = FrameCount::new(&frames_used(&[&apq], &run.included), &mut *progress);
+    let read_full = |f: usize| -> Option<Vec<u16>> {
+        count.take(f);
+        read_full(f)
+    };
     match cfg.stack_method {
         super::config::MppStackMethod::Warp => {
             let wr: WarpStackResult = stack_warp_apply_streamed(
@@ -1067,7 +1114,6 @@ pub fn mpp_stack_apply(
             if wr.cancelled || wr.image.is_empty() {
                 return Err("EINTR".into());
             }
-            progress(1.0, None);
             Ok(StackOutput {
                 width: wr.width,
                 height: wr.height,
@@ -1101,7 +1147,6 @@ pub fn mpp_stack_apply(
                 return Err("EINTR".into());
             }
             let (img, ow, oh, oc) = stack_merge_alignment_point_buffers(&loop_out.state, &loop_out.border, &run.aps, &cfg);
-            progress(1.0, None);
             Ok(StackOutput { width: ow, height: oh, channels: oc, data_u16: img, output_32bit: cfg.output_32bit })
         }
     }
@@ -1123,6 +1168,7 @@ pub fn mpp_stack_apply_multi(
     num_channels_full: usize,
     derot: Option<DerotMapProvider>,
     max_threads: usize,
+    progress: &mut ProgressFn,
     log: &mut LogFn,
 ) -> Result<Vec<(usize, StackOutput)>, String> {
     if run.shifts.is_none() || run.best_frame_indices.is_none() || cfgs.is_empty() {
@@ -1151,6 +1197,18 @@ pub fn mpp_stack_apply_multi(
     crate::parx::sort_stable(&mut sorted_idx[..], |&a, &b| crate::parx::cmp_nan_last(run.quality[b], run.quality[a]));
     let channels = if is_cfa { 3 } else { num_channels_full.max(1) };
     log(&format!("Stack (mpp): warp-field engine, {} shares in one pass, {max_threads} thread(s)", cfgs.len()));
+    progress(0.0, Some("Stack: accumulating frames"));
+    let all: Vec<&ApQualities> = apqs.iter().collect();
+    let count = FrameCount::new(&frames_used(&all, &run.included), progress);
+    let read_full = |f: usize| -> Option<Vec<u16>> {
+        count.take(f);
+        read_full(f)
+    };
+    let counted = |f: usize, rect: [usize; 4], full: bool, out: &mut super::warp_multi::RectFrame| -> bool {
+        count.take(f);
+        read_rect.is_some_and(|r| r(f, rect, full, out))
+    };
+    let read_rect: Option<super::warp_multi::RectFrameProvider<'_>> = if read_rect.is_some() { Some(&counted) } else { None };
     let results = super::warp_multi::stack_warp_apply_multi(
         &read_full,
         read_rect,

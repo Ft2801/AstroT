@@ -41,6 +41,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod awake;
 mod console;
 #[cfg(target_os = "macos")]
 mod macmenu;
@@ -82,6 +83,7 @@ struct AstroTWindow {
     native_opening: bool,
     /// The text console: the log, and the commands typed in it.
     console: console::Console,
+    awake: awake::Awake,
 }
 
 /// 256 bits from the generator of the operating system (`getrandom` on Linux, `BCryptGenRandom`
@@ -307,6 +309,7 @@ impl eframe::App for AstroTWindow {
         if std::panic::catch_unwind(AssertUnwindSafe(|| self.app.ui(ui))).is_err() {
             self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
         }
+        self.awake.set(self.app.working());
         self.tick_waits(&ctx);
         // `MainWindow::startFadeIn`: the main window comes up from transparent over 800 ms
         // (OutQuad), the whole window with its title bar where the platform has a window
@@ -344,6 +347,7 @@ impl eframe::App for AstroTWindow {
                 fade_painted_layers(&ctx, opacity);
             }
             if opacity <= 0.0 {
+                self.app.end_session();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint();
@@ -389,6 +393,8 @@ fn main() -> eframe::Result {
             other => files.push(other.to_string()),
         }
     }
+    // The package of the update that brought this version is no longer needed.
+    astrot_net::update::clean_after_update(env!("CARGO_PKG_VERSION"));
     // The application window opens as the frameless transparent splash, centred on screen.
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(format!("AstroT v{}", env!("CARGO_PKG_VERSION")))
@@ -435,6 +441,7 @@ fn main() -> eframe::Result {
             app.background_jobs = true;
             // The preferences the commands save outlive the run, and win over the defaults.
             app.remember_preferences();
+            app.enable_recovery();
             // The commands print while they run, in the console and in the window that asked.
             astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
             for f in &files {
@@ -453,6 +460,7 @@ fn main() -> eframe::Result {
                 opening: None,
                 native_opening: false,
                 console,
+                awake: Default::default(),
             }))
         }),
     );

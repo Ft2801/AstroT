@@ -129,9 +129,25 @@ struct BurnDisplayCmd {
     /// sample in floating point, in every mode).
     #[serde(default)]
     table: bool,
+    /// `-curves=`: shadows, midtones and highlights of each channel, in place of the AutoStretch
+    /// curves of the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curves: Option<[MtfParams; 3]>,
 }
 
-const BURN_USAGE: &str = "burn_display [-mode=linear|autostretch|histogram|arcsinh|sqrt|log] [-target=] [-linked] [-inverted] [-falsecolor] [-channel=rgb|r|g|b] [-table]";
+/// `-curves=s,m,h` for every channel, or nine values for the three of them.
+fn burn_curves(text: &str) -> Result<[MtfParams; 3]> {
+    let v = text.split(',').map(|x| words::num(x.trim(), "curves")).collect::<Result<Vec<f64>>>()?;
+    if (v.len() != 3 && v.len() != 9) || v.iter().any(|x| !(0.0..=1.0).contains(x)) {
+        return Err(Error::param("curves", "needs 3 or 9 values between 0 and 1: shadows, midtones, highlights"));
+    }
+    Ok(std::array::from_fn(|c| {
+        let k = if v.len() == 9 { 3 * c } else { 0 };
+        MtfParams { shadows: v[k] as f32, midtones: v[k + 1] as f32, highlights: v[k + 2] as f32 }
+    }))
+}
+
+const BURN_USAGE: &str = "burn_display [-mode=linear|autostretch|histogram|arcsinh|sqrt|log] [-target=] [-linked] [-inverted] [-falsecolor] [-channel=rgb|r|g|b] [-table] [-curves=shadows,midtones,highlights]";
 
 fn burn_mode(name: &str) -> Option<astrot_stretch::display::DisplayMode> {
     use astrot_stretch::display::DisplayMode as M;
@@ -169,7 +185,8 @@ fn parse_burn_display(args: &[String]) -> Result<Value> {
         let known = ["-linked", "-inverted", "-falsecolor", "-table"].contains(&a.as_str())
             || a.starts_with("-mode=")
             || a.starts_with("-target=")
-            || a.starts_with("-channel=");
+            || a.starts_with("-channel=")
+            || a.starts_with("-curves=");
         if !known {
             return Err(words::usage_err(BURN_USAGE));
         }
@@ -182,6 +199,7 @@ fn parse_burn_display(args: &[String]) -> Result<Value> {
         false_color: words::flag(args, "falsecolor"),
         channel,
         table: words::flag(args, "table"),
+        curves: words::opt(args, "curves").map(burn_curves).transpose()?,
     })
 }
 
@@ -208,6 +226,7 @@ fn exec_burn_display(e: &mut Engine, p: &Value) -> Result<Outcome> {
         max_width: 0,
         max_height: 0,
         hd: !c.table,
+        lock: c.curves,
     };
     let img = e.image_mut()?;
     *img = astrot_stretch::display::burn(img, &opt);
@@ -492,7 +511,8 @@ fn parse_ghs(args: &[String]) -> Result<Value> {
 }
 
 fn parse_stat_stretch(args: &[String]) -> Result<Value> {
-    let mut p = StatStretchParams::default();
+    // The strength the window opens on; it takes effect with the highlight compression only.
+    let mut p = StatStretchParams { hdr_amount: 0.5, ..StatStretchParams::default() };
     for a in args {
         let l = a.to_ascii_lowercase();
         let v = |k: usize| words::num(&a[k..], "value").map(|x| x as f32);

@@ -287,6 +287,7 @@ fn cone_cat_supported(cat: &str) -> bool {
             | "nebula"
             | "cluster"
             | "messier"
+            | "caldwell"
             | "ngc"
             | "ic"
             | "ldn"
@@ -390,8 +391,8 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
 
     let default_mag = match cat {
-        "pgc" | "hyperleda" | "exo" | "offline" | "star" | "galaxy" | "nebula" | "cluster" | "messier" | "ngc" | "ic" | "ldn" | "sh2"
-        | "stars" | "constellations" | "catalog" => None,
+        "pgc" | "hyperleda" | "exo" | "offline" | "star" | "galaxy" | "nebula" | "cluster" | "messier" | "caldwell" | "ngc" | "ic"
+        | "ldn" | "sh2" | "stars" | "constellations" | "catalog" => None,
         "aavso_chart" => Some(14.5),
         "solsys" => Some(20.0),
         _ => Some(13.0),
@@ -415,7 +416,8 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if let Some(dir) = super::catalogue_folder(None) {
             let names: Vec<&str> = match kind_filter {
                 Some(k) if astrot_ops::catalog::file_of(k).is_some() => vec![k],
-                _ => astrot_ops::catalog::NAMES.to_vec(),
+                // the Caldwell objects are in the NGC and IC lists already
+                _ => astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "caldwell").collect(),
             };
             for cname in names {
                 if let Ok(entries) = astrot_ops::catalog::load(cname, &dir) {
@@ -506,7 +508,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         "offline" | "catalog" => {
             collect_bundled(None, &mut items);
         }
-        "star" | "galaxy" | "nebula" | "cluster" | "messier" | "ngc" | "ic" | "ldn" | "sh2" | "stars" | "constellations" => {
+        "star" | "galaxy" | "nebula" | "cluster" | "messier" | "caldwell" | "ngc" | "ic" | "ldn" | "sh2" | "stars" | "constellations" => {
             collect_bundled(Some(cat), &mut items);
         }
         "exo" => {
@@ -883,7 +885,7 @@ fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
         da3d_mono = rep.da3d_monochrome;
         da3d_patches = rep.da3d_patches;
     }
-    out.messages.push(format!("NL-Bayes denoise (mod={:.3}", dp.modulation));
+    out.messages.push(format!("NL-Bayes denoise (mod={:.3})", dp.modulation));
     if dp.vst {
         out.messages.push("Will apply generalised Anscombe variance stabilising transform. Applying Anscombe VST. Applying exact unbiased inverse Anscombe VST".to_string());
     }
@@ -2033,6 +2035,11 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
     let integer_source = matches!(img.meta.source_format, Some(U8 | U16 | I16));
     let fmt = if st.use_32b || !integer_source { F32 } else { U16 };
     let prepro = st.dark.is_some() || st.flat.is_some();
+    if st.history.is_empty()
+        && let Some((dark, ..)) = &st.dark
+    {
+        messages.extend(astrot_calib::dark_temperature_warning(dark, &src));
+    }
     if prepro {
         // `calibrate_single_with` is the common calibration implementation.
         // Convert non-FITS inputs to a temporary FITS first; never silently
@@ -2115,6 +2122,18 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
 /// frame is registered on it, written aligned, and starts the stack of its filter.
 const LIVE_REF: &str = "live_ref_";
 
+/// The sequence of the pair `<base>00001` (the running stack) and `<base><index>` (the new frame).
+fn live_pair(e: &Engine, base: &str, index: u32) -> Result<astrot_seq::Sequence> {
+    let mut seq = astrot_seq::Sequence::new_regular(e.cwd.clone(), base, 0, 0, 5);
+    seq.imgparam = [1, index as i32].iter().map(|&filenum| astrot_seq::ImgParam { filenum, incl: true, rx: 0, ry: 0 }).collect();
+    seq.number = 2;
+    seq.selnum = 2;
+    seq.reference_image = 0;
+    seq.check_basic_data()?;
+    seq.write()?;
+    Ok(seq)
+}
+
 /// The registration of a pair `<base>00001` and `<base><index>` on the stars of the first
 /// frame; `output` writes the aligned second frame (`r_<base>00002`). The measure of the second
 /// frame goes to `frame`; the first registration of the session also measures the first frame.
@@ -2127,16 +2146,10 @@ fn live_register(
     frame: &mut LiveFrame,
     messages: &mut Vec<String>,
 ) -> Result<bool> {
-    let mut seq = astrot_seq::Sequence::new_regular(e.cwd.clone(), base, 0, 0, 5);
-    seq.imgparam = [1, index as i32].iter().map(|&filenum| astrot_seq::ImgParam { filenum, incl: true, rx: 0, ry: 0 }).collect();
-    seq.number = 2;
-    seq.selnum = 2;
-    seq.reference_image = 0;
-    seq.check_basic_data()?;
+    let seq = live_pair(e, base, index)?;
     // regargs.layer: green of a colour sequence (the option is only given then).
     let layer = if seq.nb_layers == 3 { " -layer=1" } else { "" };
     let reg_layer = usize::from(seq.nb_layers == 3);
-    seq.write()?;
     // start_global_registration: reference 0, the stars of the first frame, 10 pairs, 200 stars
     e.live_reg = Some(crate::LiveRegHook { refstars: st.ref_stars.clone(), no_output: !output });
     let line = format!(
@@ -2243,7 +2256,9 @@ fn live_add(
     };
     let (base, index) = (st.stacks[at].base.clone(), st.stacks[at].index);
     live_save_atomic(&e.cwd.join(format!("{base}{index:05}{ext}")), &img, fmt)?;
-    if !live_register(e, st, &base, index, st.rotate, frame, messages)? {
+    if st.no_registration {
+        live_pair(e, &base, index)?;
+    } else if !live_register(e, st, &base, index, st.rotate, frame, messages)? {
         frame.status = LiveFrameStatus::Failed;
         frame.reason = "registration failed".into();
         frame.weight = 0.0;
@@ -2260,10 +2275,11 @@ fn live_add(
     // the stack of the pair into <base>00001
     let seqname = if st.rotate { format!("r_{base}") } else { base.clone() };
     let weights = st.weighted.then(|| [st.stacks[at].weight, f64::from(frame.weight)]);
-    let (img, fmt, stats0, log) = super::sequence::live_stack_pair(e, &seqname, st.stacks[at].ref_stats.as_deref(), st.use_32b, weights)?;
+    let (img, fmt, stats0, log) =
+        super::sequence::live_stack_pair(e, &seqname, st.stacks[at].ref_stats.as_deref(), st.use_32b, weights, st.maximum)?;
     messages.extend(log);
     if st.stacks[at].ref_stats.is_none() {
-        if stats0.is_none() {
+        if stats0.is_none() && !st.maximum {
             messages.push("Reference image statistics not found".into());
         }
         st.stacks[at].ref_stats = stats0;
@@ -2297,11 +2313,22 @@ fn live_composite(e: &Engine, st: &LiveStackState) -> Result<astrot_core::Image>
 fn parse_start_ls(args: &[String]) -> Result<Value> {
     for a in args {
         if ["-dark=", "-flat=", "-maxfwhm=", "-minround=", "-minstars=", "-palette="].iter().any(|p| a.starts_with(p))
-            || ["-rotate", "-32bits", "-gradient_removal", "-watch_files", "-weighted", "-filters"].contains(&a.as_str())
+            || ["-rotate", "-32bits", "-gradient_removal", "-watch_files", "-weighted", "-filters", "-max", "-noreg"].contains(&a.as_str())
         {
             continue;
         }
         return Err(Error::param("start_ls", format!("Unknown option provided: {a}")));
+    }
+    let given = |names: &[&str]| args.iter().any(|a| names.iter().any(|n| a == n || (n.ends_with('=') && a.starts_with(n))));
+    if given(&["-max"]) && given(&["-weighted"]) {
+        return Err(Error::param("start_ls", "-weighted belongs to the average: the maximum has no weights"));
+    }
+    // the measures of the frames and the alignment of the filters come from the registration
+    if given(&["-noreg"]) && given(&["-rotate", "-weighted", "-filters", "-maxfwhm=", "-minround=", "-minstars="]) {
+        return Err(Error::param(
+            "start_ls",
+            "-noreg leaves the stars unaligned and unmeasured: it cannot go with -rotate, -weighted, -filters or the limits of the frames",
+        ));
     }
     parse_any(args)
 }
@@ -2309,7 +2336,13 @@ fn parse_start_ls(args: &[String]) -> Result<Value> {
 /// Resolve and validate a configured FITS/SER master. A missing, incompatible,
 /// or invalid master is fatal: a live session must not silently drop it.
 fn live_master(e: &Engine, name: &str, what: &str) -> Result<(std::path::PathBuf, usize, usize, usize, Option<String>)> {
-    let name = words::shell_unquote(name).ok_or_else(|| Error::param("start_ls", format!("Unmatched quotes in {what} path")))?;
+    // a file there is under the name as it stands is that file: the backslashes of a Windows path
+    // are not escapes
+    let name = if !name.trim().is_empty() && e.cwd.join(name).is_file() {
+        name.to_string()
+    } else {
+        words::shell_unquote(name).ok_or_else(|| Error::param("start_ls", format!("Unmatched quotes in {what} path")))?
+    };
     if name.trim().is_empty() {
         return Err(Error::param("start_ls", format!("The {what} master path is empty")));
     }
@@ -2363,6 +2396,10 @@ fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
             st.watch_files = true;
         } else if a == "-weighted" {
             st.weighted = true;
+        } else if a == "-max" {
+            st.maximum = true;
+        } else if a == "-noreg" {
+            st.no_registration = true;
         } else if a == "-filters" {
             st.by_filter = true;
         } else if let Some(v) = a.strip_prefix("-palette=") {
@@ -2391,6 +2428,12 @@ fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     if st.weighted {
         messages.push("Frames are weighted by the sharpness of their stars".into());
+    }
+    if st.maximum {
+        messages.push("The stack keeps the brightest value of every pixel".into());
+    }
+    if st.no_registration {
+        messages.push("The frames are not aligned on the stars".into());
     }
     if st.by_filter {
         messages.push("One stack per filter, composed in colour".into());
@@ -2526,7 +2569,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s("livestack", "livestack filename", "Live stack the incoming frames", parse_livestack, exec_livestack, false),
         s(
             "start_ls",
-            "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files] [-maxfwhm=px] [-minround=r] [-minstars=n] [-weighted] [-filters] [-palette=natural|sho|hoo]",
+            "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-max] [-noreg] [-gradient_removal] [-watch_files] [-maxfwhm=px] [-minround=r] [-minstars=n] [-weighted] [-filters] [-palette=natural|sho|hoo]",
             "Start a live stacking session",
             parse_start_ls,
             exec_start_ls,
@@ -3370,6 +3413,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `-max -noreg`: the frames are not aligned and the brightest value of every pixel stays, so a
+    /// star that moves leaves its whole trace; aligned, only the maximum of the same star is kept.
+    #[test]
+    fn livestack_keeps_the_maximum_with_and_without_the_alignment() {
+        let dir = dir_scratch("livestack_max");
+        let fields = [live_field(0.0, 0.0, 1.6), live_field(6.0, -5.0, 1.6), live_field(-4.0, 7.0, 1.6)];
+        for (name, img) in ["a.fit", "b.fit", "c.fit"].iter().zip(&fields) {
+            live_write(&dir, name, img, None);
+        }
+        let brightest: Vec<f32> = (0..fields[0].data().len()).map(|i| fields.iter().map(|f| f.data()[i]).fold(0.0, f32::max)).collect();
+        let run = |options: &str| {
+            let mut e = crate::Engine::new();
+            e.cwd = dir.clone();
+            e.exec_line(&format!("start_ls {options}")).expect("the session starts");
+            for f in ["a.fit", "b.fit", "c.fit"] {
+                e.exec_line(&format!("livestack {f}")).expect("a frame");
+            }
+            assert_eq!(e.live_stack_state.as_ref().map(|s| (s.count, s.rejected)), Some((3, 0)), "{options}");
+            astrot_io::load(dir.join("live_stack_00001.fit")).expect("the stack").data().to_vec()
+        };
+        assert_eq!(run("-max -noreg"), brightest, "every trace stays");
+        let traces = |d: &[f32]| d.iter().filter(|v| **v > 0.25).count();
+        let aligned = run("-max");
+        assert!(
+            traces(&aligned) * 2 < traces(&brightest),
+            "the aligned stars fall on each other: {} of {}",
+            traces(&aligned),
+            traces(&brightest)
+        );
+        let mut e = crate::Engine::new();
+        e.cwd = dir.clone();
+        for bad in ["-max -weighted", "-noreg -rotate", "-noreg -filters", "-noreg -maxfwhm=4"] {
+            assert!(e.exec_line(&format!("start_ls {bad}")).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `-weighted`: a softer frame counts less, by the square of the ratio of the weighted widths
     /// of the stars (which also grow with the stars it lost), and the running stack weighs the sum
     /// of the weights of its frames.
@@ -3481,6 +3561,21 @@ mod tests {
 
     /// The session commands: `livestack` and `stop_ls` need `start_ls`, which cannot run twice; a
     /// frame without stars is rejected and its number used again; a frame of another size stops.
+    #[test]
+    fn livestack_takes_a_master_by_its_full_path() {
+        let dir = dir_scratch("livestack_full_path");
+        let folder = dir.join("my masters");
+        std::fs::create_dir_all(&folder).unwrap();
+        live_write(&folder, "dark.fit", &Image::filled(64, 64, 1, 0.1).unwrap(), None);
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        // the separators of the system, and a blank in the folder
+        let dark = format!("-dark={}", folder.join("dark.fit").display());
+        let out = e.exec_line(&words::join(&["start_ls".to_string(), dark])).unwrap();
+        assert!(out.messages.iter().any(|m| m.contains("Master dark 64 x 64")), "{:?}", out.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn livestack_session_rules() {
         let dir = dir_scratch("livestack");

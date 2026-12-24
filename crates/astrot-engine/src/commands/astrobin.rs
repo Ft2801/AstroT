@@ -152,7 +152,7 @@ fn fallback(header: &str, global: &str) -> String {
     if h.is_empty() { "0".into() } else { h.to_string() }
 }
 
-fn has_gain(v: &str) -> bool {
+pub(crate) fn has_gain(v: &str) -> bool {
     let v = v.trim();
     !v.is_empty() && v.parse::<f64>().map(|g| g != 0.0).unwrap_or(true)
 }

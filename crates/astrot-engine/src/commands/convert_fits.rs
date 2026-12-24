@@ -96,7 +96,10 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "converted".into());
         let output = target_dir.join(format!("{stem}.{ext}"));
         let result = (|| -> Result<()> {
-            let mut img = astrot_io::load(&input)?;
+            // A mosaic goes to the calibration, which needs the samples of the sensor with their
+            // offset: without it the noise of a dark or bias frame would be cut at zero.
+            let raw = if debayer { astrot_io::raw::RawOptions::default() } else { astrot_io::raw::RawOptions::CONVERSION };
+            let mut img = astrot_io::load_with(&input, raw)?;
             if debayer && img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some() {
                 let mut log = Vec::new();
                 if let Some(rgb) = super::debayer::debayer_if_needed(&img, &prefs, true, &mut log)? {
@@ -104,7 +107,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 }
             }
             std::fs::create_dir_all(&target_dir).map_err(|err| Error::io(&target_dir, err))?;
-            astrot_io::save(&output, &img, &opts)
+            // a TIFF starts from the top row of the picture
+            let flip_rows = opts.format == Some(astrot_io::FileFormat::Tiff) && !img.meta.display_top_down;
+            astrot_io::save(&output, &img, &astrot_io::SaveOptions { flip_rows, ..opts.clone() })
         })();
         match result {
             Ok(()) => {
@@ -156,5 +161,25 @@ mod tests {
         assert_eq!((back.width(), back.height()), (8, 8));
         assert!(e.exec_line("convert_raw_fits").is_err());
         assert!(e.exec_line("convert_raw_fits a.fit -bits=8").is_err());
+    }
+
+    #[test]
+    fn a_mosaic_keeps_the_samples_of_the_sensor_like_convert() {
+        let dir = std::env::temp_dir().join(format!("astrot_convraw_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.dng"), include_bytes!("../../../astrot-io/tests/data/synthetic_rggb.dng")).unwrap();
+        let mut e = crate::Engine::new();
+        e.cwd = dir.clone();
+        e.exec_line("convert_raw_fits a.dng -debayer=0").unwrap();
+        let written = astrot_io::load(dir.join("a.fit")).unwrap();
+        let sensor = astrot_io::load_with(dir.join("a.dng"), astrot_io::raw::RawOptions::CONVERSION).unwrap();
+        assert_eq!(written.channels(), 1);
+        assert_eq!(written.data(), sensor.data());
+        assert_eq!(written.meta.bayer_pattern(), sensor.meta.bayer_pattern());
+        // the fixture holds 505 at least, over a black level of 256
+        let min = written.data().iter().copied().fold(f32::MAX, f32::min);
+        assert!((min - 505.0 / 65535.0).abs() < 1e-6, "{min}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

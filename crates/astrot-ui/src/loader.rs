@@ -82,7 +82,8 @@ impl Default for Loader {
 /// The formats `MainWindow::dragEnterEvent` accepts: the standard images and the RAW containers.
 pub fn accepts(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "fits" | "fit" | "xisf" | "tiff" | "tif" | "png" | "jpg" | "jpeg") || astrot_io::raw::is_raw_ext(&ext)
+    matches!(ext.as_str(), "fits" | "fit" | "xisf" | "tiff" | "tif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "jxl")
+        || astrot_io::raw::is_raw_ext(&ext)
 }
 
 impl Loader {
@@ -153,7 +154,10 @@ mod tests {
 
     #[test]
     fn the_formats_of_the_drop_are_the_ones_tstar_accepts() {
-        for ok in ["a.fits", "a.FIT", "b.xisf", "c.tif", "c.TIFF", "d.png", "e.jpg", "e.jpeg", "f.cr2", "g.NEF", "h.dng"] {
+        for ok in [
+            "a.fits", "a.FIT", "b.xisf", "c.tif", "c.TIFF", "d.png", "e.jpg", "e.jpeg", "e.webp", "e.bmp", "e.jxl", "f.cr2", "g.NEF",
+            "h.dng",
+        ] {
             assert!(accepts(Path::new(ok)), "{ok}");
         }
         for no in ["a.txt", "b", "c.ssf", "d.zip"] {

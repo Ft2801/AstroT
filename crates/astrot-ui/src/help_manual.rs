@@ -32,7 +32,7 @@ This single guide explains the whole application from the first start to the fin
 - **Optional models:** manage downloadable AI models in Settings; configure any required external processing tool there.
 - **Plate solving:** the native solver needs nothing to install: it matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale. ASTAP, when installed, solves offline with its own star database.
 - **External processing tools:** set their locations in Settings when a model or workflow requires them.
-- **Online catalogues:** some astrometric and photometric tools query remote services; the console reports connection problems, and the tools are available again when service resumes.
+- **Online catalogues:** some astrometric and photometric tools query remote services; a query that fails for a passing reason is tried again after a pause, on the mirrors too, the console reports connection problems, and the tools are available again when service resumes.
 ## Recommended Workflow
 Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
 ### 1. From Frames to a Stacked Image
@@ -58,9 +58,10 @@ Follow these steps in order. The order matters: every step prepares the data for
 ## Consoles and Logs
 The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.
 ## Getting Started
-Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP, plus common camera RAW formats when the necessary decoder is available.
+Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, plus common camera RAW formats when the necessary decoder is available.
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
+- **Recent files:** the Open and Project menus list the last images and the last projects; Clear List empties the list.
 - **Drag & Drop:** Drag files directly onto the workspace; a folder dropped on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window becomes the folder of its frames
 - **End of long tasks:** when a task of more than 10 seconds ends while AstroT is in the background, its icon flashes in the taskbar (it bounces in the Dock on macOS)
 - **From the file manager:** images, workspace projects (.astrotproj) and scripts (.atsf) open in AstroT with a double click or Open With; FITS and XISF images keep the program chosen for them as default.
@@ -70,6 +71,8 @@ Find and launch any tool quickly using the integrated Tool Search panel. Use arr
 Panel widget that computes and displays global pixel statistics, FWHM, roundness, and photometry for the active image.
 ### Welcome Dialog
 Startup screen displaying a quick start guide and preliminary setup instructions for new users.
+- **What would you like to do?:** the workspace offers eight functions in its top right corner. Right click one to put another function in its place, or to go back to the default ones. The panel gives way to the tools: it comes back when none is open. The panel can be turned off in Settings.
+- **First Steps:** a card in the corner of the workspace follows the first image step by step: open it, crop it, stretch it, add contrast. It goes on when each step is done; the First Steps button of the welcome window opens it again.
 ## Workspace Projects
 Organize your astrophotography workflow using Workspace Projects. A project maintains a dedicated working directory where all associated images, calibration files, and processing results are stored.
 ### Creating a New Project
@@ -107,6 +110,11 @@ The History panel, located in the sidebar, shows the complete undo/redo stack fo
 - **Fit to Window:** Press Ctrl+0
 - **1:1 Zoom:** Click the 1:1 button for 100% zoom
 - **Undo/Redo:** Ctrl+Z / Ctrl+Shift+Z
+- **Right click on an image:** fit to screen, 100% zoom, copy of the view to the clipboard, save, Rotate & Crop and Compare Images
+- **Status bar:** the size, the channels and the depth of the active image, then the pixel under the pointer; while something runs, its progress and the Stop button
+- **Favorites and Recent Tools:** at the top of the Process menu. The star that appears at the end of a row puts the tool among the favorites, or takes it away
+- **Long operations:** the Stop button ends them; the computer does not go to sleep until they finish, and a warning comes before the start when the disk has not enough room
+- **After a crash:** AstroT keeps a copy of the images not saved yet, made shortly after the last change, and offers to open them again at the next start. The copies go when the images are saved or closed
 ### View Management
 - Open multiple image views in independent subwindows with preserved image aspect ratio
 - Tile views automatically (grid, horizontal, vertical) for side-by-side analysis
@@ -120,6 +128,7 @@ Use the dropdown menu in the toolbar to change visualization:
 - **Histogram:** Histogram equalization
 - **ArcSinh:** Non-linear stretch preserving star colors
 - **Square Root / Logarithmic:** Alternative stretches
+- **Lock Auto Stretch:** the last row of the display menu shows every image with the automatic stretch of the active one, so that their brightness and their background can be compared; the button of the menu stays lit until it is turned off
 Tip: Toggle RGB Link to stretch channels independently or together.
 ### 24-bit Display Stretch
 Enable in Settings for smoother gradients and reduced banding in auto-stretched previews. Uses high-precision floating-point calculations instead of 16-bit histogram binning. Burn Display follows the same setting in every mode, inversion and false color included.
@@ -155,6 +164,7 @@ Removes gradients and light pollution from your image:
 Calibrates colors using star catalog data:
 - Requires plate-solved image (WCS data)
 - Uses reference stars for accurate color calibration
+- Before the calibration, the stars of the image are compared with the catalogue: when the plate solution does not fit them, the tool stops and offers to solve the image again
 ### Background Neutralization
 Neutralizes color casts in the background sky:
 - Select a region of pure background
@@ -171,6 +181,7 @@ Removes green color cast common in OSC/DSLR images.
 Scientific color calibration based on spectral response curves and stellar photometry:
 - Uses spectral database data (filters, sensors, SED curves) for physically grounded calibration
 - Works with plate-solved images and measured star photometry
+- Before the calibration, the stars of the image are compared with the catalogue: when the plate solution does not fit them, the tool stops and offers to solve the image again
 - Supports model fitting and optional chromatic gradient correction
 ### Saturation
 Adjust color saturation with protection for highlights and shadows.
@@ -179,8 +190,10 @@ Workspace-level color management keeps display and processing behavior consisten
 ### Catalog Background Extraction (CBE)
 Advanced background extraction using catalog reference images:
 - Retrieves a reference image from an online sky survey using the image's WCS coordinates.
-- Analyzes the difference between your image and the reference to build a highly accurate gradient model
-- Requires a plate-solved image to accurately determine the sky region
+- Compares your image with the reference: what the reference shows is sky and stays, what only your image shows is gradient and is removed
+- The two DSS2 surveys cover the whole sky; DSS2 Red also shows the nebulae in H-alpha
+- NSNS shows the wide and faint nebulae best, without saturation; it covers the sky north of about -17° and its licence is for non-commercial use
+- Needs the plate solution of the image: when it is missing, the image is solved first
 ### Temperature & Tint
 Adjust the color balance of the image by shifting towards warm (red) or cool (blue) tones and balancing green/magenta tints. Useful for manual white balance correction.
 ### Magenta Correction
@@ -228,7 +241,9 @@ Corrects light frames using master calibration images to remove instrumental sig
 Calibration Workflow:
 - Create the masters in this order: bias, dark, flat. The bias is taken off the flats, and off the lights only when there is no master dark, which already holds it
 - Load Light Frames: Select all science images to be calibrated
+- **Masters folder:** choose the folder that holds your masters, and the bias, the dark and the flat taken like the lights are put in their fields; the log says which ones and what is missing. For the flats, the ones of the nearest night win. The folder is remembered
 - Apply Calibration: The Calibration Dialog applies masters in the correct order
+- Before the start, the size, exposure, gain, offset, temperature and filter of the masters are compared with the ones of the lights: a master that does not match can be left out with one click
 - Optional Normalization: Flat field normalization normalizes the flat frame before division
 - Output: Calibrated light frames ready for registration
 - Registration and Stacking open on the frames of the step before: calibrated, then registered. The Frames list goes back to the images of the folder
@@ -244,6 +259,7 @@ Registration Parameters:
 - **Transformation:** shift, similarity, affine or homography
 - **Min Star Pairs and Max Stars:** the matched stars a frame needs, and the most stars detected on it
 - **Two-pass and Drizzle:** pick the best reference in a first pass; drizzle the frames to a larger scale
+- **External reference:** a FITS image outside the sequence to align on. To join several nights, register each one in its own folder on the same image, then add the registered sequences in the Stacking window
 Tip: Registration must be completed before stacking; misaligned frames will produce low-quality stacks
 ### Image Stacking
 Combines registered images to reduce noise and increase signal-to-noise ratio (SNR). Different stacking modes offer various trade-offs between noise reduction and artifact rejection:
@@ -259,8 +275,13 @@ Advanced Stacking Options:
 - **Overlap Normalization:** Levels the frames of a mosaic by measuring only the areas they share, using the statistics stored in the sequence file.
 - **Feathering:** Blends the edges of the frames over the chosen distance, using distance masks kept in the cache folder of the sequence.
 - **Crop the empty borders:** after the stack, cuts away the borders where no frame has data and keeps the largest rectangle with data on every side; useful with Maximize framing and for mosaics.
+- **Quality Filters:** leaves out of the stack the frames with a FWHM, a background, a roundness or a number of stars outside the bounds you set
 - **Percentile Clipping:** rejects the pixels too far from the median in proportion to it, for small stacks
 - **Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale
+- **Warnings before the start:** the settings that would spoil the result with the frames there are, each with a button that corrects it. They can be turned off in Settings, Stacking defaults.
+- **Add Sequence:** stacks the registered frames of other nights together with the ones of the folder, in one run; the Acquisition Summary counts them all
+- **Open Result:** brings the stacked image to the front. The window is reduced to its title bar; the arrow in the bar opens it again.
+- **Acquisition Summary:** when the stack ends, a text to copy with the frames, the total integration by filter and by night, the gain and the sensor temperature
 - **Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.
 Stacking Workflow:
 - Load Registered Images: Select the aligned image sequence
@@ -274,11 +295,16 @@ Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N
 Stacks a planetary, lunar or solar video with multiple alignment points: the best frames of the sequence are aligned piece by piece and combined.
 - **Frames:** the frames of the sequence, with their quality.
 - **Alignment points:** where the disc is measured; their size and number decide how local the alignment is.
+- **Advanced:** the step between the points, the size of their boxes and how far they are searched; the default values suit most videos.
 - **Rotation:** the rotation of the disc during the capture, corrected before stacking.
+- **Show Alignment Points:** shows the points on the first frame, to check them before the stack.
+- **Open Result:** brings the stacked image to the front. The window is reduced to its title bar; the arrow in the bar opens it again.
 ### Live Stacking
 Stacks the frames of a watched folder while they are captured: every new frame is calibrated, registered on the first one and added to the running stack.
 - **Folder:** the folder the capture software writes into; a frame is read only once it has been written completely.
 - **Masters:** the master dark and the master flat that calibrate every frame.
+- **Combination:** the average lowers the noise as the frames arrive; the maximum keeps the brightest value of every pixel, for star trails and meteors.
+- **Align the frames on the stars:** turn it off for star trails, where the stars must leave their trace.
 - **Start / Stop:** begins or ends the session; the stack shows in its own image window and grows with every frame.
 - **Frame Quality:** frames whose stars are too wide, not round enough or too few are left out of the stack; with the weighting a softer frame counts less than a sharp one. The first frame is the reference and is always kept.
 - **Filters:** with a mono camera every filter, read from the FILTER keyword, gets its own stack aligned on the first frame, and the stacks are shown together in colour with the chosen palette.
@@ -404,7 +430,7 @@ Identifies the exact sky coordinates of your image:
 - ASTAP, when installed, solves offline with its own star database, also without a known centre
 ### Image Annotator
 Manual + automatic annotation system for scientific overlays and presentation exports:
-- Automatic catalogs: Messier, NGC, IC, LdN, Sh2, HyperLeda (PGC), Stars and Constellations, with a compass
+- Automatic catalogs: Messier, Caldwell, NGC, IC, LdN, Sh2, HyperLeda (PGC), Stars and Constellations, with a compass
 - Optional WCS RA/Dec grid overlay with dynamic spacing
 - Manual drawing tools: circles, rectangles, arrows, and text labels
 - Undo/Redo editing workflow with persistent annotations across reopen
@@ -473,6 +499,8 @@ Overlay and compare two active views by alternating their display:
 - Select two views from the dropdown menus
 - Adjust blink rate (ms) and use Play/Pause to toggle the animation
 - Use zoom controls (+, -, Fit) and AutoStretch for better inspection
+- **Frames of a Folder:** the frames run like a film, all with the stretch of the first one, so that clouds, planes and trails show. The arrows change frame, the space bar plays and pauses, X discards the shown frame
+- The discarded frames move to the subfolder discarded, and can come back; opened with Blink Frames from the Stacking window, they are left out of its list instead
 @tool resizecanvas
 @tool autocrop
 @tool hdr
@@ -631,7 +659,7 @@ pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
     for line in source.lines() {
         if let Some(command) = line.strip_prefix("@tool ") {
             let title = crate::tool_guide::title_in(command, lang);
-            ui.label(egui::RichText::new(title).size(15.0).color(PALETTE.help_h3));
+            ui.label(egui::RichText::new(title).size(15.0).color(PALETTE.text_blue));
             if let Some(text) = crate::tool_guide::describe(command, lang) {
                 ui.label(egui::RichText::new(text).size(13.0).color(PALETTE.help_body));
                 ui.add_space(2.0);
@@ -639,12 +667,12 @@ pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
             continue;
         }
         let (text, size, color, bullet) = if let Some(t) = line.strip_prefix("### ") {
-            (t, 15.0, PALETTE.help_h3, false)
+            (t, 15.0, PALETTE.text_blue, false)
         } else if let Some(t) = line.strip_prefix("## ") {
             ui.add_space(8.0);
-            (t, 17.0, PALETTE.help_h2, false)
+            (t, 17.0, PALETTE.text_blue, false)
         } else if let Some(t) = line.strip_prefix("# ") {
-            (t, 22.0, PALETTE.help_h1, false)
+            (t, 22.0, PALETTE.text_blue, false)
         } else if let Some(t) = line.strip_prefix("- ") {
             (t, 13.0, PALETTE.help_body, true)
         } else {
@@ -675,7 +703,7 @@ pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
                     } else {
                         egui::FontId::proportional(size)
                     },
-                    color: if bold && !heading { PALETTE.help_h3 } else { color },
+                    color: if bold && !heading { PALETTE.text_blue } else { color },
                     ..Default::default()
                 };
                 if code {

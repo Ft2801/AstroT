@@ -181,3 +181,21 @@ fn every_painted_label_is_translated() {
         .join(format!("../../local/l10n_scan_{}.txt", std::env::var("ASTROT_SCAN_LANG").unwrap_or_else(|_| "it".into())));
     std::fs::write(&out, report_of(&defects)).unwrap();
 }
+
+/// The lines of `local/log_lines.txt` (log lines gathered from real sessions) that a language
+/// leaves in English, in `local/log_untranslated.txt`.
+#[test]
+#[ignore = "a report for the translators: cargo test -p astrot-ui --lib l10n_scan -- --ignored"]
+fn every_logged_line_is_translated() {
+    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local");
+    let Ok(lines) = std::fs::read_to_string(local.join("log_lines.txt")) else { return };
+    let mut out = Vec::new();
+    for line in lines.lines().map(str::trim).filter(|l| is_label(l)) {
+        let missing: Vec<&str> =
+            TRANSLATED.iter().filter(|l| tr(**l, line) == line && crate::l10n::t_dyn_in(**l, line) == line).map(|l| l.tag()).collect();
+        if !missing.is_empty() {
+            out.push(format!("{}\t{line}", missing.join(",")));
+        }
+    }
+    std::fs::write(local.join("log_untranslated.txt"), out.join("\n")).unwrap();
+}

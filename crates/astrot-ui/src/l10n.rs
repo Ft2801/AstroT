@@ -52,11 +52,25 @@ impl Lang {
         &[("System", Lang::System), ("en", Lang::En), ("it", Lang::It), ("es", Lang::Es), ("fr", Lang::Fr), ("de", Lang::De)];
 
     /// Selector value saved in settings (`general/language`, "System" by default).
+    #[cfg(test)]
     pub(crate) fn tag(&self) -> &'static str {
         Self::ALL.iter().find(|(_, l)| l == self).map(|(t, _)| *t).unwrap_or("System")
     }
 
+    /// The name of the language in the language itself; the system one is a label to translate.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Lang::System => "System Default",
+            Lang::En => "English",
+            Lang::It => "Italiano",
+            Lang::Es => "Español",
+            Lang::Fr => "Français",
+            Lang::De => "Deutsch",
+        }
+    }
+
     /// From a settings tag (anything unknown becomes System).
+    #[cfg(test)]
     pub(crate) fn from_tag(tag: &str) -> Self {
         Self::ALL.iter().find(|(t, _)| *t == tag).map(|(_, l)| *l).unwrap_or(Lang::System)
     }
@@ -124,17 +138,31 @@ fn lang_of_locales(locales: impl IntoIterator<Item = String>) -> Lang {
     Lang::En
 }
 
+#[cfg(not(test))]
 static CURRENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Lang::System.to_u8());
+
+// The tests run side by side, each with its own application: each thread keeps its language.
+#[cfg(test)]
+std::thread_local! {
+    static CURRENT_OF_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(Lang::System.to_u8()) };
+}
 
 /// The language the widgets without a handle on the application translate to; the application
 /// sets it at the start of every frame.
 pub(crate) fn set_current(lang: Lang) {
+    #[cfg(not(test))]
     CURRENT.store(lang.to_u8(), std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    CURRENT_OF_TEST.set(lang.to_u8());
 }
 
 /// The effective language of the current interface frame, resolving System to the detected locale.
 pub(crate) fn current_lang() -> Lang {
-    match Lang::from_u8(CURRENT.load(std::sync::atomic::Ordering::Relaxed)) {
+    #[cfg(not(test))]
+    let code = CURRENT.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let code = CURRENT_OF_TEST.get();
+    match Lang::from_u8(code) {
         Lang::System => system_lang(),
         lang => lang,
     }
@@ -201,26 +229,37 @@ fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
             for row in table {
                 let key = row.0;
                 let (mut pieces, mut slots, mut rest) = (Vec::new(), Vec::new(), key);
-                while let Some(at) = rest.find('%') {
+                let mut from = 0;
+                while let Some(at) = rest[from..].find('%').map(|i| from + i) {
                     let digit = rest[at + 1..].chars().next().and_then(|c| c.to_digit(10));
-                    let Some(d) = digit.filter(|d| *d >= 1) else { break };
+                    // A percent sign of the text itself ("%4%").
+                    let Some(d) = digit.filter(|d| *d >= 1) else {
+                        from = at + 1;
+                        continue;
+                    };
                     pieces.push(&rest[..at]);
                     slots.push(d as usize);
                     rest = &rest[at + 2..];
+                    from = 0;
                 }
                 pieces.push(rest);
                 if slots.is_empty() {
                     continue;
                 }
                 // A message that opens with a value ("%1 files") goes to the bucket of no prefix,
-                // provided the text after the value is long enough to tell it apart.
+                // provided its fixed text is long enough to tell it apart.
                 let bucket = match pieces[0].as_bytes() {
                     [a, b, c, ..] => [*a, *b, *c],
-                    [] if pieces[1].len() >= 3 => [0, 0, 0],
+                    [] if pieces[1].len() >= 3 || pieces.iter().map(|p| p.len()).sum::<usize>() >= 8 => [0, 0, 0],
                     _ => continue,
                 };
                 map.entry(bucket).or_default().push(Template { pieces, slots, row });
             }
+        }
+        // The row with the most words of its own first: "Stars: %1" is not the log line that
+        // goes on after the number.
+        for bucket in map.values_mut() {
+            bucket.sort_by_key(|t| std::cmp::Reverse(t.pieces.iter().map(|p| p.len()).sum::<usize>()));
         }
         map
     })
@@ -260,7 +299,7 @@ pub(crate) fn t_dyn(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The template search of [`t_dyn`] into `lang`.
-fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
     t_dyn_depth(lang, text, 0)
 }
 
@@ -301,27 +340,50 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
                     continue 'next;
                 }
             } else if piece.is_empty() {
-                continue 'next;
+                // Two values side by side ("gains %1%2"): the second is a remark that opens with
+                // a comma, a space or a bracket, and both end where the next words begin.
+                let end = match tpl.pieces[k + 2..].iter().find(|p| !p.is_empty()) {
+                    Some(p) => match rest.find(p) {
+                        Some(at) => at,
+                        None => continue 'next,
+                    },
+                    None => rest.len(),
+                };
+                rest[..end].find([',', ' ', '(', '[']).unwrap_or(end)
             } else {
                 match rest.find(piece) {
                     Some(at) => at,
                     None => continue 'next,
                 }
             };
-            if at == 0 {
+            // Only a remark glued to the words or to the value before it can be missing.
+            let before = tpl.pieces[k];
+            if at == 0 && (k == 0 || !before.is_empty()) && !before.ends_with(|c: char| c.is_alphanumeric() || c == ')') {
                 continue 'next;
             }
             values.push(&rest[..at]);
             rest = &rest[at + piece.len()..];
         }
-        // A message that opens with a value takes a number there ("12 files") or a label of the
-        // tables (a tool name: "Rotate & Crop Tool Applied to x.fit"), not any words.
-        if tpl.pieces[0].is_empty()
-            && !values
-                .first()
-                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')) || !std::ptr::eq(tr(lang, v), *v))
-        {
-            continue;
+        // A message that opens with a value takes there a number ("12 files"), a label or message
+        // of the tables (a tool name: "Rotate & Crop Tool Applied to x.fit"), or any name when
+        // the fixed words of the template are enough to recognise it.
+        if tpl.pieces[0].is_empty() {
+            let letters: usize = tpl.pieces.iter().map(|p| p.chars().filter(|c| c.is_alphabetic()).count()).sum();
+            let known = |v: &str| {
+                v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ','))
+                    // a name that reads the same in this language has a row too
+                    || !std::ptr::eq(tr(lang, v), v)
+                    || piece_in(lang, v, depth) != v
+            };
+            // The command that speaks ("planetarystacker: analysis 2.84 s, total 15.91 s").
+            let command = |v: &str| {
+                letters >= 5
+                    && tpl.pieces[1].starts_with(": ")
+                    && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            };
+            if !(tpl.slots.len() > 3 && letters > 12) && !values.first().is_some_and(|v| known(v) || command(v)) {
+                continue;
+            }
         }
         let target = match col {
             1 => tpl.row.1,
@@ -510,6 +572,11 @@ mod tests {
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");
+        assert_eq!(
+            t_dyn_in(Lang::It, "planetarystacker: analysis 2.84 s, total 15.91 s"),
+            "planetarystacker: analisi 2.84 s, totale 15.91 s",
+            "the command that speaks opens the message"
+        );
         // The reason after a long file path is translated, the path stays as written.
         let path = r"C:\Users\someone\Pictures\astro\2026\session_with_a_long_name\light_0001.nef";
         let text = format!("malformed RAW data: {path}: the camera of this file is not supported, or the file is damaged");
@@ -546,6 +613,24 @@ mod tests {
     fn engine_messages_are_translated() {
         assert_eq!(t_dyn_in(Lang::It, "Stacked image 5"), "Impilata l'immagine 5");
         assert_eq!(t_dyn_in(Lang::De, "Total: 0 failed, 2 registered."), "Gesamt: 0 fehlgeschlagen, 2 registriert.");
+        // The lines of the log of a stacking, values and nested texts included.
+        for (line, it) in [
+            ("Execution time: 50.58 ms", "Tempo di esecuzione: 50.58 ms"),
+            ("Setting CWD (Current working directory) to 'C:\\lights'", "Cartella di lavoro corrente impostata a 'C:\\lights'"),
+            ("Input normalization ....... additive + scaling", "Normalizzazione iniziale .. additivo + scalatura"),
+            ("Pixel rejection ........... none", "Reiezione dei pixel ....... nessuna"),
+            (
+                "ABE: degree 2, 120 samples, down 4, patch 15, RBF smooth 0.10",
+                "ABE: grado 2, 120 campioni, riduzione 4, riquadro 15, levigatura RBF 0.10",
+            ),
+            ("M42: 20% - 50 frames stacked (640x480, 3 s)", "M42: 20% - 50 frame sommati (640x480, 3 s)"),
+            (
+                "Stars: 90, Truncated mean[FWHM]: 3.10, Sensor tilt[FWHM]: 0.20 (6%), Off-axis aberration[FWHM]: 0.10",
+                "Stelle: 90, media troncata[FWHM]: 3.10, inclinazione del sensore[FWHM]: 0.20 (6%), aberrazione fuori asse[FWHM]: 0.10",
+            ),
+        ] {
+            assert_eq!(piece_in(Lang::It, line, 0).to_lowercase(), it.to_lowercase());
+        }
         assert_eq!(tr(Lang::Fr, "Waiting for second image"), "En attente de la deuxième image");
         for row in ENGINE {
             fn slots(s: &str) -> Vec<&str> {
@@ -567,6 +652,17 @@ mod tests {
         for w in TABLE.windows(2) {
             assert!(w[0].0.to_ascii_lowercase() < w[1].0.to_ascii_lowercase(), "{} then {}", w[0].0, w[1].0);
         }
+    }
+
+    #[test]
+    fn a_message_translates_with_and_without_its_remarks() {
+        let it = |s| t_dyn_in(Lang::It, s).into_owned();
+        assert_eq!(it("Curves Transformation: 4 control points"), "Trasformazione a curve: 4 punti di controllo");
+        assert_eq!(
+            it("whitebalance: star based, sigma 3, 154 stars, gains 1.0000 1.0922 1.0318, colour matrix at strength 0.50"),
+            it("whitebalance: star based, sigma 3, 154 stars, gains 1.0000 1.0922 1.0318") + ", matrice colore a intensità 0.50"
+        );
+        assert_eq!(it("SCNR Applied to x.fit"), it("ArcSinh Stretch Applied to x.fit").replace(tr(Lang::It, "ArcSinh Stretch"), "SCNR"));
     }
 
     #[test]
@@ -603,5 +699,15 @@ mod tests {
         assert_eq!(tr(Lang::Es, "Settings"), "Ajustes");
         assert_eq!(tr(Lang::It, "this string does not exist"), "this string does not exist");
         assert_eq!(tr(Lang::En, "Settings"), "Settings");
+    }
+
+    #[test]
+    fn the_pattern_line_of_the_calibration_is_translated_whole() {
+        for (tail, want) in [
+            ("settings ", "Schema del filtro: RGGB dall’header, orientamento: top-down dalle impostazioni "),
+            ("header", "Schema del filtro: RGGB dall’header, orientamento: top-down dall’header"),
+        ] {
+            assert_eq!(t_dyn_in(Lang::It, &format!("Filter Pattern: RGGB from header, Orientation: top-down from {tail}")), want);
+        }
     }
 }

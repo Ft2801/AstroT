@@ -1,7 +1,7 @@
 # AstroT
 
 <p align="center">
-  <img src="assets/images/logo.png" alt="AstroT logo" width="180">
+  <img src="assets/images/logo_ui.png" alt="AstroT logo" width="180">
 </p>
 
 <p align="center">
@@ -64,7 +64,8 @@ The Stacking area turns a set of exposures into a single, cleaner image. It cali
 with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and
 stacks them with quality weighting and outlier rejection; live stacking builds the result as new
 frames arrive, leaves out the frames under the quality limits, weighs them by the sharpness of their
-stars and gives every filter of a mono camera its own stack, shown in colour. The **Planet Stacking** section brings the same workflow to planetary, lunar and
+stars and gives every filter of a mono camera its own stack, shown in colour, or keeps the maximum for star
+trails and meteors. The **Planet Stacking** section brings the same workflow to planetary, lunar and
 solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates planet
 rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
 every step can be replayed from a script or the CLI.
@@ -78,6 +79,11 @@ pixel size in their header. For a Seestar or a DWARF, `Seestar_Preprocessing` an
 need only the lights, and the Stacking window offers them when it recognises the frames. The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
 Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
+
+The Blink Comparator runs the frames of a folder like a film, to discard the bad ones before the
+stacking. The registered frames of several nights can be added in the Stacking window and stacked
+together. A long run can be stopped at any time, and the images not saved yet are offered again
+after a crash.
 
 ### Process menu
 
@@ -148,7 +154,7 @@ it, and look at the result. See [Control protocol](docs/control-protocol.md).
 
 - FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
   workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
-- Offline Messier/NGC/IC catalogues, bright PGC galaxies, the SPCC spectral database and local Gaia data;
+- Offline Messier/Caldwell/NGC/IC catalogues, bright PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
 - Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
 
@@ -167,8 +173,7 @@ with the commands shown.
   own models: the bundle downloaded by `models get graxpert` is verified by AstroT but is not passed
   to the external executable.
 - **StarNet++**: star removal through the external engine, used by the `starnet` command. Configure
-  `core.starnet_exe` or `ASTROT_STARNET_EXE`; a CPU-only executable can be set with
-  `core.starnet_cpu_exe` or `ASTROT_STARNET_CPU_EXE`. On macOS open the `.pkg` to install StarNet
+  `core.starnet_exe` or `ASTROT_STARNET_EXE`. On macOS open the `.pkg` to install StarNet
   first, then press Search Again in the Settings: the path is the installed program, not the package.
 - **Cosmic Clarity**: sharpening, denoise, super-resolution, satellite and star removal and
   aberration correction. Its unmodified package ships in the bundled Python; the first time the
@@ -184,7 +189,8 @@ with the commands shown.
   in Settings (`rcastro.exe_path`, `ASTROT_RCASTRO_EXE`).
 - **Local astrometry.net**: optional blind/local solving with `solve-field`, configured through
   `core.asnet_dir` or `ASTROT_ASNET_DIR`.
-- **HiPS surveys**: reference imagery for colour and background work through `hips_fetch`.
+- **HiPS surveys**: DSS2 and NSNS references for Catalog Background Extraction, and `hips_fetch` to
+  save them; authors and terms are in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 AI model bundles are downloaded on demand, verified by size and SHA-256, and kept outside the
 repository. See [Model bundles](docs/models.md).

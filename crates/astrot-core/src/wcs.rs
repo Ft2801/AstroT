@@ -211,9 +211,11 @@ fn poly(terms: &[SipTerm], u: f64, v: f64) -> f64 {
 fn read_cd(meta: &Metadata) -> Option<[f64; 4]> {
     let cd: Vec<Option<f64>> =
         [["CD1_1", "CD1_2"], ["CD2_1", "CD2_2"]].iter().flat_map(|row| row.iter().map(|k| meta.get_f64(k))).collect();
-    if cd.iter().all(Option::is_some) {
-        let v: Vec<f64> = cd.into_iter().flatten().collect();
-        return Some([v[0], v[1], v[2], v[3]]);
+    // An element of `CD` that is not written is zero, when another one is.
+    if cd.iter().any(Option::is_some) {
+        let v = |k: usize| cd[k].unwrap_or(0.0);
+        let m = [v(0), v(1), v(2), v(3)];
+        return (m[0] * m[3] - m[1] * m[2] != 0.0).then_some(m);
     }
     let (d1, d2) = (meta.get_f64("CDELT1"), meta.get_f64("CDELT2"));
     let has_pc = ["PC1_1", "PC1_2", "PC2_1", "PC2_2"].iter().any(|k| meta.get_f64(k).is_some());
@@ -436,6 +438,17 @@ mod tests {
             sip_ap: Vec::new(),
             sip_bp: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_missing_element_of_the_matrix_is_zero() {
+        let mut meta = Metadata::default();
+        for (k, v) in [("CRVAL1", 83.0), ("CRVAL2", 22.0), ("CRPIX1", 10.0), ("CRPIX2", 20.0), ("CD1_1", -3e-4), ("CD2_2", 3e-4)] {
+            meta.set(k, crate::CardValue::Real(v), "");
+        }
+        assert_eq!(Wcs::from_meta(&meta).map(|w| w.cd), Some([-3e-4, 0.0, 0.0, 3e-4]));
+        meta.remove("CD2_2");
+        assert!(Wcs::from_meta(&meta).is_none(), "a matrix without an inverse is no solution");
     }
 
     #[test]

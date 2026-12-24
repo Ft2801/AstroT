@@ -28,12 +28,17 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use astrot_core::live::{self, Kind};
-use astrot_core::{Result as CoreResult, catch_panic};
+use astrot_core::{Error, Result as CoreResult, catch_panic, stop};
 use astrot_engine::{Engine, Outcome};
 
 use crate::app::AstroTApp;
 use crate::session::{LineStart, LineWork, LogLevel};
 use crate::state::WindowKind;
+
+/// The line that closes an operation the user has stopped.
+pub(crate) const STOPPED: &str = "Stopped by the user.";
+/// The same as the end of a job reports it to its window.
+pub(crate) const STOPPED_LINE: &str = "error: operation cancelled";
 
 static QUEUE: Mutex<Vec<(Kind, String)>> = Mutex::new(Vec::new());
 
@@ -111,10 +116,7 @@ pub(crate) fn script_lines(text: &str) -> astrot_core::Result<Vec<(usize, String
     };
     for l in astrot_engine::parse_script(text)? {
         comments(&mut out, &mut next_raw, l.number);
-        out.push((
-            l.number,
-            crate::parx::map_collect(&l.words[..], |w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).join(" "),
-        ));
+        out.push((l.number, astrot_engine::words::join(&l.words)));
     }
     comments(&mut out, &mut next_raw, raw.len());
     Ok(out)
@@ -145,6 +147,36 @@ impl AstroTApp {
         self.job.is_some() || self.line_job.is_some() || self.continuum_job.is_some()
     }
 
+    /// Asks what runs on the worker thread to stop, and leaves out the lines still to run.
+    pub(crate) fn stop_work(&mut self) {
+        if !self.engine_busy() || stop::requested() {
+            return;
+        }
+        stop::request();
+        if let Some(job) = self.line_job.as_mut() {
+            job.lines.clear();
+        }
+        self.session.log(LogLevel::Warning, "Stopping...");
+    }
+
+    /// The Stop button of the running operation; it waits, disabled, for the work to end.
+    pub(crate) fn stop_button(&mut self, ui: &mut egui::Ui, name: &str) {
+        let asked = stop::requested();
+        let label = crate::l10n::t(if asked { "Stopping..." } else { "Stop" });
+        let r = ui
+            .add_enabled(!asked, egui::Button::new(label))
+            .on_hover_text(crate::l10n::t("Stops the operation: the frames in hand are finished, the files already written stay."));
+        self.note_rect(name, r.rect);
+        if r.clicked() {
+            self.stop_work();
+        }
+    }
+
+    /// Whether the job on the worker thread belongs to `window`.
+    pub(crate) fn runs_for(&self, window: u64) -> bool {
+        self.line_job.as_ref().is_some_and(|j| j.window == Some(window))
+    }
+
     /// Run a script on the worker thread, its log going to `window` too.
     pub(crate) fn start_script(&mut self, window: Option<u64>, lines: Vec<(usize, String)>) {
         self.start_lines(window, lines, true, true, None);
@@ -172,6 +204,7 @@ impl AstroTApp {
             self.session.log(LogLevel::Warning, "Another command is running: wait for it to finish.");
             return;
         }
+        stop::clear();
         self.line_job = Some(LineJob {
             lines: lines.into(),
             running: None,
@@ -223,6 +256,11 @@ impl AstroTApp {
                 Kind::Rewrite | Kind::RewriteEnd if window.is_none() => self.session.log_rewrite(line, kind == Kind::RewriteEnd),
                 Kind::Rewrite => {}
                 Kind::Log | Kind::Raw | Kind::RewriteEnd => {
+                    if let Some(job) = self.job.as_ref().filter(|j| crate::tstar_dialogs::keeps_log(&j.command))
+                        && let Some(entry) = self.tool_results.get_mut(&job.window)
+                    {
+                        entry.log.push(line.clone());
+                    }
                     // A tool with its own console keeps its log there.
                     if window.is_some() {
                         self.job_log(window, "info", &line);
@@ -264,12 +302,22 @@ impl AstroTApp {
     fn line_done(&mut self, line: &str, number: usize, result: CoreResult<(Option<u64>, Outcome)>) {
         let window = self.line_job.as_ref().and_then(|j| j.window);
         let mut left = Vec::new();
-        let finished = self.line_outcome(line, result, Some(&mut left));
+        let stopped = matches!(result, Err(Error::Cancelled));
+        let finished = match result {
+            Err(Error::Cancelled) => Err(Error::Cancelled.to_string()),
+            result => self.line_outcome(line, result, Some(&mut left)),
+        };
         for m in &left {
             self.job_log(window, "info", m);
         }
         let script = self.line_job.as_ref().is_some_and(|j| j.script);
-        if let Err(e) = &finished {
+        if stopped {
+            if window.is_some() {
+                self.job_log(window, "warn", STOPPED);
+            } else {
+                self.session.log(LogLevel::Warning, STOPPED);
+            }
+        } else if let Err(e) = &finished {
             self.job_log(window, "error", &format!("Script failed: {e} (line {number})"));
             if script && window.is_none() {
                 self.session.log(LogLevel::Error, format!("Script stopped at line {number}: {e}"));
@@ -322,7 +370,7 @@ impl AstroTApp {
                     let worker = work.clone();
                     let ctx = self.repaint.clone();
                     let spawned = std::thread::Builder::new().name("astrot-line".into()).spawn(move || {
-                        let result = catch_panic("command", || worker.run(&mut engine));
+                        let result = stop::run(|| catch_panic("command", || worker.run(&mut engine))).unwrap_or(Err(Error::Cancelled));
                         let _ = tx.send((engine, result));
                         if let Some(ctx) = ctx {
                             ctx.request_repaint();

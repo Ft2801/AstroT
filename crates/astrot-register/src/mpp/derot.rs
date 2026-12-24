@@ -34,6 +34,55 @@
 
 use astrot_ops::derotate::{DerotateParams, derotate_maps};
 
+/// The weight of a sample off the disc: the one the engine gives to the limb.
+const OFF_DISC_WEIGHT: f32 = 0.2;
+
+/// The disc of the planet on the mean frame, in its pixels: `(cx, cy, r)`, or `None` when no disc
+/// stands on a darker sky. The radius is the equatorial one: the larger half extent of the bright
+/// area, or for an area much longer than tall (a ringed planet) the smaller one brought from the
+/// flattened poles to the equator.
+pub fn find_disc(frame: &[f32], w: usize, h: usize) -> Option<(f64, f64, f64)> {
+    if w < 16 || h < 16 || frame.len() < w * h {
+        return None;
+    }
+    let mut rim: Vec<f32> =
+        (0..w).flat_map(|x| [frame[x], frame[(h - 1) * w + x]]).chain((0..h).flat_map(|y| [frame[y * w], frame[y * w + w - 1]])).collect();
+    rim.sort_by(f32::total_cmp);
+    let sky = rim[rim.len() / 2];
+    let mut all = frame[..w * h].to_vec();
+    all.sort_by(f32::total_cmp);
+    let top = all[(w * h - 1) * 995 / 1000];
+    if top <= sky {
+        return None;
+    }
+    let level = sky + 0.25 * (top - sky);
+    let (mut cols, mut rows) = (vec![0usize; w], vec![0usize; h]);
+    for (i, &v) in frame[..w * h].iter().enumerate() {
+        if v > level {
+            cols[i % w] += 1;
+            rows[i / w] += 1;
+        }
+    }
+    // The run around the fullest line: a moon beside the planet is another run.
+    let extent = |counts: &[usize]| -> Option<(f64, f64)> {
+        let peak = (0..counts.len()).max_by_key(|&k| counts[k])?;
+        let mut lo = peak;
+        while lo > 0 && counts[lo - 1] > 0 {
+            lo -= 1;
+        }
+        let mut hi = peak;
+        while hi + 1 < counts.len() && counts[hi + 1] > 0 {
+            hi += 1;
+        }
+        // A disc cut by the frame has no centre here.
+        (counts[peak] >= 8 && lo > 0 && hi + 1 < counts.len()).then_some(((lo + hi) as f64 / 2.0, (hi - lo + 1) as f64 / 2.0))
+    };
+    let ((cx, rx), (cy, ry)) = (extent(&cols)?, extent(&rows)?);
+    let (small, large) = (rx.min(ry), rx.max(ry));
+    let r = if small < 0.85 * large { small / 0.9 } else { large };
+    Some((cx, cy, r))
+}
+
 /// Geometry and motion of one disc, angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiscDerot {
@@ -96,8 +145,17 @@ impl DiscDerot {
                 |i, dmx_at, dmy_at, dmu_at| {
                     (*dmx_at) = mx[i];
                     (*dmy_at) = my[i];
-                    // A point that turned behind the limb has no sample at all: weight zero.
-                    (*dmu_at) = if valid[i] { mu[i] } else { 0.0 };
+                    (*dmu_at) = if valid[i] {
+                        mu[i]
+                    } else if mu[i] > 0.0 {
+                        // A point that turned behind the limb has no sample at all.
+                        0.0
+                    } else {
+                        // Off the disc nothing turns: the glow of the limb and the moons stay.
+                        (*dmx_at) = (i % dim_x) as f32;
+                        (*dmy_at) = (i / dim_x) as f32;
+                        OFF_DISC_WEIGHT
+                    };
                 },
             );
             true
@@ -119,16 +177,12 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
-                if mu[i] == 0.0 {
-                    // Off the disc the engine takes no sample, so the map there is irrelevant.
-                    continue;
-                }
                 assert!((mx[i] - x as f32).abs() < 1e-4, "{x},{y}: {}", mx[i]);
                 assert!((my[i] - y as f32).abs() < 1e-4, "{x},{y}: {}", my[i]);
             }
         }
         assert!(mu[10 * w + 10] > 0.95, "{}", mu[10 * w + 10]);
-        assert_eq!(mu[0], 0.0, "off the disc the sample is dropped");
+        assert_eq!(mu[0], OFF_DISC_WEIGHT, "off the disc the sample stays where it is");
     }
 
     #[test]
@@ -164,10 +218,36 @@ mod tests {
         };
         let (rx, ry, valid, rmu) = derotate_maps(w, h, &q);
         for i in 0..w * h {
+            if !valid[i] && rmu[i] == 0.0 {
+                assert_eq!((mx[i], my[i], mu[i]), ((i % w) as f32, (i / w) as f32, OFF_DISC_WEIGHT));
+                continue;
+            }
             assert_eq!(mx[i], rx[i]);
             assert_eq!(my[i], ry[i]);
             assert_eq!(mu[i], if valid[i] { rmu[i] } else { 0.0 });
         }
+    }
+
+    #[test]
+    fn the_disc_is_found_where_the_planet_is() {
+        let (w, h) = (200usize, 140usize);
+        let draw = |cx: f64, cy: f64, rx: f64, ry: f64, ring: bool| -> Vec<f32> {
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f64, (i / w) as f64);
+                    let disc = ((x - cx) / rx).hypot((y - cy) / ry) <= 1.0;
+                    let ring = ring && (x - cx).abs() <= 2.2 * rx && (y - cy).abs() <= 4.0;
+                    let moon = (x - 12.0).hypot(y - 20.0) <= 2.0;
+                    if disc || ring || moon { 20_000.0 } else { 300.0 }
+                })
+                .collect()
+        };
+        let (cx, cy, r) = find_disc(&draw(90.0, 62.0, 47.0, 44.0, false), w, h).expect("a planet");
+        assert!((cx - 90.0).abs() < 1.0 && (cy - 62.0).abs() < 1.0 && (r - 47.0).abs() < 1.0, "{cx} {cy} {r}");
+        let (cx, cy, r) = find_disc(&draw(100.0, 70.0, 30.0, 27.0, true), w, h).expect("a ringed planet");
+        assert!((cx - 100.0).abs() < 1.0 && (cy - 70.0).abs() < 1.0 && (r - 30.0).abs() < 1.5, "{cx} {cy} {r}");
+        assert!(find_disc(&draw(10.0, 62.0, 47.0, 44.0, false), w, h).is_none(), "a disc cut by the frame");
+        assert!(find_disc(&vec![500.0; w * h], w, h).is_none(), "no planet");
     }
 
     #[test]

@@ -46,7 +46,7 @@ use crate::{Engine, Outcome, words};
 
 const USAGE: &str = "nbextract [-preset=ha_oiii|sii_oiii|sii_hb|custom] [-line1=name] [-line2=name] [-center1=nm] [-center2=nm] \
 [-bw1=nm] [-bw2=nm] [-maxstars=300] [-sigma=5] [-matrix=r1,r2,g1,g2,b1,b2] [-q1=0..1] [-q2=0..1] [-nomatch] [-fallback] \
-[-calibrate] [-out=prefix]";
+[-calibrate] [-nocheck] [-out=prefix]";
 
 /// The key, the names of the two lines, their centres and bandwidths in nm.
 type Preset = (&'static str, [&'static str; 2], [f64; 2], [f64; 2]);
@@ -82,6 +82,8 @@ struct NbParams {
     fallback: bool,
     /// Fit the matrix and stop there.
     calibrate: bool,
+    /// Fit the matrix even when the plate solution does not fit the stars.
+    nocheck: bool,
     out: String,
 }
 
@@ -103,6 +105,7 @@ impl Default for NbParams {
             match_median: true,
             fallback: false,
             calibrate: false,
+            nocheck: false,
             out: String::new(),
         }
     }
@@ -130,6 +133,7 @@ fn parse(args: &[String]) -> Result<Value> {
             "nomatch" if value.is_empty() => p.match_median = false,
             "fallback" if value.is_empty() => p.fallback = true,
             "calibrate" if value.is_empty() => p.calibrate = true,
+            "nocheck" if value.is_empty() => p.nocheck = true,
             "out" => p.out = value.to_string(),
             _ => return Err(Error::param("nbextract", format!("Unknown parameter {a}, aborting."))),
         }
@@ -550,6 +554,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     // the stars with a spectrum that fall on a detection
     let mut candidates: Vec<(usize, &astrot_ops::spcc_gaia::XpStar)> = Vec::new();
     let mut in_field = 0usize;
+    let mut places: Vec<[f64; 2]> = Vec::new();
     for star in &table {
         let Some([px, py]) = wcs.world_to_pixel(star.ra, star.dec) else { continue };
         // FITS pixels count from one, the detections from zero
@@ -558,6 +563,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
             continue;
         }
         in_field += 1;
+        places.push([px, py]);
         let (mut j, mut best) = (0usize, f64::INFINITY);
         for (i, s) in sources.iter().enumerate() {
             let d = (s.x - px) * (s.x - px) + (s.y - py) * (s.y - py);
@@ -572,6 +578,11 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     }
     if in_field == 0 {
         return Err(fail("no Gaia XP spectrum in the field: download it with Gaia Local Library, \"Download the XP spectra\" on".into()));
+    }
+    if !p.nocheck {
+        let seen: Vec<[f64; 2]> = sources.iter().map(|s| [s.x, s.y]).collect();
+        let (radius, offset) = super::wcs_check::distances(&wcs);
+        super::wcs_check::refuse("nbextract", &super::wcs_check::compare(&seen, &places, radius, offset))?;
     }
     let matched = candidates.len();
     if matched == 0 {

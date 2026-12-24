@@ -33,6 +33,7 @@
 // -----------------------------------------------------------------------------
 
 pub(crate) mod aavso_batch;
+pub(crate) mod acquisition;
 pub(crate) mod ai_ops;
 pub(crate) mod annotate;
 mod annotate_objects;
@@ -100,7 +101,7 @@ mod palette;
 pub(crate) mod panelstats;
 pub(crate) mod params;
 mod parse;
-mod pcc;
+pub(crate) mod pcc;
 mod pcc_distribution;
 mod peeker_sip;
 mod pixel;
@@ -145,6 +146,15 @@ pub(crate) mod veralux;
 pub use pcc_distribution::{CalibrationPoint, parse_distribution, read_distribution};
 pub use process_dialogs::{display_luts, generate_tstar_mask, lut_lookup, shapes_mask};
 pub use spectral::{SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, spcc_lists, spcc_selection_curves};
+
+/// The tools that work on a mono or a colour frame: on two channels, or more than three, each
+/// channel goes through them as a mono frame.
+pub(crate) const EACH_CHANNEL: &[&str] =
+    &["denoise", "multiscale_decomp", "subsky", "veralux_curves", "veralux_nox", "veralux_revela", "veralux_silentium"];
+
+/// The tools that read the colour of a frame and give back three channels: other channels would
+/// be lost.
+pub(crate) const MONO_OR_RGB: &[&str] = &["selective_lum", "veralux_alchemy", "veralux_starcomposer", "veralux_vectra", "wavescale_hdr"];
 
 /// The canned arguments an absorbed spelling adds before its own words.
 ///
@@ -228,6 +238,7 @@ pub(crate) fn plan_depth_is_byte(img: &Image) -> bool {
     matches!(cfa::plan_depth(img), astrot_stats::imstats::Depth::Byte)
 }
 mod unwarp;
+pub(crate) mod wcs_check;
 mod wcs_mosaic;
 mod xtrans;
 

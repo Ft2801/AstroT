@@ -29,10 +29,20 @@
 //! window: the opacity of the window is the alpha of everything the splash paints over a
 //! transparent window.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 /// `SplashScreen::m_splashWidth`, `m_splashHeight`.
 pub const SPLASH_SIZE: [f32; 2] = [500.0, 320.0];
+
+/// The least size of the main window: below it the tools do not fit.
+pub const MIN_SIZE: [f32; 2] = [640.0, 420.0];
+
+/// The size of the main window when it is not maximized: three quarters of the screen, at least
+/// 900 x 600 where the screen has the room.
+pub fn normal_size(monitor: Option<egui::Vec2>) -> egui::Vec2 {
+    let Some(m) = monitor.filter(|m| m.x > 0.0 && m.y > 0.0) else { return egui::vec2(1100.0, 700.0) };
+    (m * 0.75).max(egui::vec2(900.0, 600.0)).min(m * 0.9)
+}
 const FADE_IN: f64 = 0.8;
 const SPLASH_FADE_OUT: f64 = 0.4;
 /// `MainWindow::startFadeIn`.
@@ -136,6 +146,8 @@ pub struct Splash {
     message: String,
     last: f64,
     logo: Option<egui::TextureHandle>,
+    /// The photograph under everything but the black base.
+    backdrop: Option<egui::TextureHandle>,
 }
 
 impl std::fmt::Debug for Splash {
@@ -157,6 +169,7 @@ impl Splash {
             message: "Starting...".to_string(),
             last: now,
             logo: None,
+            backdrop: None,
         }
     }
 
@@ -252,6 +265,11 @@ impl Splash {
         {
             self.logo = Some(ctx.load_texture("splash_logo", img, egui::TextureOptions::LINEAR));
         }
+        if self.backdrop.is_none()
+            && let Some(img) = crate::assets::decode_png(crate::assets::SPLASH_PNG)
+        {
+            self.backdrop = Some(ctx.load_texture("splash_backdrop", img, egui::TextureOptions::LINEAR));
+        }
     }
 
     /// `SplashScreen::paintEvent` into `rect` (the 500x320 window), at the opacity of `now`.
@@ -266,6 +284,10 @@ impl Splash {
         let at = |x: f32, y: f32| rect.min + Vec2::new(x, y);
         // Pure black base background.
         p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha((alpha * 255.0).round() as u8));
+        // The photograph of the Pleiades over the whole window at 65 % opacity, under the rest.
+        if let Some(backdrop) = &self.backdrop {
+            p.image(backdrop.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), faded(Color32::WHITE, 0.65 * alpha));
+        }
         // Orange gradient from bottom (25% opacity) to top (0% opacity) with RGB(255, 120, 0).
         gradient(
             &p,
@@ -288,17 +310,15 @@ impl Splash {
             let r = Rect::from_min_size(at(((w - size.x) / 2.0).floor(), 40.0), size);
             p.image(logo.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), faded(Color32::WHITE, alpha));
         }
-        // Qt point sizes at 96 dpi: 24 pt bold, 16 pt, 9 pt, 8 pt.
-        // The bundled face has no bold cut: the title is drawn twice, half a pixel apart.
+        // Every text in SemiBold, at the Qt point sizes at 96 dpi: 24 pt, 16 pt, 9 pt, 8 pt.
+        let font = |size: f32| crate::assets::semibold(ui.ctx(), size);
         let title = format!("AstroT v{}", env!("CARGO_PKG_VERSION"));
-        for dx in [0.0, 0.6] {
-            p.text(at(w / 2.0 + dx, 170.0 + 17.5), Align2::CENTER_CENTER, &title, FontId::proportional(32.0), faded(Color32::WHITE, alpha));
-        }
+        p.text(at(w / 2.0, 170.0 + 17.5), Align2::CENTER_CENTER, &title, font(32.0), faded(Color32::WHITE, alpha));
         p.text(
             at(w / 2.0, 205.0 + 15.0),
             Align2::CENTER_CENTER,
             crate::l10n::t("Professional astro editing app"),
-            FontId::proportional(21.0),
+            font(21.0),
             faded(Color32::from_rgb(180, 180, 200), alpha),
         );
         // The progress bar: 4 px track, rounded 2 px, gradient fill.
@@ -321,14 +341,14 @@ impl Splash {
             at(margin, bar_y + 20.0),
             Align2::LEFT_CENTER,
             crate::l10n::t(&self.message),
-            FontId::proportional(crate::theme::TEXT),
+            font(crate::theme::TEXT),
             faded(Color32::from_rgb(150, 150, 180), alpha),
         );
         p.text(
             at(w / 2.0, h - 15.0),
             Align2::CENTER_CENTER,
             "\u{a9} 2026 Fabio Tempera",
-            FontId::proportional(crate::theme::TEXT),
+            font(crate::theme::TEXT),
             faded(Color32::from_rgb(160, 160, 160), alpha),
         );
     }
@@ -388,5 +408,13 @@ mod tests {
         assert!((morph - 2.55).abs() < 0.05, "the window turns into the main window at {morph}");
         assert_eq!(s.phase(), Phase::Done);
         assert_eq!(s.displayed, 100.0);
+    }
+
+    #[test]
+    fn the_normal_window_is_never_the_size_of_the_splash() {
+        assert_eq!(normal_size(Some(egui::vec2(1920.0, 1080.0))), egui::vec2(1440.0, 810.0));
+        assert_eq!(normal_size(Some(egui::vec2(1100.0, 700.0))), egui::vec2(900.0, 600.0));
+        assert_eq!(normal_size(Some(egui::vec2(800.0, 600.0))), egui::vec2(720.0, 540.0));
+        assert_eq!(normal_size(None), egui::vec2(1100.0, 700.0));
     }
 }

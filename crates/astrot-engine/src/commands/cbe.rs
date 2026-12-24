@@ -38,11 +38,11 @@ fn parse_cbe(args: &[String]) -> Result<Value> {
     let mut reference = None;
     let mut survey = String::new();
     let mut gradient = false;
-    let mut protect_stars = false;
+    let mut protect_stars = true;
     let mut flip_h = false;
     let mut flip_v = false;
     let mut rotate = 0.0f64;
-    let mut smoothing = 128i32;
+    let mut smoothing = 256i32;
     for a in args {
         if a == "-gradient" {
             gradient = true;
@@ -79,17 +79,11 @@ fn parse_cbe(args: &[String]) -> Result<Value> {
             _ => return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    // A survey downloads its own reference: the file is needed only without one.
-    let reference = match reference {
-        Some(r) => r,
-        None if !survey.trim().is_empty() => String::new(),
-        None => {
-            return Err(Error::param(
-                "reference",
-                "usage: cbe -reference=<aligned survey image>|-survey=<hips> [-gradient] [-protect_stars=on|off]",
-            ));
-        }
-    };
+    // Without a reference on disk the survey is downloaded, the one of the window when none is named.
+    let reference = reference.unwrap_or_default();
+    if reference.trim().is_empty() && survey.trim().is_empty() {
+        survey = super::params::CBE_SURVEY.to_string();
+    }
     ser(&serde_json::json!({
         "reference": reference,
         "survey": survey,
@@ -108,6 +102,7 @@ struct CbeParams {
     #[serde(default)]
     survey: String,
     gradient: bool,
+    #[serde(default = "default_protect_stars")]
     protect_stars: bool,
     #[serde(default)]
     flip_h: bool,
@@ -119,8 +114,65 @@ struct CbeParams {
     smoothing: i32,
 }
 
+fn default_protect_stars() -> bool {
+    true
+}
+
 fn default_smoothing() -> i32 {
-    128
+    256
+}
+
+/// Plate solves the active image when it carries no usable solution: with ASTAP when it is
+/// installed, else (or when ASTAP does not find the field) with the native solver, which needs the
+/// centre and the scale in the header. The solution stays in the image.
+fn solve_if_needed(e: &mut Engine, messages: &mut Vec<String>) -> Result<()> {
+    let header = |img: &astrot_core::Image, key: &str| img.meta.get_f64(key).filter(|v| v.is_finite());
+    let (ra, dec, scale) = {
+        let img = e.image()?;
+        let usable = |w: &astrot_core::wcs::Wcs| {
+            let det = w.cd[0] * w.cd[3] - w.cd[1] * w.cd[2];
+            det.is_finite() && det.abs() > 1e-20
+        };
+        if astrot_core::wcs::Wcs::from_meta(&img.meta).as_ref().is_some_and(usable) {
+            return Ok(());
+        }
+        let scale = match (header(img, "XPIXSZ"), header(img, "FOCALLEN")) {
+            (Some(px), Some(focal)) if px > 0.0 && focal > 0.0 => 206.265 * px / focal,
+            _ => 0.0,
+        };
+        (header(img, "RA").unwrap_or(0.0), header(img, "DEC").unwrap_or(0.0), scale)
+    };
+    e.require_online("cbe")?;
+    messages.push("The image is not plate solved: solving it first...".to_string());
+    astrot_core::live::flush(messages);
+    let hinted = (ra != 0.0 || dec != 0.0) && scale > 0.0;
+    let mut why = String::new();
+    if super::ai_ops::astap_executable(e).is_some() {
+        match super::ai_ops::exec_platesolve(e, &serde_json::json!({ "ra": ra, "dec": dec, "pixelscale": scale })) {
+            Ok(out) => {
+                messages.extend(out.messages);
+                return Ok(());
+            }
+            Err(err) => why = err.to_string(),
+        }
+    }
+    if hinted {
+        match super::native_solve::exec(e, &serde_json::json!({ "ra": ra, "dec": dec, "pixelscale": scale })) {
+            Ok(out) => {
+                messages.extend(out.messages);
+                return Ok(());
+            }
+            Err(err) => why = err.to_string(),
+        }
+    }
+    if !why.is_empty() {
+        messages.push(why);
+        astrot_core::live::flush(messages);
+    }
+    Err(Error::param(
+        "cbe",
+        "The image could not be plate solved by itself. Solve it with Plate Solving, then run Catalog Background Extraction again.",
+    ))
 }
 
 fn exec_cbe(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -129,6 +181,7 @@ fn exec_cbe(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut source = p.reference.clone();
     let reference = if !p.survey.trim().is_empty() {
         // The dialog of the reference downloads the survey itself and aligns it to the frame.
+        solve_if_needed(e, &mut messages)?;
         let (image, log) = super::hips::reference_for(e, p.survey.trim())?;
         messages.extend(log);
         source = format!("the {} survey", p.survey.trim());
@@ -147,9 +200,12 @@ fn exec_cbe(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let img = e.image_mut()?;
     let opts = CbeOptions { protect_stars: p.protect_stars, output_gradient_map: p.gradient, smoothing: p.smoothing };
-    extract(img, Some(&reference), opts)?;
+    let found = extract(img, &reference, opts)?;
     let mut out = Outcome::default();
     out.messages.extend(messages);
+    for (c, m) in found.iter().enumerate() {
+        out.messages.push(format!("Channel {}: correlation with the reference {:.2}", c + 1, m.correlation));
+    }
     if p.gradient {
         out.messages.push("Catalog background extraction: the image is now the gradient map".to_string());
     } else {
@@ -197,8 +253,9 @@ mod tests {
 
     #[test]
     fn reference_is_required() {
-        assert!(parse_cbe(&args(&[])).is_err());
-        assert!(parse_cbe(&args(&["-gradient"])).is_err());
+        // Without a reference and a survey: the survey of the window.
+        assert_eq!(parse_cbe(&args(&[])).unwrap_or_default()["survey"], "CDS/P/DSS2/red");
+        assert_eq!(parse_cbe(&args(&["-gradient"])).unwrap_or_default()["survey"], "CDS/P/DSS2/red");
         // The dialog opens on an empty field; the executor refuses to run without a reference.
         assert_eq!(parse_cbe(&args(&["-reference="])).unwrap_or_default()["reference"], "");
         let mut e = Engine::new();

@@ -41,6 +41,7 @@
 #![allow(clippy::needless_range_loop)]
 
 mod commands;
+pub use astrot_calib::DARK_TEMPERATURE_TOLERANCE;
 pub mod limits;
 mod live_watch;
 use astrot_par as parx;
@@ -49,11 +50,14 @@ mod script;
 pub mod words;
 
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
+pub use commands::acquisition::{Acquisition, FilterTotal, acquisition_summary};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::astrospike::spike_stars as astrospike_stars;
 pub use commands::colour::{RgbLayer, compose_lrgb, compose_rgb_layers};
 pub use commands::debayer::detect_pattern_from_header;
-pub use commands::external_tools::{Program, ProgramPath, ToolPaths, check_program, discover_tools};
+pub use commands::external_tools::{
+    CosmicPlan, Program, ProgramPath, ToolPaths, check_program, cosmic_plan, cosmic_plan_command, cosmic_ready, discover_tools,
+};
 pub use commands::live_filters::{LiveFrame, LiveFrameStatus};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
@@ -62,6 +66,7 @@ pub use commands::params::normalize_lists;
 pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
+pub use commands::wcs_check::WCS_MISMATCH;
 pub use commands::{
     CalibrationPoint, SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, display_luts as tstar_display_luts, generate_tstar_mask,
     lut_lookup as tstar_lut_lookup, parse_distribution, read_distribution, spcc_lists, spcc_selection_curves,
@@ -111,6 +116,10 @@ pub struct HistoryEntry {
     /// Seconds since the Unix epoch (UTC) when the command finished.
     pub unix_time: u64,
 }
+
+/// The commands that move the pixels of the whole frame, whatever their values: the mask goes
+/// through the same command. `crop_rotate` and `autocrop` move the mask themselves.
+const MOVES_PIXELS: &[&str] = &["crop", "mirror", "rotate", "binxy", "binning", "resample", "resizecanvas"];
 
 /// A rectangle in the engine selection coordinates (`com.selection`): `x` from the left edge, `y`
 /// from the top edge of the displayed image, `w` x `h` pixels.
@@ -320,6 +329,10 @@ pub struct LiveStackState {
     pub cull: commands::live_filters::LiveCull,
     /// `start_ls -weighted`: every frame weighs by its quality against the first one.
     pub weighted: bool,
+    /// `start_ls -max`: the running stack keeps the brightest value of every pixel.
+    pub maximum: bool,
+    /// `start_ls -noreg`: the frames are stacked as they come, without aligning the stars.
+    pub no_registration: bool,
     /// `start_ls -filters`: one stack per FILTER of the mono frames, composed in colour.
     pub by_filter: bool,
     /// `start_ls -palette=`: how the stacks of the filters are composed.
@@ -499,6 +512,39 @@ impl Engine {
 }
 
 impl Engine {
+    /// Runs a command on every channel of the image as a mono frame of its own, and puts the
+    /// results together; an error leaves the image as it was.
+    fn each_channel(&mut self, canon: &str, exec: registry::ExecFn, params: &Value) -> Result<Outcome> {
+        let whole = self.image.take().ok_or_else(|| Error::param(canon, "no image loaded"))?;
+        let mut done = Vec::new();
+        let (mut data, mut size) = (Vec::new(), None);
+        let mut run = |e: &mut Self| -> Result<()> {
+            for c in 0..whole.channels() {
+                let plane = whole.plane(c).map(<[f32]>::to_vec).unwrap_or_default();
+                e.image = Some(whole.with_data(whole.width(), whole.height(), 1, plane)?);
+                done.push(astrot_core::catch_panic(canon, || exec(e, params))?);
+                let out = e.image()?;
+                if out.channels() != 1 || size.is_some_and(|s| s != (out.width(), out.height())) {
+                    return Err(Error::unsupported(canon, "this tool needs a mono or an RGB image: split the channels first"));
+                }
+                size = Some((out.width(), out.height()));
+                data.extend_from_slice(out.data());
+            }
+            Ok(())
+        };
+        let ran = run(self);
+        let (Ok(()), Some((w, h)), Some(last)) = (&ran, size, self.image.as_ref()) else {
+            self.image = Some(whole);
+            return Err(ran.err().unwrap_or_else(|| Error::param(canon, "no image loaded")));
+        };
+        self.image = Some(last.with_data(w, h, whole.channels(), data)?);
+        let mut first = done.remove(0);
+        first.messages.push(format!("{} channels: each one processed on its own", whole.channels()));
+        Ok(first)
+    }
+}
+
+impl Engine {
     pub fn new() -> Self {
         Self {
             image: None,
@@ -547,13 +593,15 @@ impl Engine {
     }
 
     /// Whether the command, with these parameters, works on the current image: the commands that
-    /// need one, the linear fit unless it is given two files, and the RCAstro tools unless they only manage the CLI (probe, devices, models,
+    /// need one, the linear fit unless it is given two files, the star removal unless it is given a sequence, and the RCAstro tools unless they only manage the CLI (probe, devices, models,
     /// upgrade, license status).
     pub fn works_on_image(&self, canon: &str, params: &serde_json::Value) -> bool {
         match self.find(canon) {
             Some(s) if s.name == "rcastro" => !commands::rcastro_is_management(params),
             // the levels of the image are fitted, unless two files are named
             Some(s) if s.name == "linear_fit" => params.get("target").is_none_or(serde_json::Value::is_null),
+            // the loaded image, unless a sequence is named
+            Some(s) if s.name == "starnet" => params.get("method").and_then(serde_json::Value::as_str) != Some("sequence"),
             Some(s) => s.needs_image,
             None => false,
         }
@@ -598,6 +646,8 @@ impl Engine {
         for a in args {
             if a == "-mask" && commands::mask_aware(spec.name) {
                 wants_mask = true;
+            } else if a == "-mask" && spec.records_history && !spec.usage.contains("-mask") {
+                return Err(Error::param("mask", format!("{} does not take -mask", spec.name)));
             } else {
                 cleaned.push(a.clone());
             }
@@ -625,6 +675,56 @@ impl Engine {
         Ok(base)
     }
 
+    /// The mask as a frame laid out like the image, for a command that moves the pixels: `None`
+    /// for the other commands, and without a mask of the size of the image.
+    fn mask_companion(&self, canon: &str) -> Option<Image> {
+        let (img, mask) = (self.image.as_ref()?, self.mask.as_ref()?);
+        if !MOVES_PIXELS.contains(&canon) || mask.len() != img.pixel_count() {
+            return None;
+        }
+        let mut frame = Image::from_planar(img.width(), img.height(), 1, mask.clone()).ok()?;
+        frame.meta = img.meta.clone();
+        frame.meta.source_format = Some(SampleFormat::F32);
+        frame.meta.plan_float = true;
+        Some(frame)
+    }
+
+    /// A command that moves the pixels, on the image and then on its mask: the weights stay on the
+    /// pixels they were drawn on. A mask that cannot follow is dropped.
+    fn exec_with_mask(&mut self, canon: &str, params: &Value, companion: Image) -> Result<Outcome> {
+        let mask = self.mask.take();
+        let out = match self.exec_json(canon, params) {
+            Ok(out) => out,
+            Err(err) => {
+                self.mask = mask;
+                return Err(err);
+            }
+        };
+        // The new border of a canvas is outside the mask; the bins of a mask are averaged.
+        let mut params = params.clone();
+        if let Some(map) = params.as_object_mut() {
+            for (key, value) in [("fill", json!(0.0)), ("sum", json!(false))] {
+                if map.contains_key(key) {
+                    map.insert(key.into(), value);
+                }
+            }
+        }
+        let image = self.image.replace(companion);
+        let (path, header, recorded) =
+            (self.image_path.clone(), self.fits_header.clone(), std::mem::replace(&mut self.record_history, false));
+        let moved = self.exec_json(canon, &params);
+        let frame = std::mem::replace(&mut self.image, image);
+        (self.image_path, self.fits_header, self.record_history) = (path, header, recorded);
+        let size = self.image.as_ref().map(|i| (i.width(), i.height()));
+        if let (Ok(_), Some(mut frame)) = (moved, frame)
+            && size == Some((frame.width(), frame.height()))
+        {
+            frame.map_inplace(|v| v.clamp(0.0, 1.0));
+            self.mask = Some(frame.data().to_vec());
+        }
+        Ok(out)
+    }
+
     /// Execute a command given canonical JSON parameters.
     pub fn exec_json(&mut self, name: &str, params: &Value) -> Result<Outcome> {
         let aliased = self.with_alias_params(name, params)?;
@@ -635,6 +735,9 @@ impl Engine {
         let (canon, needs, records, exec) = (spec.name, spec.needs_image, spec.records_history, spec.exec);
         if needs && self.image.is_none() {
             return Err(Error::NoImage);
+        }
+        if let Some(companion) = self.mask_companion(canon) {
+            return self.exec_with_mask(canon, params, companion);
         }
         // The engine's USHORT code paths read each WORD as `w * (1.0f / 65535)` and store
         // `roundf_to_WORD(65535 * out)`; feeding the float kernel the same inputs makes it
@@ -708,7 +811,15 @@ impl Engine {
         let params = turned.as_ref().unwrap_or(params);
         // Never crash: a panic inside a command (or a decoder it calls) becomes an error.
         self.turned = view.is_some();
-        let result = astrot_core::catch_panic(canon, || exec(self, params));
+        let channels = self.image.as_ref().map_or(0, astrot_core::Image::channels);
+        let odd = channels == 2 || channels > 3;
+        let result = if odd && commands::MONO_OR_RGB.contains(&canon) {
+            Err(Error::unsupported(canon, "this tool needs a mono or an RGB image: split the channels first"))
+        } else if odd && commands::EACH_CHANNEL.contains(&canon) {
+            self.each_channel(canon, exec, params)
+        } else {
+            astrot_core::catch_panic(canon, || exec(self, params))
+        };
         self.turned = false;
         if let Some(view) = view {
             let mask = self.mask.as_mut();
@@ -776,6 +887,28 @@ impl Engine {
             words = with;
         }
         (spec.parse)(&words).ok()
+    }
+
+    /// The catalogue stars the colour calibrations of `img` will ask, to download on another thread
+    /// once the image is solved: `None` offline, without a solution or for a mono image.
+    pub fn calibration_stars_ahead(&self, img: &Image) -> Option<impl FnOnce() + Send + use<>> {
+        if self.online { commands::pcc::stars_ahead(img) } else { None }
+    }
+
+    /// The canonical parameters of a command written with nothing but the words it cannot do
+    /// without: what its window has to open on (`None` without a window).
+    #[doc(hidden)]
+    pub fn bare_values(&self, name: &str) -> Option<(Vec<String>, Value)> {
+        let spec = self.find(name)?;
+        let mut args = words::split(commands::params::table(spec.name)?.defaults).ok()?;
+        for i in (0..args.len()).rev() {
+            let word = args.remove(i);
+            if (spec.parse)(&args).is_err() {
+                args.insert(i, word);
+            }
+        }
+        let values = (spec.parse)(&args).ok()?;
+        Some((args, values))
     }
 
     /// Execute a command given as script words (`["asinh", "-human", "10"]`).

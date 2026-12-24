@@ -598,7 +598,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
     if holes && apq.stack_size > 0 {
         let blend_denom = cfg.stack_frames_background_blend_threshold * apq.stack_size as f64;
-        // smoothstep: fg = 3fg² − 2fg³.
+        // smoothstep: fg = 3fg² - 2fg³.
         let mut fg: Vec<f32> = crate::parx::map_collect(&wsum[..], |&w| {
             let t = (f64::from(w) * 0.5 / blend_denom).clamp(0.0, 1.0) as f32;
             3.0 * t * t - 2.0 * t * t * t
