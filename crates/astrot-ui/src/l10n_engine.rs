@@ -663,6 +663,13 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     ("%1 samples for %2x%3x%4", "%1 valori per %2x%3x%4", "%1 valores para %2x%3x%4", "%1 valeurs pour %2x%3x%4", "%1 Werte für %2x%3x%4"),
     ("%1 scripts found", "%1 script trovati", "%1 scripts encontrados", "%1 scripts trouvés", "%1 Skripte gefunden"),
     (
+        "%1 samples out of the range 0 to 1 were limited in the file",
+        "%1 campioni fuori dall'intervallo da 0 a 1 sono stati limitati nel file",
+        "%1 muestras fuera del intervalo de 0 a 1 se han limitado en el archivo",
+        "%1 échantillons hors de la plage de 0 à 1 ont été limités dans le fichier",
+        "%1 Werte außerhalb des Bereichs 0 bis 1 wurden in der Datei begrenzt",
+    ),
+    (
         "%1 stacking complete. %2 images have been stacked.",
         "Stacking %1 completato. %2 immagini sono state impilate.",
         "Apilado %1 completado. Se han apilado %2 imágenes.",
@@ -2264,13 +2271,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "no se puede escribir una imagen vacía",
         "une image vide ne peut pas être écrite",
         "ein leeres Bild kann nicht geschrieben werden",
-    ),
-    (
-        "an empty profile cannot be written",
-        "un profilo vuoto non si può scrivere",
-        "no se puede escribir un perfil vacío",
-        "un profil vide ne peut pas être écrit",
-        "ein leeres Profil kann nicht geschrieben werden",
     ),
     (
         "an empty search frame path has no meaning, aborting.",
@@ -8336,6 +8336,13 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Sin correspondencia en el centro indicado: se busca hasta %1 grados alrededor",
         "Aucune correspondance au centre indiqué : recherche jusqu'à %1 degrés autour",
         "Kein Treffer am angegebenen Zentrum: Suche bis %1 Grad darum herum",
+    ),
+    (
+        "No match: trying the scale of the binned pixels, %1 arcsec/px",
+        "Nessuna corrispondenza: provo la scala dei pixel con binning, %1 arcsec/px",
+        "Sin correspondencia: se prueba la escala de los píxeles con binning, %1 arcsec/px",
+        "Aucune correspondance : essai de l'échelle des pixels avec binning, %1 arcsec/px",
+        "Kein Treffer: Versuch mit dem Maßstab der gebinnten Pixel, %1 arcsec/px",
     ),
     (
         "no mixing matrix: -matrix=r1l1,r1l2,r2l1,r2l2,r3l1,r3l2",

@@ -150,10 +150,10 @@ pub fn spin_suffix(ui: &mut Ui, value: &mut f64, (min, max, decimals, step): (f6
             *value = (*value + dir * step).clamp(min, max);
         }
     }
-    if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            *value = (*value + scroll.signum() as f64 * step).clamp(min, max);
+    if enabled && resp.hovered() {
+        let steps = wheel_steps(ui, resp.id);
+        if steps != 0.0 {
+            *value = (*value + steps * step).clamp(min, max);
         }
     }
     let hot = enabled && (resp.has_focus() || resp.hovered() || over_arrows);
@@ -163,6 +163,63 @@ pub fn spin_suffix(ui: &mut Ui, value: &mut f64, (min, max, decimals, step): (f6
         resp.mark_changed();
     }
     resp
+}
+
+/// The notches of the wheel over the box `id` in this frame: one step of the value each, whatever
+/// the length of the animation the scroll areas make of them. A trackpad, which sends pixels, moves
+/// a step every 40 of them. The wheel is taken, so the rows under the box do not scroll with it.
+fn wheel_steps(ui: &Ui, id: egui::Id) -> f64 {
+    let turned: f32 = ui.input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => delta.y / 40.0,
+                egui::Event::MouseWheel { delta, .. } => delta.y,
+                _ => 0.0,
+            })
+            .sum()
+    });
+    let key = id.with("wheel");
+    ui.data_mut(|d| {
+        let left = d.get_temp::<f32>(key).filter(|l| l * turned >= 0.0).unwrap_or(0.0) + turned;
+        d.insert_temp(key, left.fract());
+        f64::from(left.trunc())
+    })
+}
+
+/// A part of the rows shorter than this is the rounding of the layout, not a row out of sight.
+const UNSEEN: f32 = 3.0;
+
+/// The scroll areas of the rows of a window: the bar is there only when rows are really out of sight.
+pub trait QuietScroll {
+    fn quiet<R>(
+        self,
+        ui: &mut Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R>;
+}
+
+impl QuietScroll for egui::ScrollArea {
+    fn quiet<R>(
+        self,
+        ui: &mut Ui,
+        key: impl std::hash::Hash + std::fmt::Debug,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        use egui::scroll_area::ScrollBarVisibility::{AlwaysHidden, VisibleWhenNeeded};
+        let id = egui::Id::unique(("qt.quiet", key));
+        let hidden: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        #[cfg(test)]
+        if hidden > UNSEEN {
+            let bars = egui::Id::unique("qt.bars");
+            ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(bars).push(format!("{hidden:.0} px")));
+        }
+        let out = self.id_salt(id).scroll_bar_visibility(if hidden > UNSEEN { VisibleWhenNeeded } else { AlwaysHidden }).show(ui, add);
+        ui.data_mut(|d| d.insert_temp(id, out.content_size.y - out.inner_rect.height()));
+        out
+    }
 }
 
 /// The shortest a slider gets: a window whose labels leave less room grows wider instead.

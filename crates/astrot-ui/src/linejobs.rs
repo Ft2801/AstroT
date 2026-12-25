@@ -85,11 +85,16 @@ pub(crate) struct LineJob {
     pub(crate) window: Option<u64>,
     /// Commands on the active image (the console) or without one (the sequence windows).
     active_doc: bool,
+    /// The image a script works on: the one its last line opened or changed, whichever window is in
+    /// front; the active one until a line names it.
+    doc: Option<u64>,
     /// A whole script: its end is reported as the reference reports it.
     script: bool,
     started: std::time::Instant,
     out: Vec<String>,
     failed: bool,
+    /// A stop was asked.
+    stopped: bool,
     /// The working folder at the start: a script that stops halfway goes back to it.
     home: std::path::PathBuf,
     done: Option<JobDone>,
@@ -149,13 +154,17 @@ impl AstroTApp {
 
     /// Asks what runs on the worker thread to stop, and leaves out the lines still to run.
     pub(crate) fn stop_work(&mut self) {
-        if !self.engine_busy() || stop::requested() {
+        if !self.engine_busy() {
+            return;
+        }
+        if let Some(job) = self.line_job.as_mut() {
+            job.lines.clear();
+            job.stopped = true;
+        }
+        if stop::requested() {
             return;
         }
         stop::request();
-        if let Some(job) = self.line_job.as_mut() {
-            job.lines.clear();
-        }
         self.session.log(LogLevel::Warning, "Stopping...");
     }
 
@@ -210,10 +219,12 @@ impl AstroTApp {
             running: None,
             window,
             active_doc,
+            doc: None,
             script,
             started: std::time::Instant::now(),
             out: Vec::new(),
             failed: false,
+            stopped: false,
             home: self.session.engine.cwd.clone(),
             done,
         });
@@ -245,7 +256,14 @@ impl AstroTApp {
     /// The lines the workers printed since the last frame.
     pub(crate) fn pump_live_log(&mut self) {
         let window = self.line_job.as_ref().and_then(|j| j.window);
+        // What a tool still prints between the close of its window and its end is not shown.
+        let closed = self.job.as_ref().is_some_and(|j| j.closed)
+            || window.is_some_and(|w| self.state.window(w).is_none())
+            || self.continuum_job.as_ref().is_some_and(|j| self.state.window(j.window).is_none());
         for (kind, line) in drain_queue() {
+            if closed {
+                continue;
+            }
             match kind {
                 Kind::Progress => {
                     if let Some((text, fraction)) = parse_progress(&line) {
@@ -303,6 +321,9 @@ impl AstroTApp {
         let window = self.line_job.as_ref().and_then(|j| j.window);
         let mut left = Vec::new();
         let stopped = matches!(result, Err(Error::Cancelled));
+        if let (Ok((doc, _)), Some(job)) = (&result, self.line_job.as_mut()) {
+            job.doc = doc.or(job.doc);
+        }
         let finished = match result {
             Err(Error::Cancelled) => Err(Error::Cancelled.to_string()),
             result => self.line_outcome(line, result, Some(&mut left)),
@@ -341,6 +362,7 @@ impl AstroTApp {
             let window = job.window;
             let active_doc = job.active_doc;
             let script = job.script;
+            let own = job.doc.filter(|_| script);
             // The console of the reference shows the comments of a script as it reaches them.
             if script && line.starts_with('#') {
                 if window.is_some() {
@@ -360,11 +382,14 @@ impl AstroTApp {
             } else {
                 self.session.log(LogLevel::Action, format!("> {line}"));
             }
-            let doc = if active_doc { self.state.active_doc() } else { None };
+            let doc = own.filter(|d| self.session.doc(*d).is_some()).or_else(|| if active_doc { self.state.active_doc() } else { None });
             match self.session.begin_line(doc, &line) {
                 Ok(LineStart::Done(doc, out)) => self.line_done(&line, number, Ok((doc, out))),
                 Err(e) => self.line_done(&line, number, Err(e)),
-                Ok(LineStart::Work(work)) => {
+                Ok(LineStart::Work(mut work)) => {
+                    if script {
+                        work.in_place();
+                    }
                     let (tx, rx) = channel();
                     let mut engine = self.session.lend_engine();
                     let worker = work.clone();
@@ -389,8 +414,13 @@ impl AstroTApp {
             }
         }
         // No line left.
-        let Some(mut job) = self.line_job.take() else { return };
         self.pump_live_log();
+        let Some(mut job) = self.line_job.take() else { return };
+        if job.stopped && !job.failed {
+            // the stop came while the last line ended: what follows it does not run either
+            job.failed = true;
+            job.out.push(format!("error: {}", Error::Cancelled));
+        }
         self.live_progress = None;
         if job.script && job.failed {
             self.session.engine.cwd = job.home.clone();
@@ -409,6 +439,14 @@ impl AstroTApp {
             done(self, job.out);
         }
     }
+}
+
+/// Held by the tests that run work on the worker thread: the program has one operation at a time
+/// and one signal to stop it, the tests run side by side.
+#[cfg(test)]
+pub(crate) fn one_operation() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

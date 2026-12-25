@@ -100,9 +100,9 @@ fn parse_savetif(args: &[String]) -> Result<Value> {
 pub(super) fn expand_home(name: &str) -> String {
     let home = || astrot_core::dirs::home().map(|h| h.display().to_string()).unwrap_or_default();
     if name == "~" {
-        format!("{}/", home())
+        astrot_core::paths::native_text(&format!("{}/", home()))
     } else if let Some(rest) = name.strip_prefix("~/") {
-        format!("{}/{rest}", home())
+        astrot_core::paths::native_text(&format!("{}/{rest}", home()))
     } else {
         name.to_string()
     }
@@ -207,19 +207,40 @@ pub(crate) fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf 
     if has_ext { e.resolve(name) } else { e.resolve(&format!("{name}.{ext}")) }
 }
 
+/// The image of a `save*` command as the file takes it ([`astrot_io::in_range`]), with the line
+/// that says how many samples had to change.
+fn ready_to_save<'a>(
+    img: &'a astrot_core::Image,
+    path: &std::path::Path,
+    opts: &SaveOptions,
+) -> (std::borrow::Cow<'a, astrot_core::Image>, Option<String>) {
+    let format = opts.format.or_else(|| path.extension().and_then(|e| e.to_str()).and_then(FileFormat::from_extension));
+    match format.and_then(|f| astrot_io::in_range(img, f)) {
+        Some((fixed, n)) => {
+            let note = format!("{n} samples out of the range 0 to 1 were limited in the file");
+            (std::borrow::Cow::Owned(fixed), Some(note))
+        }
+        None => (std::borrow::Cow::Borrowed(img), None),
+    }
+}
+
 fn save_as(e: &Engine, name: &str, ext: &str, opts: SaveOptions) -> Result<Outcome> {
     let img = e.image()?;
     let path = with_ext(e, name, ext);
-    astrot_io::save(&path, img, &opts)?;
-    Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) })
+    let (img, note) = ready_to_save(img, &path, &opts);
+    astrot_io::save(&path, &img, &opts)?;
+    let messages = std::iter::once(format!("Saving image: {}", path.display())).chain(note).collect();
+    Ok(Outcome { messages, data: Some(json!({ "file": path.to_string_lossy() })) })
 }
 
 /// Write to exactly `name` (relative to the working directory).
 fn save_exact(e: &Engine, name: &str, opts: SaveOptions) -> Result<Outcome> {
     let img = e.image()?;
     let path = e.resolve(&expand_home(name));
-    astrot_io::save(&path, img, &opts)?;
-    Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) })
+    let (img, note) = ready_to_save(img, &path, &opts);
+    astrot_io::save(&path, &img, &opts)?;
+    let messages = std::iter::once(format!("Saving image: {}", path.display())).chain(note).collect();
+    Ok(Outcome { messages, data: Some(json!({ "file": path.to_string_lossy() })) })
 }
 
 /// FITS tile-compression plan from the `setcompress` preferences
@@ -272,8 +293,10 @@ fn exec_save(e: &mut Engine, p: &Value) -> Result<Outcome> {
             SampleFormat::U16 | SampleFormat::I16 => 16,
             _ => 32,
         };
+        let note = (out.messages.len() > 1).then(|| out.messages.remove(1));
         out.messages =
             vec![format!("Saving FITS: file {name}, {} layer(s), {}x{} pixels, {bits} bits", img.channels(), img.width(), img.height())];
+        out.messages.extend(note);
     }
     Ok(out)
 }
@@ -300,9 +323,10 @@ fn save_fits(e: &mut Engine, p: &Value) -> Result<Outcome> {
             fits_compress: fits_compress_plan(e)?,
             ..Default::default()
         };
+        let (out, note) = ready_to_save(&out, &path, &opts);
         astrot_io::save(&path, &out, &opts)?;
         return Ok(Outcome {
-            messages: vec![format!("Saving image: {}", path.display())],
+            messages: std::iter::once(format!("Saving image: {}", path.display())).chain(note).collect(),
             data: Some(json!({ "file": path.to_string_lossy() })),
         });
     }

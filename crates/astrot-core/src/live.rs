@@ -63,7 +63,7 @@ pub fn active() -> bool {
 pub fn emit(kind: Kind, line: &str) -> bool {
     match SINK.get() {
         Some(sink) => {
-            sink(kind, line);
+            sink(kind, &crate::paths::in_line(line));
             true
         }
         None => false,
@@ -74,7 +74,7 @@ pub fn emit(kind: Kind, line: &str) -> bool {
 pub fn flush(log: &mut Vec<String>) {
     if let Some(sink) = SINK.get() {
         for line in log.drain(..) {
-            sink(Kind::Log, &line);
+            sink(Kind::Log, &crate::paths::in_line(&line));
         }
     }
 }
@@ -82,7 +82,7 @@ pub fn flush(log: &mut Vec<String>) {
 /// `set_progress_bar_data(text, fraction)`: `text, 12.34%`.
 pub fn progress(text: &str, fraction: f64) {
     if let Some(sink) = SINK.get() {
-        sink(Kind::Progress, &format!("{text}, {:.2}%", 100.0 * fraction));
+        sink(Kind::Progress, &format!("{}, {:.2}%", crate::paths::in_line(text), 100.0 * fraction));
     }
 }
 

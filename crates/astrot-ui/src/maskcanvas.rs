@@ -730,7 +730,8 @@ impl crate::app::AstroTApp {
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());
-        let planes: Vec<&[f32]> = doc.image.planes().collect();
+        let shown = crate::viewcolor::on_screen(&doc.image);
+        let planes: Vec<&[f32]> = shown.planes().collect();
         let luts = astrot_engine::tstar_display_luts(stretch, &planes);
         let sx = (w as f32 / pw).max(1.0);
         let sy = (h as f32 / ph).max(1.0);
@@ -865,6 +866,14 @@ pub(crate) struct MaskDialogPack {
     pub(crate) blur: f64,
     pub(crate) stretch: u8,
     pub(crate) size_idx: usize,
+}
+
+/// What the Create Mask window starts from.
+pub(crate) fn mask_dialog_values() -> serde_json::Value {
+    json!({
+        "mask_type": "binary", "blur": 0.0, "lo": 0.0, "hi": 1.0, "fuzz": 0.0, "smooth": 3.0, "screen": false, "uselight": true,
+        "invrange": false, "link": false, "colorfuzz": 0.0, "stretch": 0, "psz": 1,
+    })
 }
 
 pub(crate) fn mask_dialog_pack(values: &serde_json::Value) -> MaskDialogPack {

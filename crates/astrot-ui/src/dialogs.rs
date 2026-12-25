@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::app::{AstroTApp, Pending};
 use crate::mdi::previewable;
+use crate::qt::QuietScroll;
 use crate::seqtools::{columns_for, field, labels_width};
 use crate::session::LogLevel;
 use crate::state::{BrowserMode, WindowKind};
@@ -86,6 +87,36 @@ pub(crate) fn param_visible(command: &str, key: &str, values: &Value) -> bool {
             "rescale" => method != "line",
             _ => true,
         };
+    }
+    let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let on = |k: &str| values.get(k).and_then(Value::as_bool).unwrap_or(false);
+    match (command, key) {
+        // Threshold: the levels of the side it touches.
+        ("thresh", "hi") => return text("mode") != "ClipLow",
+        ("thresh", "lo") => return text("mode") != "ClipHigh",
+        // White balance: the gains by hand, the detection of the stars, the matrix.
+        ("whitebalance", "r" | "g" | "b") => return text("mode") == "manual",
+        ("whitebalance", "threshold") => return text("mode") == "star" && !on("auto_sigma"),
+        ("whitebalance", "auto_sigma" | "color_matrix") => return text("mode") == "star",
+        ("whitebalance", "strength") => return text("mode") == "star" && on("color_matrix"),
+        // The plot of a file of columns, or a profile of the image.
+        ("plot", "series") => return text("dat").is_empty(),
+        ("plot", "x") => return !text("dat").is_empty(),
+        // Planet Projection: the rows of the kind of planet picked.
+        ("planetproj", key) => {
+            let of = |k: &str| values.get(k).and_then(Value::as_i64).unwrap_or(0);
+            let (kind, stars) = (of("kind"), on("starfield"));
+            let galaxy = kind == 3 || of("mode") == 5;
+            return match key {
+                "rings" => kind == 1,
+                "ring_pa" | "ring_tilt" => galaxy || (kind == 1 && on("rings")),
+                "ring_outer" | "ring_inner" => kind == 1 && on("rings"),
+                "ps_gamma" | "ps_blur" | "ps_invert" => kind == 2,
+                "density" | "seed" | "bg_depth" => stars,
+                _ => true,
+            };
+        }
+        _ => {}
     }
     // RCAstro: the product is picked with the three tabs at the top, and each tab shows the rows
     // of its product only.
@@ -325,7 +356,7 @@ fn fx_rows(effect: &str) -> &'static [&'static str] {
 /// The windows whose group boxes stand in two columns: those with a preview, but FX, whose
 /// short boxes read better in one.
 fn two_columns(command: &str) -> bool {
-    previewable(command) && command != "fx"
+    (previewable(command) && command != "fx") || command == "nb_integration"
 }
 
 /// The channels a tool works on, when it works on one kind of image only: 3 for the colour
@@ -349,11 +380,36 @@ pub fn new_view_command(command: &str) -> bool {
     matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
 }
 
+/// The types of Create Mask: label and key.
+const MASK_TYPES: [(&str, &str); 13] = [
+    ("Binary", "binary"),
+    ("Range Selection", "range"),
+    ("Lightness", "lightness"),
+    ("Chrominance", "chrominance"),
+    ("Star Mask", "star"),
+    ("Color: Red", "red"),
+    ("Color: Orange", "orange"),
+    ("Color: Yellow", "yellow"),
+    ("Color: Green", "green"),
+    ("Color: Cyan", "cyan"),
+    ("Color: Blue", "blue"),
+    ("Color: Violet", "violet"),
+    ("Color: Magenta", "magenta"),
+];
+
 /// Initial tool window size (`sub->resize(...)` values where the reference sets one).
 /// Whether the crop rectangle of the Rotate & Crop dialog has an area.
 fn crop_drawn(values: &Value) -> bool {
     let n = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     (n("crop_w") > 0.0 && n("crop_h") > 0.0) || (n("width") > 0.0 && n("height") > 0.0)
+}
+
+/// The Rotate & Crop dialog after a crop: the angle back to 0 and no box on the image, ready for
+/// the next one.
+fn clear_crop(values: &mut Value) {
+    for key in ["left", "top", "width", "height", "angle", "cx", "cy", "crop_w", "crop_h"] {
+        values[key] = json!(0);
+    }
 }
 
 pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
@@ -397,7 +453,7 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "pm" => [720.0, 520.0],
         "recombine_luminance" => [450.0, 200.0],
         // the canvas and its row of buttons
-        "dynpsf" => [640.0, 540.0],
+        "dynpsf" => [720.0, 700.0],
         // The point toolbar (Start, End, Mid, Undo, Clear All, Zoom In, Zoom Out, Fit) on one row.
         "linear_defect" => [940.0, 720.0],
         "veralux_hms" => [470.0, 490.0],
@@ -716,8 +772,12 @@ fn clip_fractions(img: &astrot_core::Image) -> (f64, f64) {
 
 /// The label of a parameter row with its colon (the labels written as the reference's already end with one).
 fn form_label(label: &str) -> String {
-    let stem = label.strip_suffix(':').unwrap_or(label);
-    crate::l10n::t(&format!("{stem}:")).to_string()
+    crate::l10n::t(&label_stem(label)).to_string()
+}
+
+/// The label of a row with its colon, in English.
+pub(crate) fn label_stem(label: &str) -> String {
+    format!("{}:", label.strip_suffix(':').unwrap_or(label))
 }
 
 /// The group boxes of the long tool windows: each title starts at the row of its key and runs
@@ -752,6 +812,16 @@ pub(crate) const PARAM_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("rcastro", &[("product", "Tool"), ("correct_only", "Sharpening"), ("stars", "Stars and Tiles"), ("mode", "Denoise")]),
     ("isophote", &[("cx", "Starting Ellipse"), ("minsma", "Fitting"), ("fix_center", "Constraints"), ("model", "Output Files")]),
     ("selective_lum", &[("mode", "Selection"), ("intensity", "Adjustments"), ("luminance", "Tone")]),
+    (
+        "planetproj",
+        &[
+            ("mode", "Projection"),
+            ("rings", "Rings and Galaxy"),
+            ("ps_gamma", "Pseudo Surface"),
+            ("pad", "Area"),
+            ("starfield", "Starfield"),
+        ],
+    ),
     ("fx", &[("effect", "Effect"), ("blur_radius", "Parameters"), ("blend_mode", "Blending")]),
     ("nb_integration", &[("ha", "Frames"), ("ha_hue", "Hue"), ("ha_amount", "Amount"), ("ha_sat", "Saturation"), ("ha_levels", "Levels")]),
     ("field_rotation", &[("lat", "Site and Target"), ("exposure", "Exposure and Sensor")]),
@@ -837,6 +907,105 @@ pub(crate) fn param_groups<'a>(command: &str, params: &'a [Param]) -> Vec<(&'sta
     out
 }
 
+/// The widest range a number shows a slider for.
+const SLIDER_RANGE: f64 = 65_535.0;
+
+/// The rows that name channels of the image (`1,3`; empty for all of them).
+fn picks_channels(command: &str, key: &str) -> bool {
+    key == "channels" && matches!(command, "banding_reduction" | "linear_defect")
+}
+
+/// "Channels:" as the three boxes Red, Green and Blue; the last one on stays on.
+fn channels_row(ui: &mut egui::Ui, command: &str, p: &Param, values: &mut Value) -> bool {
+    use crate::qt;
+    let text = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut on = ["1", "2", "3"].map(|n| text.trim().is_empty() || text.split(',').any(|t| t.trim() == n));
+    let mut changed = false;
+    qt::row(ui, |ui| {
+        qt::label(ui, &form_label(p.label));
+        for (k, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            let mut v = on[k];
+            let r = qt::check(ui, &mut v, name);
+            if r.changed() && (v || on.iter().filter(|o| **o).count() > 1) {
+                on[k] = v;
+                changed = true;
+            }
+            if let Some(tip) = crate::tooltips::for_param(command, p) {
+                crate::tooltips::attach(r, &tip);
+            }
+            ui.add_space(8.0);
+        }
+    });
+    if changed {
+        let list: Vec<&str> = ["1", "2", "3"].into_iter().zip(on).filter(|(_, o)| *o).map(|(n, _)| n).collect();
+        values[p.key] = json!(if list.len() == 3 { String::new() } else { list.join(",") });
+    }
+    changed
+}
+
+/// The margin of the signature (`20,20`) as the two numbers it is made of.
+fn margin_row(ui: &mut egui::Ui, command: &str, p: &Param, values: &mut Value) -> bool {
+    use crate::qt;
+    let text = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut v = [20.0f64; 2];
+    for (v, t) in v.iter_mut().zip(text.split(',')) {
+        *v = t.trim().parse().unwrap_or(*v);
+    }
+    let mut changed = false;
+    qt::row(ui, |ui| {
+        qt::label(ui, &form_label(p.label));
+        for (axis, v) in ["X:", "Y:"].into_iter().zip(&mut v) {
+            qt::label(ui, axis);
+            let r = qt::spin(ui, v, 0.0, 65_535.0, 0, 1.0, 80.0);
+            changed |= r.changed();
+            if let Some(tip) = crate::tooltips::for_param(command, p) {
+                crate::tooltips::attach(r, &tip);
+            }
+            ui.add_space(8.0);
+        }
+    });
+    if changed {
+        values[p.key] = json!(format!("{},{}", v[0], v[1]));
+    }
+    changed
+}
+
+/// The column and the row of a star stop at the edges of the image.
+fn within_frame(command: &str, p: &Param, frame: Option<[usize; 3]>) -> Param {
+    let kind = match (command, p.key, p.kind, frame) {
+        ("dynpsf", "x" | "y", ParamKind::Int { min, default, .. }, Some([w, h, _])) => {
+            ParamKind::Int { min, max: (if p.key == "x" { w } else { h }).saturating_sub(1) as i64, default }
+        }
+        (_, _, kind, _) => kind,
+    };
+    Param { key: p.key, label: p.label, kind, tooltip: p.tooltip }
+}
+
+/// Whether two rows go on one: two checkboxes, or two number boxes without a slider, whose labels
+/// fit half of the width.
+fn side_by_side(ui: &egui::Ui, command: &str, a: &Param, b: &Param) -> bool {
+    // The two ends of a line.
+    if command == "linear_defect" && (a.key, b.key) == ("p0", "p1") {
+        return true;
+    }
+    let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+    let text = |t: &str| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x
+    };
+    let needs = |p: &Param| match p.kind {
+        ParamKind::Bool { .. } => Some((0, text(crate::l10n::t(p.label)) + 26.0)),
+        ParamKind::Int { min, max, .. } if (max - min) as f64 > SLIDER_RANGE => {
+            Some((1, text(&form_label(p.label)) + spin_width(min as f64, max as f64, 0) + 12.0))
+        }
+        _ => None,
+    };
+    match (needs(a), needs(b)) {
+        (Some((ka, wa)), Some((kb, wb))) => ka == kb && wa <= half && wb <= half,
+        _ => false,
+    }
+}
+
 pub(crate) fn param_row(
     command: &str,
     ui: &mut egui::Ui,
@@ -899,7 +1068,7 @@ pub(crate) fn param_row(
         ParamKind::Float { min, max, step, decimals, .. } => {
             let mut v = num(values, p.key).clamp(min, max);
             let percent = command == "clahe" && p.key == "opacity";
-            let sliding = max - min > 0.0 && max - min <= 20_000.0;
+            let sliding = max - min > 0.0 && max - min <= SLIDER_RANGE;
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 qt::right(ui, |ui| {
@@ -929,7 +1098,7 @@ pub(crate) fn param_row(
         ParamKind::Int { min, max, .. } => {
             let mut v = values.get(p.key).and_then(Value::as_i64).unwrap_or(min).clamp(min, max);
             let clahe_grid = command == "clahe" && p.key == "size";
-            let sliding = max - min > 0 && max - min <= 1000;
+            let sliding = max > min && (max - min) as f64 <= SLIDER_RANGE;
             qt::row(ui, |ui| {
                 qt::label(ui, &if clahe_grid { "Grid Size:".to_string() } else { form_label(p.label) });
                 qt::right(ui, |ui| {
@@ -1021,13 +1190,15 @@ pub(crate) fn param_row(
 
 impl AstroTApp {
     /// Takes `excess` off the height of the tool window `id` (a negative excess makes it taller),
-    /// within 90 % of the workspace in height and in width: a window that would pass the bottom
-    /// edge moves up instead of hiding rows, and past 90 % its rows scroll. True when it changed.
+    /// within 95 % of the workspace in height and 90 % in width: a window that would pass the
+    /// bottom edge moves up instead of hiding rows, and past that its rows scroll. A window already
+    /// taller is not cut by asking for more room. True when it changed.
     fn fit_tool_height(&mut self, id: u64, excess: f32) -> bool {
         let [mdi_w, mdi_h] = self.state.mdi_size;
         let Some(w) = self.state.window_mut(id) else { return false };
         let before = w.rect;
-        w.rect[3] = (w.rect[3] - excess).clamp(100.0, (mdi_h * 0.9).floor().max(100.0));
+        w.rect[3] =
+            (w.rect[3] - excess).clamp(100.0, (mdi_h * crate::state::MAX_HEIGHT).floor().max(if excess < 0.0 { w.rect[3] } else { 100.0 }));
         w.rect[2] = w.rect[2].min((mdi_w * 0.9).floor().max(100.0));
         if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
             w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
@@ -1073,6 +1244,56 @@ impl AstroTApp {
         changed
     }
 
+    /// The rows of `rows`, one under the other: the checkboxes and the number boxes that have no
+    /// slider go two on a row when both fit. `frame` is the size and the channels of the image.
+    #[allow(clippy::too_many_arguments)]
+    fn param_rows_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: u64,
+        command: &str,
+        rows: &[&Param],
+        values: &mut Value,
+        docs: &[(u64, String)],
+        infos: &[(String, String)],
+        frame: Option<[usize; 3]>,
+    ) -> bool {
+        let mut changed = false;
+        // The channels of a mono image are one: there is nothing to choose.
+        let rows: Vec<Param> = rows
+            .iter()
+            .filter(|p| !(picks_channels(command, p.key) && frame.is_some_and(|f| f[2] < 3)))
+            .map(|p| within_frame(command, p, frame))
+            .collect();
+        let mut row = |app: &mut Self, ui: &mut egui::Ui, p: &Param| {
+            let enabled = param_enabled(command, p.key, values);
+            changed |= ui
+                .add_enabled_ui(enabled, |ui| match p.kind {
+                    ParamKind::Path { .. } => app.path_row_ui(ui, id, command, p, values),
+                    _ if file_role(command, p).is_some() => app.path_row_ui(ui, id, command, p, values),
+                    _ if (command, p.key) == ("signature_insert", "margin") => margin_row(ui, command, p, values),
+                    _ if picks_channels(command, p.key) => channels_row(ui, command, p, values),
+                    _ => param_row(command, ui, p, values, docs, infos),
+                })
+                .inner;
+        };
+        let mut i = 0;
+        while i < rows.len() {
+            if let Some(next) = rows.get(i + 1).filter(|n| side_by_side(ui, command, &rows[i], n)) {
+                ui.columns(2, |cols| {
+                    row(self, &mut cols[0], &rows[i]);
+                    row(self, &mut cols[1], next);
+                });
+                i += 2;
+            } else {
+                row(self, ui, &rows[i]);
+                i += 1;
+            }
+            ui.add_space(2.0);
+        }
+        changed
+    }
+
     pub(crate) fn tool_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let t = PALETTE;
         let Some(WindowKind::Tool { command, target, mut values, mut preview }) = self.state.window(id).map(|w| w.kind.clone()) else {
@@ -1090,6 +1311,7 @@ impl AstroTApp {
             ui.add_space(4.0);
         }
         let mut changed = false;
+        let frame = target.and_then(|d| self.session.doc(d)).map(|d| [d.image.width(), d.image.height(), d.image.channels()]);
         let docs: Vec<(u64, String)> = crate::parx::map_collect(&self.session.docs[..], |d| (d.id, d.title.clone()));
         // Texts of the read-only rows, computed before the loop so the borrow of the target
         // image does not outlive it.
@@ -1107,11 +1329,6 @@ impl AstroTApp {
             self.mask_canvas_ui(ui, id, target, &values);
             ui.add_space(4.0);
             changed |= self.mask_dialog_controls_ui(ui, id, &mut values);
-        }
-        // The dark enhancement window shows the mask the run would apply before it runs.
-        if command == "wavescale_dark_enhance" {
-            self.dark_mask_ui(ui, id, target, &values);
-            ui.add_space(4.0);
         }
         // The repair windows take the points of the defect on the frame itself.
         if !crate::defectcanvas::slots_of(&command).is_empty() {
@@ -1139,43 +1356,6 @@ impl AstroTApp {
             changed |= self.ghs_panel_ui(ui, id, target, &mut values);
             ui.add_space(4.0);
         }
-        // The reference createMaskAction: once the dialog accepts, the "Save Mask" input asks for a name
-        // (prefilled with the mask-type label); empty names and Cancel skip the registry save.
-        if command == "create_mask" && values.get("_save_prompt").and_then(Value::as_bool) == Some(true) {
-            let (save_ok, save_cancel) = ui
-                .group(|ui| {
-                    ui.label(RichText::new(self.tr("Save Mask")).strong());
-                    ui.horizontal(|ui| {
-                        ui.label(self.tr("Enter a name to save this mask:"));
-                        let mut name = values.get("_save_name").and_then(Value::as_str).unwrap_or_default().to_string();
-                        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
-                        self.note_rect(&format!("window.{id}.savename"), r.rect);
-                        if r.changed() {
-                            values["_save_name"] = json!(name);
-                        }
-                        let ok = ui.button(self.tr("OK"));
-                        self.note_rect(&format!("window.{id}.saveok"), ok.rect);
-                        let cancel = ui.button(self.tr("Cancel"));
-                        self.note_rect(&format!("window.{id}.savecancel"), cancel.rect);
-                        (ok.clicked(), cancel.clicked())
-                    })
-                    .inner
-                })
-                .inner;
-            if save_ok || save_cancel {
-                let name = if save_ok {
-                    values.get("_save_name").and_then(Value::as_str).unwrap_or_default().trim().to_string()
-                } else {
-                    String::new()
-                };
-                values["_save_prompt"] = json!(false);
-                if let Some(doc) = target {
-                    self.pending.push(Pending::SaveMaskName { window: id, doc, name });
-                } else {
-                    self.pending.push(Pending::CloseWindow(id));
-                }
-            }
-        }
         // Planet Derotation: the rotation from the times of the frame and of a reference frame.
         if command == "derotate" {
             changed |= self.derotate_times_ui(ui, id, target, &mut values);
@@ -1194,11 +1374,15 @@ impl AstroTApp {
             ui.separator();
         }
         // Under the rows: the Preview box when the tool has one, the button row and the padding.
-        let below = crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 };
+        // What is between the rows and the buttons is measured in every frame (`tail`), so a window
+        // as tall as its rows shows all of them.
+        let tail_key = egui::Id::unique(("tool.tail", id));
+        let tail: f32 = ui.data(|d| d.get_temp(tail_key)).unwrap_or(if previewable(&command) { 44.0 } else { 18.0 });
+        let below = crate::qt::ROW_H + 5.0 + tail;
         let params_height = if command == "clahe" { 240.0 } else { (ui.available_height() - below).max(48.0) };
         let effect = values.get("effect").cloned();
         let scroll =
-            egui::ScrollArea::vertical().id_salt(("tool.params", id)).auto_shrink([false, true]).max_height(params_height).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(params_height).quiet(ui, ("tool.params", id), |ui| {
                 // MaskGenerationDialog draws its own parameter rows (the canvas section above);
                 // the baked spec rows of create_mask are the CLI surface, not the dialog.
                 if command == "create_mask" || command == "apply_mask" {
@@ -1216,17 +1400,7 @@ impl AstroTApp {
                 let mut draw = |ui: &mut egui::Ui, title: &str, rows: &[Param]| {
                     let mut rows_ui = |ui: &mut egui::Ui| {
                         let shown: Vec<&Param> = rows.iter().filter(|p| param_visible(&command, p.key, &values)).collect();
-                        for p in shown {
-                            let enabled = param_enabled(&command, p.key, &values);
-                            changed |= ui
-                                .add_enabled_ui(enabled, |ui| match p.kind {
-                                    ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
-                                    _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
-                                    _ => param_row(&command, ui, p, &mut values, &docs, &infos),
-                                })
-                                .inner;
-                            ui.add_space(2.0);
-                        }
+                        changed |= self.param_rows_ui(ui, id, &command, &shown, &mut values, &docs, &infos, frame);
                     };
                     if title.is_empty() {
                         rows_ui(ui);
@@ -1281,6 +1455,8 @@ impl AstroTApp {
             self.clahe_preview_ui(ui, id, target, &values, preview, clahe_preview_now);
         }
         // The buttons sit on the bottom edge of the window, as the button row of a dialog does.
+        let tail = ui.cursor().min.y - scroll.inner_rect.max.y;
+        ui.data_mut(|d| d.insert_temp(tail_key, tail));
         let room = ui.available_height() - crate::qt::ROW_H - 1.0;
         // A window opens as tall as its content: the bottom edge sits a few pixels under the
         // button row, the space left under the last row is taken off and rows the scroll area
@@ -1443,7 +1619,7 @@ impl AstroTApp {
         self.lookups = waiting;
         let mut resolved = false;
         for (w, rx) in done {
-            match rx.try_recv() {
+            match rx.0.try_recv() {
                 Ok(answer) => {
                     let line = match answer {
                         Ok((ra, dec)) => {
@@ -1547,201 +1723,188 @@ impl AstroTApp {
         let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(bar_guess);
         let body_max = (ui.available_height() - bar_h).max(60.0);
         // The windows of a fixed size fill the height they are told: what their content took
-        // beyond it (the spacing between its parts) is taken off, so it ends on the bottom edge
-        // of the window and nothing scrolls.
+        // beyond it (the spacing between its parts) is taken off and what it left is given to it,
+        // so it ends on the bottom edge of the window, nothing scrolls and no strip stays empty.
         let fills = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
         let over_key = egui::Id::unique(("tstar.over", id));
         let over: f32 = if fills { ui.data(|d| d.get_temp(over_key)).unwrap_or(0.0) } else { 0.0 };
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), 0.0_f32));
-        let body =
-            egui::ScrollArea::vertical().id_salt(("tstar.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
-                if over > 0.0 {
-                    ui.set_max_height((ui.available_height() - over).max(60.0));
+        let body = egui::ScrollArea::vertical().max_height(body_max).auto_shrink([false, true]).quiet(ui, ("tstar.body", id), |ui| {
+            if over != 0.0 {
+                ui.set_max_height((ui.available_height() - over).max(60.0));
+            }
+            let mut changed;
+            let rest: Vec<&'static astrot_engine::Param>;
+            let slots: Vec<(&'static str, egui::Rect)>;
+            let mut annot_action: Option<&'static str> = None;
+            let nb_action;
+            let (open_spectral, open_chart);
+            let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
+            {
+                let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
+                form.preview = preview;
+                (layout.body)(&mut form, ui, &ctx);
+                changed = form.changed || resolved;
+                if !form.log.is_empty() {
+                    self.tool_results.entry(id).or_default().log.append(&mut form.log);
                 }
-                let mut changed;
-                let rest: Vec<&'static astrot_engine::Param>;
-                let slots: Vec<(&'static str, egui::Rect)>;
-                let mut annot_action: Option<&'static str> = None;
-                let nb_action;
-                let (open_spectral, open_chart);
-                let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
+                // `SimbadSearcher::search`, on a worker thread.
+                if form.action == Some("simbad")
+                    && let Some(name) = form.arg.take()
                 {
-                    let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
-                    form.preview = preview;
-                    (layout.body)(&mut form, ui, &ctx);
-                    changed = form.changed || resolved;
-                    if !form.log.is_empty() {
-                        self.tool_results.entry(id).or_default().log.append(&mut form.log);
-                    }
-                    // `SimbadSearcher::search`, on a worker thread.
-                    if form.action == Some("simbad")
-                        && let Some(name) = form.arg.take()
-                    {
-                        if self.session.engine.online {
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            let repaint = self.repaint.clone();
-                            std::thread::spawn(move || {
-                                let _ = tx.send(astrot_net::sesame(&name));
-                                if let Some(c) = repaint {
-                                    c.request_repaint();
-                                }
-                            });
-                            self.lookups.push((id, rx));
-                        } else {
-                            let line = "Simbad Error: the session is offline: run `online` to allow the network".to_string();
-                            self.tool_results.entry(id).or_default().log.push(line);
-                        }
-                    }
-                    preview = form.preview;
-                    if let Some(r) = form.preview_rect {
-                        self.note_rect(&format!("window.{id}.preview"), r);
-                    }
-                    for (name, r) in &form.notes {
-                        self.note_rect(&format!("window.{id}.{name}"), *r);
-                    }
-                    if let Some(key) = form.pick {
-                        self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
-                    }
-                    if let Some(line) = form.exec {
-                        self.pending.push(Pending::ExecLine(line.to_string()));
-                    }
-                    changed |= self.channel_action(ui, id, &command, target, &mut form);
-                    // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
-                    // stretch on the active channels, at the target median of the toolbar.
-                    if form.action == Some("auto_stretch")
-                        && let Some(d) = target.and_then(|d| self.session.doc(d))
-                    {
-                        let mask: Vec<bool> = form
-                            .values
-                            .get("channels")
-                            .and_then(Value::as_array)
-                            .map(|a| crate::parx::map_collect(&a[..], |v| v.as_bool().unwrap_or(true)))
-                            .unwrap_or_else(|| vec![true; 3]);
-                        let p = astrot_stretch::stf::active_params(&d.image, self.state.display.target_median, &mask);
-                        form.set("shadows", json!(p.shadows));
-                        form.set("midtones", json!(p.midtones));
-                        form.set("highlights", json!(p.highlights));
-                        changed = true;
-                    }
-                    // `SPCCDialog::onOpenSaspViewer`: the summary of the spectral database.
-                    if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
-                        annot_action = Some(a);
-                    }
-                    nb_action = form.action.filter(|a| a.starts_with("nb_"));
-                    // the file the Save sheet of macOS picked: the export runs with it once
-                    if let Some(path) =
-                        form.values.as_object_mut().and_then(|m| m.remove("av_resume")).and_then(|v| v.as_str().map(str::to_string))
-                    {
-                        let typed = form.values.get("av_out").cloned();
-                        form.set("av_out", json!(path));
-                        self.aavso_action(ui, id, target, "aavso_batch_export", &mut form);
-                        form.set("av_out", typed.unwrap_or(Value::Null));
-                        changed = true;
-                    }
-                    match form.action {
-                        // `DistortionGridDialog._open_unwarp` and its Close
-                        Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
-                            self.aavso_action(ui, id, target, a, &mut form);
-                            changed = true;
-                        }
-                        Some("region_forget") => {
-                            if let Some(name) = form.arg.clone() {
-                                self.pending.push(Pending::ExecLine(format!("magnitude_measure \"-forget={name}\"")));
+                    if self.session.engine.online {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let repaint = self.repaint.clone();
+                        let (awaited, over) = astrot_net::awaited();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(astrot_net::while_awaited(over, || astrot_net::sesame(&name)));
+                            if let Some(c) = repaint {
+                                c.request_repaint();
                             }
-                        }
-                        Some("psf_save") => {
-                            let v = |k: &str| form.values.get(k).cloned().unwrap_or(Value::Null);
-                            let out = v("out").as_str().unwrap_or("").to_string();
-                            let detection = if v("auto").as_bool().unwrap_or(true) {
-                                format!("-auto=on -stars={}", v("stars").as_f64().unwrap_or(1000.0))
-                            } else {
-                                format!("-thresh={}", v("thresh").as_f64().unwrap_or(15.0))
-                            };
-                            self.pending.push(Pending::ExecLine(format!("psf_viewer {detection} \"-out={out}\"")));
-                        }
-                        Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
-                        Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
-                        Some("deconv_psf_save") => {
-                            let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
-                            let stem =
-                                std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                            let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
-                            self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
-                        }
-                        Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
-                        Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
-                        _ => {}
+                        });
+                        self.lookups.push((id, (rx, awaited)));
+                    } else {
+                        let line = "Simbad Error: the session is offline: run `online` to allow the network".to_string();
+                        self.tool_results.entry(id).or_default().log.push(line);
                     }
-                    open_spectral = form.action == Some("spectral_viewer");
-                    open_chart = form.action == Some("pcc_distribution");
-                    rest = form.rest();
-                    slots = form.notes.clone();
-                    inner_clicked = form.inner_clicked.take();
                 }
-                if open_spectral {
-                    self.open_spectral_viewer(&values, ctx.spcc.as_deref());
+                preview = form.preview;
+                if let Some(r) = form.preview_rect {
+                    self.note_rect(&format!("window.{id}.preview"), r);
                 }
-                if open_chart {
-                    self.pending.push(Pending::OpenTool("pcc_distribution".into()));
+                for (name, r) in &form.notes {
+                    self.note_rect(&format!("window.{id}.{name}"), *r);
                 }
-                // The viewer shows the result while Preview is on (always, for the dialogs without the box).
-                let live = preview || !layout.preview;
-                self.fill_slots(ui, id, target, &command, &values, live, &slots);
-                if let Some(a) = annot_action {
-                    self.annot_action(id, target, a, &values);
+                if let Some(key) = form.pick {
+                    self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
                 }
-                match nb_action {
-                    Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
-                    Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
+                if let Some(line) = form.exec {
+                    self.pending.push(Pending::ExecLine(line.to_string()));
+                }
+                changed |= self.channel_action(ui, id, &command, target, &mut form);
+                // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
+                // stretch on the active channels, at the target median of the toolbar.
+                if form.action == Some("auto_stretch")
+                    && let Some(d) = target.and_then(|d| self.session.doc(d))
+                {
+                    let mask: Vec<bool> = form
+                        .values
+                        .get("channels")
+                        .and_then(Value::as_array)
+                        .map(|a| crate::parx::map_collect(&a[..], |v| v.as_bool().unwrap_or(true)))
+                        .unwrap_or_else(|| vec![true; 3]);
+                    let p = astrot_stretch::stf::active_params(&d.image, self.state.display.target_median, &mask);
+                    form.set("shadows", json!(p.shadows));
+                    form.set("midtones", json!(p.midtones));
+                    form.set("highlights", json!(p.highlights));
+                    changed = true;
+                }
+                // `SPCCDialog::onOpenSaspViewer`: the summary of the spectral database.
+                if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
+                    annot_action = Some(a);
+                }
+                nb_action = form.action.filter(|a| a.starts_with("nb_"));
+                // the file the Save sheet of macOS picked: the export runs with it once
+                if let Some(path) =
+                    form.values.as_object_mut().and_then(|m| m.remove("av_resume")).and_then(|v| v.as_str().map(str::to_string))
+                {
+                    let typed = form.values.get("av_out").cloned();
+                    form.set("av_out", json!(path));
+                    self.aavso_action(ui, id, target, "aavso_batch_export", &mut form);
+                    form.set("av_out", typed.unwrap_or(Value::Null));
+                    changed = true;
+                }
+                match form.action {
+                    // `DistortionGridDialog._open_unwarp` and its Close
+                    Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
+                        self.aavso_action(ui, id, target, a, &mut form);
+                        changed = true;
+                    }
+                    Some("region_forget") => {
+                        if let Some(name) = form.arg.clone() {
+                            self.pending.push(Pending::ExecLine(format!("magnitude_measure \"-forget={name}\"")));
+                        }
+                    }
+                    Some("psf_save") => {
+                        let v = |k: &str| form.values.get(k).cloned().unwrap_or(Value::Null);
+                        let out = v("out").as_str().unwrap_or("").to_string();
+                        let detection = if v("auto").as_bool().unwrap_or(true) {
+                            format!("-auto=on -stars={}", v("stars").as_f64().unwrap_or(1000.0))
+                        } else {
+                            format!("-thresh={}", v("thresh").as_f64().unwrap_or(15.0))
+                        };
+                        self.pending.push(Pending::ExecLine(format!("psf_viewer {detection} \"-out={out}\"")));
+                    }
+                    Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
+                    Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
+                    Some("deconv_psf_save") => {
+                        let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
+                        let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
+                        self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
+                    }
+                    Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
+                    Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
                     _ => {}
                 }
-                if command == "annotate" {
-                    self.text_prompt_ui(ui);
-                }
-                let extras_top = ui.cursor().min.y;
-                // The options of the engine and the reference versions of the tool, after the reference rows.
-                let in_buttons =
-                    |key: &str| layout.buttons.iter().any(|b| matches!(b, crate::tstar_dialogs::Btn::Check(_, k) if *k == key));
-                let rest: Vec<&'static astrot_engine::Param> =
-                    rest.into_iter().filter(|p| !matches!(p.kind, ParamKind::Info { .. }) && !in_buttons(p.key)).collect();
-                if !rest.is_empty() {
-                    // The window grows with the options up to the height of the workspace, then they
-                    // scroll: the buttons and the footer stay in view.
-                    let below = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING + 4.0;
-                    let above = ui.cursor().min.y - ui.max_rect().top();
-                    // The title bar and the margins: what the window has around its content.
-                    let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
-                    let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
-                    let extras_out = egui::ScrollArea::vertical()
-                        .id_salt(("tstar.extras", id))
-                        .max_height(limit)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            crate::qt::group(ui, "", |ui| {
-                                for p in rest {
-                                    let enabled = param_enabled(&command, p.key, &values);
-                                    changed |= ui
-                                        .add_enabled_ui(enabled, |ui| match p.kind {
-                                            ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
-                                            _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
-                                            _ => param_row(&command, ui, p, &mut values, &docs, &[]),
-                                        })
-                                        .inner;
-                                }
-                            });
+                open_spectral = form.action == Some("spectral_viewer");
+                open_chart = form.action == Some("pcc_distribution");
+                rest = form.rest();
+                slots = form.notes.clone();
+                inner_clicked = form.inner_clicked.take();
+            }
+            if open_spectral {
+                self.open_spectral_viewer(&values, ctx.spcc.as_deref());
+            }
+            if open_chart {
+                self.pending.push(Pending::OpenTool("pcc_distribution".into()));
+            }
+            // The viewer shows the result while Preview is on (always, for the dialogs without the box).
+            let live = preview || !layout.preview;
+            self.fill_slots(ui, id, target, &command, &values, live, &slots);
+            if let Some(a) = annot_action {
+                self.annot_action(id, target, a, &values);
+            }
+            match nb_action {
+                Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
+                Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
+                _ => {}
+            }
+            if command == "annotate" {
+                self.text_prompt_ui(ui);
+            }
+            let extras_top = ui.cursor().min.y;
+            // The options of the engine and the reference versions of the tool, after the reference rows.
+            let in_buttons = |key: &str| layout.buttons.iter().any(|b| matches!(b, crate::tstar_dialogs::Btn::Check(_, k) if *k == key));
+            let rest: Vec<&'static astrot_engine::Param> =
+                rest.into_iter().filter(|p| !matches!(p.kind, ParamKind::Info { .. }) && !in_buttons(p.key)).collect();
+            if !rest.is_empty() {
+                // The window grows with the options up to the height of the workspace, then they
+                // scroll: the buttons and the footer stay in view.
+                let below = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING + 4.0;
+                let above = ui.cursor().min.y - ui.max_rect().top();
+                // The title bar and the margins: what the window has around its content.
+                let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
+                let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
+                let extras_out =
+                    egui::ScrollArea::vertical().max_height(limit).auto_shrink([false, true]).quiet(ui, ("tstar.extras", id), |ui| {
+                        crate::qt::group(ui, "", |ui| {
+                            let frame = image_size.map(|(w, h)| [w, h, 3]);
+                            changed |= self.param_rows_ui(ui, id, &command, &rest, &mut values, &docs, &[], frame);
                         });
-                    let hidden = (extras_out.content_size.y - extras_out.inner_rect.height()).max(0.0);
-                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
-                }
-                let extras_h = ui.cursor().min.y - extras_top;
-                ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
-                (changed, inner_clicked)
-            });
+                    });
+                let hidden = (extras_out.content_size.y - extras_out.inner_rect.height()).max(0.0);
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
+            }
+            let extras_h = ui.cursor().min.y - extras_top;
+            ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
+            (changed, inner_clicked)
+        });
         let (mut changed, inner_clicked) = body.inner;
         // Rows the body scrolls ask for room too, as the rows of the options do.
         let mut body_hidden = (body.content_size.y - body.inner_rect.height()).max(0.0);
         if fills {
-            let next = (over + (body.content_size.y - body_max).ceil()).clamp(0.0, FILL_SLACK);
+            let next = (over + (body.content_size.y - body_max).round()).clamp(-FILL_SLACK, FILL_SLACK);
             if next != over {
                 ui.data_mut(|d| d.insert_temp(over_key, next));
                 ui.ctx().request_repaint();
@@ -1773,7 +1936,8 @@ impl AstroTApp {
         // them, so a window that grew for rows not yet measured takes back what it does not use.
         let hidden: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", id)))).unwrap_or(0.0);
         let always = self.state.window(id).is_some_and(|w| crate::mdi::sized_by_content(&w.kind));
-        if always || frames < 16 {
+        // A size given by hand stays.
+        if always || (frames < 16 && !self.user_sized.contains(&id)) {
             ui.data_mut(|d| d.insert_temp(fit_key, frames.saturating_add(1)));
             // The windows of a fixed size (a preview fills them) only grow: for rows they hide,
             // or for a content that passes their bottom edge (the buttons would be cut off).
@@ -1855,7 +2019,7 @@ impl AstroTApp {
             self.header_action(target, a, &values);
         }
         if clicked.action == Some("batch_crop") {
-            self.batch_crop(&values);
+            changed |= self.batch_crop(&mut values);
         }
         if clicked.reset {
             self.pending.push(Pending::ResetTool(id));
@@ -1968,27 +2132,12 @@ impl AstroTApp {
         };
         let mut changed = false;
         // The 13 entries of the Mask Type combo, in their order.
-        const TYPES: [(&str, &str); 13] = [
-            ("Binary", "binary"),
-            ("Range Selection", "range"),
-            ("Lightness", "lightness"),
-            ("Chrominance", "chrominance"),
-            ("Star Mask", "star"),
-            ("Color: Red", "red"),
-            ("Color: Orange", "orange"),
-            ("Color: Yellow", "yellow"),
-            ("Color: Green", "green"),
-            ("Color: Cyan", "cyan"),
-            ("Color: Blue", "blue"),
-            ("Color: Violet", "violet"),
-            ("Color: Magenta", "magenta"),
-        ];
         let cur_type = values.get("mask_type").and_then(Value::as_str).unwrap_or("binary").to_string();
         // "Mask Type:" with its combo, then "Edge Blur (px):" with the slider from 0 to 300 and
         // its value, all on one row.
         qt::row(ui, |ui| {
             qt::label(ui, "Mask Type:");
-            let options: Vec<(String, String)> = TYPES.iter().map(|(l, t)| ((*t).to_string(), self.tr(l).to_string())).collect();
+            let options: Vec<(String, String)> = MASK_TYPES.iter().map(|(l, t)| ((*t).to_string(), self.tr(l).to_string())).collect();
             let mut current = cur_type.clone();
             if qt::combo(ui, ("mask.type", id), &mut current, &options, 150.0) {
                 set(values, "mask_type", Value::String(current));
@@ -2296,6 +2445,11 @@ impl AstroTApp {
         } else {
             (None, format!("source:{revision}"), false)
         };
+        // A projection has a size of its own, not the one of the image.
+        let (src_w, src_h) = match &preview {
+            Some(p) if command == "planetproj" => (p.width() as f32, p.height() as f32),
+            _ => (src_w, src_h),
+        };
         let options = astrot_stretch::display::DisplayOptions {
             max_width: crate::app::MAX_VIEW_SIDE,
             max_height: crate::app::MAX_VIEW_SIDE,
@@ -2313,9 +2467,9 @@ impl AstroTApp {
         if needs_render {
             let draw = |image: &astrot_core::Image| {
                 if identity {
-                    astrot_stretch::display::render_identity(image, options.max_width, options.max_height)
+                    crate::viewcolor::render_identity(image, options.max_width, options.max_height)
                 } else {
-                    astrot_stretch::display::render(image, &options)
+                    crate::viewcolor::render(image, &options)
                 }
             };
             let rendered = match &preview {
@@ -2336,7 +2490,7 @@ impl AstroTApp {
             let [iw, ih] = tex.image_size;
             if iw > 0 && ih > 0 && src_w > 0.0 && src_h > 0.0 {
                 // The zoom counts screen pixels per image pixel; the fit is the start. The canvases
-                // of the reference fit, step and bound the zoom each their own way.
+                // fit and bound the zoom each their own way.
                 let style = CanvasStyle::of(command, src_w.max(src_h));
                 let fit = ((rect.width() - 2.0 * style.margin) / src_w).min((rect.height() - 2.0 * style.margin) / src_h) * style.fit_scale;
                 let fit = match style.fit_bounds {
@@ -2345,68 +2499,11 @@ impl AstroTApp {
                 };
                 let (mut zoom, mut pan) = (fit, Vec2::ZERO);
                 if zoomable {
-                    let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
-                    zoom = ui.data(|d| d.get_temp::<f32>(zk)).unwrap_or(fit);
-                    if let Some((lo, hi)) = style.zoom_bounds
-                        && ui.data(|d| d.get_temp::<f32>(zk)).is_some()
-                    {
-                        zoom = zoom.clamp(lo, hi);
-                    }
-                    pan = ui.data(|d| d.get_temp::<Vec2>(pk)).unwrap_or_default();
-                    // a zoom the buttons changed is about the centre of the canvas: the pan follows
-                    let last: Option<f32> = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id))));
-                    if let Some(last) = last
-                        && style.at_cursor
-                        && last > 0.0
-                        && (zoom - last).abs() > f32::EPSILON * zoom
-                        && ui.data(|d| d.get_temp::<f32>(zk)).is_some()
-                    {
-                        pan *= zoom / last;
-                        ui.data_mut(|d| d.insert_temp(pk, pan));
-                    }
                     let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
-                    let plain_wheel = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.plain_wheel", id)))).unwrap_or(false);
-                    // `eventFilter`: Ctrl + wheel zooms by 1.15, from 0.10 to 10.
-                    if resp.hovered() {
-                        let wheel: f32 = ui.input(|i| {
-                            i.raw
-                                .events
-                                .iter()
-                                .filter_map(|e| match e {
-                                    egui::Event::MouseWheel { delta, modifiers, .. }
-                                        if plain_wheel || modifiers.ctrl || modifiers.command =>
-                                    {
-                                        Some(delta.y)
-                                    }
-                                    _ => None,
-                                })
-                                .sum()
-                        });
-                        if wheel != 0.0 {
-                            let old = zoom;
-                            zoom *= if wheel > 0.0 { style.wheel } else { 1.0 / style.wheel };
-                            if let Some((lo, hi)) = style.zoom_bounds {
-                                zoom = zoom.clamp(lo, hi);
-                            }
-                            // `zoomToPoint` / AnchorUnderMouse: the pixel under the cursor stays there
-                            if style.at_cursor
-                                && let Some(at) = resp.hover_pos()
-                            {
-                                let centre = rect.center() + pan;
-                                let moved = at + (centre - at) * (zoom / old);
-                                pan = moved - rect.center();
-                                ui.data_mut(|d| d.insert_temp(pk, pan));
-                            }
-                            ui.data_mut(|d| d.insert_temp(zk, zoom));
-                        }
-                    }
-                    // `ScrollHandDrag`.
                     let locked = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.locked", id)))).unwrap_or(false);
-                    if resp.dragged() && !locked {
-                        pan += resp.drag_delta();
-                        ui.data_mut(|d| d.insert_temp(pk, pan));
-                    }
-                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+                    let moved = if locked { Vec2::ZERO } else { resp.drag_delta() };
+                    (zoom, pan) =
+                        crate::viewzoom::canvas_view(ui, id, &resp, Vec2::new(src_w, src_h), fit, style.zoom_bounds, moved, locked);
                 }
                 let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
                 ui.painter().with_clip_rect(rect).image(tex.tex.id(), image_rect, crate::theme::image_uv(top_down), Color32::WHITE);
@@ -2481,6 +2578,7 @@ impl AstroTApp {
                 "psf_star" => self.psf_star(ui, *rect, id, target),
                 "psf_table" => self.psf_table(ui, *rect, id, target),
                 "blink_canvas" => self.blink_canvas(ui, *rect, id, values),
+                "darkness_mask" => self.dark_mask_ui(ui, *rect, id, target, values),
                 "luminance_mask" => {
                     let gamma = values.get("mask_gamma").and_then(Value::as_f64).unwrap_or(5.0) as f32;
                     self.luminance_mask(ui, *rect, id, target, gamma);
@@ -2697,11 +2795,11 @@ impl AstroTApp {
     }
 
     /// `CropRotateDialog::onBatchApply`: the rectangle and the angle of the dialog on every open
-    /// image.
-    fn batch_crop(&mut self, values: &Value) {
+    /// image. True when the rectangle and the angle were cleared, as after Apply.
+    fn batch_crop(&mut self, values: &mut Value) -> bool {
         if !crop_drawn(values) {
             self.session.log(LogLevel::Warning, "Please draw a crop rectangle first.");
-            return;
+            return false;
         }
         let docs: Vec<u64> = crate::parx::map_collect(&self.session.docs[..], |d| d.id);
         let mut done = 0usize;
@@ -2715,6 +2813,10 @@ impl AstroTApp {
             }
         }
         self.session.log(LogLevel::Success, format!("Batch Crop applied to {done} images."));
+        if done > 0 {
+            clear_crop(values);
+        }
+        done > 0
     }
 
     /// "Refresh List" of the Align Channels dialog (`AlignChannelsDialog::refreshList`): the combos
@@ -3554,7 +3656,7 @@ impl AstroTApp {
                         data.extend_from_slice(&plane[start..start + cw]);
                     }
                 }
-                let crop = astrot_core::Image::from_planar(cw, ch, c, data).ok();
+                let crop = image.with_data(cw, ch, c, data).ok();
                 self.store_aux_texture_with(ui, slot, key, crop.as_ref(), &options);
             }
             if let Some(t) = self.aux_textures.get(&slot)
@@ -3648,7 +3750,7 @@ impl AstroTApp {
         options: &astrot_stretch::display::DisplayOptions,
     ) {
         self.aux_textures.remove(&slot);
-        let rendered = image.map(|img| astrot_stretch::display::render(img, options)).filter(|r| r.width > 0 && r.height > 0);
+        let rendered = image.map(|img| crate::viewcolor::render(img, options)).filter(|r| r.width > 0 && r.height > 0);
         // A FITS image has its row 0 at the bottom, as the engine shows it.
         let rendered = rendered.map(|mut r| {
             if image.is_some_and(|img| !img.meta.display_top_down) {
@@ -3681,34 +3783,156 @@ impl AstroTApp {
             let result = self
                 .channel_inputs(id, "main", command, values, side)
                 .and_then(|(params, img)| if show { self.session.run_on(img, command, &params).ok() } else { Some(img) });
-            self.store_aux_texture(ui, slot, key, result.as_ref());
-        }
-        let zoomable = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.zoomable", id)))).unwrap_or(false);
-        if let Some(t) = self.aux_textures.get(&slot)
-            && t.image_size[0] > 1
-        {
-            let [iw, ih] = t.image_size;
-            let fit = (rect.width() / iw as f32).min(rect.height() / ih as f32);
-            let (mut zoom, mut pan) = (fit, egui::Vec2::ZERO);
-            if zoomable {
-                // `ScrollHandDrag`; the buttons of the dialog set the zoom, "Fit" clears it.
-                let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
-                zoom = ui.data(|d| d.get_temp::<f32>(zk)).unwrap_or(fit);
-                pan = ui.data(|d| d.get_temp::<egui::Vec2>(pk)).unwrap_or_default();
-                let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
-                if resp.dragged() {
-                    pan += resp.drag_delta();
-                    ui.data_mut(|d| d.insert_temp(pk, pan));
-                }
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+            let before = self.aux_textures.get(&slot).map(|t| t.image_size);
+            self.store_aux_texture(ui, slot, key.clone(), result.as_ref());
+            // a preview of another size (the high resolution switched) keeps the picture in place
+            if let (Some([w0, _]), Some([w1, _])) = (before, self.aux_textures.get(&slot).map(|t| t.image_size))
+                && w0 > 1
+                && w1 > 1
+                && w0 != w1
+            {
+                let ratio = w0 as f32 / w1 as f32;
+                ui.data_mut(|d| {
+                    for k in ["tstar.view.zoom", "tstar.view.zoom_now"] {
+                        let k = egui::Id::unique((k, id));
+                        if let Some(z) = d.get_temp::<f32>(k) {
+                            d.insert_temp(k, z * ratio);
+                        }
+                    }
+                });
             }
-            let shown = egui::Rect::from_center_size(rect.center() + pan, egui::vec2(iw as f32 * zoom, ih as f32 * zoom));
-            ui.painter().with_clip_rect(rect).image(
-                t.tex.id(),
-                shown,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
+        }
+        let Some([iw, ih]) = self.aux_textures.get(&slot).map(|t| t.image_size).filter(|s| s[0] > 1) else { return };
+        let size = egui::vec2(iw as f32, ih as f32);
+        let fit = (rect.width() / size.x).min(rect.height() / size.y);
+        let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
+        let (zoom, pan) = crate::viewzoom::canvas_view(ui, id, &resp, size, fit, (0.05, 40.0), resp.drag_delta(), false);
+        // Past the pixels of the reduced copy the preview is worked out at full size.
+        let sharp = slot ^ (1u64 << 57);
+        let magnified = zoom * ui.ctx().pixels_per_point() > 1.0;
+        if magnified {
+            self.sharp_channel_preview(ui, id, sharp, command, values, &key);
+        }
+        let Some(t) = self
+            .aux_textures
+            .get(&sharp)
+            .filter(|t| magnified && t.key == key && t.image_size[0] > 1)
+            .or_else(|| self.aux_textures.get(&slot))
+        else {
+            return;
+        };
+        ui.painter().with_clip_rect(rect).image(
+            t.tex.id(),
+            egui::Rect::from_center_size(rect.center() + pan, size * zoom),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    /// The preview of a channel dialog at the full size of its images, worked out on a thread of
+    /// its own and kept under `slot` with the key of the values it belongs to. The views it reads
+    /// are written once per revision.
+    fn sharp_channel_preview(&mut self, ui: &egui::Ui, id: u64, slot: u64, command: &str, values: &Value, key: &str) {
+        let done = self.sharp_channels.get(&id).and_then(|s| s.job.as_ref()).and_then(|(k, rx)| match rx.try_recv() {
+            Ok(image) => Some((k.clone(), image)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((k.clone(), None)),
+        });
+        if let Some((of, image)) = done {
+            if let Some(s) = self.sharp_channels.get_mut(&id) {
+                s.job = None;
+            }
+            if of == key {
+                self.store_aux_texture(ui, slot, of, image.as_ref());
+            }
+        }
+        let busy = self.sharp_channels.get(&id).is_some_and(|s| s.job.is_some());
+        if busy || self.slider_drag || self.aux_textures.get(&slot).is_some_and(|t| t.key == key) {
+            return;
+        }
+        let Some(spec) = self.session.engine.find(command) else { return };
+        let dir = std::env::temp_dir().join("astrot-views");
+        let mut params = values.clone();
+        // the view the command starts from, then the ones it reads from files
+        let mut own = None;
+        if let Some(m) = params.as_object_mut() {
+            m.remove("show_preview");
+            m.remove("high_res");
+            for k in ["starless", "base"] {
+                own = m.remove(k).and_then(|v| v.as_u64()).map(|d| (k, d)).or(own);
+            }
+        }
+        let mut views: Vec<(&'static str, u64)> = own.into_iter().collect();
+        let mut first = None;
+        for p in spec.params {
+            let ParamKind::View { optional } = p.kind else { continue };
+            match values.get(p.key) {
+                Some(Value::Number(n)) if n.as_u64().is_some_and(|d| self.session.doc(d).is_some()) => {
+                    let Some(d) = n.as_u64() else { return };
+                    views.push((p.key, d));
+                    first.get_or_insert(p.key);
+                }
+                Some(Value::String(path)) if !path.is_empty() => {
+                    first.get_or_insert(p.key);
+                }
+                _ if optional => params[p.key] = Value::Null,
+                _ => return,
+            }
+        }
+        let mut save = Vec::new();
+        let mut start = None;
+        for (k, doc) in views {
+            let Some(d) = self.session.doc(doc) else { return };
+            let path = dir.join(format!("sharp{id}-{k}.fit"));
+            let of = (doc, d.revision);
+            let kept = self.sharp_channels.entry(id).or_default();
+            if kept.files.get(k).is_none_or(|(o, p)| *o != of || !p.is_file()) {
+                save.push((path.clone(), d.image.clone()));
+                kept.files.insert(k, (of, path.clone()));
+            }
+            if own.is_some_and(|(o, _)| o == k) {
+                start = Some(path);
+            } else {
+                params[k] = json!(path.to_string_lossy());
+            }
+        }
+        let start = start.or_else(|| first.and_then(|k| params[k].as_str()).map(std::path::PathBuf::from));
+        let Some(start) = start else { return };
+        let params = self.normalize_lists(command, params);
+        let run = command != "blend" || values.get("show_preview").and_then(Value::as_bool).unwrap_or(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (command, wake) = (command.to_string(), self.repaint.clone());
+        std::thread::spawn(move || {
+            let out = crate::mdi::in_background(|| {
+                let _ = std::fs::create_dir_all(&dir);
+                let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+                for (path, image) in &save {
+                    astrot_io::save(path, image, &opts).ok()?;
+                }
+                let mut engine = astrot_engine::Engine::new();
+                engine.image = Some(astrot_io::load(&start).ok()?);
+                if run {
+                    engine.exec_json(&command, &params).ok()?;
+                }
+                engine.image.take()
+            });
+            let _ = tx.send(out);
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
+        });
+        self.sharp_channels.entry(id).or_default().job = Some((key.to_string(), rx));
+    }
+
+    /// Lets go of the full size preview of a channel dialog and of the files it read.
+    pub(crate) fn drop_sharp_channels(&mut self, id: u64) {
+        let slot = id ^ (1u64 << 60);
+        self.aux_textures.remove(&slot);
+        self.aux_textures.remove(&(slot ^ (1u64 << 57)));
+        if let Some(kept) = self.sharp_channels.remove(&id) {
+            for (_, path) in kept.files.into_values() {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 
@@ -3838,7 +4062,7 @@ impl AstroTApp {
         let top_down = d.image.meta.display_top_down;
         let key = format!("blink:{doc}:{}:{auto}", d.revision);
         if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
-            let rendered = astrot_stretch::display::render(&d.image, &options);
+            let rendered = crate::viewcolor::render(&d.image, &options);
             if rendered.width == 0 || rendered.height == 0 {
                 return;
             }
@@ -3855,25 +4079,9 @@ impl AstroTApp {
     /// A picture of `size` image pixels in the canvas, with its zoom and its pan.
     fn blink_view(ui: &mut egui::Ui, rect: egui::Rect, id: u64, tex: &egui::TextureHandle, size: Vec2, top_down: bool) {
         let (src_w, src_h) = (size.x, size.y);
-        let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
         let fit = (rect.width() / src_w).min(rect.height() / src_h);
-        let mut zoom: f32 = ui.data(|d| d.get_temp(zk)).unwrap_or(fit);
-        let mut pan: Vec2 = ui.data(|d| d.get_temp(pk)).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::unique(("tstar.blink.canvas", id)), egui::Sense::drag());
-        if resp.hovered() {
-            let wheel: f32 = ui.input(|i| {
-                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
-            });
-            if wheel != 0.0 {
-                zoom = (zoom * if wheel > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.05, 100.0);
-                ui.data_mut(|d| d.insert_temp(zk, zoom));
-            }
-        }
-        if resp.dragged() {
-            pan += resp.drag_delta();
-            ui.data_mut(|d| d.insert_temp(pk, pan));
-        }
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+        let (zoom, pan) = crate::viewzoom::canvas_view(ui, id, &resp, size, fit, (0.05, 100.0), resp.drag_delta(), false);
         let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
         ui.painter().with_clip_rect(rect).image(tex.id(), image_rect, crate::theme::image_uv(top_down), Color32::WHITE);
     }
@@ -3908,7 +4116,7 @@ impl AstroTApp {
         let top_down = work.image.meta.display_top_down;
         let key = format!("brush:{id}:{}:{options:?}", work.version);
         if self.aux_textures.get(&id).is_none_or(|t| t.key != key) {
-            let rendered = astrot_stretch::display::render(&work.image, &options);
+            let rendered = crate::viewcolor::render(&work.image, &options);
             if rendered.width == 0 || rendered.height == 0 {
                 return;
             }
@@ -3917,25 +4125,10 @@ impl AstroTApp {
             let tex = ui.ctx().load_texture(format!("brush-{id}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: dims });
         }
-        let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
         let fit = (rect.width() / src_w).min(rect.height() / src_h);
-        let mut zoom: f32 = ui.data(|d| d.get_temp(zk)).unwrap_or(fit);
-        let mut pan: Vec2 = ui.data(|d| d.get_temp(pk)).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::unique(("tstar.brush", id)), egui::Sense::click_and_drag());
-        if resp.hovered() {
-            let wheel: f32 = ui.input(|i| {
-                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
-            });
-            if wheel != 0.0 {
-                zoom = (zoom * if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 }).clamp(0.05, 8.0);
-                ui.data_mut(|d| d.insert_temp(zk, zoom));
-            }
-        }
-        if resp.dragged_by(egui::PointerButton::Secondary) {
-            pan += resp.drag_delta();
-            ui.data_mut(|d| d.insert_temp(pk, pan));
-        }
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+        let moved = if resp.dragged_by(egui::PointerButton::Secondary) { resp.drag_delta() } else { Vec2::ZERO };
+        let (zoom, pan) = crate::viewzoom::canvas_view(ui, id, &resp, Vec2::new(src_w, src_h), fit, (0.05, 8.0), moved, true);
         let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
         if let Some(t) = self.aux_textures.get(&id) {
             ui.painter().with_clip_rect(rect).image(t.tex.id(), image_rect, crate::theme::image_uv(top_down), Color32::WHITE);
@@ -4309,6 +4502,9 @@ impl AstroTApp {
         if let Some(init) = crate::tstar_dialogs::layout_for(&command).and_then(|l| l.init) {
             init(&mut values);
         }
+        if command == "create_mask" {
+            values = crate::maskcanvas::mask_dialog_values();
+        }
         let preview = if command == "clahe" { true } else { preview };
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::Tool { command: command.clone(), target, values: values.clone(), preview };
@@ -4425,18 +4621,60 @@ impl AstroTApp {
         }
     }
 
-    /// The reference createMaskAction: a successful Apply is followed by the "Save Mask" input; the mask
-    /// dialog itself only closes after that input is answered (OK stores, Cancel skips).
-    fn open_mask_save_prompt(&mut self, id: u64, command: String, target: Option<u64>, values: Value, preview: bool) {
-        let mut values = values;
-        values["_save_prompt"] = json!(true);
-        if values.get("_save_name").and_then(Value::as_str).is_none_or(str::is_empty) {
-            let type_label = values.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-            values["_save_name"] = json!(type_label);
+    /// OK of Create Mask: the mask of the shapes and of the type goes on the image. With no shape
+    /// under Binary, or nothing of the chosen type in the image, there is no mask to make: the
+    /// window says so and stays.
+    fn create_mask_apply(&mut self, id: u64, target: Option<u64>, title: &str, values: &Value) -> Result<(), String> {
+        let Some((doc, w, h)) = target.and_then(|d| self.session.doc(d).map(|x| (d, x.image.width(), x.image.height()))) else {
+            self.session.log(LogLevel::Warning, "Please select an image first.");
+            return Err("No Image: please select an image first".into());
+        };
+        let (pw, ph) = crate::app::AstroTApp::mask_canvas_proxy(w, h);
+        let shapes = self.mask_canvases.inner.get(&id).map_or_else(|| json!([]), |canvas| canvas.shapes_json(pw, ph, w, h));
+        let pack = crate::maskcanvas::mask_dialog_pack(values);
+        let mut params = pack.params;
+        params["shapes"] = shapes;
+        params["blur"] = json!(pack.blur);
+        let out = match self.session.apply(doc, "mask_shapes", &params) {
+            Ok(out) => out,
+            Err(e) => {
+                let msg = e.to_string();
+                self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
+                return Err(msg);
+            }
+        };
+        if self.session.doc(doc).and_then(|d| d.mask.as_ref()).is_none_or(|m| m.iter().all(|v| *v <= 0.0)) {
+            let _ = self.session.undo(doc);
+            if let Ok(d) = self.session.doc_mut(doc) {
+                d.redo.pop();
+            }
+            let msg = "No mask data generated. Please draw shapes or select a mask type.";
+            self.session.log(LogLevel::Warning, msg);
+            self.message_box = Some(crate::msgbox::MessageBox {
+                title: self.tr(title).to_string(),
+                text: self.tr(msg).to_string(),
+                buttons: vec![crate::msgbox::Answer::Ok],
+                topic: crate::msgbox::Topic::Notice,
+            });
+            return Err(msg.into());
         }
-        if let Some(w) = self.state.window_mut(id) {
-            w.kind = WindowKind::Tool { command, target, values, preview };
+        for m in out.messages {
+            self.session.log(LogLevel::Info, m);
         }
+        let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
+        self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
+        self.show_console_temporarily(2.0);
+        self.mask_created(id, doc, values);
+        Ok(())
+    }
+
+    /// The reference createMaskAction: OK closes the mask dialog, then the "Save Mask" input asks
+    /// for a name, with the type of the mask already in it.
+    fn mask_created(&mut self, id: u64, doc: u64, values: &Value) {
+        let kind = values.get("mask_type").and_then(Value::as_str).unwrap_or("binary");
+        let label = MASK_TYPES.iter().find(|(_, t)| *t == kind).map_or("Mask", |(l, _)| l);
+        self.mask_name = Some((doc, self.tr(label).to_string()));
+        self.close_window(id);
     }
 
     pub(crate) fn apply_tool(&mut self, id: u64) -> Result<(), String> {
@@ -4449,11 +4687,11 @@ impl AstroTApp {
         let Some(WindowKind::Tool { command, target, values, preview }) = self.state.window(id).map(|w| w.kind.clone()) else {
             return Err(format!("window {id} is not a tool window"));
         };
-        // The tabs of the Convolution / Deconvolution window each run their own tool.
-        let (command, values) = if command == "deconv" {
-            crate::tstar_dialogs::deconv_tab_request(&values).unwrap_or((command, values))
-        } else {
-            (command, values)
+        // The tabs of Convolution / Deconvolution and of Denoise each run their own tool.
+        let (command, values) = match command.as_str() {
+            "deconv" => crate::tstar_dialogs::deconv_tab_request(&values).unwrap_or((command, values)),
+            "denoise" => crate::tstar_dialogs::denoise_tab_request(&values).unwrap_or((command, values)),
+            _ => (command, values),
         };
         let title = tool_title(&command);
         // "Show Mask" only changes what the viewer of the dialog shows: Apply adjusts the colours.
@@ -4473,42 +4711,10 @@ impl AstroTApp {
         {
             map.remove("view");
         }
-        // Create Mask with drawn shapes continues as mask_shapes (the reference MaskCanvas::createMask
-        // + the dialog's Apply): the canvas layer replaces the current mask.
-        if command == "create_mask"
-            && let Some(canvas) = self.mask_canvases.inner.get(&id)
-            && canvas.has_shapes()
-        {
-            let Some(doc) = target else {
-                self.session.log(LogLevel::Warning, "Please select an image first.");
-                return Err("No Image: please select an image first".into());
-            };
-            let (w, h) = self.session.doc(doc).map(|d| (d.image.width(), d.image.height())).unwrap_or((0, 0));
-            let (pw, ph) = crate::app::AstroTApp::mask_canvas_proxy(w, h);
-            let shapes = canvas.shapes_json(pw, ph, w, h);
-            let pack = crate::maskcanvas::mask_dialog_pack(&values);
-            let mut params = pack.params;
-            if let Some(m) = params.as_object_mut() {
-                m.insert("shapes".into(), shapes.clone());
-                m.insert("blur".into(), Value::from(pack.blur));
-            }
-            match self.session.apply(doc, "mask_shapes", &params) {
-                Ok(out) => {
-                    for m in out.messages {
-                        self.session.log(LogLevel::Info, m);
-                    }
-                    let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
-                    self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
-                    self.show_console_temporarily(2.0);
-                    self.open_mask_save_prompt(id, command, Some(doc), values, preview);
-                    return Ok(());
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
-                    return Err(msg);
-                }
-            }
+        // Create Mask runs as mask_shapes, which knows the types of the dialog: the shapes of the
+        // canvas, or the whole image for a type without shapes, replace the current mask.
+        if command == "create_mask" {
+            return self.create_mask_apply(id, target, &title, &values);
         }
         // Blending or recomposing an image with itself changes nothing: a second image is needed.
         if matches!(command.as_str(), "blend" | "star_recomposition") {
@@ -4640,7 +4846,7 @@ impl AstroTApp {
     /// [`AstroTApp::tool_applied`] takes the result in a later frame; `new_view` opens the result
     /// as a new image with that title instead of changing `doc`.
     #[allow(clippy::too_many_arguments)]
-    fn spawn_tool_job(
+    pub(crate) fn spawn_tool_job(
         &mut self,
         id: u64,
         doc: u64,
@@ -4671,7 +4877,8 @@ impl AstroTApp {
             return Err(format!("{title}: the worker thread could not start: {e}"));
         }
         self.session.log(LogLevel::Info, format!("Processing {title}..."));
-        self.job = Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time });
+        self.job =
+            Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time, closed: false });
         Ok(())
     }
 
@@ -4725,13 +4932,6 @@ impl AstroTApp {
                     });
                 }
                 self.after_geometry_change(doc);
-                // The colour calibrations come next: their stars arrive while the image is looked at.
-                if command == "platesolve"
-                    && self.background_jobs
-                    && let Some(get) = self.session.doc(doc).and_then(|d| self.session.engine.calibration_stars_ahead(&d.image))
-                {
-                    std::thread::spawn(get);
-                }
                 // The isophote fit opens its profile window through the same path as the console.
                 if command.eq_ignore_ascii_case("isophote") {
                     self.update_display_overlays(doc, &command, false, out.data.as_ref());
@@ -4770,15 +4970,10 @@ impl AstroTApp {
                     }
                     entry.data = out.data;
                     entry.applied += 1;
-                } else if command == "create_mask" {
-                    self.open_mask_save_prompt(id, command, Some(doc), values, preview);
                 } else if command == "crop_rotate" {
                     // The tool stays for the next crop, with its rectangle and its angle cleared.
                     if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind) {
-                        // `onApply`: the angle back to 0 and the crop mode armed again, with no box
-                        for key in ["left", "top", "width", "height", "angle", "cx", "cy", "crop_w", "crop_h"] {
-                            values[key] = json!(0);
-                        }
+                        clear_crop(values);
                     }
                 } else if crate::tstar_dialogs::iterative(&command) {
                     self.reset_tool(id);
@@ -5539,6 +5734,8 @@ impl AstroTApp {
             masters_dir: std::mem::take(&mut self.settings.masters_dir),
             ..draft
         };
+        self.settings.native_paths();
+        self.session.default_profile = self.workspace_profile_name();
         self.settings.apply_to_engine(&mut self.session.engine);
         self.session.engine.save_preferences();
         if self.settings.default_stretch != old_default_stretch {
@@ -5593,6 +5790,9 @@ pub(crate) enum FileRole {
 /// label and its tooltip: names, prefixes, sequences, coordinates and patterns stay plain text.
 pub(crate) fn file_role(command: &str, p: &Param) -> Option<FileRole> {
     let ParamKind::Text { default, multiline: false } = p.kind else { return None };
+    if matches!((command, p.key), ("signature_insert", "image") | ("nb_integration", "ha" | "sii" | "oiii")) {
+        return Some(FileRole::Open);
+    }
     let key = p.key;
     let label = p.label.to_ascii_lowercase();
     let tip = p.tooltip.to_ascii_lowercase();
@@ -5761,6 +5961,34 @@ fn program_mark(ui: &mut egui::Ui, value: &str, program: Program) {
     ui.label(RichText::new(crate::l10n::t(text)).small().color(color)).on_hover_text(crate::l10n::t(tip));
 }
 
+/// The values of a tool that belong to its image: what its window reads in the header, and the
+/// points, the boxes and the regions drawn on the frame.
+pub(crate) fn keys_of_image(command: &str, values: &serde_json::Map<String, Value>) -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> = match command {
+        "platesolve" => vec!["ra", "dec", "pixelscale"],
+        "resample" => vec!["width", "height"],
+        "focal_plane" => vec!["pixel", "focal", "aperture"],
+        "crop_rotate" => vec!["angle", "cx", "cy", "crop_w", "crop_h"],
+        "isophote" => vec!["cx", "cy"],
+        "dynpsf" => vec!["x", "y"],
+        "linear_defect" => vec!["p0", "p1", "mid"],
+        "snr_tool" => vec!["roi", "bg"],
+        _ => Vec::new(),
+    };
+    if values.contains_key("region") {
+        keys.extend(["region", "bg"]);
+    }
+    // four numbers that together are a box
+    const BOX: [&str; 4] = ["left", "top", "width", "height"];
+    if BOX.iter().all(|k| values.contains_key(*k)) {
+        keys.extend(BOX);
+    }
+    keys.extend(["sel_rect", "ls_cx", "ls_cy"].into_iter().filter(|k| values.contains_key(*k)));
+    // the lists of points and polygons
+    keys.extend(["exclude", "samples_at", "stars"].into_iter().filter(|k| values.get(*k).is_some_and(Value::is_array)));
+    keys
+}
+
 /// The first lines of the log of `PlateSolvingDialog::onSolve`, which clears it.
 fn solve_log_head(values: &Value) -> Vec<String> {
     let g = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
@@ -5776,7 +6004,7 @@ fn solve_log_head(values: &Value) -> Vec<String> {
     ]
 }
 
-/// How a reference preview canvas fits, steps and bounds its zoom (screen pixels per image pixel).
+/// How a preview canvas fits and bounds its zoom (screen pixels per image pixel).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CanvasStyle {
     /// Margin kept on every side by the fit.
@@ -5785,38 +6013,24 @@ pub(crate) struct CanvasStyle {
     fit_scale: f32,
     /// Bounds of the fit.
     fit_bounds: Option<(f32, f32)>,
-    /// Factor of one wheel notch.
-    wheel: f32,
     /// Bounds of the zoom.
-    zoom_bounds: Option<(f32, f32)>,
-    /// The wheel zooms about the cursor, the buttons about the centre.
-    at_cursor: bool,
+    zoom_bounds: (f32, f32),
 }
 
 impl CanvasStyle {
     pub(crate) fn of(command: &str, longest_side: f32) -> Self {
         match command {
             // RawEditorCanvas: fitToView (20 px margin, capped at 1:1 on the preview of at most
-            // 2048 px), zoomToPoint by 1.15 per notch, from 0.05 to 20 (preview pixels)
+            // 2048 px), from 0.05 to 20 (preview pixels)
             "raw_editor" => {
                 let sf = if longest_side > 2048.0 { 2048.0 / longest_side } else { 1.0 };
-                Self {
-                    margin: 10.0,
-                    fit_scale: 1.0,
-                    fit_bounds: Some((0.05 * sf, sf)),
-                    wheel: 1.15,
-                    zoom_bounds: Some((0.05 * sf, 20.0 * sf)),
-                    at_cursor: true,
-                }
+                Self { margin: 10.0, fit_scale: 1.0, fit_bounds: Some((0.05 * sf, sf)), zoom_bounds: (0.05 * sf, 20.0 * sf) }
             }
-            // QGraphicsView::fitInView (2 px margin), AnchorUnderMouse, 1.15 per notch
-            "multiscale" | "multiscale_decomp" => {
-                Self { margin: 2.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: None, at_cursor: true }
-            }
-            // AstroSpikeCanvas: 0.95 of the fit, 1.2 per notch about the cursor
-            "astrospike" => Self { margin: 0.0, fit_scale: 0.95, fit_bounds: None, wheel: 1.2, zoom_bounds: None, at_cursor: true },
-            // the eventFilter of the other dialogs: Ctrl + wheel by 1.15, from 0.10 to 10
-            _ => Self { margin: 0.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: Some((0.10, 10.0)), at_cursor: false },
+            // QGraphicsView::fitInView (2 px margin)
+            "multiscale" | "multiscale_decomp" => Self { margin: 2.0, fit_scale: 1.0, fit_bounds: None, zoom_bounds: (0.02, 40.0) },
+            // AstroSpikeCanvas: 0.95 of the fit
+            "astrospike" => Self { margin: 0.0, fit_scale: 0.95, fit_bounds: None, zoom_bounds: (0.02, 40.0) },
+            _ => Self { margin: 0.0, fit_scale: 1.0, fit_bounds: None, zoom_bounds: (0.05, 20.0) },
         }
     }
 }

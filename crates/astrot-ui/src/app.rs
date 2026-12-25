@@ -305,6 +305,8 @@ pub(crate) fn annot_items(layer: &AnnotLayer, w: usize, h: usize) -> Vec<astrot_
         let mut push = |anchor: Anchor, shape: Shape, size: f64| {
             let mut item = Item::new(anchor, shape).with_color(color);
             item.size = size;
+            // the outlines are dashed, as on the screen; the arrows are not
+            item.dashed = matches!(item.shape, Shape::Circle { .. } | Shape::Line(_));
             items.push(item);
         };
         match s.kind {
@@ -336,8 +338,9 @@ pub(crate) struct TextPrompt {
     pub(crate) color: [u8; 3],
 }
 
-/// An object name resolving on a worker thread: its coordinates or the error.
-pub(crate) type Lookup = std::sync::mpsc::Receiver<Result<(f64, f64), String>>;
+/// An object name resolving on a worker thread: its coordinates or the error, and the guard that
+/// ends the search when nobody waits for it any more.
+pub(crate) type Lookup = (std::sync::mpsc::Receiver<Result<(f64, f64), String>>, astrot_net::Awaited);
 
 /// The menu of the tools, whose entries can be favourites, and the room of their star.
 const TOOLS: &str = "Process";
@@ -357,6 +360,8 @@ pub(crate) struct ToolJob {
     pub(crate) preview: bool,
     pub(crate) next_ghs: Option<Value>,
     pub(crate) started: f64,
+    /// The window was closed before the end.
+    pub(crate) closed: bool,
 }
 
 impl Pending {
@@ -429,10 +434,9 @@ pub enum Pending {
     /// The reference MaskGenerationDialog: its "Generate Preview" builds the mask at the small
     /// canvas resolution and shows the LivePreview window for it.
     GenMaskPreview(u64),
-    /// The reference createMaskAction: after the mask dialog accepts, the "Save Mask" input asks for a
-    /// name; a non-empty name joins the registry (MaskManager::addMask), then the window closes.
+    /// The reference createMaskAction: once the mask dialog has closed, the "Save Mask" input asks for a
+    /// name; a non-empty name joins the registry (MaskManager::addMask).
     SaveMaskName {
-        window: u64,
         doc: u64,
         name: String,
     },
@@ -550,6 +554,8 @@ pub struct AstroTApp {
     /// During a resize by hand: the last size at which the content of the window fitted, and the
     /// smallest size the drag may reach (see `learn_min_size`).
     pub(crate) fit_dims: HashMap<u64, [f32; 2]>,
+    /// The size of each image as its window last drew it.
+    pub(crate) shown_dims: HashMap<u64, [usize; 2]>,
     pub(crate) min_dims: HashMap<u64, [f32; 2]>,
     /// The strip drag in progress: what it does and the window it started from.
     pub(crate) strip_drag: Option<(crate::mdi::StripKind, u64)>,
@@ -571,6 +577,8 @@ pub struct AstroTApp {
     pub(crate) closing: HashMap<u64, f64>,
     /// The `QMessageBox` waiting for an answer (unsaved changes, exit).
     pub(crate) message_box: Option<crate::msgbox::MessageBox>,
+    /// The "Save Mask" input after Create Mask: the document of the mask and the name typed.
+    pub(crate) mask_name: Option<(u64, String)>,
     /// The step that waits to know, then to say, what Cosmic Clarity has to download.
     pub(crate) cosmic_ask: Option<crate::cosmicask::CosmicAsk>,
     /// Every question of the exit has been answered: the host closes the window.
@@ -657,6 +665,8 @@ pub struct AstroTApp {
     pub(crate) preview_cache: HashMap<u64, (String, std::sync::Arc<astrot_core::Image>)>,
     /// The preview of a tool window at the full size of the frame, worked out on a thread of its
     /// own once the values hold still: the key it was asked for and where it arrives.
+    /// The full size preview of each channel dialog.
+    pub(crate) sharp_channels: HashMap<u64, SharpChannels>,
     pub(crate) full_previews: HashMap<u64, (String, std::sync::mpsc::Receiver<Option<astrot_core::Image>>)>,
     /// The curve a stretch tool draws the whole frame through while its values move, per
     /// document: the tool, the key of its values and the curve of every channel on the 65536
@@ -797,10 +807,18 @@ impl Default for AstroTApp {
 /// Max texture side used for image display (the reference downsamples by an integer step too).
 pub const MAX_VIEW_SIDE: usize = 4096;
 
+/// What the full size preview of a channel dialog keeps: the files of its views, each with the
+/// document and the revision it was written from, and the run in progress with its key.
+#[derive(Default)]
+pub(crate) struct SharpChannels {
+    pub(crate) files: HashMap<&'static str, ((u64, u64), std::path::PathBuf)>,
+    pub(crate) job: Option<(String, std::sync::mpsc::Receiver<Option<astrot_core::Image>>)>,
+}
+
 impl AstroTApp {
     pub fn new() -> Self {
         let mut session = Session::new();
-        session.engine.cwd = writable_working_dir(&session.engine.cwd);
+        session.engine.cwd = astrot_core::paths::native(&writable_working_dir(&session.engine.cwd));
         session.log(LogLevel::Info, format!("AstroT {} ready.", env!("CARGO_PKG_VERSION")));
         let mut me = Self {
             step_dir: None,
@@ -832,6 +850,7 @@ impl AstroTApp {
             slider_lack: std::collections::HashMap::new(),
             fit_passes: HashMap::new(),
             fit_dims: HashMap::new(),
+            shown_dims: HashMap::new(),
             min_dims: HashMap::new(),
             strip_drag: None,
             roi_drag: None,
@@ -842,6 +861,7 @@ impl AstroTApp {
             opened_at: HashMap::new(),
             closing: HashMap::new(),
             message_box: None,
+            mask_name: None,
             cosmic_ask: None,
             exit_confirmed: false,
             installer_on_exit: None,
@@ -884,6 +904,7 @@ impl AstroTApp {
             stats_cache: None,
             pending_stats_calc: None,
             preview_cache: HashMap::new(),
+            sharp_channels: HashMap::new(),
             full_previews: HashMap::new(),
             live_curves: HashMap::new(),
             proxy_cache: HashMap::new(),
@@ -943,6 +964,7 @@ impl AstroTApp {
         // once the MainWindow exists).
         me.log_seen_bump = me.session.log_bump;
         me.settings = me.settings_load.settings.clone();
+        me.session.default_profile = me.workspace_profile_name();
         // A settings file that could not be read is reported once, with the copy that
         // preserved it: the defaults of this session are not a silent reset.
         if let Some(problem) = me.settings_load.problem.clone() {
@@ -1068,6 +1090,7 @@ impl AstroTApp {
     }
 
     pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
+        let path = &astrot_core::paths::native_text(path);
         // every image of the file in a window of its own; the window of the first is returned
         let docs = self.session.open_all(std::path::Path::new(path)).map_err(|e| e.to_string())?;
         self.recent.add_image(std::path::Path::new(path));
@@ -1133,9 +1156,12 @@ impl AstroTApp {
         match job.rx.try_recv() {
             Ok((engine, result)) => {
                 let Some(job) = self.job.take() else { return };
+                self.live_progress = None;
                 self.session.restore_engine(engine);
                 let elapsed = self.time - job.started;
                 let doc = job.job.doc;
+                // The window was closed while its tool ended: nothing of it is applied.
+                let result = if job.closed { Err(astrot_core::Error::Cancelled) } else { result };
                 let result = self.session.finish_apply(job.job, result);
                 if result.is_ok() {
                     self.session.log(LogLevel::Info, format!("{} finished in {elapsed:.1} s", job.title));
@@ -1295,6 +1321,7 @@ impl AstroTApp {
         self.shortcuts(&ctx);
         self.rename_dialog(&ctx);
         self.message_box_ui(&ctx);
+        self.mask_name_ui(&ctx);
         self.advice_ui(&ctx);
         self.track_project_changes();
         self.startup_dialogs(&ctx);
@@ -2099,8 +2126,10 @@ impl AstroTApp {
             return;
         }
         let Some(doc) = self.state.active_doc() else { return };
-        let Some((params, name)) =
-            self.session.doc(doc).map(|d| (astrot_stretch::display::lock_of(&d.image, &self.state.display), d.title.clone()))
+        let Some((params, name)) = self
+            .session
+            .doc(doc)
+            .map(|d| (astrot_stretch::display::lock_of(&crate::viewcolor::on_screen(&d.image), &self.state.display), d.title.clone()))
         else {
             return;
         };
@@ -4097,6 +4126,7 @@ impl AstroTApp {
         let t = PALETTE;
         let p = ui.painter_at(r);
         p.rect_filled(r, CornerRadius::ZERO, t.mdi_bg);
+        self.workspace_menu(ui, r);
         // At most 400 points: a mark in the middle of the workspace, not a wallpaper.
         let side = 400.0f32.min(r.width()).min(r.height());
         if side >= 1.0
@@ -4139,6 +4169,41 @@ impl AstroTApp {
         }
     }
 
+    /// The menu of a right click on the empty workspace: what a session starts from.
+    fn workspace_menu(&mut self, ui: &mut egui::Ui, r: Rect) {
+        const ROWS: [(&str, &str, UiAction); 5] = [
+            ("open", "Open Image", UiAction::OpenFile),
+            ("new_project", "New Workspace Project", UiAction::ProjectNew),
+            ("open_project", "Open Project", UiAction::ProjectOpen),
+            ("run_script", "Run Script", UiAction::RunScript),
+            ("settings", "Settings", UiAction::Settings),
+        ];
+        let resp = ui.interact(r, egui::Id::unique("mdi_background"), Sense::click());
+        resp.context_menu(|ui| {
+            let texts = ROWS.map(|(_, text, _)| self.tr(text).to_string());
+            let recent = ["Recent Images", "Recent Projects"].map(|t| self.tr(t).to_string());
+            Self::menu_width(ui, &texts.iter().chain(&recent).map(String::as_str).collect::<Vec<_>>(), 30.0);
+            // the names of the submenus start where the text of a row does
+            ui.spacing_mut().button_padding.x = 8.0;
+            for ((name, _, action), text) in ROWS.into_iter().zip(&texts) {
+                if matches!(name, "new_project" | "run_script" | "settings") {
+                    ui.separator();
+                }
+                let row = Self::menu_row(ui, text, true);
+                self.note_rect(&format!("workspace.menu.{name}"), row.rect);
+                if row.clicked() {
+                    self.pending.push(Pending::Ui(action));
+                    ui.close();
+                }
+                match name {
+                    "open" => self.recent_menu(ui, true),
+                    "open_project" => self.recent_menu(ui, false),
+                    _ => {}
+                }
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ actions
 
     pub(crate) fn open_tool(&mut self, command: &str) -> Result<u64, String> {
@@ -4157,12 +4222,7 @@ impl AstroTApp {
         let spec_params = spec.params;
         // The requested spelling decides the settings the window opens on; the canonical name is
         // the one the window runs.
-        let values = self.session.engine.dialog_defaults(command).ok_or_else(|| format!("{canon} has no tool dialog"))?;
-        let mut values = crate::dialogs::overlay_defaults(spec_params, values);
-        // The values the dialog of the reference opens on.
-        if let Some(init) = crate::tstar_dialogs::layout_for(&canon).and_then(|l| l.init) {
-            init(&mut values);
-        }
+        let mut values = self.opening_values(command).ok_or_else(|| format!("{canon} has no tool dialog"))?;
         // Aberration Remover manages its ONNX model directly in its AI Processing dialog:
         // pre-populate the model field from the verified local model store when already installed.
         if canon == "rar"
@@ -4264,6 +4324,96 @@ impl AstroTApp {
         Ok(id)
     }
 
+    /// The values the window of a command opens on, before the image has a say.
+    fn opening_values(&self, command: &str) -> Option<Value> {
+        let spec = self.session.engine.find(command)?;
+        if command == "create_mask" {
+            return Some(crate::maskcanvas::mask_dialog_values());
+        }
+        let mut values = crate::dialogs::overlay_defaults(spec.params, self.session.engine.dialog_defaults(command)?);
+        if let Some(init) = crate::tstar_dialogs::layout_for(spec.name).and_then(|l| l.init) {
+            init(&mut values);
+        }
+        Some(values)
+    }
+
+    /// The values of a tool that belong to the image it works on, taken anew when it turns from
+    /// the image `left` to another one: the image it asks for, what the header gives, and what was
+    /// drawn on the frame. The settings chosen by hand stay.
+    fn take_values_of_image(&mut self, id: u64, left: Option<u64>) {
+        let Some(WindowKind::Tool { command, target, .. }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let Some(opening) = self.opening_values(&command) else { return };
+        let size = |doc: Option<u64>| self.session.doc(doc?).map(|d| (d.image.width(), d.image.height()));
+        let same_size = size(left).is_some() && size(left) == size(target);
+        let views: Vec<&'static str> = self
+            .session
+            .engine
+            .find(&command)
+            .map(|s| s.params.iter().filter(|p| matches!(p.kind, astrot_engine::ParamKind::View { .. })).map(|p| p.key).collect())
+            .unwrap_or_default();
+        let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind) else { return };
+        let Some(map) = values.as_object_mut() else { return };
+        if let (Some(old), Some(new)) = (left, target) {
+            let holds = |map: &serde_json::Map<String, Value>, key: &str| map.get(key).and_then(Value::as_u64);
+            // of two images, the one the tool works on follows the selection; the other takes the
+            // image left when it would be the same one
+            let pair = [("base", "file"), ("file", "starless")].into_iter().find(|(a, b)| {
+                (map.contains_key("base") && *a == "base" || map.contains_key("starless") && *b == "starless") && holds(map, a).is_some()
+            });
+            if let Some((own, other)) = pair {
+                if holds(map, own) == Some(old) {
+                    map.insert(own.to_string(), serde_json::json!(new));
+                    if holds(map, other) == Some(new) {
+                        map.insert(other.to_string(), serde_json::json!(old));
+                    }
+                }
+            } else {
+                for key in views.into_iter().chain(["reference_doc"]) {
+                    if holds(map, key) == Some(old) {
+                        map.insert(key.to_string(), serde_json::json!(new));
+                    }
+                }
+            }
+            if map.get("selected").is_some_and(|s| *s == serde_json::json!([old])) {
+                map.insert("selected".into(), serde_json::json!([new]));
+            }
+        }
+        // a crop drawn on one frame serves the others of its size
+        if command == "crop_rotate" && same_size {
+            return;
+        }
+        for key in crate::dialogs::keys_of_image(&command, map) {
+            match opening.get(key) {
+                Some(v) => map.insert(key.to_string(), v.clone()),
+                None => map.remove(key),
+            };
+        }
+        if let Some(ctx) = &self.repaint {
+            crate::tstar_dialogs::forget_texts(ctx, id);
+        }
+    }
+
+    /// Stops what runs for a window that closes: its tool, its lines, its session, its searches.
+    fn stop_work_of(&mut self, id: u64) {
+        let running = self.job.as_ref().is_some_and(|j| j.window == id)
+            || self.continuum_job.as_ref().is_some_and(|j| j.window == id)
+            || self.runs_for(id);
+        if let Some(job) = self.job.as_mut().filter(|j| j.window == id) {
+            job.closed = true;
+        }
+        if running {
+            self.stop_work();
+        }
+        // a live session stops when its handle goes
+        if let Some(mut run) = self.live_runs.remove(&id) {
+            run.stop_now();
+        }
+        if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::AnimExport(_))) {
+            self.anim.cancel();
+        }
+        self.lookups.retain(|(window, _)| *window != id);
+    }
+
     /// Apply a menu entry (also used by `ui.menu.invoke`).
     pub fn invoke_menu(&mut self, item: &MenuItem) -> Result<(), String> {
         if item.path.starts_with(TOOLS) && !matches!(item.action, menus::Action::Tool(_)) {
@@ -4297,6 +4447,11 @@ impl AstroTApp {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return Err("No Image".into());
         };
+        // The synthesis of the stars takes a while on a large frame: it runs on the worker thread with
+        // its progress in the status bar, and the interface stays live.
+        if command == "synthstar" && self.background_jobs && !self.engine_busy() {
+            return self.spawn_tool_job(0, doc, command.into(), "Star Synthesis".into(), params.clone(), false, None, None);
+        }
         self.run_on_doc(doc, command, params)
     }
 
@@ -4374,10 +4529,16 @@ impl AstroTApp {
         }
     }
 
-    /// Keep the window title and fit mode consistent after a command changed the image size.
+    /// After a command, an undo or a redo: the view keeps its zoom and its place, and fits the
+    /// image again only when its size changed.
     pub(crate) fn after_geometry_change(&mut self, doc: u64) {
+        let now = self.session.doc(doc).map(|d| [d.image.width(), d.image.height()]);
+        if now.is_some() && self.shown_dims.get(&doc).copied() == now {
+            return;
+        }
         if let Some(w) = self.state.image_window_of(doc).and_then(|id| self.state.window_mut(id)) {
             w.fit = true;
+            w.pan = [0.0, 0.0];
         }
     }
 
@@ -4404,7 +4565,10 @@ impl AstroTApp {
                     need_doc()?;
                 }
                 let name = match (mode, doc.and_then(|d| self.session.doc(d))) {
-                    (BrowserMode::Save, Some(d)) => d.title.clone(),
+                    (BrowserMode::Save, Some(d)) => {
+                        let shown = self.state.image_window_of(d.id).and_then(|w| self.state.window(w)).map(|w| w.title.as_str());
+                        crate::filedlg::name_for(shown.unwrap_or(&d.title))
+                    }
                     _ => String::new(),
                 };
                 let title = match mode {
@@ -4856,12 +5020,9 @@ impl AstroTApp {
         let (w, h) = (image.width(), image.height());
         let flip = !image.meta.display_top_down;
         let options = DisplayOptions { max_width: w, max_height: h, hd: self.settings.stf_24bit, ..self.state.shown() };
-        let mut rendered = astrot_stretch::display::render(&image, &options);
+        let rendered = crate::viewcolor::render_view(&image, &options, None, preview_lut.as_ref());
         if rendered.width != w || rendered.height != h {
             return Err("The displayed image is empty".into());
-        }
-        if let Some(lut) = preview_lut {
-            apply_preview_lut(&mut rendered.rgba, &lut);
         }
         let mut rgba = crate::snapshot::Rgba { width: w, height: h, data: rendered.rgba };
         // the rows of a FITS frame as the viewer shows them, top first
@@ -4940,12 +5101,10 @@ impl AstroTApp {
             .ok_or_else(|| "No Image: please select an image first".to_string())?;
         let options =
             DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, hd: self.settings.stf_24bit, ..self.state.shown() };
-        let mut rendered = astrot_stretch::display::render(source, &options);
+        let lut = self.session.doc(doc).and_then(|d| d.preview_lut);
+        let rendered = crate::viewcolor::render_view(source, &options, None, lut.as_ref());
         if rendered.width == 0 || rendered.height == 0 {
             return Err("The displayed image is empty".into());
-        }
-        if let Some(lut) = self.session.doc(doc).and_then(|d| d.preview_lut) {
-            apply_preview_lut(&mut rendered.rgba, &lut);
         }
         let displayed = crate::snapshot::Rgba { width: rendered.width, height: rendered.height, data: rendered.rgba };
         self.crop_display_view(doc, displayed)
@@ -5117,7 +5276,7 @@ impl AstroTApp {
                 Ok(())
             }
             Pending::GenMaskPreview(id) => self.gen_mask_preview(id),
-            Pending::SaveMaskName { window, doc, name } => {
+            Pending::SaveMaskName { doc, name } => {
                 if !name.is_empty()
                     && let Some(d) = self.session.doc(doc)
                     && let Some(mask) = d.mask.clone()
@@ -5126,7 +5285,6 @@ impl AstroTApp {
                     self.session.engine.masks.insert(name.clone(), (mask, w, h));
                     self.session.log(LogLevel::Info, format!("Mask saved as '{name}'."));
                 }
-                self.close_window(window);
                 Ok(())
             }
             Pending::JumpHistory { doc, steps } => {
@@ -5381,7 +5539,8 @@ impl AstroTApp {
     /// preview, its canvases (mask, samples, defect points, dark mask, peeker) and the count of
     /// results Reset would undo (they belong to the previous image).
     fn forget_retargeted(&mut self) {
-        for id in std::mem::take(&mut self.state.retargeted) {
+        for (id, left) in std::mem::take(&mut self.state.retargeted) {
+            self.take_values_of_image(id, left);
             self.tool_results.remove(&id);
             self.textures.remove(&id);
             self.aux_textures.remove(&id);
@@ -5399,9 +5558,8 @@ impl AstroTApp {
     }
 
     pub fn close_window(&mut self, id: u64) {
-        if self.job.as_ref().is_some_and(|j| j.window == id) {
-            self.stop_work();
-        }
+        self.stop_work_of(id);
+        self.drop_sharp_channels(id);
         self.tool_results.remove(&id);
         if let Some(ctx) = &self.repaint {
             crate::film::forget(ctx, id);
@@ -5467,6 +5625,7 @@ impl AstroTApp {
         if let Some(doc) = doc
             && self.state.image_window_of(doc).is_none()
         {
+            self.shown_dims.remove(&doc);
             self.session.close(doc);
         }
     }
@@ -6707,10 +6866,8 @@ mod tests {
                 assert!(image.set(x, y, 0, (y * 8 + x) as f32 / 32.0));
             }
         }
-        let expected = astrot_stretch::display::render(
-            &image,
-            &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display },
-        );
+        let expected =
+            crate::viewcolor::render(&image, &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display });
         let doc = app.session.add_image("snapshot_test.fit", image, None);
         let window = app.show_doc(doc);
         app.state.activate(window);
@@ -7006,10 +7163,8 @@ mod tests {
                 assert!(image.set(x, y, 0, (y * 96 + x) as f32 / 6144.0));
             }
         }
-        let base = astrot_stretch::display::render(
-            &image,
-            &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display },
-        );
+        let base =
+            crate::viewcolor::render(&image, &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display });
         let doc = app.session.add_image("clipboard_snapshot_test.fit", image, None);
         let window = app.show_doc(doc);
         app.state.activate(window);
@@ -7230,20 +7385,20 @@ mod tests {
         let mut app = AstroTApp::new().without_splash();
         let doc = app.session.add_image("m.fit", astrot_core::Image::filled(4, 4, 1, 0.5).unwrap(), None);
         app.session.attach_mask(doc, vec![0.5; 16], "create_mask").expect("attach works");
-        app.pending.push(Pending::SaveMaskName { window: u64::MAX, doc, name: "neb".to_string() });
+        app.pending.push(Pending::SaveMaskName { doc, name: "neb".to_string() });
         app.run_pending();
         let (data, w, h) = app.session.engine.masks.get("neb").expect("the mask joined the registry");
         assert_eq!((*w, *h), (4, 4));
         assert!(data.iter().all(|v| (*v - 0.5).abs() < 1e-6));
         assert!(app.session.log.iter().any(|l| l.text.contains("Mask saved as 'neb'")));
         // An empty name (the reference's empty QInputDialog answer) stores nothing.
-        app.pending.push(Pending::SaveMaskName { window: u64::MAX, doc, name: String::new() });
+        app.pending.push(Pending::SaveMaskName { doc, name: String::new() });
         app.run_pending();
         assert_eq!(app.session.engine.masks.len(), 1, "empty names are skipped");
     }
 
     #[test]
-    fn create_mask_apply_keeps_the_window_open_for_the_save_prompt() {
+    fn create_mask_closes_on_ok_and_then_asks_for_the_name() {
         let mut app = AstroTApp::new().without_splash();
         let doc = app.session.add_image("m.fit", astrot_core::Image::filled(8, 8, 1, 0.5).unwrap(), None);
         app.show_doc(doc);
@@ -7258,11 +7413,20 @@ mod tests {
                 _ => None,
             })
             .expect("the dialog opened");
-        app.apply_tool(tool_id).expect("Apply creates the mask");
-        let still_open = app.state.window(tool_id).expect("the window waits for the save prompt");
-        let WindowKind::Tool { values, .. } = &still_open.kind else { panic!("still a tool window") };
-        assert_eq!(values.get("_save_prompt").and_then(serde_json::Value::as_bool), Some(true));
-        eprintln!("VALUES: {values}");
+        // Binary with nothing drawn is no mask: the window says so and stays.
+        assert!(app.apply_tool(tool_id).is_err());
+        assert!(app.state.window(tool_id).is_some() && app.message_box.take().is_some());
+        let d = app.session.doc(doc).unwrap();
+        assert!(d.mask.is_none() && d.undo.is_empty() && d.redo.is_empty(), "nothing is left on the image");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["mask_type"] = serde_json::json!("lightness");
+        }
+        app.apply_tool(tool_id).expect("OK creates the mask");
+        let mask = app.session.doc(doc).unwrap().mask.clone().unwrap();
+        assert!(mask.iter().all(|v| (*v - 0.5).abs() < 0.02), "the mask is the lightness of the image, not the whole image");
+        assert!(app.state.window(tool_id).is_none(), "OK closes the dialog");
+        assert!(app.session.doc(doc).unwrap().mask.is_some(), "the mask is on the image");
+        assert_eq!(app.mask_name.as_ref().map(|(d, _)| *d), Some(doc), "the name of the mask is asked for");
     }
 
     /// The dark enhancement window draws the mask the run would apply, and the mask of a file
@@ -7284,7 +7448,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() },
-            |ui| app.dark_mask_ui(ui, 7, Some(doc), &values),
+            |ui| app.dark_mask_ui(ui, egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), 7, Some(doc), &values),
         );
         output.textures_delta.clear();
         let entry = app.dark_masks.inner.get(&7).expect("the preview is built");
@@ -7303,7 +7467,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() },
-            |ui| app.dark_mask_ui(ui, 8, Some(doc), &values),
+            |ui| app.dark_mask_ui(ui, egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), 8, Some(doc), &values),
         );
         output.textures_delta.clear();
         let entry = app.dark_masks.inner.get(&8).expect("the entry");
@@ -7410,6 +7574,7 @@ mod tests {
     #[test]
     fn a_tool_applied_in_the_background_lands_in_a_later_frame() {
         let mut app = AstroTApp::new();
+        let _one = crate::linejobs::one_operation();
         app.background_jobs = true;
         let (w, h) = (256usize, 192usize);
         let data: Vec<f32> = (0..w * h).map(|i| 0.02 + 0.2 * (i % w) as f32 / w as f32).collect();
@@ -7493,6 +7658,7 @@ mod tests {
     #[test]
     fn a_new_view_tool_runs_in_the_background() {
         let mut app = AstroTApp::new();
+        let _one = crate::linejobs::one_operation();
         app.background_jobs = true;
         let img = crate::session::synthetic_sky(240, 160, 3, 4).unwrap();
         let doc = app.session.add_image("sky.fit", img, Some(std::path::PathBuf::from("sky.fit")));

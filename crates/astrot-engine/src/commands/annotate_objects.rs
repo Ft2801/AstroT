@@ -24,9 +24,8 @@
 //! `annotate_objects`: the catalogue objects of the Annotation Tool, as the reference
 //! `AnnotationToolDialog::refreshAutomaticAnnotations` gathers them. Each ticked catalogue is read
 //! with `AnnotationEngine::loadCatalog` (the objects that project on the frame or within 200 px of
-//! it) and merged in the order of the dialog by `deduplicateObjects` (a position within 10" of an
-//! object already listed is the same object; the first catalogue names it and takes the ellipse
-//! of a later one when it has none). The front end draws the list over the image.
+//! it) and merged in the order of the dialog: an object is listed once, under the name of the first
+//! catalogue that has it ([`deduplicate`]), and takes the ellipse of a later one when it has none. The front end draws the list over the image.
 
 use serde_json::{Value, json};
 
@@ -81,6 +80,9 @@ fn load_catalogue(text: &str, kind: &str, wcs: &astrot_core::wcs::Wcs, w: usize,
         // stars.csv: name, ra, dec, pmra, pmdec, mag, alias; the others put the alias sixth
         if kind == "Star" && parts.len() >= 7 {
             obj.alias = parts[6].trim().to_string();
+        } else if kind == "Sh2" {
+            // sh2.csv: name, ra, dec, alias
+            obj.alias = parts.get(3).map(|a| a.trim().to_string()).unwrap_or_default();
         } else if parts.len() >= 6 {
             obj.alias = parts[5].trim().to_string();
         }
@@ -152,27 +154,77 @@ fn load_constellation_lines(text: &str, wcs: &astrot_core::wcs::Wcs, w: usize, h
     out
 }
 
-/// `deduplicateObjects`: an incoming object within `radius` degrees in right ascension and in
-/// declination of a listed one is the same object; the listed one takes its ellipse when it has
-/// none.
+/// The designations an object goes by, its own and those among its other names (`M42`, `NGC1976`,
+/// `SH2281`): the catalogues give them to each other, so two entries that share one are the same
+/// object whatever the centre and the size each gives it.
+fn designations(o: &CatalogObject) -> Vec<String> {
+    if o.kind == "Star" || o.kind.starts_with("Constellation") {
+        return Vec::new();
+    }
+    let known = |text: &str| {
+        let id: String = text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase();
+        // the Sharpless list is Sh2: its number follows
+        let (prefix, most) = [("NGC", 4), ("PGC", 7), ("LDN", 4), ("SH2", 3), ("IC", 4), ("M", 3), ("C", 3)]
+            .into_iter()
+            .find(|(p, _)| id.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())))?;
+        let rest = &id[prefix.len()..];
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        let tail = &rest[digits..];
+        (digits <= most && tail.len() <= 1 && tail.chars().all(|c| c.is_ascii_uppercase())).then_some(id)
+    };
+    std::iter::once(o.name.as_str()).chain(o.alias.split('/')).filter_map(known).collect()
+}
+
+/// Adds the objects of one catalogue to the list, each object once. An incoming object is one
+/// already listed when they share a designation, when their centres are within `radius` degrees, or
+/// when they come from different catalogues, are alike in size and their centres are nearer than a
+/// quarter of the smaller diameter. The listed one keeps its name and takes what it lacks: the
+/// diameter and the ellipse.
 fn deduplicate(current: &mut Vec<CatalogObject>, incoming: Vec<CatalogObject>, radius: f64) {
+    /// Two entries under one designation farther apart than this are not one object (degrees).
+    const NAMED: f64 = 1.0;
+    /// Two sizes are alike up to this ratio.
+    const ALIKE: f64 = 3.0;
+    let mut names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (k, c) in current.iter().enumerate() {
+        for id in designations(c) {
+            names.entry(id).or_insert(k);
+        }
+    }
+    let apart = |a: &CatalogObject, b: &CatalogObject| {
+        let across = ((a.ra - b.ra + 540.0).rem_euclid(360.0) - 180.0) * (0.5 * (a.dec + b.dec)).to_radians().cos();
+        across.hypot(a.dec - b.dec)
+    };
     for n in incoming {
-        let mut duplicate = false;
-        for c in current.iter_mut() {
-            if (c.ra - n.ra).abs() < radius && (c.dec - n.dec).abs() < radius {
-                duplicate = true;
+        let ids = designations(&n);
+        let named = ids.iter().filter_map(|id| names.get(id).copied()).find(|k| apart(&current[*k], &n) < NAMED);
+        let same = named.or_else(|| {
+            current.iter().position(|c| {
+                let d = apart(c, &n);
+                let (small, large) = (c.diameter.min(n.diameter), c.diameter.max(n.diameter));
+                let extended = c.kind != n.kind && !ids.is_empty() && c.kind != "Star" && small > 0.0 && large <= ALIKE * small;
+                d < radius || extended && d < 0.25 * small / 60.0
+            })
+        });
+        let k = match same {
+            Some(k) => {
+                let c = &mut current[k];
                 if c.minor_diameter <= 0.0 && n.minor_diameter > 0.0 {
                     c.minor_diameter = n.minor_diameter;
                     c.angle_pa = n.angle_pa;
-                    if c.diameter <= 0.0 {
-                        c.diameter = n.diameter;
-                    }
                 }
-                break;
+                if c.diameter <= 0.0 {
+                    c.diameter = n.diameter;
+                }
+                k
             }
-        }
-        if !duplicate {
-            current.push(n);
+            None => {
+                current.push(n);
+                current.len() - 1
+            }
+        };
+        for id in ids {
+            names.entry(id).or_insert(k);
         }
     }
 }
@@ -299,10 +351,75 @@ mod tests {
         e.exec_line(&format!("annotate_objects -catalog=messier,ngc \"-dir={}\"", data())).expect("the objects");
         let names: Vec<&str> = e.catalog_objects.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains(&"M42") && names.contains(&"M43"), "{names:?}");
-        // NGC1982 sits exactly on M43: merged. NGC1976 is 11" from M42 in right ascension, past
-        // the 10" of `deduplicateObjects`: the reference keeps it, so does this.
-        assert!(!names.contains(&"NGC1982"), "{names:?}");
-        assert!(names.contains(&"NGC1976"), "{names:?}");
+        assert!(!names.contains(&"NGC1982") && !names.contains(&"NGC1976"), "{names:?}");
+    }
+
+    /// Every catalogue on the Orion nebula, whose lists give it four names, centres up to 7' apart
+    /// and sizes from 40' to 66'.
+    #[test]
+    fn an_object_of_many_catalogues_is_listed_once() {
+        let mut e = m42_engine();
+        e.exec_line(&format!("annotate_objects -catalog=all \"-dir={}\"", data())).expect("the objects");
+        let names: Vec<&str> = e.catalog_objects.iter().map(|o| o.name.as_str()).collect();
+        assert!(names.contains(&"M42") && names.contains(&"M43"), "{names:?}");
+        assert!(!names.iter().any(|n| ["NGC1976", "NGC1982", "Sh2-281"].contains(n)), "{names:?}");
+    }
+
+    /// The whole Messier list against the others: no object stays under two names, and no two
+    /// Messier objects become one.
+    #[test]
+    fn no_messier_object_keeps_a_second_name() {
+        let read = |file: &str, kind: &str| -> Vec<CatalogObject> {
+            let text = std::fs::read_to_string(format!("{}/{file}", data())).expect("the catalogue");
+            text.lines()
+                .skip(1)
+                .map(|l| l.split(',').collect::<Vec<_>>())
+                .filter(|p| p.len() >= 3)
+                .map(|p| CatalogObject {
+                    name: p[0].into(),
+                    ra: number(p.get(1)),
+                    dec: number(p.get(2)),
+                    diameter: if kind == "Sh2" { 0.0 } else { number(p.get(3)) },
+                    alias: p.get(if kind == "Sh2" { 3 } else { 5 }).map(|a| a.trim().to_string()).unwrap_or_default(),
+                    kind: kind.into(),
+                    ..CatalogObject::default()
+                })
+                .collect()
+        };
+        let mut all = Vec::new();
+        deduplicate(&mut all, read("messier.csv", "Messier"), 10.0 / 3600.0);
+        let messier = all.clone();
+        assert!(messier.len() >= 109, "{}", messier.len());
+        for (file, kind) in [("ngc.csv", "NGC"), ("ic.csv", "IC"), ("sh2.csv", "Sh2")] {
+            deduplicate(&mut all, read(file, kind), 10.0 / 3600.0);
+        }
+        let others: std::collections::HashSet<String> =
+            messier.iter().flat_map(|m| designations(m).into_iter().filter(|d| !d.starts_with('M'))).collect();
+        let twice: Vec<&str> = all[messier.len()..]
+            .iter()
+            .filter(|o| designations(o).first().is_some_and(|d| others.contains(d)))
+            .map(|o| o.name.as_str())
+            .collect();
+        assert!(twice.is_empty(), "{twice:?}");
+        assert!(all.len() > 12000, "{}", all.len());
+    }
+
+    #[test]
+    fn companions_and_objects_of_one_catalogue_stay_apart() {
+        let object = |name: &str, kind: &str, dec: f64, diameter: f64| CatalogObject {
+            name: name.into(),
+            kind: kind.into(),
+            ra: 202.47,
+            dec,
+            diameter,
+            ..CatalogObject::default()
+        };
+        let mut list = vec![object("M51", "Messier", 47.195, 11.0)];
+        // the companion, a small galaxy over the disc, and the same galaxy under another number
+        let near =
+            vec![object("PGC 47413", "PGC", 47.266, 5.8), object("PGC 1", "PGC", 47.21, 1.0), object("PGC 47404", "PGC", 47.2, 10.0)];
+        deduplicate(&mut list, near, 10.0 / 3600.0);
+        assert_eq!(list.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["M51", "PGC 47413", "PGC 1"]);
     }
 
     #[test]

@@ -123,7 +123,16 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         };
         let request =
             super::seq_platesolve::SingleSolve { centre: (ra, dec), scale, limitmag, order, extras: &extras, stem: &stem, search };
-        super::seq_platesolve::solve_single(e, img, &request, &mut messages)?
+        let mut found = super::seq_platesolve::solve_single(e, img, &request, &mut messages)?;
+        // Some cameras write the size of a pixel before their binning, others after it: a frame
+        // that does not match at the first scale is tried at the other one.
+        let binning = ["XBINNING", "BINX"].iter().find_map(|k| img.meta.get_f64(k)).filter(|b| (2.0..=8.0).contains(b));
+        if let (None, Some(b), false) = (&found, binning, extras.asnet) {
+            messages.push(format!("No match: trying the scale of the binned pixels, {:.3} arcsec/px", scale * b));
+            let request = super::seq_platesolve::SingleSolve { scale: scale * b, ..request };
+            found = super::seq_platesolve::solve_single(e, img, &request, &mut messages)?;
+        }
+        found
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {
         return Err(Error::param(

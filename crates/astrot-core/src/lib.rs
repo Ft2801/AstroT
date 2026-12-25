@@ -52,6 +52,7 @@ pub mod host;
 pub mod live;
 pub mod logger;
 pub mod path_parse;
+pub mod paths;
 pub mod qsort;
 pub mod textfile;
 pub mod time;

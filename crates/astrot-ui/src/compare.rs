@@ -244,31 +244,32 @@ impl AstroTApp {
             return;
         };
         let (Some(da), Some(db)) = (self.session.doc(a), self.session.doc(b)) else { return };
-        let (img_a, img_b) = (da.image.clone(), db.image.clone());
         let (rev_a, rev_b) = (da.revision, db.revision);
         let (name_a, name_b) = (da.title.trim_end_matches('*').to_string(), db.title.trim_end_matches('*').to_string());
-        // One stretch for both: the tables of A, read by B and by the difference too.
-        let tables = (f.stretch == 1).then(|| {
-            let opt = DisplayOptions { mode: DisplayMode::AutoStretch, ..Default::default() };
-            astrot_stretch::display::tables(&img_a, &opt)
-        });
+        let size = Vec2::new(da.image.width() as f32, da.image.height() as f32);
+        let (uv_a, uv_b) = (crate::theme::image_uv(da.image.meta.display_top_down), crate::theme::image_uv(db.image.meta.display_top_down));
         let ctx = ui.ctx().clone();
         let base = id ^ (5u64 << 59);
         let st = f.stretch;
         let (slot_a, slot_b, slot_d) = (base, base ^ 1, base ^ 2);
-        if f.mode == 2 {
-            let key = format!("diff:{a}:{rev_a}:{b}:{rev_b}:{st}");
-            if self.aux_textures.get(&slot_d).is_none_or(|t| t.key != key)
-                && let Some(diff) = difference(&img_a, &img_b)
-            {
-                self.compare_texture(&ctx, slot_d, key, &diff, tables.as_deref());
+        let key_d = format!("diff:{a}:{rev_a}:{b}:{rev_b}:{st}");
+        let (key_a, key_b) = (format!("a:{a}:{rev_a}:{st}"), format!("b:{b}:{rev_b}:{st}:{a}:{rev_a}"));
+        let wanted = if f.mode == 2 { vec![(slot_d, &key_d)] } else { vec![(slot_a, &key_a), (slot_b, &key_b)] };
+        // The images are read again only when one of them, or the stretch, has changed.
+        if wanted.iter().any(|(slot, key)| self.aux_textures.get(slot).is_none_or(|t| t.key != **key)) {
+            let (img_a, img_b) = (crate::viewcolor::on_screen(&da.image).into_owned(), crate::viewcolor::on_screen(&db.image).into_owned());
+            // One stretch for both: the tables of A, read by B and by the difference too.
+            let tables = (st == 1).then(|| {
+                let opt = DisplayOptions { mode: DisplayMode::AutoStretch, ..Default::default() };
+                astrot_stretch::display::tables(&img_a, &opt)
+            });
+            if f.mode != 2 {
+                self.compare_texture(&ctx, slot_a, key_a, &img_a, tables.as_deref());
+                self.compare_texture(&ctx, slot_b, key_b, &img_b, tables.as_deref());
+            } else if let Some(diff) = difference(&img_a, &img_b) {
+                self.compare_texture(&ctx, slot_d, key_d, &diff, tables.as_deref());
             }
-        } else {
-            self.compare_texture(&ctx, slot_a, format!("a:{a}:{rev_a}:{st}"), &img_a, tables.as_deref());
-            self.compare_texture(&ctx, slot_b, format!("b:{b}:{rev_b}:{st}:{a}:{rev_a}"), &img_b, tables.as_deref());
         }
-        let size = Vec2::new(img_a.width() as f32, img_a.height() as f32);
-        let (uv_a, uv_b) = (crate::theme::image_uv(img_a.meta.display_top_down), crate::theme::image_uv(img_b.meta.display_top_down));
         // The canvas of each image: the whole area, or one half of it side by side.
         let halves = f.mode == 1;
         let left = if halves { Rect::from_min_max(rect.min, Pos2::new(rect.center().x - 2.0, rect.max.y)) } else { rect };

@@ -66,10 +66,11 @@ fn current_isodate() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", time / 3600, (time % 3600) / 60, time % 60)
 }
 
-/// Path relative to `root` where possible, absolute otherwise (`QDir::relativeFilePath`).
+/// Path relative to `root` where possible, absolute otherwise (`QDir::relativeFilePath`). A relative
+/// one is stored with `/`, which every system reads: a project can move from one to another.
 fn relativize(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
-        Ok(rel) => rel.to_string_lossy().to_string(),
+        Ok(rel) => rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"),
         Err(_) => path.to_string_lossy().to_string(),
     }
 }
@@ -117,7 +118,10 @@ pub(crate) fn exec_new_project(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let root = e.resolve(dir_rel);
     if root.join(PROJECT_FILE).is_file() {
-        return Err(Error::param("new_project", format!("A project already exists at this location ({}/{PROJECT_FILE}).", root.display())));
+        return Err(Error::param(
+            "new_project",
+            format!("A project already exists at this location ({}).", root.join(PROJECT_FILE).display()),
+        ));
     }
     if !root.is_dir() {
         std::fs::create_dir_all(&root).map_err(|e| Error::io(&root, e))?;

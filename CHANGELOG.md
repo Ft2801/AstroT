@@ -5,6 +5,13 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.2.1
+
+- StarNet and other AI tools show their percentage while they run in the scripts
+- Fixed Plate Solving after a binning or a resize
+- Fixed some bugs in the mask tool and the color profile management
+- Other minor fixes
+
 ## v1.2.0
 
 - New "What would you like to do?" panel in the workspace, which can be turned off in Settings

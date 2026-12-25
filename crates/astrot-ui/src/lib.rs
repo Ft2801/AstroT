@@ -73,6 +73,7 @@ pub mod menus;
 pub mod msgbox;
 mod tooltip_data;
 mod tooltips;
+pub mod viewcolor;
 pub mod viewzoom;
 use astrot_par as parx;
 mod acquisition_ui;

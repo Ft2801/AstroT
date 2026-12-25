@@ -1778,7 +1778,7 @@ p.executeOn(view.image);",
         ],
         methods: &[],
         example: r"// Two or more plate-solved files, one mosaic:
-Tools.run('wcs_mosaic_builder', { files: 'C:/data/a.fit C:/data/b.fit', out: 'C:/data/mosaic.fit' });",
+Tools.run('wcs_mosaic_builder', { files: 'C:\\data\\a.fit C:\\data\\b.fit', out: 'C:\\data\\mosaic.fit' });",
     },
     ApiEntry {
         name: r"AstroSpike",
@@ -2478,7 +2478,7 @@ pub fn tool_example(spec: &astrot_engine::CommandSpec) -> String {
             K::IntChoice { default, .. } => default.to_string(),
             K::Text { default, .. } => format!("'{}'", default.replace('\'', "\\'")),
             K::View { .. } => "App.windows()[1]".into(),
-            K::Path { .. } => "'C:/path/file.fit'".into(),
+            K::Path { .. } => r"'C:\\path\\file.fit'".into(),
             K::Info { .. } => continue,
         };
         values.push(format!("{}: {v}", p.key));

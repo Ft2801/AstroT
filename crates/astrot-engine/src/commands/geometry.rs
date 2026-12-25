@@ -689,12 +689,35 @@ pub(super) fn scale_wcs(meta: &mut astrot_core::Metadata, from: (usize, usize), 
     astrot_core::wcs::remap_pixels(meta, [sx, 0.0, 0.0, sy], [(1.0 - sx) / 2.0, (1.0 - sy) / 2.0]);
 }
 
+/// The header of a frame whose pixels were merged or resized from `from` to `to`: the plate
+/// solution, the size of a pixel, which gives the scale to the solver and to the star sizes, and
+/// the Bayer pattern, which mixed pixels do not have any more. The binning of the camera stays the
+/// one of the camera, so nothing counts the factor twice.
+fn rescaled(meta: &mut astrot_core::Metadata, from: (usize, usize), to: (usize, usize)) {
+    if from == to {
+        return;
+    }
+    scale_wcs(meta, from, to);
+    let (fx, fy) = (from.0 as f64 / to.0 as f64, from.1 as f64 / to.1 as f64);
+    let widths = ["XPIXSZ", "XPIXELSZ", "PIXSIZE1", "PIXSIZEX", "XPIXSIZE"].map(|k| (k, fx));
+    let heights = ["YPIXSZ", "YPIXELSZ", "PIXSIZE2", "PIXSIZEY", "YPIXSIZE"].map(|k| (k, fy));
+    for (key, f) in widths.into_iter().chain(heights) {
+        if let Some(v) = meta.get_f64(key).filter(|v| *v > 0.0) {
+            let comment = meta.card(key).map(|c| c.comment.clone()).unwrap_or_default();
+            meta.set(key, astrot_core::CardValue::Real(v * f), &comment);
+        }
+    }
+    for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF"] {
+        meta.remove(key);
+    }
+}
+
 fn exec_binning(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let img = e.image_mut()?;
     *img = astrot_ops::bin_block(img, factor)?;
     // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
-    scale_wcs(&mut img.meta, (factor, factor), (1, 1));
+    rescaled(&mut img.meta, (factor, factor), (1, 1));
     let (w, h) = (img.width(), img.height());
     Ok(Outcome::msg(format!("Binning x{factor}: {w}x{h}")))
 }
@@ -705,23 +728,7 @@ fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     *img = if super::plan_ushort(img) { astrot_ops::bin_u16(img, factor, sum)? } else { astrot_ops::bin(img, factor, sum)? };
     // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
-    scale_wcs(&mut img.meta, (factor, factor), (1, 1));
-    // `fits_binning`: the binning keywords are multiplied by the factor, or set to it when they
-    // are 0 or 1. A missing keyword holds the engine's default (INT_MAX, `set_to_default_not_used`)
-    // and is multiplied as a `guint`, wrapping around; a value read as 0 or less is 1
-    // (`binning_x_handler_read`). The pixel size stays (`binning_update` on by default).
-    let read = |m: &astrot_core::Metadata, keys: [&str; 2]| -> u32 {
-        match keys.iter().find_map(|k| m.get_f64(k)) {
-            Some(v) if v <= 0.0 => 1,
-            Some(v) => v as u32,
-            None => i32::MAX as u32,
-        }
-    };
-    let (bx, by) = (read(&img.meta, ["XBINNING", "BINX"]), read(&img.meta, ["YBINNING", "BINY"]));
-    let f = factor as u32;
-    let (nx, ny) = if bx == 0 || bx == 1 { (f, f) } else { (bx.wrapping_mul(f), by.wrapping_mul(f)) };
-    img.meta.set("XBINNING", astrot_core::CardValue::Int(i64::from(nx)), "Camera binning mode");
-    img.meta.set("YBINNING", astrot_core::CardValue::Int(i64::from(ny)), "Camera binning mode");
+    rescaled(&mut img.meta, (factor, factor), (1, 1));
     Ok(Outcome::msg(format!("Binning x{factor} ({})", if sum { "sum" } else { "average" })))
 }
 
@@ -801,7 +808,7 @@ fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         astrot_ops::resample(img, nw, nh, c.interp, c.clamp)?
     };
-    scale_wcs(&mut img.meta, (w as usize, h as usize), (nw, nh));
+    rescaled(&mut img.meta, (w as usize, h as usize), (nw, nh));
     Ok(Outcome::msg(format!("Resample to {nw}x{nh}")))
 }
 
@@ -1163,6 +1170,30 @@ mod tests {
                 // within one pixel of the larger frame
                 assert!(sep < 0.004 * 2.0, "{cmd} at ({fx},{fy}): {sep} deg");
             }
+        }
+    }
+
+    #[test]
+    fn merged_and_resized_pixels_have_their_new_size_in_the_header() {
+        for (cmd, v, size) in [
+            ("binxy", serde_json::json!({ "factor": 2, "sum": false }), 7.52),
+            ("binning", serde_json::json!({ "factor": 3 }), 11.28),
+            ("resample", serde_json::json!({ "factor": 2.0, "interp": "lanczos4", "clamp": true }), 1.88),
+        ] {
+            let mut img = Image::filled(60, 48, 1, 0.25).unwrap();
+            for key in ["XPIXSZ", "YPIXSZ"] {
+                img.meta.set(key, astrot_core::CardValue::Real(3.76), "");
+            }
+            img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+            let mut e = Engine::new();
+            e.image = Some(img);
+            e.exec_json(cmd, &v).unwrap();
+            let meta = &e.image.as_ref().unwrap().meta;
+            for key in ["XPIXSZ", "YPIXSZ"] {
+                assert!((meta.get_f64(key).unwrap() - size).abs() < 1e-9, "{cmd} {key}: {:?}", meta.get_f64(key));
+            }
+            assert!(meta.get_f64("XBINNING").is_none(), "{cmd}: the binning of the camera is not known");
+            assert!(meta.bayer_pattern().is_none(), "{cmd}: the colours of the mosaic are mixed");
         }
     }
 

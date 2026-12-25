@@ -74,6 +74,9 @@ pub struct ApplyJob {
     /// The title of the new view the result opens in, the document left as it was (the reference
     /// `StarNetDialog`); `None` changes the document.
     pub new_view: Option<String>,
+    /// Whether the mask of the image limits the result: for the windows and the menus. A command
+    /// line, typed or of a script, says so itself with `-mask`.
+    pub masked: bool,
     before_mask: Option<Vec<f32>>,
 }
 
@@ -88,6 +91,14 @@ pub struct LineWork {
 }
 
 impl LineWork {
+    /// The result replaces the image it was made from, as every line of a script does, instead of
+    /// opening a view of its own: the next line works on it.
+    pub fn in_place(&mut self) {
+        if let Some(job) = self.apply.as_mut() {
+            job.new_view = None;
+        }
+    }
+
     /// Runs the command on `engine`.
     pub fn run(&self, engine: &mut Engine) -> Result<Outcome> {
         engine.exec_json(&self.canon, &self.params)
@@ -250,6 +261,8 @@ pub struct Session {
     pub created_docs: Vec<u64>,
     /// The WebP choices of the Save Options window: quality 0 to 100, and lossless.
     pub webp: (f32, bool),
+    /// The workspace color profile, as the engine names it: what an image without one takes.
+    pub default_profile: String,
 }
 
 impl Default for Session {
@@ -262,35 +275,36 @@ pub(crate) fn title_of(path: &Path) -> String {
     path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// The windows whose reference (the reference) blends the processed image with the original through the
-/// mask once they apply (`ImageBuffer::blendResult` in the dialog, or inside
-/// `applyWhiteBalance` for Temperature & Tint): Histogram Stretch, Star Stretch, Morphology,
-/// Multiscale Decomposition, Narrowband Normalization, Recombine Luminance, Selective Color,
-/// Temperature & Tint and Wavescale HDR. CLAHE and GHS blend inside their commands.
-pub(crate) const TSTAR_MASK_BLEND: &[&str] = &[
-    "mtf",
-    "star_stretch",
-    "morphology",
-    "multiscale_decomp",
-    "nb_normalization",
-    "recombine_luminance",
-    "selective_color",
-    "temperature_tint",
-    "wavescale_hdr",
-];
-
-/// `ImageBuffer::blendResult`: `processed * alpha + original * (1 - alpha)` with the mask
-/// weight as alpha, in single precision, on images of the same geometry.
-fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Image, mask: &[f32]) {
-    if processed.width() != original.width() || processed.height() != original.height() || processed.channels() != original.channels() {
+/// `processed * alpha + original * (1 - alpha)` with the mask weight as alpha, in single
+/// precision, on images of the same geometry; a sample the command left alone keeps its value.
+pub(crate) fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Image, mask: &[f32]) {
+    if processed.width() != original.width()
+        || processed.height() != original.height()
+        || processed.channels() != original.channels()
+        || processed.meta.display_top_down != original.meta.display_top_down
+        || mask.len() != original.pixel_count()
+    {
         return;
     }
     for (plane, orig) in processed.planes_mut().zip(original.planes()) {
         crate::parx::each_mut_enum(plane, |i, v| {
-            let Some(&alpha) = mask.get(i) else { return };
-            let inv_alpha = 1.0 - alpha;
-            *v = *v * alpha + orig[i] * inv_alpha;
+            let (alpha, o) = (mask[i], orig[i]);
+            if alpha <= 0.0 {
+                *v = o;
+            } else if alpha < 1.0 && v.to_bits() != o.to_bits() {
+                *v = *v * alpha + o * (1.0 - alpha);
+            }
         });
+    }
+}
+
+/// The stars a star removal under a mask has taken away: the ones outside it are still in the image.
+fn keep_under_mask(image: &mut astrot_core::Image, mask: &[f32]) {
+    if image.pixel_count() != mask.len() {
+        return;
+    }
+    for plane in image.planes_mut() {
+        crate::parx::each_mut_enum(plane, |i, v| *v *= mask[i].clamp(0.0, 1.0));
     }
 }
 
@@ -306,12 +320,13 @@ impl Session {
             next_id: 1,
             created_docs: Vec::new(),
             webp: (90.0, false),
+            default_profile: "sRGB".to_string(),
         }
     }
 
     pub fn log(&mut self, level: LogLevel, text: impl Into<String>) {
         self.log_bump += 1;
-        let text = text.into();
+        let text = astrot_core::paths::in_line(&text.into()).into_owned();
         let transient = is_transient(level, &text);
         // The file keeps every line of the console but the progress lines that replace each
         // other.
@@ -359,14 +374,17 @@ impl Session {
         self.docs.iter().find(|d| d.id == id)
     }
 
-    fn doc_mut(&mut self, id: u64) -> Result<&mut Document> {
+    pub(crate) fn doc_mut(&mut self, id: u64) -> Result<&mut Document> {
         self.docs.iter_mut().find(|d| d.id == id).ok_or_else(|| Error::param("document", format!("no document {id}")))
     }
 
     /// Add an in-memory image as a new document. An image with no file behind it (the result of
     /// a tool, a channel, a paste) has unsaved changes from the start: closing it, or AstroT,
     /// asks whether to keep it.
-    pub fn add_image(&mut self, title: impl Into<String>, image: Image, path: Option<PathBuf>) -> u64 {
+    pub fn add_image(&mut self, title: impl Into<String>, mut image: Image, path: Option<PathBuf>) -> u64 {
+        if !image.meta.icc_profile.as_deref().is_some_and(|p| astrot_color::icc::describes(p, image.channels())) {
+            image.meta.icc_profile = astrot_color::icc::default_bytes(&self.default_profile, image.channels());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let clean_revision = if path.is_some() { 1 } else { 0 };
@@ -456,7 +474,7 @@ impl Session {
         self.engine.image_path = path;
         self.engine.mask = before_mask.clone();
         self.engine.extra_views.clear();
-        Ok(ApplyJob { doc, canon, params: params.clone(), new_view: None, before_mask })
+        Ok(ApplyJob { doc, canon, params: params.clone(), new_view: None, masked: true, before_mask })
     }
 
     /// The engine of the session handed to a worker thread for `job`; the session keeps a view of
@@ -474,10 +492,10 @@ impl Session {
     /// The second half of [`Session::apply`]: the new image replaces the one of the document, with
     /// an undo step and a history line, or the failure leaves the document as it was.
     pub fn finish_apply(&mut self, job: ApplyJob, result: Result<Outcome>) -> Result<Outcome> {
-        let ApplyJob { doc, canon, params, new_view, before_mask } = job;
-        let new_image = self.engine.image.take();
+        let ApplyJob { doc, canon, params, new_view, masked, before_mask } = job;
+        let mut new_image = self.engine.image.take();
         let next_mask = self.engine.mask.clone();
-        let extra = std::mem::take(&mut self.engine.extra_views);
+        let mut extra = std::mem::take(&mut self.engine.extra_views);
         self.created_docs.clear();
         let mut out = match result {
             Ok(out) => out,
@@ -488,6 +506,15 @@ impl Session {
             }
         };
         let parent = self.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
+        if masked
+            && astrot_engine::limited_by_mask(&canon, &params)
+            && let (Some(mask), Some(image), Some(d)) = (before_mask.as_deref(), new_image.as_mut(), self.doc(doc))
+        {
+            blend_result(image, &d.image, mask);
+            if matches!(canon.as_str(), "starnet" | "rcastro") {
+                extra.iter_mut().for_each(|(_, stars)| keep_under_mask(stars, mask));
+            }
+        }
         // A result for a new view leaves the document (and the mask of the engine) as they were.
         let new_image = match (new_view, new_image) {
             (Some(title), Some(image)) => {
@@ -505,7 +532,12 @@ impl Session {
             }
             (_, image) => image,
         };
-        if let Some(new_image) = new_image {
+        if let Some(mut new_image) = new_image {
+            // A colour image made mono, or the reverse, takes the profile of its new channels.
+            let channels = new_image.channels();
+            if new_image.meta.icc_profile.as_deref().is_some_and(|p| !astrot_color::icc::describes(p, channels)) {
+                new_image.meta.icc_profile = astrot_color::icc::default_bytes(&self.default_profile, channels);
+            }
             let next_mask = match next_mask {
                 Some(mask) if mask.len() == new_image.pixel_count() => Some(mask),
                 Some(_) => {
@@ -516,14 +548,6 @@ impl Session {
                 None => None,
             };
             let d = self.doc_mut(doc)?;
-            let mut new_image = new_image;
-            // With `-mask` the engine has blended already.
-            if TSTAR_MASK_BLEND.contains(&canon.as_str())
-                && params.get("mask") != Some(&Value::Bool(true))
-                && let Some(mask) = before_mask.as_deref()
-            {
-                blend_result(&mut new_image, &d.image, mask);
-            }
             let before = std::mem::replace(&mut d.image, new_image);
             let mask_before = std::mem::replace(&mut d.mask, next_mask);
             d.undo.push(Snapshot { label: canon.clone(), image: before, mask: mask_before });
@@ -724,10 +748,15 @@ impl Session {
                 return Err(e);
             }
         };
-        let Some(img) = new_image else {
+        let Some(mut img) = new_image else {
             self.engine.mask = mask;
             return Err(Error::NoImage);
         };
+        if astrot_engine::limited_by_mask(&canon, params)
+            && let (Some(mask), Some(d)) = (mask.as_deref(), doc.and_then(|d| self.doc(d)))
+        {
+            blend_result(&mut img, &d.image, mask);
+        }
         let output_mask = match new_mask {
             Some(mask) if mask.len() == img.pixel_count() => Some(mask),
             Some(_) => {
@@ -785,6 +814,7 @@ impl Session {
         let apply = if self.works_on_image(&canon, &params, doc) {
             let d = doc.ok_or(Error::NoImage)?;
             let mut job = self.prepare_apply(d, &canon, &params)?;
+            job.masked = false;
             job.new_view = self.console_new_view(d, &canon, &params);
             Some(job)
         } else {
@@ -828,6 +858,7 @@ impl Session {
                 if self.works_on_image(&canon, &params, doc) {
                     let d = doc.ok_or(Error::NoImage)?;
                     let mut job = self.prepare_apply(d, &canon, &params)?;
+                    job.masked = false;
                     job.new_view = self.console_new_view(d, &canon, &params);
                     let result = ApplyJob::run(&mut self.engine, &job);
                     Ok((doc, self.finish_apply(job, result)?))
@@ -948,8 +979,11 @@ impl Session {
         }
         // The rows are written so the file shows the image the way the window does: the raster
         // formats store the top row first, FITS the bottom one (the `save*` commands do the same).
+        let format = astrot_io::FileFormat::from_extension(&ext);
+        let fixed = format.and_then(|f| astrot_io::in_range(image, f));
+        let image = fixed.as_ref().map_or(image, |(image, _)| image);
         let top_down = image.meta.display_top_down;
-        let (flip_rows, image) = match astrot_io::FileFormat::from_extension(&ext) {
+        let (flip_rows, image) = match format {
             Some(astrot_io::FileFormat::Tiff | astrot_io::FileFormat::Png | astrot_io::FileFormat::Jpeg) => {
                 (!top_down, std::borrow::Cow::Borrowed(image))
             }
@@ -1070,6 +1104,21 @@ mod tests {
     /// A picture saved from the window keeps the top of the image at the top, whether the image
     /// stores its rows from the top (PNG) or from the bottom (FITS).
     #[test]
+    fn a_line_of_a_script_changes_the_image_it_works_on() {
+        let mut s = Session::new();
+        let id = s.add_image("frame", Image::filled(8, 6, 3, 0.25).unwrap(), None);
+        let Ok(LineStart::Work(mut work)) = s.begin_line(Some(id), "starnet -nostarmask") else { panic!("work for the thread") };
+        assert!(work.apply.as_ref().unwrap().new_view.is_some(), "the console opens a view");
+        work.in_place();
+        assert!(work.apply.as_ref().unwrap().new_view.is_none());
+        // What the tool leaves is the image the next line saves.
+        s.engine.image = Some(Image::filled(8, 6, 3, 0.5).unwrap());
+        let (doc, _) = s.finish_line(work, Ok(Outcome::default())).unwrap();
+        assert_eq!(doc, Some(id));
+        assert!((s.doc(id).unwrap().image.data()[0] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn a_saved_picture_keeps_the_image_upright() {
         let dir = std::env::temp_dir().join(format!("astrot_upright_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1154,38 +1203,79 @@ mod tests {
         assert!(s.engine.mask.is_none());
     }
 
+    /// Whatever tool runs from a window, the image changes only where the mask lets it: untouched
+    /// at 0, the plain result at 1, the mix between. A command line keeps to its own `-mask`.
     #[test]
-    fn the_windows_that_blend_through_the_mask_are_commands_and_blend_as_the_reference() {
-        let engine = s_engine();
-        for name in TSTAR_MASK_BLEND {
-            let spec = engine.find(name).unwrap_or_else(|| panic!("{name} is a command"));
-            assert_eq!(spec.name, *name, "{name} is the canonical name the apply sees");
-        }
-        let (w, h) = (24usize, 16usize);
+    fn every_window_works_through_the_mask() {
+        let (w, h) = (48usize, 32usize);
         let data: Vec<f32> = (0..w * h * 3).map(|i| 0.05 + ((i * 37) % 101) as f32 / 300.0).collect();
         let image = Image::from_planar(w, h, 3, data).unwrap();
         let mask: Vec<f32> = (0..w * h).map(|i| (i % 7) as f32 / 6.0).collect();
-        let line = json!({ "op": "erode", "size": 3, "iterations": 1 });
-        let mut plain = Session::new();
-        let a = plain.add_image("plain", image.clone(), None);
-        plain.apply(a, "morphology", &line).unwrap();
-        let processed = plain.doc(a).unwrap().image.clone();
-        let mut masked = Session::new();
-        let b = masked.add_image("masked", image.clone(), None);
-        masked.doc_mut(b).unwrap().mask = Some(mask.clone());
-        masked.apply(b, "morphology", &line).unwrap();
-        let got = masked.doc(b).unwrap().image.clone();
-        for ((g, p), o) in got.planes().zip(processed.planes()).zip(image.planes()) {
-            for i in 0..w * h {
-                let alpha = mask[i];
-                let want = p[i] * alpha + o[i] * (1.0 - alpha);
-                assert_eq!(g[i].to_bits(), want.to_bits(), "pixel {i}");
+        for line in [
+            "neg",
+            "asinh 20",
+            "gauss 2",
+            "satu 0.8",
+            "scnr",
+            "autostretch",
+            "stat_stretch",
+            "curves -points=0:0,0.3:0.5,1:1",
+            "unsharp 2 1",
+            "fmedian 3 1",
+            "abe",
+            "morphology erode 3",
+            "wavelets -type=2 -layers=3 -w1=2",
+            "pm \"$T*0.5\"",
+            "classical_denoise",
+        ] {
+            let mut plain = Session::new();
+            let a = plain.add_image("plain", image.clone(), None);
+            let words = astrot_engine::words::split(line).unwrap();
+            let (canon, params) = plain.engine.parse_words(&words[0], &words[1..]).unwrap_or_else(|e| panic!("{line}: {e}"));
+            plain.apply(a, &canon, &params).unwrap_or_else(|e| panic!("{line}: {e}"));
+            let processed = plain.doc(a).unwrap().image.clone();
+            assert_ne!(processed, image, "{line} changes the image");
+            let mut masked = Session::new();
+            let b = masked.add_image("masked", image.clone(), None);
+            masked.doc_mut(b).unwrap().mask = Some(mask.clone());
+            masked.apply(b, &canon, &params).unwrap();
+            let got = masked.doc(b).unwrap().image.clone();
+            for ((g, p), o) in got.planes().zip(processed.planes()).zip(image.planes()) {
+                for i in 0..w * h {
+                    let want = p[i] * mask[i] + o[i] * (1.0 - mask[i]);
+                    assert!((g[i] - want).abs() < 1e-6, "{line}: pixel {i} is {} for {want}", g[i]);
+                    assert!(mask[i] > 0.0 || g[i].to_bits() == o[i].to_bits(), "{line}: pixel {i} is outside the mask");
+                }
             }
+            assert_eq!(masked.doc(b).unwrap().mask.as_ref(), Some(&mask), "{line}: the mask stays on the image");
+            masked.undo(b).unwrap();
+            masked.exec_line(Some(b), line).unwrap();
+            assert_eq!(masked.doc(b).unwrap().image, processed, "{line}: a line without -mask works on the whole image");
         }
     }
 
-    fn s_engine() -> astrot_engine::Engine {
-        astrot_engine::Engine::new()
+    /// The commands that move the pixels keep the new frame whole, and a result that opens as a
+    /// new view is limited by the mask like the others.
+    #[test]
+    fn the_mask_limits_new_views_and_leaves_turned_frames_whole() {
+        let (w, h) = (6usize, 4usize);
+        let image = Image::from_planar(w, h, 1, (0..w * h).map(|i| i as f32 / 40.0).collect()).unwrap();
+        let mask: Vec<f32> = (0..w * h).map(|i| if i % w < 3 { 0.0 } else { 1.0 }).collect();
+        let mut s = Session::new();
+        let id = s.add_image("a", image.clone(), None);
+        s.doc_mut(id).unwrap().mask = Some(mask);
+        let mut job = s.prepare_apply(id, "neg", &json!({})).unwrap();
+        job.new_view = Some("b".into());
+        let result = ApplyJob::run(&mut s.engine, &job);
+        s.finish_apply(job, result).unwrap();
+        let view = s.doc(s.created_docs[0]).unwrap().image.data().to_vec();
+        for (i, v) in view.iter().enumerate() {
+            let o = image.data()[i];
+            assert!((v - if i % w < 3 { o } else { 1.0 - o }).abs() < 1e-6, "pixel {i}");
+        }
+        s.apply(id, "mirrorx", &json!({})).unwrap();
+        let turned = s.doc(id).unwrap().image.data().to_vec();
+        assert!((0..w * h).all(|i| turned[i] == image.data()[(h - 1 - i / w) * w + i % w]), "the whole frame is mirrored");
     }
 
     #[test]

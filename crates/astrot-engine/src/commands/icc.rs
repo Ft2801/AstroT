@@ -147,23 +147,26 @@ pub(super) fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let source = astrot_color::icc::from_bytes(&source_bytes)
         .ok_or_else(|| Error::param("icc_convert_to", "The profile of the image could not be read, aborting."))?;
     let target = target_profile(e, &p.profile)?;
+    let (exact_source, exact_target) = (astrot_color::icc::precise(source), astrot_color::icc::precise(target_profile(e, &p.profile)?));
+    // Two profiles of the same space: the image only changes its label.
+    let same = e.image()?.channels() == 3 && astrot_color::icc::same_space(&exact_source, &exact_target);
     // The reference checks the intent of the line but transforms with the intent of its export
     // preference (relative colorimetric), whatever the line says.
     let _ = p.intent.as_deref().map(astrot_color::icc::intent);
     let intent = astrot_color::icc::intent_or_default(None);
-    {
+    if !same {
         let img = e.image_mut()?;
         let channels = img.channels();
         if super::plan_ushort(img) {
             // An image held as 16-bit integers goes through a 16-bit transform.
             let mut words: Vec<u16> = img.data().iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
-            astrot_color::icc::convert_words(&mut words, channels, &source, &target, intent)
+            astrot_color::icc::convert_words(&mut words, channels, &exact_source, &exact_target, intent)
                 .map_err(|err| Error::param("icc_convert_to", err))?;
             for (dst, w) in img.data_mut().iter_mut().zip(&words) {
                 *dst = f32::from(*w) / 65535.0;
             }
         } else {
-            astrot_color::icc::convert(img.data_mut(), channels, &source, &target, intent)
+            astrot_color::icc::convert_exact(img.data_mut(), channels, &exact_source, &exact_target, intent)
                 .map_err(|err| Error::param("icc_convert_to", err))?;
         }
     }
@@ -270,6 +273,20 @@ mod tests {
         assert_eq!(profile.len(), 128);
         assert_eq!(&profile[36..40], b"acsp");
         assert_eq!(out.data.as_ref().expect("the data")["size"], 128);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_conversion_to_the_space_the_image_is_in_leaves_the_pixels() {
+        let d = dir();
+        let mut e = engine(&d);
+        let data: Vec<f32> = (0..48).map(|i| 0.001 + i as f32 * 1e-5).collect();
+        e.image = Some(Image::from_planar(4, 4, 3, data.clone()).expect("the image"));
+        e.exec_line("icc_assign srgb").expect("the line runs");
+        e.exec_line("icc_convert_to srgb").expect("the line runs");
+        assert_eq!(e.image.as_ref().expect("the image").data(), &data[..]);
+        e.exec_line("icc_convert_to srgblinear").expect("the line runs");
+        assert_ne!(e.image.as_ref().expect("the image").data(), &data[..]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

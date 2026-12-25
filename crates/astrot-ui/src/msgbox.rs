@@ -338,7 +338,7 @@ impl AstroTApp {
 
     /// The name the engine knows the workspace profile under ("sRGB", "AdobeRGB", "ProPhotoRGB",
     /// "LinearRGB" is linear sRGB).
-    fn workspace_profile_name(&self) -> String {
+    pub(crate) fn workspace_profile_name(&self) -> String {
         match self.settings.workspace_profile.as_str() {
             "LinearRGB" => "sRGBLinear".to_string(),
             other => other.replace(' ', ""),
@@ -393,6 +393,50 @@ impl AstroTApp {
                 self.project_baseline = Some((base, true));
             }
             _ => {}
+        }
+    }
+
+    /// The "Save Mask" input: a name keeps the mask for Apply Mask, no name or Cancel only
+    /// leaves it on its image.
+    pub(crate) fn mask_name_ui(&mut self, ctx: &egui::Context) {
+        let Some((doc, mut name)) = self.mask_name.take() else { return };
+        let mut done: Option<bool> = None;
+        let modal = crate::qt::modal(ctx, "astrot.mask_name").show(ctx, |ui| {
+            ui.set_width(420.0);
+            crate::qt::style(ui);
+            ui.label(RichText::new(crate::l10n::t("Save Mask")).strong().color(Color32::WHITE));
+            ui.add_space(8.0);
+            ui.label(RichText::new(crate::l10n::t("Enter a name to save this mask:")).color(Color32::WHITE));
+            ui.add_space(4.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width() - 8.0));
+            self.note_rect("maskname.name", r.rect);
+            if !r.has_focus() && !r.lost_focus() {
+                r.request_focus();
+            }
+            ui.add_space(12.0);
+            crate::qt::row(ui, |ui| {
+                crate::qt::right(ui, |ui| {
+                    for (label, key, answer) in [("Cancel", "maskname.cancel", false), ("OK", "maskname.ok", true)] {
+                        let text = RichText::new(crate::l10n::t(label)).color(Color32::WHITE);
+                        let r = ui.add(egui::Button::new(text).min_size(Vec2::new(75.0, 24.0)));
+                        self.note_rect(key, r.rect);
+                        if r.clicked() {
+                            done = Some(answer);
+                        }
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                done = Some(false);
+            }
+        });
+        match done.or_else(|| modal.should_close().then_some(false)) {
+            Some(true) => self.pending.push(crate::app::Pending::SaveMaskName { doc, name: name.trim().to_string() }),
+            Some(false) => {}
+            None => self.mask_name = Some((doc, name)),
         }
     }
 

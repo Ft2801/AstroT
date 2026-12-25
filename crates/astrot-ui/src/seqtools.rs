@@ -1848,7 +1848,7 @@ impl AstroTApp {
         if let Some(w) = self.state.windows.iter_mut().find(|w| matches!(w.kind, WindowKind::ScriptRunner(_)))
             && let WindowKind::ScriptRunner(r) = &mut w.kind
         {
-            let target = format!("cd \"{}\"", folder.replace('\\', "/"));
+            let target = format!("cd \"{}\"", astrot_core::paths::native_text(folder));
             r.text =
                 r.text.lines().map(|l| if l.trim() == "cd lights" { target.as_str() } else { l }).collect::<Vec<_>>().join("\n") + "\n";
         }
@@ -2993,7 +2993,7 @@ impl AstroTApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut f.output_dir)
                         .desired_width(ui.available_width() - 40.0)
-                        .hint_text(format!("{}/{STACK_WORKDIR}", crate::l10n::t("(Same as input)"))),
+                        .hint_text(format!("{}{}{STACK_WORKDIR}", crate::l10n::t("(Same as input)"), std::path::MAIN_SEPARATOR)),
                 );
                 if ui.button("...").clicked() {
                     pick = Some("prep_output_dir".into());

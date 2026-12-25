@@ -15,7 +15,7 @@ This page documents the store, the manifest, the commands and the licences.
 | ------------- | ------------------------------------------------------------------- |
 | All           | `$ASTROT_MODELS_DIR`, when the variable is set                      |
 | Linux / macOS | `$XDG_DATA_HOME/AstroT/models`, else `~/.local/share/AstroT/models` |
-| Windows       | `%LOCALAPPDATA%/AstroT/models`                                      |
+| Windows       | `%LOCALAPPDATA%\AstroT\models`                                      |
 
 The layout is one directory per bundle:
 

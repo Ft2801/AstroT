@@ -107,6 +107,70 @@ impl ViewZoom {
     }
 }
 
+/// The zoom and the pan of the preview canvas of the window `id`, kept in the memory of the
+/// interface so the buttons of the dialog reach them (`tstar.view.zoom`, `tstar.view.pan`).
+/// The wheel zooms about the pointer, a drag moves the picture, a double click fits it again and a
+/// zoom set by the buttons is about the centre. `fit` is the scale that shows the whole picture,
+/// `bounds` the limits of the zoom (never above the fit). With `tool` a click or a drag of the left
+/// button belongs to the tool of the canvas, and `pan` is the distance dragged to move the view.
+#[allow(clippy::too_many_arguments)]
+pub fn canvas_view(
+    ui: &egui::Ui,
+    id: u64,
+    resp: &egui::Response,
+    size: Vec2,
+    fit: f32,
+    bounds: (f32, f32),
+    pan: Vec2,
+    tool: bool,
+) -> (f32, Vec2) {
+    let key = |k: &'static str| egui::Id::unique((k, id));
+    let (zoom_key, pan_key, now_key) = (key("tstar.view.zoom"), key("tstar.view.pan"), key("tstar.view.zoom_now"));
+    let area = resp.rect;
+    let double = !tool && resp.hovered() && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+    if double {
+        ui.data_mut(|d| {
+            d.remove::<f32>(zoom_key);
+            d.remove::<Vec2>(pan_key);
+        });
+    }
+    let (low, high) = (bounds.0.min(fit), bounds.1.max(fit));
+    let (set, shift, last) =
+        ui.data(|d| (d.get_temp::<f32>(zoom_key), d.get_temp::<Vec2>(pan_key).unwrap_or_default(), d.get_temp::<f32>(now_key)));
+    let mut set = set.map(|z| z.clamp(low, high));
+    let mut zoom = set.unwrap_or(fit);
+    let mut shift = shift;
+    if let Some(last) = last.filter(|l| *l > 0.0 && set.is_some()) {
+        shift *= zoom / last;
+    }
+    if resp.hovered()
+        && let Some(at) = ui.input(|i| i.pointer.hover_pos())
+    {
+        let factor = wheel_factor(ui);
+        if (factor - 1.0).abs() > 1e-6 {
+            let new = (zoom * factor).clamp(low, high);
+            let centre = area.center() + shift;
+            shift = at + (centre - at) * (new / zoom) - area.center();
+            zoom = new;
+            set = Some(new);
+        }
+    }
+    if !double {
+        shift += pan;
+    }
+    // a strip of the picture always stays on the canvas
+    let reach = ((size * zoom + area.size()) / 2.0 - Vec2::splat(40.0)).max(Vec2::ZERO);
+    shift = shift.clamp(-reach, reach);
+    ui.data_mut(|d| {
+        if let Some(z) = set {
+            d.insert_temp(zoom_key, z);
+        }
+        d.insert_temp(pan_key, shift);
+        d.insert_temp(now_key, zoom);
+    });
+    (zoom, shift)
+}
+
 /// The triangles of a simple polygon (ear clipping), any winding, concave or not.
 pub fn triangulate(pts: &[Pos2]) -> Vec<[usize; 3]> {
     let n = pts.len();
@@ -193,6 +257,59 @@ mod tests {
             let (p, q, r) = (line[*a], line[*b], line[*c]);
             ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)).abs() < 1e-6
         }));
+    }
+
+    /// One frame of a canvas of 400 x 300 with the pointer at `at`.
+    fn canvas_frame(ctx: &egui::Context, at: Pos2, events: Vec<egui::Event>, drag: Vec2) -> (f32, Vec2) {
+        let mut out = (0.0, Vec2::ZERO);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        let mut all = vec![egui::Event::PointerMoved(at)];
+        all.extend(events);
+        let input = egui::RawInput { screen_rect: Some(screen), events: all, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let resp = ui.interact(screen, egui::Id::unique("canvas"), egui::Sense::drag());
+            out = canvas_view(ui, 7, &resp, Vec2::new(800.0, 600.0), 0.5, (0.05, 20.0), drag, false);
+        });
+        output.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn the_wheel_of_a_canvas_zooms_about_the_pointer_and_a_double_click_fits() {
+        let ctx = egui::Context::default();
+        let at = Pos2::new(300.0, 100.0);
+        assert_eq!(canvas_frame(&ctx, at, vec![], Vec2::ZERO), (0.5, Vec2::ZERO));
+        canvas_frame(&ctx, at, vec![], Vec2::ZERO);
+        let wheel = |y: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        let centre = Pos2::new(200.0, 150.0);
+        let under = |zoom: f32, pan: Vec2| (at - centre - pan) / zoom;
+        let (z, p) = canvas_frame(&ctx, at, vec![wheel(1.0), wheel(1.0)], Vec2::ZERO);
+        assert!((z - 0.5 * 1.25 * 1.25).abs() < 1e-5, "{z}");
+        assert!((under(z, p) - under(0.5, Vec2::ZERO)).length() < 1e-2, "{p:?}");
+        // the values of the dialog change: the view stays
+        assert_eq!(canvas_frame(&ctx, at, vec![], Vec2::ZERO), (z, p));
+        assert_eq!(canvas_frame(&ctx, at, vec![], Vec2::new(5.0, -4.0)).1, p + Vec2::new(5.0, -4.0));
+        // a picture dragged away keeps a strip on the canvas
+        let far = canvas_frame(&ctx, at, vec![], Vec2::new(9000.0, 0.0));
+        assert!(far.1.x < (800.0 * z + 400.0) / 2.0 - 39.0, "{far:?}");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut last = far;
+        for _ in 0..2 {
+            canvas_frame(&ctx, at, vec![click(true)], Vec2::ZERO);
+            last = canvas_frame(&ctx, at, vec![click(false)], Vec2::ZERO);
+        }
+        assert_eq!(last, (0.5, Vec2::ZERO));
     }
 
     #[test]

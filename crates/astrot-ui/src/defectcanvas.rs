@@ -26,7 +26,8 @@ use egui::{Pos2, RichText, Stroke, TextureOptions, Vec2};
 use serde_json::Value;
 use std::collections::HashMap;
 
-const CANVAS_HEIGHT: f32 = 260.0;
+/// The longest side of the picture on the canvas: enough of it for a star to be recognised.
+const PROXY_MAX: f32 = 2048.0;
 const MARKER: f32 = 5.0;
 const BG_STRETCH: u8 = 1;
 
@@ -60,23 +61,18 @@ pub fn slots_of(command: &str) -> &'static [Slot] {
 }
 
 /// State of the point canvas of one repair window.
+#[derive(Default)]
 pub struct DefectCanvas {
     /// One entry per slot, in proxy pixels.
     pub points: Vec<Option<[f32; 2]>>,
     /// Slot the next click writes.
     pub active: usize,
-    pub zoom: f32,
     pub undo: Vec<Vec<Option<[f32; 2]>>>,
     init: bool,
     drag: Option<usize>,
-    published: Option<Vec<String>>,
+    /// The points in the parameters as this canvas last left them.
+    seen: Option<Vec<Option<[i64; 2]>>>,
     bg: Option<(egui::TextureHandle, u64, usize)>,
-}
-
-impl Default for DefectCanvas {
-    fn default() -> Self {
-        Self { points: Vec::new(), active: 0, zoom: 1.0, undo: Vec::new(), init: false, drag: None, published: None, bg: None }
-    }
 }
 
 impl std::fmt::Debug for DefectCanvas {
@@ -109,6 +105,21 @@ fn parse_pair(v: Option<&Value>) -> Option<[f32; 2]> {
     Some([a.trim().parse().ok()?, b.trim().parse().ok()?])
 }
 
+/// The points the parameters hold, in image pixels.
+fn points_of(slots: &[Slot], values: &Value) -> Vec<Option<[i64; 2]>> {
+    slots
+        .iter()
+        .map(|s| {
+            if s.pair {
+                parse_pair(values.get(s.key)).map(|p| [p[0].round() as i64, p[1].round() as i64])
+            } else {
+                let of = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0).round() as i64;
+                Some([of("x"), of("y")]).filter(|p| p[0] > 0 || p[1] > 0)
+            }
+        })
+        .collect()
+}
+
 impl crate::app::AstroTApp {
     /// The point section of a repair window: slot buttons, canvas and the hint line.
     pub(crate) fn defect_canvas_ui(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>, command: &str, values: &mut Value) -> bool {
@@ -127,27 +138,19 @@ impl crate::app::AstroTApp {
             return false;
         }
         let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
-        let (pw, ph) = crate::app::AstroTApp::sample_canvas_proxy(w, h);
+        let shrink = (PROXY_MAX / w.max(h) as f32).min(1.0);
+        let (pw, ph) = ((w as f32 * shrink).floor().max(1.0), (h as f32 * shrink).floor().max(1.0));
         let tex = self.defect_canvas_bg(ui, id, doc_id, undo_len, pw, ph);
         let entry = self.defect_canvases.inner.entry(id).or_default();
-        if !entry.init {
-            entry.init = true;
-            entry.points = slots
-                .iter()
-                .map(|s| {
-                    if s.pair {
-                        parse_pair(values.get(s.key)).map(|p| [p[0] * pw / w as f32, p[1] * ph / h as f32])
-                    } else {
-                        let x = values.get("x").and_then(Value::as_f64);
-                        let y = values.get("y").and_then(Value::as_f64);
-                        match (x, y) {
-                            (Some(x), Some(y)) if x > 0.0 || y > 0.0 => Some([x as f32 * pw / w as f32, y as f32 * ph / h as f32]),
-                            _ => None,
-                        }
-                    }
-                })
-                .collect();
-            entry.active = entry.points.iter().position(Option::is_none).unwrap_or(0);
+        // The points follow the numbers under the canvas when they change there.
+        let written = points_of(slots, values);
+        if entry.seen.as_ref() != Some(&written) {
+            entry.points = written.iter().map(|p| p.map(|p| [p[0] as f32 * pw / w as f32, p[1] as f32 * ph / h as f32])).collect();
+            if !entry.init {
+                entry.init = true;
+                entry.active = entry.points.iter().position(Option::is_none).unwrap_or(0);
+            }
+            entry.seen = Some(written);
         }
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -176,24 +179,18 @@ impl crate::app::AstroTApp {
                 entry.active = 0;
                 changed = true;
             }
-            if ui.button(crate::l10n::t("Zoom In")).clicked() {
-                entry.zoom = (entry.zoom * 1.25).min(8.0);
-            }
-            if ui.button(crate::l10n::t("Zoom Out")).clicked() {
-                entry.zoom = (entry.zoom / 1.25).max(0.25);
-            }
-            if ui.button(crate::l10n::t("Fit")).clicked() {
-                entry.zoom = 1.0;
-            }
+            crate::tstar_dialogs::canvas_zoom_buttons(ui, id);
         });
 
-        let avail_w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, CANVAS_HEIGHT), egui::Sense::click_and_drag());
+        let height = if command == "dynpsf" { 400.0 } else { 340.0 };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
-        let fit_zoom = (rect.width() / pw).min(rect.height() / ph);
-        let zoom = (entry.zoom * fit_zoom).max(0.01);
-        let origin = rect.center() - Vec2::new(pw * zoom, ph * zoom) / 2.0;
+        let size = Vec2::new(pw, ph);
+        let fit = (rect.width() / pw).min(rect.height() / ph);
+        let pan = if entry.drag.is_none() && resp.dragged() { resp.drag_delta() } else { Vec2::ZERO };
+        let (zoom, shift) = crate::viewzoom::canvas_view(ui, id, &resp, size, fit, (0.05, 32.0), pan, false);
+        let origin = rect.center() + shift - size * zoom / 2.0;
         let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + (if flip { ph - p[1] } else { p[1] }) * zoom);
         let to_image = |p: Pos2| -> Option<[f32; 2]> {
             let x = (p.x - origin.x) / zoom;
@@ -224,6 +221,10 @@ impl crate::app::AstroTApp {
                 painter.circle_stroke(c, MARKER, if i == active { MARKER_ACTIVE } else { MARKER_STROKE });
             }
         }
+        // The point under the pointer, on the screen.
+        let under = |points: &[Option<[f32; 2]>], at: Pos2| {
+            points.iter().position(|p| p.is_some_and(|p| (to_screen(p) - at).length() <= MARKER + 3.0))
+        };
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
         {
@@ -234,20 +235,19 @@ impl crate::app::AstroTApp {
             changed = true;
         }
         if resp.secondary_clicked()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-            && let Some(i) =
-                entry.points.iter().position(|p| p.is_some_and(|p| (to_screen(p) - Pos2::new(pos[0], pos[1])).length() <= MARKER + 2.0))
+            && let Some(at) = resp.interact_pointer_pos()
+            && let Some(i) = under(&entry.points, at)
         {
             entry.undo.push(entry.points.clone());
             entry.points[i] = None;
             changed = true;
         }
-        if resp.drag_started()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-            && let Some(i) =
-                entry.points.iter().position(|p| p.is_some_and(|p| (to_screen(p) - Pos2::new(pos[0], pos[1])).length() <= MARKER + 2.0))
+        // A press on a point takes it, so the drag that follows moves the point and not the view.
+        if resp.contains_pointer()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && let Some(i) = under(&entry.points, at)
         {
-            entry.active = i;
             entry.drag = Some(i);
         }
         if resp.dragged()
@@ -255,32 +255,28 @@ impl crate::app::AstroTApp {
             && let Some(i) = entry.drag
         {
             entry.points[i] = Some(pos);
+            entry.active = i;
             changed = true;
         }
-        if resp.drag_stopped() {
+        if !ui.input(|i| i.pointer.primary_down()) {
             entry.drag = None;
         }
 
-        // Publish the points in image pixels, on the parameters of the command.
-        let list: Vec<String> = crate::parx::map_collect(&entry.points[..], |p| p.map(pair_text).unwrap_or_default());
-        if changed || entry.published.as_ref() != Some(&list) {
-            entry.published = Some(list.clone());
+        // The points in image pixels, on the parameters of the command.
+        if changed {
             for (i, s) in slots.iter().enumerate() {
-                let Some(p) = entry.points.get(i).copied().flatten() else {
-                    if s.pair {
-                        values[s.key] = Value::String(String::new());
-                    }
-                    continue;
-                };
-                let px = [(p[0] * w as f32 / pw).round().clamp(0.0, w as f32), (p[1] * h as f32 / ph).round().clamp(0.0, h as f32)];
+                let px = entry.points.get(i).copied().flatten().map(|p| {
+                    [(p[0] * w as f32 / pw).round().clamp(0.0, w as f32 - 1.0), (p[1] * h as f32 / ph).round().clamp(0.0, h as f32 - 1.0)]
+                });
                 if s.pair {
-                    values[s.key] = Value::String(pair_text(px));
+                    values[s.key] = Value::String(px.map(pair_text).unwrap_or_default());
                 } else {
+                    let px = px.unwrap_or_default();
                     values["x"] = serde_json::json!(px[0] as i64);
                     values["y"] = serde_json::json!(px[1] as i64);
                 }
             }
-            changed = true;
+            entry.seen = Some(points_of(slots, values));
         }
         let missing: Vec<&str> = slots
             .iter()
@@ -289,7 +285,7 @@ impl crate::app::AstroTApp {
             .map(|(_, s)| crate::l10n::t(s.label))
             .collect();
         let hint = if missing.is_empty() {
-            "Click writes the active point, drag moves it, right click clears it."
+            "Click writes the active point, drag moves it, right click clears it; the wheel zooms and a drag of the image moves the view."
         } else {
             "Points still missing: they have to be written before the tool can run."
         };
@@ -319,7 +315,8 @@ impl crate::app::AstroTApp {
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());
-        let planes: Vec<&[f32]> = doc.image.planes().collect();
+        let shown = crate::viewcolor::on_screen(&doc.image);
+        let planes: Vec<&[f32]> = shown.planes().collect();
         let luts = astrot_engine::tstar_display_luts(BG_STRETCH, &planes);
         let sx = (w as f32 / pw).max(1.0);
         let sy = (h as f32 / ph).max(1.0);

@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use astrot_core::cfmt::fmt_g;
+use astrot_core::paths::native;
 use astrot_core::{Error, Image, Result};
 use astrot_ops::ai_tools::{self, MtfParams};
 use serde_json::{Value, json};
@@ -167,8 +168,31 @@ fn now_millis() -> u128 {
 /// The standard output and the standard error are merged, as the runners of the reference do with
 /// `QProcess::MergedChannels`: every line reaches the console while the tool runs, with no window
 /// of its own, and the lines are returned so that the caller can put them in the log.
+/// The percentage a progress line of an external tool carries (`Working: 8.3%`, `12% finished`,
+/// `Progress: 40 %`), as a fraction.
+fn percentage(line: &str) -> Option<f64> {
+    let at = line.rfind('%')?;
+    // A share in brackets is a figure of the log, `(0.3%)`.
+    if line[at + 1..].starts_with(')') {
+        return None;
+    }
+    let before = line[..at].trim_end();
+    let from =
+        before.rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+    let value = before[from..].parse::<f64>().ok()?;
+    (0.0..=100.0).contains(&value).then_some(value / 100.0)
+}
+
 fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Result<Vec<String>> {
     run_tool_in(None, program, args, timeout_ms, label)
+}
+
+/// The output of a program among the messages of its command, unless the console has printed it
+/// already while the program ran.
+pub(super) fn add_output(messages: &mut Vec<String>, output: Vec<String>) {
+    if !astrot_core::live::active() {
+        messages.extend(output);
+    }
 }
 
 /// [`run_tool`] with the folder the program starts in.
@@ -180,9 +204,19 @@ fn run_tool_in(folder: Option<&Path>, program: &str, args: &[String], timeout_ms
     }
     // no deadline when the time limits of the long operations are removed (core.no_time_limits)
     let deadline = crate::limits::process_limit(Duration::from_millis(timeout_ms)).map(|d| Instant::now() + d);
-    let (status, lines) = super::proc::run_live(cmd, program, label, deadline, || {
-        Error::param(label, format!("{label} process timed out after {} minutes.", timeout_ms / MINUTE))
-    })?;
+    let title = label.to_string();
+    let (status, lines) = super::proc::run_live_watch(
+        cmd,
+        program,
+        label,
+        deadline,
+        || Error::param(label, format!("{label} process timed out after {} minutes.", timeout_ms / MINUTE)),
+        move |line| {
+            if let Some(done) = percentage(line) {
+                astrot_core::live::progress(&title, done);
+            }
+        },
+    )?;
     if !status.success() {
         let tail: String = lines.iter().rev().take(20).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         return Err(Error::param(label, format!("{label} failed (exit code {}).\n\nLog:\n{}", status.code().unwrap_or(-1), tail)));
@@ -416,7 +450,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         Ok((log, bytes))
     };
     let (log, bytes) = run()?;
-    messages.extend(log);
+    add_output(&mut messages, log);
     let c = if bytes.len() == expected_rgb {
         3
     } else if bytes.len() == expected_mono {
@@ -547,7 +581,7 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
         raw_input.to_string_lossy().into_owned(),
     ];
     let log = run_tool(&python, &save_args, MINUTE, "Bridge")?;
-    messages.extend(log);
+    add_output(&mut messages, log);
 
     messages.push("Running GraXpert...".into());
     let raw_result = dir.path().join("result.raw");
@@ -590,7 +624,7 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if let Some(warning) = warning {
         messages.push(warning);
     }
-    messages.extend(log);
+    add_output(&mut messages, log);
     let out = Image::from_interleaved(ow, oh, oc, &out)?;
     let img = e.image_mut()?;
     img.replace_data(ow, oh, oc, out.into_data())?;
@@ -734,7 +768,7 @@ fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if let Some(warning) = warning {
         messages.push(warning);
     }
-    messages.extend(log);
+    add_output(&mut messages, log);
     messages.push(format!("Loaded RAW result: {expected} bytes."));
     let out = Image::from_interleaved(w, h, c, &out)?;
     let img = e.image_mut()?;
@@ -923,7 +957,7 @@ pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> 
     if let Some(warning) = warning {
         messages.push(warning);
     }
-    messages.extend(log.into_iter().filter(|l| !l.starts_with("PROGRESS:")));
+    add_output(&mut messages, log.into_iter().filter(|l| !l.starts_with("PROGRESS:")).collect());
     let (w, h, c) = (out.width(), out.height(), out.channels());
     let img = e.image_mut()?;
     let before = (img.width(), img.height());
@@ -1325,10 +1359,10 @@ pub(crate) fn astap_executable(e: &Engine) -> Option<String> {
     }
     let system: &[&str] = if cfg!(windows) {
         &[
-            "C:/Program Files/astap/astap_cli.exe",
-            "C:/Program Files (x86)/astap/astap_cli.exe",
-            "C:/Program Files/astap/astap.exe",
-            "C:/Program Files (x86)/astap/astap.exe",
+            r"C:\Program Files\astap\astap_cli.exe",
+            r"C:\Program Files (x86)\astap\astap_cli.exe",
+            r"C:\Program Files\astap\astap.exe",
+            r"C:\Program Files (x86)\astap\astap.exe",
         ]
     } else if cfg!(target_os = "macos") {
         &[
@@ -1342,7 +1376,7 @@ pub(crate) fn astap_executable(e: &Engine) -> Option<String> {
         &["/opt/astap/astap_cli", "/opt/astap/astap", "/usr/local/bin/astap_cli", "/usr/local/bin/astap", "/usr/bin/astap"]
     };
     candidates.extend(system.iter().map(PathBuf::from));
-    candidates.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+    candidates.into_iter().find(|p| p.is_file()).map(|p| native(&p).to_string_lossy().into_owned())
 }
 
 /// `AstapSolver::getAstapDatabasePath`: the folder set in the Settings when it holds the
@@ -1370,7 +1404,7 @@ pub(crate) fn astap_database(e: &Engine) -> Option<String> {
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     if cfg!(windows) {
-        candidates.extend(["C:/Program Files/astap", "C:/Program Files (x86)/astap", "C:/ASTAP"].map(PathBuf::from));
+        candidates.extend([r"C:\Program Files\astap", r"C:\Program Files (x86)\astap", r"C:\ASTAP"].map(PathBuf::from));
         if let Some(h) = &home {
             candidates.push(h.join("Documents/ASTAP"));
         }
@@ -1389,7 +1423,7 @@ pub(crate) fn astap_database(e: &Engine) -> Option<String> {
     } else {
         candidates.extend(["/opt/astap", "/usr/share/astap", "/usr/local/share/astap"].map(PathBuf::from));
     }
-    candidates.iter().find_map(|p| usable(p)).map(|p| p.to_string_lossy().into_owned())
+    candidates.iter().find_map(|p| usable(p)).map(|p| native(&p).to_string_lossy().into_owned())
 }
 
 pub(crate) fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -1499,12 +1533,14 @@ pub(crate) fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut solution: Option<PlateSolution> = None;
     for (label, args) in attempts {
         messages.push(format!("ASTAP attempt: {label}"));
+        astrot_core::live::flush(&mut messages);
         let _ = std::fs::remove_file(&ini);
         let _ = std::fs::remove_file(&wcs);
         let mut argv = common.clone();
         argv.extend(args);
         match run_tool(&exe, &argv, ASTAP_TIMEOUT, "ASTAP") {
-            Ok(log) => messages.extend(log),
+            Ok(log) => add_output(&mut messages, log),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(err) => {
                 messages.push(err.to_string());
                 continue;
@@ -1646,6 +1682,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_percentage_of_a_tool_is_read_from_its_lines() {
+        for (line, value) in
+            [("Working: 8.3%", 0.083), ("12% finished", 0.12), ("Progress: 40 %", 0.4), ("Working: 100.0%", 1.0), ("100%|####| 5/5", 1.0)]
+        {
+            assert!(percentage(line).is_some_and(|v| (v - value).abs() < 1e-9), "{line}: {:?}", percentage(line));
+        }
+        for line in ["Done!", "above_one=0 (0%)", "size 250%", "%", "\u{e9}%"] {
+            assert_eq!(percentage(line), None, "{line}");
+        }
+    }
 
     #[test]
     fn rar_auto_default_and_explicit_cpu_are_preserved() {

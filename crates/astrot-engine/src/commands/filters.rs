@@ -2553,6 +2553,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     };
     let invnorm = 1.0 / norm;
     let layer = if channels == 1 { 0 } else { 1 };
+    astrot_core::live::progress("Star synthesis: finding the stars", 0.05);
     let stars = {
         let img = e.image()?;
         let (stars, mut found) = super::stars::peaker_stars(e, img, layer)?;
@@ -2605,7 +2606,12 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     let gaussian = stars[0].profile != astrot_register::Profile::Moffat;
     let avg_beta = if gaussian { 0.0 } else { stars.iter().map(|s| s.beta).sum::<f64>() / stars.len() as f64 };
     let mut drawn = 0usize;
-    for star in &stars {
+    let step = (stars.len() / 100).max(1);
+    for (n, star) in stars.iter().enumerate() {
+        if n % step == 0 {
+            astrot_core::stop::point();
+            astrot_core::live::progress("Star synthesis: drawing the stars", 0.4 + 0.5 * n as f64 / stars.len() as f64);
+        }
         // generate_synthstars: the amplitude, the offsets and the widths are floats.
         let mut lum = star.a as f32;
         if lum < 0.0 {
@@ -2649,6 +2655,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         drawn += 1;
     }
 
+    astrot_core::live::progress("Star synthesis: writing the image", 0.92);
     if channels == 3 {
         // The luminance is brought back under one before the colour is put on it again.
         let lmax = lsynth.iter().copied().fold(1.0f32, |m, v| if v > m { v } else { m });

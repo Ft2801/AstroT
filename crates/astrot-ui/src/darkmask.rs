@@ -30,9 +30,6 @@ use crate::app::AstroTApp;
 /// Longest side of the preview, in pixels: the mask is smooth, so the proxy keeps its shape.
 const PREVIEW_MAX: usize = 480;
 
-/// Display height of the panel.
-const PANEL_HEIGHT: f32 = 220.0;
-
 /// One preview: the texture of the mask, the parameters it was built from and the note shown
 /// under it (the mask of a file, the reason it could not be read).
 #[derive(Default)]
@@ -74,7 +71,7 @@ impl AstroTApp {
     }
 
     /// The darkness mask panel of the dark enhancement window.
-    pub(crate) fn dark_mask_ui(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>, values: &Value) {
+    pub(crate) fn dark_mask_ui(&mut self, ui: &mut egui::Ui, area: egui::Rect, id: u64, target: Option<u64>, values: &Value) {
         let t = crate::theme::PALETTE;
         let Some(doc_id) = target else { return };
         let Some(doc) = self.session.doc(doc_id) else { return };
@@ -102,21 +99,15 @@ impl AstroTApp {
         }
         let top_down = self.session.doc(doc_id).is_none_or(|d| d.image.meta.display_top_down);
         let entry = self.dark_masks.inner.entry(id).or_default();
-        ui.label(
-            egui::RichText::new(
-                crate::l10n::t_dyn(&format!("Darkness mask of the frame, {pw} x {ph} preview (scales {scales}, gamma {gamma:.2})"))
-                    .into_owned(),
-            )
-            .small()
-            .color(t.status_text),
-        );
+        ui.painter().rect_filled(area, 2.0, egui::Color32::BLACK);
         if let Some((tex, _)) = &entry.tex {
-            let scale = (ui.available_width() / pw as f32).min(PANEL_HEIGHT / ph as f32).max(0.05);
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(pw as f32 * scale, ph as f32 * scale), egui::Sense::hover());
+            let scale = (area.width() / pw as f32).min(area.height() / ph as f32).max(0.05);
+            let rect = egui::Rect::from_center_size(area.center(), egui::Vec2::new(pw as f32 * scale, ph as f32 * scale));
             ui.painter().image(tex.id(), rect, crate::theme::image_uv(top_down), egui::Color32::WHITE);
         }
         if let Some(note) = &entry.error {
-            ui.label(egui::RichText::new(crate::l10n::t_dyn(note).into_owned()).small().color(t.status_text));
+            let text = egui::RichText::new(crate::l10n::t_dyn(note).into_owned()).color(t.status_text);
+            ui.put(area.shrink(6.0), egui::Label::new(text).wrap());
         }
     }
 

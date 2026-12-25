@@ -211,11 +211,28 @@ impl Waiting {
     }
 }
 
+/// The file name proposed for an image: its title in the application without the extension it was
+/// opened with, which the format chosen in the dialog replaces, and without what no file name holds.
+pub(crate) fn name_for(title: &str) -> String {
+    let title = title.trim_end_matches('*').trim();
+    let stem = match title.rsplit_once('.') {
+        Some((stem, ext)) if IMAGE_EXT.iter().chain(RAW_EXT).chain(&["fts"]).any(|e| ext.eq_ignore_ascii_case(e)) => stem,
+        _ => title,
+    };
+    let clean: String = stem.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    clean.trim_matches([' ', '.']).to_string()
+}
+
 /// `path` with `ext` appended when it has no extension of its own.
 fn with_extension(path: PathBuf, ext: &str) -> String {
     let mut path = path;
-    if path.extension().is_none() {
-        path.set_extension(ext);
+    // `M42 1.5h` has a dot but no extension
+    let own = path.extension().is_some_and(|e| {
+        let e = e.to_string_lossy();
+        !e.contains(' ') && !e.starts_with(|c: char| c.is_ascii_digit())
+    });
+    if !own {
+        path.as_mut_os_string().push(format!(".{ext}"));
     }
     path.to_string_lossy().into_owned()
 }
@@ -237,7 +254,7 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Show
                 .filter(t("All Files"), &["*"])
         }
         BrowserMode::Save => {
-            let mut spec = Spec::new(Kind::Save, title, dir, "").extension(SAVE_FILTERS[0].1[0]);
+            let mut spec = Spec::new(Kind::Save, title, dir, name).extension(SAVE_FILTERS[0].1[0]);
             for (label, exts) in SAVE_FILTERS {
                 spec = spec.filter(label, exts);
             }
@@ -283,6 +300,20 @@ mod tests {
         assert!(fits.ends_with("m42.fits"), "{fits}");
         let kept = with_extension(PathBuf::from("m42.tif"), "fits");
         assert!(kept.ends_with("m42.tif"), "{kept}");
+        assert!(with_extension(PathBuf::from("M42 1.5h"), "fits").ends_with("M42 1.5h.fits"));
+    }
+
+    #[test]
+    fn an_image_is_saved_under_its_name() {
+        for (title, name) in [
+            ("M42.fit*", "M42"),
+            ("NGC 7000_stretched", "NGC 7000_stretched"),
+            ("Orion.CR3", "Orion"),
+            ("M42 1.5h", "M42 1.5h"),
+            ("Ha/OIII: mix", "Ha_OIII_ mix"),
+        ] {
+            assert_eq!(name_for(title), name);
+        }
     }
 
     #[test]

@@ -121,11 +121,20 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
     let mut in_data = false;
     let mut in_property: Option<(String, String)> = None;
     let mut embedded_text = String::new();
+    // An `inline` block keeps its data as the text of its own element: the image, or its profile.
+    let mut in_icc = false;
+    let mut inline_text = String::new();
+    let mut icc_text = String::new();
+    // How deep the reader is inside the image.
+    let mut depth = 0usize;
     loop {
         let ev = reader.read_event().map_err(|e| Error::format(FMT, format!("XML: {e}")))?;
         match ev {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let is_empty = matches!(ev, Event::Empty(_));
+                if current.is_some() && !is_empty {
+                    depth += 1;
+                }
                 let name = e.local_name();
                 match name.as_ref() {
                     b"Image" if current.is_none() => {
@@ -188,6 +197,8 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                     }
                     b"ICCProfile" => {
                         if let Some(img) = current.as_mut() {
+                            in_icc = !is_empty;
+                            icc_text.clear();
                             img.icc = Some(BlockRef {
                                 location: attr(e, "location").unwrap_or_default(),
                                 compression: attr(e, "compression"),
@@ -208,26 +219,46 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                     embedded_text.push_str(&s);
                 } else if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
                     img.properties.push((id, ty, s.trim().to_string()));
+                } else if in_icc {
+                    icc_text.push_str(&s);
+                } else if current.is_some() && depth == 0 {
+                    inline_text.push_str(&s);
                 }
             }
-            Event::End(ref e) => match e.local_name().as_ref() {
-                b"Data" => {
-                    in_data = false;
-                    if let Some(img) = current.as_mut()
-                        && img.block.location.starts_with("embedded")
-                        && img.block.embedded.is_none()
-                    {
-                        img.block.embedded = Some(std::mem::take(&mut embedded_text));
+            Event::End(ref e) => {
+                match e.local_name().as_ref() {
+                    b"Data" => {
+                        in_data = false;
+                        if in_icc {
+                            icc_text = std::mem::take(&mut embedded_text);
+                        } else if let Some(img) = current.as_mut()
+                            && img.block.location.starts_with("embedded")
+                            && img.block.embedded.is_none()
+                        {
+                            img.block.embedded = Some(std::mem::take(&mut embedded_text));
+                        }
                     }
-                }
-                b"Property" => {
-                    if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
-                        img.properties.push((id, ty, String::new()));
+                    b"Property" => {
+                        if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
+                            img.properties.push((id, ty, String::new()));
+                        }
                     }
+                    b"ICCProfile" => {
+                        in_icc = false;
+                        if let Some(icc) = current.as_mut().and_then(|img| img.icc.as_mut()) {
+                            icc.embedded = Some(std::mem::take(&mut icc_text));
+                        }
+                    }
+                    b"Image" if current.is_some() && depth == 0 => {
+                        if let Some(img) = current.as_mut().filter(|img| img.block.location.starts_with("inline")) {
+                            img.block.embedded = Some(std::mem::take(&mut inline_text));
+                        }
+                        break;
+                    }
+                    _ => {}
                 }
-                b"Image" if current.is_some() => break,
-                _ => {}
-            },
+                depth = depth.saturating_sub(1);
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -353,8 +384,9 @@ fn load_block(file: &[u8], block: &BlockRef, max_out: usize) -> Result<Vec<u8>> 
         }
         Some("inline") => {
             let enc = parts.get(1).copied().unwrap_or("base64");
-            let text = parts.get(2..).map(|p| p.join(":")).unwrap_or_default();
-            decode_text(enc, &text)?
+            // The text of the element holds the data; some writers put it in the location itself.
+            let text = parts.get(2..).map(|p| p.join(":")).filter(|t| !t.is_empty());
+            decode_text(enc, text.as_deref().or(block.embedded.as_deref()).unwrap_or(""))?
         }
         Some("embedded") => decode_text("base64", block.embedded.as_deref().unwrap_or(""))?,
         _ => return Err(Error::unsupported("read XISF", format!("data location `{}`", block.location))),
@@ -430,7 +462,7 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     let mut img = Image::from_planar(hdr.width, hdr.height, hdr.channels, samples)?;
     let mut meta = Metadata { cards: hdr.cards, xisf_properties: hdr.properties, source_format: Some(fmt), ..Default::default() };
     if let Some(icc) = &hdr.icc {
-        meta.icc_profile = load_block(file, icc, 64 << 20).ok();
+        meta.icc_profile = load_block(file, icc, 64 << 20).ok().filter(|p| !p.is_empty());
     }
     meta.xisf_properties.push(("AstroT:ColorSpace".into(), "String".into(), hdr.color_space));
     img.meta = meta;
@@ -536,6 +568,10 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     for (id, ty, v) in img.meta.xisf_properties.iter().filter(|(id, _, v)| !id.starts_with("AstroT:") && v != "<data block>") {
         body.push_str(&format!("<Property id=\"{}\" type=\"{}\" value=\"{}\"/>\n", xml_escape(id), xml_escape(ty), xml_escape(v)));
     }
+    if let Some(icc) = img.meta.icc_profile.as_deref().filter(|p| !p.is_empty()) {
+        let text = base64::engine::general_purpose::STANDARD.encode(icc);
+        body.push_str(&format!("<ICCProfile location=\"inline:base64\">{text}</ICCProfile>\n"));
+    }
     let render = |pos: usize| -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\" \
@@ -617,6 +653,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The profile and the pixels of an `inline` block are the text of their element.
+    #[test]
+    fn inline_blocks_are_read_from_the_text_of_their_element() {
+        let xml = "<xisf><Image geometry=\"2:1:1\" sampleFormat=\"UInt8\" colorSpace=\"Gray\" location=\"inline:base64\">\
+                   <ICCProfile location=\"inline:base64\">AQID\nBA==</ICCProfile>AP8=</Image></xisf>";
+        let file = |xml: &str| {
+            let mut file = Vec::from(&SIGNATURE[..]);
+            file.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+            file.extend_from_slice(&[0; 4]);
+            file.extend_from_slice(xml.as_bytes());
+            file
+        };
+        let img = read_image_bytes(&file(xml), 0).unwrap();
+        assert_eq!(img.data(), &[0.0, 1.0]);
+        assert_eq!(img.meta.icc_profile.as_deref(), Some(&[1u8, 2, 3, 4][..]));
+        // Written again, the profile is still there; an empty one counts as none.
+        let bytes = write_image_bytes(&img, SampleFormat::F32, WriteOptions { codec: Codec::Zlib, shuffle: true }).unwrap();
+        assert_eq!(read_image_bytes(&bytes, 0).unwrap().meta.icc_profile, img.meta.icc_profile);
+        let empty = file(&xml.replace("AQID\nBA==", ""));
+        assert!(read_image_bytes(&empty, 0).unwrap().meta.icc_profile.is_none());
     }
 
     #[test]

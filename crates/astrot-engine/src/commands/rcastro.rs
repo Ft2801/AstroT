@@ -683,7 +683,7 @@ fn exec_management(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let flag = if pref_bool(e, "rcastro.uses_device_flag", true) { "--device" } else { "--engine" };
         let (code, mut lines) = spawn_capture(&exe, &["--no-banner".to_string(), flag.to_string()], Path::new("."), PROBE_TIMEOUT)?;
         messages.push(format!("RCAstro device list exit code {code}"));
-        messages.append(&mut lines);
+        super::ai_ops::add_output(&mut messages, std::mem::take(&mut lines));
         return Ok(Outcome { messages, data: None });
     }
 
@@ -692,7 +692,7 @@ fn exec_management(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let mut args = vec!["--no-banner".into(), "download-models".into()];
         args.extend(host_args(e));
         let (code, mut lines) = spawn_capture(&exe, &args, Path::new("."), RUN_TIMEOUT)?;
-        messages.append(&mut lines);
+        super::ai_ops::add_output(&mut messages, std::mem::take(&mut lines));
         if code != 0 {
             return Err(Error::param("rcastro", format!("The download of the RCAstro models failed (exit code {code}): see the Console.")));
         }
@@ -707,7 +707,7 @@ fn exec_management(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let cwd = Path::new(&exe).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         let (code, mut lines) = spawn_capture(&exe, &args, &cwd, RUN_TIMEOUT)?;
         messages.push(format!("Upgrade exit code {code}"));
-        messages.append(&mut lines);
+        super::ai_ops::add_output(&mut messages, std::mem::take(&mut lines));
         return Ok(Outcome { messages, data: Some(json!({ "exit": code })) });
     }
 

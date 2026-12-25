@@ -228,6 +228,8 @@ pub(crate) fn mask_aware(name: &str) -> bool {
     masks::MASK_AWARE.contains(&name)
 }
 
+pub use masks::limited_by_mask;
+
 /// `blend_fits_with_mask` on the engine frame: see [`masks::blend_processed`].
 pub(crate) fn blend_processed(e: &mut crate::Engine, original: &[Vec<f32>], byte_depth: bool) {
     masks::blend_processed(e, original, byte_depth)

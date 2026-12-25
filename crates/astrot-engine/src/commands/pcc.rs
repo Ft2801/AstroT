@@ -183,32 +183,6 @@ fn say(line: &str) {
     astrot_core::live::log(line);
 }
 
-/// The Gaia stars the colour calibrations of `img` ask with their usual options, downloaded ahead:
-/// what to run on another thread, once the image is solved. The calibrations then find them on
-/// the disk.
-pub(crate) fn stars_ahead(img: &Image) -> Option<impl FnOnce() + Send + use<>> {
-    if img.channels() < 3 {
-        return None;
-    }
-    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)?;
-    let (w, h) = (img.width() as f64, img.height() as f64);
-    let centre = wcs.pixel_to_world([w / 2.0, h / 2.0])?;
-    let p = parse(&[]).ok().and_then(|v| de::<PccParams>(&v).ok())?;
-    let table = astrot_net::table(&p.catalog)?;
-    let limit =
-        |radius: f64, stars: usize| super::catalogue::compute_mag_limit_from_position_and_fov(centre[0], centre[1], radius * 2.0, stars);
-    let pcc = (p.radius, limit(p.radius, p.max * 3).min(20.0), p.max);
-    let scale = wcs.pixel_scale();
-    let radius = (scale[0].abs() + scale[1].abs()) * 0.5 * w.hypot(h) * 0.5 / 3600.0;
-    let count = super::catalogue::BRIGHTEST_STARS * 2;
-    let spcc = (radius.max(0.001), limit(radius, count).min(17.6), count);
-    Some(move || {
-        for (radius, limit, max) in [pcc, spcc] {
-            let _ = super::catalogue::stars_of_cone(true, table, centre, radius, limit, max);
-        }
-    })
-}
-
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PccParams = de(v)?;
     let (w, h, planes, wcs) = {

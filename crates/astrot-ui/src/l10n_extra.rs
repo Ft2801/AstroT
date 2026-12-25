@@ -2262,6 +2262,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Classic", "Classica", "Clásica", "Classique", "Klassisch"),
     ("Classical Denoise", "Riduzione rumore classica", "Reducción de ruido clásica", "Débruitage classique", "Klassische Entrauschung"),
+    ("Classical Filters", "Filtri classici", "Filtros clásicos", "Filtres classiques", "Klassische Filter"),
     (
         "Clear aperture of the telescope in millimetres, zero for the header.",
         "Apertura libera del telescopio in millimetri, zero per l'header.",
@@ -2302,11 +2303,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Klicken Sie auf den Stern eines Werkzeugs, um es hier zu behalten",
     ),
     (
-        "Click writes the active point, drag moves it, right click clears it.",
-        "Il clic scrive il punto attivo, il trascinamento lo sposta, il clic destro lo cancella.",
-        "El clic escribe el punto activo, arrastrar lo mueve y el clic derecho lo borra.",
-        "Le clic écrit le point actif, le glisser le déplace, le clic droit l'efface.",
-        "Klicken setzt den aktiven Punkt, Ziehen verschiebt ihn, Rechtsklick löscht ihn.",
+        "Click writes the active point, drag moves it, right click clears it; the wheel zooms and a drag of the image moves the view.",
+        "Il clic scrive il punto attivo, il trascinamento lo sposta, il clic destro lo cancella; la rotellina ingrandisce e trascinando l'immagine si sposta la vista.",
+        "El clic escribe el punto activo, arrastrar lo mueve y el clic derecho lo borra; la rueda amplía y arrastrar la imagen mueve la vista.",
+        "Le clic écrit le point actif, le glisser le déplace, le clic droit l'efface ; la molette zoome et le glisser de l'image déplace la vue.",
+        "Klicken setzt den aktiven Punkt, Ziehen verschiebt ihn, Rechtsklick löscht ihn; das Mausrad zoomt und das Ziehen des Bildes verschiebt die Ansicht.",
     ),
     (
         "Close AstroT, then start the installer. The downloaded file stays in the folder shown above.",
@@ -5674,6 +5675,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Grenze für Werte, die dunkler sind als die anderen: Eine kleinere Zahl verwirft mehr davon",
     ),
     (
+        "Limit the curve to a luminance range",
+        "Limita la curva a un intervallo di luminanza",
+        "Limitar la curva a un intervalo de luminancia",
+        "Limiter la courbe à une plage de luminance",
+        "Kurve auf einen Luminanzbereich begrenzen",
+    ),
+    (
         "Line %1 (%2) mixing strength Q:",
         "Forza di miscelazione Q riga %1 (%2):",
         "Fuerza de mezcla Q línea %1 (%2):",
@@ -5978,6 +5986,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("LP", "LP", "LP", "LP", "LP"),
     ("Luma:", "Luma:", "Luma:", "Luma :", "Luma:"),
+    ("Luminance (Lab L)", "Luminanza (Lab L)", "Luminancia (Lab L)", "Luminance (Lab L)", "Luminanz (Lab L)"),
     (
         "Luminance (Lab L) Curve",
         "Curva Luminanza (L di Lab)",
@@ -6010,6 +6019,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Stärke der Luminanzrauschreduzierung.",
     ),
     ("Luminance Floor", "Pavimento di luminanza", "Suelo de luminancia", "Plancher de luminance", "Luminanzuntergrenze"),
+    ("Luminance Range", "Intervallo di luminanza", "Intervalo de luminancia", "Plage de luminance", "Luminanzbereich"),
     (
         "Luminance threshold for stars.",
         "Soglia di luminanza per le stelle.",
@@ -8126,6 +8136,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Protège les étoiles détectées par findstar et adapte le seuil au seeing local.",
         "Schützt die von findstar erkannten Sterne und passt die Schwelle an das lokale Seeing an.",
     ),
+    ("Pseudo Surface", "Pseudo superficie", "Pseudosuperficie", "Pseudo-surface", "Pseudo-Oberfläche"),
     (
         "Pseudo surface: gamma of the height map",
         "Pseudo superficie: gamma della mappa delle altezze",
@@ -8817,6 +8828,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Bord extérieur des anneaux (x r) :",
         "Außenrand der Ringe (x r):",
     ),
+    ("Rings and Galaxy", "Anelli e galassia", "Anillos y galaxia", "Anneaux et galaxie", "Ringe und Galaxie"),
     ("RMS offset", "Spostamento RMS", "Desplazamiento RMS", "Décalage RMS", "RMS-Versatz"),
     ("RMS offset: %1", "Spostamento RMS: %1", "Desplazamiento RMS: %1", "Décalage RMS : %1", "RMS-Versatz: %1"),
     ("RMS residual", "Residuo RMS", "Residuo RMS", "Résidu RMS", "RMS-Residuum"),
@@ -8963,6 +8975,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Größe des Stichprobenfelds in Pixeln.",
     ),
     ("Saturated Stars:", "Stelle sature:", "Estrellas saturadas:", "Étoiles saturées :", "Gesättigte Sterne:"),
+    ("Saturation (HSV)", "Saturazione (HSV)", "Saturación (HSV)", "Saturation (HSV)", "Sättigung (HSV)"),
     ("Saturation (HSV) Curve", "Curva Saturazione (HSV)", "Curva Saturación (HSV)", "Courbe Saturation (HSV)", "Kurve Sättigung (HSV)"),
     (
         "Saturation (HSV) Luminance Range",
@@ -9006,6 +9019,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Saturation : trois modèles de la suite derrière un sélecteur, un noyau chacun",
         "Sättigung: drei Modelle der Suite hinter einem Auswähler, je ein Kern",
     ),
+    ("Saturn", "Saturno", "Saturno", "Saturne", "Saturn"),
     (
         "Saturn: draw the rings in front of and behind the disc",
         "Saturno: disegna gli anelli davanti e dietro il disco",
@@ -10239,6 +10253,27 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Synthèse d'étoiles (création du masque d'étoiles complet) : traitement...",
         "Sternsynthese (Erstellung der vollständigen Sternmaske): Verarbeitung...",
     ),
+    (
+        "Star synthesis: drawing the stars",
+        "Sintesi stellare: disegno delle stelle",
+        "Síntesis estelar: dibujo de las estrellas",
+        "Synthèse stellaire : dessin des étoiles",
+        "Sternsynthese: Zeichnen der Sterne",
+    ),
+    (
+        "Star synthesis: finding the stars",
+        "Sintesi stellare: ricerca delle stelle",
+        "Síntesis estelar: búsqueda de las estrellas",
+        "Synthèse stellaire : recherche des étoiles",
+        "Sternsynthese: Suche der Sterne",
+    ),
+    (
+        "Star synthesis: writing the image",
+        "Sintesi stellare: scrittura dell'immagine",
+        "Síntesis estelar: escritura de la imagen",
+        "Synthèse stellaire : écriture de l'image",
+        "Sternsynthese: Schreiben des Bildes",
+    ),
     ("Star-Based", "Basato sulle stelle", "Basado en estrellas", "Basé sur les étoiles", "Sternbasiert"),
     (
         "Star-Based: the median detected star becomes grey; Manual: the gains below; Auto: the grey-world estimate",
@@ -10247,6 +10282,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Basé sur les étoiles : l'étoile médiane détectée devient grise ; Manuel : les gains ci-dessous ; Auto : l'estimation grey-world",
         "Sternbasiert: der mittlere erkannte Stern wird grau; Manuell: die Verstärkungen unten; Auto: die Grey-World-Schätzung",
     ),
+    ("Starfield", "Campo stellare", "Campo de estrellas", "Champ d'étoiles", "Sternfeld"),
     ("STARID:", "STARID:", "STARID:", "STARID :", "STARID:"),
     ("Starless Base", "Base senza stelle", "Base sin estrellas", "Base sans étoiles", "Sternlose Basis"),
     ("Stars and PSF", "Stelle e PSF", "Estrellas y PSF", "Étoiles et PSF", "Sterne und PSF"),
@@ -13051,4 +13087,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2500;
+pub(crate) const EXTRA_LEN: usize = 2512;

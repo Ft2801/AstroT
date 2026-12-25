@@ -231,7 +231,7 @@ impl AstroTApp {
             BrowserMode::ProjectOpen => {
                 // `openWorkspaceProject`: the folder of the project becomes the working folder.
                 if let Some(dir) = Path::new(&path).parent().filter(|d| d.is_dir()) {
-                    self.session.engine.cwd = dir.to_path_buf();
+                    self.session.engine.cwd = astrot_core::paths::native(dir);
                 }
                 self.project_close_all(ProjectStep::OpenFile(path), self.state.image_windows());
             }
@@ -241,7 +241,7 @@ impl AstroTApp {
                     file.set_extension("astrotproj");
                 }
                 if let Some(dir) = file.parent().filter(|d| d.is_dir()) {
-                    self.session.engine.cwd = dir.to_path_buf();
+                    self.session.engine.cwd = astrot_core::paths::native(dir);
                 }
                 let after = self.project_after_save.take();
                 self.project_save_to(&file, after);

@@ -183,10 +183,11 @@ impl crate::app::AstroTApp {
             painter.circle_stroke(c, MARKER, if entry.selected == Some(i) { MARKER_SELECTED } else { MARKER_STROKE });
         }
         if resp.clicked()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
+            && let Some(at) = resp.interact_pointer_pos()
+            && let Some(pos) = to_image(at)
         {
             // A click on a marker selects it, a click anywhere else adds a sample there.
-            let hit = entry.points.iter().position(|p| (to_screen(*p) - Pos2::new(pos[0], pos[1])).length() <= MARKER + 2.0);
+            let hit = entry.points.iter().position(|p| (to_screen(*p) - at).length() <= MARKER + 3.0);
             match hit {
                 Some(i) => entry.selected = Some(i),
                 None => {
@@ -197,16 +198,17 @@ impl crate::app::AstroTApp {
             }
         }
         if resp.secondary_clicked()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-            && let Some(i) = entry.points.iter().position(|p| (to_screen(*p) - Pos2::new(pos[0], pos[1])).length() <= MARKER + 2.0)
+            && let Some(at) = resp.interact_pointer_pos()
+            && let Some(i) = entry.points.iter().position(|p| (to_screen(*p) - at).length() <= MARKER + 3.0)
         {
             entry.points.remove(i);
             entry.selected = None;
             changed = true;
         }
         if resp.drag_started()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-            && let Some(i) = entry.points.iter().position(|p| (to_screen(*p) - Pos2::new(pos[0], pos[1])).length() <= MARKER + 2.0)
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && let Some(pos) = to_image(at)
+            && let Some(i) = entry.points.iter().position(|p| (to_screen(*p) - at).length() <= MARKER + 3.0)
         {
             entry.selected = Some(i);
             entry.drag = Some((i, [entry.points[i][0] - pos[0], entry.points[i][1] - pos[1]]));
@@ -300,7 +302,8 @@ impl crate::app::AstroTApp {
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());
-        let planes: Vec<&[f32]> = doc.image.planes().collect();
+        let shown = crate::viewcolor::on_screen(&doc.image);
+        let planes: Vec<&[f32]> = shown.planes().collect();
         let luts = astrot_engine::tstar_display_luts(BG_STRETCH, &planes);
         let sx = (w as f32 / pw).max(1.0);
         let sy = (h as f32 / ph).max(1.0);

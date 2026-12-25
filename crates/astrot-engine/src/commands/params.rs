@@ -1907,13 +1907,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 key: "mode",
                 label: "Color mode",
                 kind: ParamKind::Choice {
-                    options: &[
-                        ("chroma", "Chroma (keeps the luminance)"),
-                        (
-                            "saturation",
-                            "-mode={mode} -amount={amount} -bgfactor={bgfactor} -huecenter={huecenter} -huewidth={huewidth} -huesmooth={huesmooth} -huerange={huerange} -range={range} -strength={strength} -chromamode={chromamode} -curve={curve}",
-                        ),
-                    ],
+                    options: &[("chroma", "Chroma (keeps the luminance)"), ("saturation", "Saturation (HSV)")],
                     default: "chroma",
                 },
                 tooltip: "Where the color adjustment is applied.",

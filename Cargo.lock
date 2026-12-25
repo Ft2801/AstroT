@@ -174,7 +174,7 @@ checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "astrot-app"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-engine",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-background"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-cv",
  "astrot-gsl",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-calib"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-cli"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-engine",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-color"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-cv",
  "astrot-demosaic",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-par",
  "chrono",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-cv"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-par",
  "libm",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-demosaic"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-par",
  "rayon",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-engine"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-background",
  "astrot-calib",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-expr"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-cv",
  "astrot-par",
@@ -319,14 +319,14 @@ dependencies = [
 
 [[package]]
 name = "astrot-fftw"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "astrot-filters"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-par",
  "astrot-stats",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-fits"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-par",
@@ -346,11 +346,11 @@ dependencies = [
 
 [[package]]
 name = "astrot-gsl"
-version = "1.2.0"
+version = "1.2.1"
 
 [[package]]
 name = "astrot-io"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "archmage",
  "archmage-macros",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-lcmsff"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "cc",
  "lcms2-sys",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-net"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "serde_json",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-ops"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-cv",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-par"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "multiversion",
  "rayon",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-register"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-cv",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-seq"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stack"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-fits",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stats"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-par",
  "rayon",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-stretch"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "astrot-par",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-color",
  "astrot-core",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "astrot-xisf"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "astrot-core",
  "base64",
@@ -5580,7 +5580,7 @@ checksum = "0637d3a5566a82fa5214bae89087bc8c9fb94cd8e8a3c07feb691bb8d9c632db"
 
 [[package]]
 name = "xtask"
-version = "1.2.0"
+version = "1.2.1"
 
 [[package]]
 name = "yoke"

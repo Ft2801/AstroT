@@ -148,7 +148,10 @@ impl AstroTApp {
                 self.continuum_job = None;
                 self.session.restore_engine(engine);
                 self.live_progress = None;
-                self.continuum_done(ctx, window, made);
+                // nothing is shown of a tool whose window was closed
+                if self.state.window(window).is_some() {
+                    self.continuum_done(ctx, window, made);
+                }
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(TryRecvError::Disconnected) => {
@@ -196,9 +199,11 @@ mod tests {
         };
         let pass = |starless| Pass { name: "Ha", starless, nb: frame(), cont: frame(), params: json!({ "q": 0.8 }) };
         let mut app = AstroTApp::new();
+        let _one = crate::linejobs::one_operation();
         app.background_jobs = true;
         let ctx = egui::Context::default();
-        app.start_continuum(&ctx, 7, vec![pass(false), pass(true)]);
+        let window = app.state.add_window("tool", crate::state::WindowKind::About, [300.0, 200.0]);
+        app.start_continuum(&ctx, window, vec![pass(false), pass(true)]);
         assert!(app.engine_busy(), "the engine is on the worker thread");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.engine_busy() && std::time::Instant::now() < deadline {

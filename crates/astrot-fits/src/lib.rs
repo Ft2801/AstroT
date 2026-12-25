@@ -610,14 +610,14 @@ pub fn read_icc_profile_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let len = hdu.data_len.min(bytes.len().saturating_sub(hdu.data_offset));
-    bytes.get(hdu.data_offset..hdu.data_offset + len).map(<[u8]>::to_vec)
+    bytes.get(hdu.data_offset..hdu.data_offset + len).filter(|p| !p.is_empty()).map(<[u8]>::to_vec)
 }
 
 /// The ICC profile as the extension the engine appends to a FITS file: an `IMAGE` HDU of unsigned
-/// bytes, one axis, named `ICCProfile`.
+/// bytes, one axis, named `ICCProfile`. Nothing for an empty profile: the image is saved without.
 pub fn icc_extension_bytes(profile: &[u8]) -> Result<Vec<u8>> {
     if profile.is_empty() {
-        return Err(Error::param("ICC profile", "an empty profile cannot be written"));
+        return Ok(Vec::new());
     }
     let int = |v: i64| CardValue::Int(v);
     let cards: Vec<Card> = vec![

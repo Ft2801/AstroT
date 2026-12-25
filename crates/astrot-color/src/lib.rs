@@ -44,6 +44,7 @@ pub mod icc;
 pub mod libm_cr;
 pub mod multiscale;
 pub mod narrowband;
+pub mod screen;
 use astrot_par as parx;
 pub mod runners;
 pub mod wavescale;

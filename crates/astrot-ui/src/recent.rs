@@ -46,7 +46,11 @@ impl Recent {
         if cfg!(test) {
             return Self::default();
         }
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut kept: Self = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        for path in kept.images.iter_mut().chain(&mut kept.projects) {
+            *path = astrot_core::paths::native_text(path);
+        }
+        kept
     }
 
     fn save(&self) {
@@ -73,12 +77,12 @@ impl Recent {
     }
 
     pub(crate) fn add_image(&mut self, path: &Path) {
-        Self::push(&mut self.images, path);
+        Self::push(&mut self.images, &astrot_core::paths::native(path));
         self.save();
     }
 
     pub(crate) fn add_project(&mut self, path: &Path) {
-        Self::push(&mut self.projects, path);
+        Self::push(&mut self.projects, &astrot_core::paths::native(path));
         self.save();
     }
 

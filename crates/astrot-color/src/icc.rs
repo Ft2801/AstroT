@@ -131,9 +131,11 @@ pub fn builtin_for_mono(name: &str) -> Option<Profile> {
 
 /// The grey profiles of the reference: `graysrgb`, `grayrec2020` and `graylinear`.
 /// Whether two RGB profiles describe the same colour space: a grid of 125 colours goes through
-/// the transform from one to the other and comes back within a thousandth. This compares the
+/// the transform from one to the other and comes back within a hundredth. This compares the
 /// colorimetry (primaries, white point, tone curves), whatever the names, versions or tags of the
-/// profiles: two sRGB profiles written by different programs are the same space.
+/// profiles: two sRGB profiles written by different programs are the same space. Their rounded
+/// primaries and curves alone are worth some thousandths near black, where the sRGB curve is steep;
+/// two spaces really different are several hundredths apart.
 pub fn same_space(a: &Profile, b: &Profile) -> bool {
     let levels = [0.0f32, 0.05, 0.25, 0.6, 1.0];
     let mut data = Vec::with_capacity(125 * 3);
@@ -148,7 +150,7 @@ pub fn same_space(a: &Profile, b: &Profile) -> bool {
     if convert_rgb(&mut data, a, b, Intent::RelativeColorimetric).is_err() {
         return false;
     }
-    data.iter().zip(&original).all(|(x, y)| (x - y).abs() < 1e-3)
+    data.iter().zip(&original).all(|(x, y)| (x - y).abs() < 1e-2)
 }
 
 pub fn builtin_gray(name: &str) -> Option<Profile> {
@@ -291,9 +293,78 @@ fn transform_formats<T: Copy + Send + lcms2::Pod>(
     Ok(())
 }
 
+/// [`convert`] with the curves worked out by their formula for each sample. The fast transforms read them
+/// from a table: under its first step, where a linear image of faint stars keeps most of its
+/// samples, a power curve comes out wrong.
+pub fn convert_exact(data: &mut [f32], channels: usize, source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
+    match channels {
+        3 => {
+            let pixels = data.len() / 3;
+            let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
+            transform_exact(&mut triples, source, target, PixelFormat::RGB_FLT, rendering)?;
+            scatter_planes(data, &triples);
+            Ok(())
+        }
+        1 => transform_exact(data, source, target, PixelFormat::GRAY_FLT, rendering),
+        _ => Err(format!("a {channels} channel image cannot be converted")),
+    }
+}
+
+/// The transform of [`convert_exact`], in a context of its own, where the fast transforms are not
+/// installed, and shared by every core.
+fn transform_exact<T: Copy + Send + lcms2::Pod>(
+    pixels: &mut [T],
+    source: &Profile,
+    target: &Profile,
+    format: PixelFormat,
+    rendering: Intent,
+) -> Result<(), String> {
+    let ctx = lcms2::ThreadContext::new();
+    let failed = |e: lcms2::Error| format!("the colour transform could not be created: {e}");
+    let open = |p: &Profile| lcms2::Profile::new_icc_context(&ctx, &p.icc().map_err(failed)?).map_err(failed);
+    let (from, to) = (open(source)?, open(target)?);
+    let flags = Flags::NO_CACHE | Flags::NO_OPTIMIZE;
+    let transform: Transform<T, T, lcms2::ThreadContext, lcms2::DisallowCache> =
+        Transform::new_flags_context(&ctx, &from, format, &to, format, rendering, flags).map_err(failed)?;
+    crate::parx::chunks_mut(pixels, 1 << 16, |block| transform.transform_in_place(block));
+    Ok(())
+}
+
 /// Open a profile from the bytes of an ICC file.
 pub fn from_bytes(bytes: &[u8]) -> Option<Profile> {
     Profile::new_icc(bytes).ok()
+}
+
+/// The same colour space with exact curves. Many files carry an sRGB profile whose curve is a
+/// table of 16-bit numbers: in the few values just above black, where a linear image keeps nearly
+/// all its data, a conversion through it leaves only some steps. The built-in profile of the
+/// same space has the formula instead.
+pub fn precise(profile: Profile) -> Profile {
+    if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
+        return profile;
+    }
+    ["srgb", "srgblinear", "adobergb", "prophotorgb", "rec2020", "rec2020linear"]
+        .into_iter()
+        .filter_map(builtin)
+        .find(|known| same_space(&profile, known))
+        .unwrap_or(profile)
+}
+
+/// Whether the bytes of a profile describe an image of `channels` planes: RGB for three, grey for one.
+pub fn describes(bytes: &[u8], channels: usize) -> bool {
+    let space: &[u8] = if channels == 1 { b"GRAY" } else { b"RGB " };
+    bytes.get(36..40) == Some(b"acsp") && bytes.get(16..20) == Some(space)
+}
+
+/// The profile an image of `channels` planes without one takes in the workspace `name`: the
+/// profile itself for a colour image, its grey counterpart for a mono one.
+pub fn default_bytes(name: &str, channels: usize) -> Option<Vec<u8>> {
+    let profile = match channels {
+        1 => builtin_for_mono(name).or_else(|| builtin_gray("graysrgb")),
+        3 => builtin(name),
+        _ => None,
+    };
+    to_bytes(&profile?)
 }
 
 /// The bytes of a profile, ready to be stored in an image header.
@@ -374,6 +445,61 @@ pub fn proof(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// The sRGB profile most files carry: rounded primaries and a curve of 1024 16-bit numbers.
+    fn tabled_srgb() -> Profile {
+        let table: Vec<u16> = (0..1024)
+            .map(|i| {
+                let v = f64::from(i) / 1023.0;
+                let linear = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+                (linear * 65535.0).round() as u16
+            })
+            .collect();
+        let curve = ToneCurve::new_tabulated(&table);
+        let xy = |x, y| lcms2::CIExyY { x, y, Y: 1.0 };
+        let primaries = lcms2::CIExyYTRIPLE { Red: xy(0.64, 0.33), Green: xy(0.3, 0.6), Blue: xy(0.15, 0.06) };
+        let made = Profile::new_rgb(&d65(), &primaries, &[&curve, &curve, &curve]).unwrap();
+        from_bytes(&to_bytes(&made).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_srgb_profile_of_another_program_is_srgb() {
+        let file = tabled_srgb();
+        assert!(same_space(&file, &builtin("srgb").unwrap()));
+        for other in ["srgblinear", "adobergb", "prophotorgb", "rec2020", "rec2020linear"] {
+            assert!(!same_space(&file, &builtin(other).unwrap()), "{other}");
+        }
+    }
+
+    /// A linear image keeps its data just above black: a conversion must not leave steps in it.
+    #[test]
+    fn the_faintest_stars_come_back_from_every_space() {
+        let srgb = builtin("srgb").unwrap();
+        let faint: Vec<f32> = (0..300).map(|i| 1e-9 * 1.07f32.powi(i % 100) * (1.0 + (i / 100) as f32)).collect();
+        for name in ["srgblinear", "adobergb", "prophotorgb", "rec2020"] {
+            let space = builtin(name).unwrap();
+            let mut data = faint.clone();
+            convert_exact(&mut data, 3, &srgb, &space, Intent::RelativeColorimetric).unwrap();
+            convert_exact(&mut data, 3, &space, &srgb, Intent::RelativeColorimetric).unwrap();
+            let far = data.iter().zip(&faint).map(|(a, b)| ((a - b) / b).abs()).fold(0.0f32, f32::max);
+            assert!(far < 0.01, "{name}: {far}");
+        }
+    }
+
+    #[test]
+    fn a_conversion_keeps_the_faint_shades() {
+        let n = 4000;
+        let ramp: Vec<f32> = (0..n).map(|i| 0.0022 + 0.0003 * i as f32 / n as f32).collect();
+        let shades = |source: &Profile| {
+            let mut data = [ramp.clone(), ramp.clone(), ramp.clone()].concat();
+            convert_rgb(&mut data, source, &builtin("adobergb").unwrap(), Intent::RelativeColorimetric).unwrap();
+            let mut red: Vec<u32> = data[..n].iter().map(|v| v.to_bits()).collect();
+            red.dedup();
+            red.len()
+        };
+        let (table, exact) = (shades(&tabled_srgb()), shades(&precise(tabled_srgb())));
+        assert!(exact > n / 2 && table < exact / 4, "{table} shades through the table, {exact} without");
+    }
 
     #[test]
     fn the_built_in_names_follow_the_prefixes_of_the_reference() {

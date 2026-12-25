@@ -462,7 +462,7 @@ fn cmd_render(args: &[String]) -> Result<()> {
         lock: None,
     };
     let img = astrot_io::load(std::path::Path::new(src))?;
-    let d = astrot_stretch::display::render(&img, &opt);
+    let d = astrot_ui::viewcolor::render(&img, &opt);
     // The rows on screen as the interface and `savepng` show them: a bottom-up image is drawn
     // with its last row on top.
     let mut rgba = d.rgba;

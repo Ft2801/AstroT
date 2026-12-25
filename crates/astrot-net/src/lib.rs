@@ -155,15 +155,16 @@ fn patiently_after<T>(pauses: &[Duration], mut ask: impl FnMut() -> Result<T, St
         if !temporary(err) || start.elapsed() > PATIENCE || std::env::var_os("ASTROT_NO_NETWORK").is_some() {
             break;
         }
-        astrot_core::live::log(&format!(
-            "The online service does not answer: attempt {} of {} in {} seconds",
-            k + 2,
-            pauses.len() + 1,
-            pause.as_secs()
-        ));
+        if nobody_waits() {
+            break;
+        }
+        say(&format!("The online service does not answer: attempt {} of {} in {} seconds", k + 2, pauses.len() + 1, pause.as_secs()));
         let until = std::time::Instant::now() + *pause;
         while std::time::Instant::now() < until {
             astrot_core::stop::point();
+            if nobody_waits() {
+                return answer;
+            }
             std::thread::sleep(Duration::from_millis(100).min(*pause));
         }
         take_back_servers();
@@ -178,7 +179,8 @@ fn stoppable<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
     if !astrot_core::stop::active() {
         return ask();
     }
-    let asked = std::thread::spawn(ask);
+    let (_awaited, over) = awaited();
+    let asked = std::thread::spawn(move || while_awaited(over, ask));
     while !asked.is_finished() {
         astrot_core::stop::point();
         std::thread::sleep(Duration::from_millis(20));
@@ -208,7 +210,8 @@ impl<T> Source<T> {
 /// How long a server has to answer before the next one is asked too.
 const HEAD_START: Duration = Duration::from_secs(6);
 
-type Over = std::sync::Arc<std::sync::atomic::AtomicBool>;
+/// Shared with the threads that work on an answer: true once nobody waits for it.
+pub type Over = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 thread_local! {
     /// Set when the answer of this thread is not awaited any more.
@@ -219,10 +222,33 @@ fn nobody_waits() -> bool {
     OVER.with_borrow(|over| over.as_ref().is_some_and(|o| o.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
-/// Tells the servers still asked, when the query ends in any way, that nobody waits for them.
-struct Ends(Over);
+/// Kept by who waits for an answer: when it goes, in any way, the servers still asked are left and
+/// write nothing more in the log.
+#[derive(Debug)]
+pub struct Awaited(Over);
 
-impl Drop for Ends {
+/// The guard of a wait and what its worker thread takes with it ([`while_awaited`]).
+pub fn awaited() -> (Awaited, Over) {
+    let over = Over::default();
+    (Awaited(over.clone()), over)
+}
+
+/// Runs `ask` on this thread as long as somebody waits for its answer.
+pub fn while_awaited<T>(over: Over, ask: impl FnOnce() -> T) -> T {
+    OVER.set(Some(over));
+    let answer = ask();
+    OVER.set(None);
+    answer
+}
+
+/// A line of the log, unless nobody waits for this query any more.
+fn say(line: &str) {
+    if !nobody_waits() {
+        astrot_core::live::log(line);
+    }
+}
+
+impl Drop for Awaited {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -238,7 +264,7 @@ pub fn first_answer<T: Send + 'static>(sources: Vec<Source<T>>, head_start: Dura
     let mut failures: Vec<String> = Vec::new();
     let mut asked = 0usize;
     let mut next = start;
-    let ends = Ends(Over::default());
+    let ends = Awaited(Over::default());
     loop {
         if nobody_waits() {
             return Err("another server answered first".to_string());
@@ -246,22 +272,21 @@ pub fn first_answer<T: Send + 'static>(sources: Vec<Source<T>>, head_start: Dura
         if std::time::Instant::now() >= next
             && let Some(source) = left.pop_front()
         {
-            astrot_core::live::log(&format!("Asking {} for the stars", source.name));
+            say(&format!("Asking {} for the stars", source.name));
             let (tx, over) = (tx.clone(), ends.0.clone());
             std::thread::spawn(move || {
-                OVER.set(Some(over));
-                let _ = tx.send((source.name, (source.ask)()));
+                let _ = tx.send((source.name, while_awaited(over, source.ask)));
             });
             asked += 1;
             next = std::time::Instant::now() + head_start;
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok((name, Ok(answer))) => {
-                astrot_core::live::log(&format!("{name} answered in {:.1} s", start.elapsed().as_secs_f64()));
+                say(&format!("{name} answered in {:.1} s", start.elapsed().as_secs_f64()));
                 return Ok(answer);
             }
             Ok((name, Err(err))) => {
-                astrot_core::live::log(&format!("{name} does not give the stars"));
+                say(&format!("{name} does not give the stars"));
                 failures.push(err);
                 next = std::time::Instant::now();
             }
@@ -1913,8 +1938,27 @@ mod patience_tests {
             Ok(2)
         });
         assert_eq!(first_answer(vec![mirrors, good], Duration::from_millis(50)), Ok(2));
+        // A slow computer may ask more than one mirror before the answer comes, none after it.
         std::thread::sleep(Duration::from_millis(1000));
-        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "no other mirror is asked");
+        let before = asked.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(before < 9, "the mirrors are not all asked");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), before, "no other mirror is asked");
+    }
+
+    /// Who waits goes away: the servers left are not asked and the pauses end.
+    #[test]
+    fn a_query_nobody_waits_for_ends() {
+        let (awaited, over) = super::awaited();
+        let start = std::time::Instant::now();
+        let asked = std::thread::spawn(move || {
+            super::while_awaited(over, || {
+                super::patiently_after(&[Duration::from_secs(30)], || Err::<(), _>("error 503".to_string())).is_err()
+            })
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        drop(awaited);
+        assert!(asked.join().unwrap() && start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

@@ -652,8 +652,8 @@ fn tool_windows_fit(width: f32, height: f32) {
         let opened: Vec<u64> = app.state.windows.iter().map(|w| w.id).filter(|id| !before.contains(id)).collect();
         for id in &opened {
             let hidden: f32 = host.ctx.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", *id)))).unwrap_or(0.0);
-            // A window at its cap (90 % of the workspace) has no more room to give: its rows scroll.
-            let full = app.state.window(*id).is_some_and(|w| w.rect[3] >= (app.state.mdi_size[1] * 0.9).floor() - 1.0);
+            // A window at its cap (95 % of the workspace) has no more room to give: its rows scroll.
+            let full = app.state.window(*id).is_some_and(|w| w.rect[3] >= (app.state.mdi_size[1] * crate::state::MAX_HEIGHT).floor() - 1.0);
             if hidden > 1.0 && !full {
                 let r = app.state.window(*id).map(|w| w.rect).unwrap_or_default();
                 hidden_rows.push(format!("{} ({cmd}): {hidden:.0} px hidden, window {r:?}, workspace {:?}", item.path, app.state.mdi_size));
@@ -674,6 +674,224 @@ fn tool_windows_fit(width: f32, height: f32) {
 "
         )
     );
+}
+
+/// A pull of a few pixels of the bottom edge changes the height of a tool window by those pixels,
+/// and brings no scroll bar in when the window gets taller. A window whose rows all show has none.
+#[test]
+fn the_edge_of_a_tool_window_moves_with_the_pointer() {
+    use crate::menus;
+    let mut app = app();
+    let mut host = Headless::new(1600.0, 1000.0, 1.0);
+    let data: Vec<f32> = (0..96 * 64 * 3).map(|i| 0.05 + ((i * 37) % 101) as f32 / 400.0).collect();
+    let doc = app.session.add_image("edge", astrot_core::Image::from_planar(96, 64, 3, data).unwrap(), None);
+    app.show_doc(doc);
+    let bars_key = egui::Id::unique("qt.bars");
+    let mut wrong = Vec::new();
+    for item in menus::MENU {
+        let menus::Action::Tool(cmd) = item.action else { continue };
+        if cmd.starts_with("download_") {
+            continue;
+        }
+        let before: Vec<u64> = app.state.windows.iter().map(|w| w.id).collect();
+        let _ = app.invoke_menu(item);
+        for _ in 0..24 {
+            host.frame(&mut app);
+        }
+        let opened: Vec<u64> = app.state.windows.iter().map(|w| w.id).filter(|id| !before.contains(id)).collect();
+        for id in &opened {
+            let bars = |host: &mut Headless, app: &mut AstroTApp| {
+                host.ctx.data_mut(|d| d.remove::<Vec<String>>(bars_key));
+                host.frame(app);
+                host.ctx.data(|d| d.get_temp::<Vec<String>>(bars_key)).unwrap_or_default()
+            };
+            let cap = (app.state.mdi_size[1] * crate::state::MAX_HEIGHT).floor() - 1.0;
+            let Some(start) = app.state.window(*id).map(|w| w.rect) else { continue };
+            let shown = bars(&mut host, &mut app);
+            // Rows taller than the workspace scroll in any window.
+            let fits = |shown: &[String], h: f32| {
+                shown.iter().any(|s| s.trim_end_matches(" px").parse::<f32>().is_ok_and(|hidden| h + hidden < cap))
+            };
+            if fits(&shown, start[3]) {
+                wrong.push(format!("{cmd}: a bar at rest {shown:?} in {start:?}"));
+            }
+            if app.state.window(*id).is_none_or(|w| crate::mdi::sized_by_content(&w.kind)) {
+                continue;
+            }
+            for dy in [8.0f32, -5.0] {
+                let Some(from) = app.state.window(*id).map(|w| w.rect) else { continue };
+                let Some(outer) = app.widget_rects.get(&format!("window.{id}")).copied() else { continue };
+                let at = egui::pos2(outer[0] + outer[2] / 2.0, outer[1] + outer[3] - 2.0);
+                let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let to = at + egui::vec2(0.0, dy);
+                for events in [
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![button(at, true)],
+                    vec![egui::Event::PointerMoved(at + egui::vec2(0.0, dy / 2.0))],
+                    vec![egui::Event::PointerMoved(to)],
+                    vec![],
+                    vec![button(to, false)],
+                ] {
+                    host.queue(events);
+                    host.frame(&mut app);
+                }
+                for _ in 0..4 {
+                    host.frame(&mut app);
+                }
+                let now = app.state.window(*id).map(|w| w.rect).unwrap_or_default();
+                let moved = now[3] - from[3];
+                // Pulled up, a window stops at the height of its rows.
+                let fine = if dy > 0.0 { (moved - dy).abs() <= 3.0 } else { moved <= 1.0 && moved >= dy - 3.0 };
+                if !fine {
+                    wrong.push(format!("{cmd}: pulled by {dy}, the height went {} -> {}", from[3], now[3]));
+                }
+                let shown = bars(&mut host, &mut app);
+                if dy > 0.0 && fits(&shown, now[3]) {
+                    wrong.push(format!("{cmd}: a bar {shown:?} once taller"));
+                }
+            }
+        }
+        for id in opened {
+            app.close_window(id);
+        }
+        host.frame(&mut app);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The box drawn for a crop leaves the image once the crop is done, with Apply and with Batch Crop.
+#[test]
+fn the_crop_box_goes_once_the_crop_is_done() {
+    for (button, others) in [("apply", 1), ("batch_crop", 2)] {
+        let mut app = app();
+        let mut host = Headless::new(1200.0, 800.0, 1.0);
+        let docs: Vec<u64> =
+            (0..2).map(|k| app.session.add_image(format!("n{k}"), astrot_core::Image::filled(400, 300, 1, 0.3).unwrap(), None)).collect();
+        for doc in &docs {
+            app.show_doc(*doc);
+        }
+        let tool = app.open_tool("crop_rotate").unwrap();
+        for (key, value) in [("cx", 200.0), ("cy", 150.0), ("crop_w", 100.0), ("crop_h", 80.0), ("angle", 5.0)] {
+            if let Some(WindowKind::Tool { values, .. }) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+                values[key] = serde_json::json!(value);
+            }
+        }
+        frames(&mut host, &mut app, 1.0);
+        let r = app.widget_rects[&format!("window.{tool}.{button}")];
+        let at = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            host.queue(events);
+            host.frame(&mut app);
+        }
+        let cropped = |app: &AstroTApp| docs.iter().filter(|d| app.session.doc(**d).is_some_and(|d| d.image.width() < 400)).count();
+        let start = std::time::Instant::now();
+        while cropped(&app) < others || app.job.is_some() {
+            assert!(start.elapsed().as_secs() < 30, "{button}: the crop never came");
+            host.frame(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frames(&mut host, &mut app, 0.2);
+        assert_eq!(cropped(&app), others, "{button}");
+        let Some(WindowKind::Tool { values, .. }) = app.state.window(tool).map(|w| &w.kind) else { panic!("{button}: the tool closed") };
+        for key in ["cx", "cy", "crop_w", "crop_h", "angle"] {
+            assert_eq!(values[key].as_f64(), Some(0.0), "{button}: {key} is still there");
+        }
+    }
+}
+
+/// Every image has a color profile: its own, or the one of the workspace for its channels.
+#[test]
+fn an_image_without_a_profile_takes_the_one_of_the_workspace() {
+    let mut app = app();
+    let profile = |app: &AstroTApp, doc: u64| app.session.doc(doc).unwrap().image.meta.icc_profile.clone().unwrap();
+    for channels in [1usize, 3] {
+        let doc = app.session.add_image("n", astrot_core::Image::filled(8, 6, channels, 0.3).unwrap(), None);
+        assert!(astrot_color::icc::describes(&profile(&app, doc), channels));
+    }
+    let own = astrot_color::icc::default_bytes("AdobeRGB", 3).unwrap();
+    let mut image = astrot_core::Image::filled(8, 6, 3, 0.3).unwrap();
+    image.meta.icc_profile = Some(own.clone());
+    let doc = app.session.add_image("own", image, None);
+    assert_eq!(profile(&app, doc), own);
+    // A colour image made mono takes a grey profile.
+    app.session.apply(doc, "extract_luminance", &serde_json::json!({})).unwrap();
+    assert_eq!(app.session.doc(doc).unwrap().image.channels(), 1);
+    assert!(astrot_color::icc::describes(&profile(&app, doc), 1));
+}
+
+/// A large image keeps a picture on screen while the one of its new size is drawn.
+#[test]
+fn a_large_view_is_never_empty_when_its_size_changes() {
+    let mut app = app();
+    let mut host = Headless::new(1200.0, 800.0, 1.0);
+    let doc = app.session.add_image("large", astrot_core::Image::filled(3200, 3000, 1, 0.3).unwrap(), None);
+    app.show_doc(doc);
+    let window = app.state.image_window_of(doc).unwrap();
+    let picture = format!("window.{window}.image");
+    let start = std::time::Instant::now();
+    while !app.widget_rects.contains_key(&picture) {
+        assert!(start.elapsed().as_secs() < 60, "the first picture never came");
+        host.frame(&mut app);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.session.apply(doc, "crop", &serde_json::json!({ "x": 0, "y": 0, "w": 3100, "h": 2900 })).unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        host.frame(&mut app);
+        assert!(app.widget_rects.contains_key(&picture), "the view went empty");
+        if app.textures.get(&window).is_some_and(|t| t.image_size == [3100, 2900]) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 60, "the new picture never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A notch of the wheel over a number moves it by one step, however long the scroll animation is.
+#[test]
+fn a_notch_of_the_wheel_is_one_step() {
+    let mut host = Headless::new(400.0, 200.0, 1.0);
+    let mut value = 5.0;
+    let mut place = egui::Rect::NOTHING;
+    let mut turn = |host: &mut Headless, value: &mut f64, events: Vec<egui::Event>| {
+        host.queue(events);
+        host.frame_ui(|ui| {
+            place = crate::qt::spin(ui, value, 0.0, 100.0, 0, 1.0, 80.0).rect;
+        });
+        place.center()
+    };
+    let at = turn(&mut host, &mut value, vec![]);
+    turn(&mut host, &mut value, vec![egui::Event::PointerMoved(at)]);
+    let wheel = |unit, y: f32| egui::Event::MouseWheel {
+        unit,
+        delta: egui::vec2(0.0, y),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    use egui::MouseWheelUnit::{Line, Point};
+    turn(&mut host, &mut value, vec![wheel(Line, 1.0)]);
+    for _ in 0..20 {
+        turn(&mut host, &mut value, vec![]);
+    }
+    assert_eq!(value, 6.0);
+    turn(&mut host, &mut value, vec![wheel(Line, -1.0), wheel(Line, -1.0)]);
+    assert_eq!(value, 4.0);
+    for _ in 0..4 {
+        turn(&mut host, &mut value, vec![wheel(Point, 10.0)]);
+    }
+    assert_eq!(value, 5.0);
 }
 
 /// The four buttons of the toolbar that turn the image: Flip Horiz swaps the columns, Flip Vert
@@ -746,12 +964,13 @@ fn the_settings_window_keeps_what_it_does_not_show() {
     let mut app = AstroTApp::new();
     app.settings_persist = false;
     let id = app.open_settings_window();
-    app.settings.masters_dir = "/masters".into();
+    let masters = astrot_core::paths::native_text("/masters");
+    app.settings.masters_dir = masters.clone();
     app.settings.start_panel = vec!["x".into()];
     app.settings.first_steps_done = true;
     let Some(WindowKind::Settings { draft }) = app.state.window(id).map(|w| w.kind.clone()) else { panic!("no settings") };
     app.apply_settings(id, crate::settings::AppSettings { hide_magnifier: !app.settings.hide_magnifier, ..*draft });
-    assert_eq!((app.settings.masters_dir.as_str(), app.settings.start_panel.len()), ("/masters", 1));
+    assert_eq!((app.settings.masters_dir.as_str(), app.settings.start_panel.len()), (masters.as_str(), 1));
     assert!(app.settings.first_steps_done);
 }
 
@@ -897,4 +1116,54 @@ fn the_history_saved_as_a_script_gives_the_same_image_on_another_one() {
     assert!(!out.iter().any(|l| l.to_ascii_lowercase().contains("error")), "{out:?}");
     assert_eq!(pixels(&app, b).0, pixels(&app, a).0, "the script repeats the history exactly");
     assert_eq!(app.session.doc(b).unwrap().history.len(), 3);
+}
+
+/// The values a tool takes from its image follow the image that is selected, the others stay.
+#[test]
+fn a_tool_takes_the_values_of_the_image_it_turns_to() {
+    let mut app = app();
+    let mut h = Headless::new(1400.0, 900.0, 1.0);
+    let docs = [(83.8, -5.4), (10.7, 41.3)].map(|(ra, dec)| {
+        let doc = ramp_doc(&mut app);
+        let d = app.session.docs.iter_mut().find(|d| d.id == doc).unwrap();
+        d.image.meta.set("RA", astrot_core::CardValue::Real(ra), "");
+        d.image.meta.set("DEC", astrot_core::CardValue::Real(dec), "");
+        doc
+    });
+    let view = |app: &AstroTApp, doc: u64| app.state.image_window_of(doc).unwrap();
+    let values = |app: &AstroTApp, id: u64| match &app.state.window(id).unwrap().kind {
+        WindowKind::Tool { values, .. } => values.clone(),
+        _ => unreachable!(),
+    };
+    app.state.activate(view(&app, docs[0]));
+    let id = app.open_tool("platesolve").unwrap();
+    frames(&mut h, &mut app, 0.3);
+    assert_eq!(values(&app, id)["ra"], 83.8);
+    app.state.activate(view(&app, docs[1]));
+    frames(&mut h, &mut app, 0.3);
+    assert_eq!((values(&app, id)["ra"].as_f64(), values(&app, id)["dec"].as_f64()), (Some(10.7), Some(41.3)));
+}
+
+/// The X of a window stops the lines it runs.
+#[test]
+fn closing_a_window_stops_its_work() {
+    let mut app = app();
+    let _one = crate::linejobs::one_operation();
+    app.background_jobs = true;
+    ramp_doc(&mut app);
+    let id = app.open_tool("platesolve").unwrap();
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = told.clone();
+    app.run_lines_then(id, vec!["pwd".into(); 50], move |_, out| *heard.borrow_mut() = out);
+    assert!(app.runs_for(id));
+    app.close_window(id);
+    assert!(app.state.window(id).is_none());
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.engine_busy() && start.elapsed().as_secs() < 20 {
+        app.pump_line_job(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!app.engine_busy(), "the lines left are not run");
+    assert!(told.borrow().iter().any(|l| l.starts_with("error: ")), "who waits for them knows it");
 }

@@ -721,6 +721,83 @@ pub(crate) const MASK_AWARE: &[&str] = &[
     "unsharp",
 ];
 
+/// The commands whose result is not limited by the mask of the image.
+const WHOLE_FRAME: &[&str] = &[
+    // they blend through the mask themselves
+    "clahe",
+    "ghs",
+    // they move the pixels: the old and the new frame do not lie on each other
+    "addwcs",
+    "autocrop",
+    "binning",
+    "binxy",
+    "crop",
+    "crop_rotate",
+    "derotate",
+    "eqcrop",
+    "healpix",
+    "hips_fetch",
+    "mirror",
+    "mirrorx_single",
+    "planetproj",
+    "platesolve",
+    "resample",
+    "resizecanvas",
+    "rgbalign",
+    "rotate",
+    "unwarp",
+    // they change what the samples stand for
+    "calibrate_single",
+    "debayer",
+    "extract",
+    "extract_green",
+    "extract_ha",
+    "extract_haoiii",
+    "extract_luminance",
+    "fftd",
+    "ffti",
+    "icc_assign",
+    "icc_convert_to",
+    "icc_remove",
+    "merge_cfa",
+    "split",
+    "split_cfa",
+    // they build an image out of several
+    "blend",
+    "continuum_pipeline",
+    "continuum_subtract",
+    "hdr",
+    "livestack",
+    "nb_integration",
+    "nb_rgb_stars",
+    "perfectpalette",
+    "rgbcomp",
+    "star_recomposition",
+    "wcs_mosaic_builder",
+    // they draw over the image, or have a region of their own
+    "annotate",
+    "annotate_objects",
+    "correction_brush",
+    "signature_insert",
+];
+
+/// Whether what a window makes of the image is kept only where the mask of the image lets it
+/// through: every command that changes the samples in place does, except the ones above, a
+/// command that has blended already (`-mask`), a formula that reads the mask itself, and the
+/// layers and masks some tools show or write in place of their result.
+pub fn limited_by_mask(name: &str, params: &Value) -> bool {
+    let blended = super::mask_aware(name) && params.get("mask") == Some(&Value::Bool(true));
+    let reads_mask = name == "pm" && params.get("expression").and_then(Value::as_str).is_some_and(|x| x.contains("mask("));
+    let text = |key: &str, whole: &str| params.get(key).and_then(Value::as_str).is_some_and(|v| !v.is_empty() && v != whole);
+    let layer = match name {
+        "freqsep" => text("output", "combined"),
+        "multiscale_decomp" => text("view", "final"),
+        "selective_color" => params.get("show_mask") == Some(&Value::Bool(true)),
+        _ => false,
+    };
+    !blended && !reads_mask && !layer && !WHOLE_FRAME.contains(&name)
+}
+
 /// `blend_fits_with_mask`: the planes computed by the command, the planes as they were before
 /// it and the mask of the image (`[0, 1]` weights plus the depth they are stored at).
 ///

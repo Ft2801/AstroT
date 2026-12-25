@@ -170,6 +170,13 @@ impl AnimRun {
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
     }
+
+    /// Asks the job to end: the frames left are not read, a file not written yet is not made.
+    pub(crate) fn cancel(&self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The frames read, drawn with the stretch of the first one and brought to its size, at most
@@ -196,6 +203,7 @@ fn prepare(sources: Vec<Source>, key: String, stretch: usize, max_side: u32, can
         if img.width() == 0 || img.height() == 0 {
             return Err(format!("{name}: the image is empty"));
         }
+        let img = crate::viewcolor::on_screen(&img);
         // One stretch for every frame: the tables of the first one.
         let t = tables.get_or_insert_with(|| astrot_stretch::display::tables(&img, &opt));
         let drawn = astrot_stretch::display::render_with_tables(&img, &opt, Some(t));
@@ -313,9 +321,15 @@ impl AstroTApp {
     fn anim_write(&mut self, ctx: &egui::Context, path: String, format: AnimFormat, opt: AnimOptions) {
         let Some(p) = self.anim.prepared.clone() else { return };
         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.{}", format.extension()) } else { path };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
         let job = move || {
             astrot_core::live::progress("Writing the animation", 0.5);
-            astrot_io::anim::write_animation(&path, format, p.width, p.height, &p.frames, opt).map(|()| path).map_err(|e| e.to_string())
+            let bytes = astrot_io::anim::encode_animation(format, p.width, p.height, &p.frames, opt).map_err(|e| e.to_string())?;
+            if flag.load(Ordering::Relaxed) {
+                return Err(CANCELLED.to_string());
+            }
+            astrot_core::atomic::write_atomic(std::path::Path::new(&path), &bytes).map(|()| path).map_err(|e| e.to_string())
         };
         if !self.background_jobs {
             let done = job();
@@ -331,7 +345,7 @@ impl AstroTApp {
         });
         match spawned {
             Ok(_) => {
-                self.anim.job = Some(AnimJob { rx, cancel: Arc::new(AtomicBool::new(false)), key: None });
+                self.anim.job = Some(AnimJob { rx, cancel, key: None });
                 self.anim_status("Writing the animation...", Vec::new(), false);
             }
             Err(e) => self.anim_status("The worker thread could not start: %1", vec![e.to_string()], true),
@@ -358,6 +372,7 @@ impl AstroTApp {
                 self.session.log(LogLevel::Info, format!("Export Animation: saved '{path}'"));
                 self.anim_status("Saved %1", vec![path], false);
             }
+            Done::Written(Err(e)) if e == CANCELLED => {}
             Done::Written(Err(e)) => {
                 self.session.log(LogLevel::Error, format!("Export Animation: {e}"));
                 self.anim_status("The animation could not be written: %1", vec![e], true);

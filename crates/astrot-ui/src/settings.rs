@@ -316,7 +316,24 @@ impl AppSettings {
             settings.planet_stack_percent = d.planet_stack_percent;
             settings.stack_defaults_version = d.stack_defaults_version;
         }
+        settings.native_paths();
         SettingsLoad { settings, problem, preserved }
+    }
+
+    /// The folders and the programs written with the separator of the system.
+    pub(crate) fn native_paths(&mut self) {
+        for path in [
+            &mut self.masters_dir,
+            &mut self.graxpert_path,
+            &mut self.starnet_path,
+            &mut self.astap_exe,
+            &mut self.astap_database,
+            &mut self.project_root,
+            &mut self.rcastro_exe,
+            &mut self.scripts_dir,
+        ] {
+            *path = astrot_core::paths::native_text(path);
+        }
     }
 
     /// The settings of a file that holds a JSON object but does not read as a whole: each value
@@ -422,7 +439,7 @@ mod tests {
         std::fs::write(&path, old).expect("write");
         std::fs::write(backup_path(&path), old).expect("write");
         let loaded = AppSettings::load_from(&path);
-        assert_eq!(loaded.settings.rcastro_exe, "C:/rc/rc-astro.exe");
+        assert_eq!(loaded.settings.rcastro_exe, astrot_core::paths::native_text("C:/rc/rc-astro.exe"));
         assert_eq!(loaded.settings.threads, 3);
         for f in [path.clone(), backup_path(&path)] {
             let text = std::fs::read_to_string(&f).expect("read");
@@ -522,8 +539,8 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let load = AppSettings::load_from(&path);
         let s = load.settings;
-        assert_eq!(s.graxpert_path, "D:/AI/GraXpert.exe");
-        assert_eq!(s.starnet_path, "D:/AI/starnet2.exe");
+        assert_eq!(s.graxpert_path, astrot_core::paths::native_text("D:/AI/GraXpert.exe"));
+        assert_eq!(s.starnet_path, astrot_core::paths::native_text("D:/AI/starnet2.exe"));
         assert_eq!(s.threads, 6);
         assert!(!s.check_updates);
         assert_eq!(s.default_stretch, AppSettings::default().default_stretch, "the unreadable value alone is reset");

@@ -13248,8 +13248,14 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Zoom In", "Zoom Avanti", "Acercar", "Zoom Avant", "Hereinzoomen"),
     ("Zoom In/Out:", "Zoom Avanti/Indietro:", "Acercar/Alejar:", "Zoom Avant/Arrière :", "Zoom Rein/Raus:"),
     ("Zoom out", "Riduci", "Alejar", "Zoom arrière", "Verkleinern"),
+    (
+        "Zoom with the wheel, drag to pan, double-click to fit.",
+        "Rotella per lo zoom, trascina per spostare, doppio clic per adattare.",
+        "Rueda para el zoom, arrastra para desplazar, doble clic para ajustar.",
+        "Molette pour zoomer, glisser pour déplacer, double-clic pour ajuster.",
+        "Mausrad zum Zoomen, Ziehen zum Verschieben, Doppelklick zum Einpassen.",
+    ),
     ("Zoom:", "Zoom:", "Zoom:", "Zoom :", "Zoom:"),
-    ("Zoom: Ctrl+Wheel", "Zoom: Ctrl+Rotella", "Zoom: Ctrl+Rueda", "Zoom : Ctrl+Molette", "Zoom: Strg+Mausrad"),
     (
         "Zstd compress failed: %1",
         "Compressione Zstd fallita: %1",

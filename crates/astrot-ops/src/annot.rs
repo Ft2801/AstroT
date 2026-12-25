@@ -78,12 +78,15 @@ pub struct Item {
     pub color: [u8; 4],
     /// Size of the text and of the marks, as a fraction of the shorter side of the frame.
     pub size: f64,
+    /// The line or the circle is drawn in dashes.
+    #[serde(default)]
+    pub dashed: bool,
 }
 
 impl Item {
     /// An item with the default colour of the reference annotator and the default size.
     pub fn new(anchor: Anchor, shape: Shape) -> Self {
-        Self { anchor, shape, color: [128, 255, 77, 230], size: 0.02 }
+        Self { anchor, shape, color: [128, 255, 77, 230], size: 0.02, dashed: false }
     }
 
     /// The same item in another colour.
@@ -126,6 +129,31 @@ impl Canvas<'_> {
     fn sky_step(&self) -> f64 {
         let fov = (self.w.max(self.h) as f64 * self.arcsec_per_pixel / 3600.0).abs();
         (fov / 64.0).max(1e-5)
+    }
+
+    /// A path drawn in dashes three widths long with gaps of two, at least 6 and 4 pixels.
+    fn dashes(&mut self, path: &[(f64, f64)], width: f64, color: [u8; 4]) {
+        let (on, off) = ((3.0 * width).max(6.0), (2.0 * width).max(4.0));
+        let limit = 8.0 * (self.w + self.h) as f64;
+        let mut at = 0.0;
+        for pair in path.windows(2) {
+            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+            let len = (x1 - x0).hypot(y1 - y0);
+            if !(len > 0.0 && len < limit) {
+                continue;
+            }
+            let point = |t: f64| (x0 + (x1 - x0) * t / len, y0 + (y1 - y0) * t / len);
+            let mut t = 0.0;
+            while t < len {
+                let phase = at % (on + off);
+                let step = if phase < on { on - phase } else { on + off - phase }.min(len - t).max(1e-6);
+                if phase < on {
+                    self.stroke(point(t), point(t + step), width, color);
+                }
+                t += step;
+                at += step;
+            }
+        }
     }
 
     /// Blend one pixel, if it is inside the frame.
@@ -445,7 +473,18 @@ pub fn render(image: &mut Image, items: &[Item]) -> Result<()> {
                         Some(arcsec) => arcsec / canvas.arcsec_per_pixel,
                         None => radius_fraction * min_side,
                     };
-                    canvas.circle(centre, radius, (0.002 * min_side).max(1.0), item.color);
+                    let width = (0.002 * min_side).max(1.0);
+                    if item.dashed {
+                        // short chords, so a dash follows the curve
+                        let n = ((radius * std::f64::consts::TAU / 2.0).ceil() as usize).clamp(32, 4096);
+                        let rim = |k: usize| {
+                            let (sin, cos) = (k as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+                            (centre.0 + radius * cos, centre.1 + radius * sin)
+                        };
+                        canvas.dashes(&(0..=n).map(rim).collect::<Vec<_>>(), width, item.color);
+                    } else {
+                        canvas.circle(centre, radius, width, item.color);
+                    }
                 }
             }
             Shape::Line(to) | Shape::Arrow(to) => {
@@ -456,7 +495,12 @@ pub fn render(image: &mut Image, items: &[Item]) -> Result<()> {
                 if world && (!plausible(from, canvas.w, canvas.h) || !plausible(target, canvas.w, canvas.h)) {
                     continue;
                 }
-                canvas.stroke(from, target, (0.0015 * min_side).max(1.0), item.color);
+                let width = (0.0015 * min_side).max(1.0);
+                if item.dashed {
+                    canvas.dashes(&[from, target], width, item.color);
+                } else {
+                    canvas.stroke(from, target, width, item.color);
+                }
                 if matches!(item.shape, Shape::Arrow(_)) {
                     let (dx, dy) = (target.0 - from.0, target.1 - from.1);
                     let len = (dx * dx + dy * dy).sqrt().max(1e-9);
@@ -770,6 +814,22 @@ mod tests {
         let points = ink(&img);
         assert!(points.len() > 500, "the grid covers the frame: {} pixels", points.len());
         assert!(points.iter().all(|(x, y)| *x < 256 && *y < 256));
+    }
+
+    #[test]
+    fn a_dashed_outline_has_gaps() {
+        let line = Item::new(Anchor::relative(0.1, 0.5), Shape::Line(Anchor::relative(0.9, 0.5)));
+        let circle = Item::new(Anchor::relative(0.5, 0.5), Shape::Circle { radius_arcsec: None, radius_fraction: 0.3 });
+        for full in [line, circle] {
+            let dashed = Item { dashed: true, ..full.clone() };
+            let count = |item: Item| {
+                let mut img = Image::filled(400, 400, 1, 0.0).unwrap();
+                render(&mut img, &[item]).unwrap();
+                ink(&img).len() as f64
+            };
+            let share = count(dashed) / count(full);
+            assert!((0.45..0.9).contains(&share), "{share}");
+        }
     }
 
     #[test]

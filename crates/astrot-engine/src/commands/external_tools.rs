@@ -125,12 +125,12 @@ fn install_roots() -> Vec<PathBuf> {
         for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             roots.extend(env_dir(var));
         }
-        roots.extend([PathBuf::from("C:/Program Files"), PathBuf::from("C:/Program Files (x86)")]);
+        roots.extend([PathBuf::from(r"C:\Program Files"), PathBuf::from(r"C:\Program Files (x86)")]);
         if let Some(local) = env_dir("LOCALAPPDATA") {
             roots.push(local.join("Programs"));
             roots.push(local);
         }
-        roots.push(PathBuf::from("C:/"));
+        roots.push(PathBuf::from(r"C:\"));
         if let Some(h) = &home {
             roots.extend([h.join("Downloads"), h.join("Desktop"), h.join("Documents")]);
         }
@@ -357,7 +357,7 @@ pub(crate) const COSMIC_MODULE: &str = "setiastro.saspro";
 /// The per-user data folder of the Cosmic Clarity package, where its `locations.json` is.
 fn cosmic_data_root() -> Option<PathBuf> {
     if cfg!(windows) {
-        env_dir("LOCALAPPDATA").or_else(|| home().map(|h| h.join("AppData/Local"))).map(|b| b.join("SASpro"))
+        env_dir("LOCALAPPDATA").or_else(|| home().map(|h| h.join("AppData").join("Local"))).map(|b| b.join("SASpro"))
     } else if cfg!(target_os = "macos") {
         home().map(|h| h.join("Library/Application Support/SASpro"))
     } else {
@@ -497,8 +497,10 @@ fn parse_setup(args: &[String]) -> Result<Value> {
 fn exec_cosmic_setup(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let repair = p.get("repair").and_then(Value::as_bool).unwrap_or(false);
     let lines = cosmic_setup(e, repair)?;
+    let shown = astrot_core::live::active();
     let messages = lines
         .into_iter()
+        .filter(|_| !shown)
         .filter(|l| !l.trim().is_empty() && !l.contains('\r'))
         .rev()
         .take(3)

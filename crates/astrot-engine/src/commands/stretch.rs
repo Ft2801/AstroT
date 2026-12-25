@@ -229,7 +229,15 @@ fn exec_burn_display(e: &mut Engine, p: &Value) -> Result<Outcome> {
         lock: c.curves,
     };
     let img = e.image_mut()?;
+    // The view stretches the numbers of the screen: the profile of the image is put back after it.
+    let (profile, channels) = (img.meta.icc_profile.clone().unwrap_or_default(), img.channels());
+    let translated = astrot_color::screen::translate(img.data_mut(), channels, &profile);
     *img = astrot_stretch::display::burn(img, &opt);
+    if translated && img.channels() == channels {
+        astrot_color::screen::translate_back(img.data_mut(), channels, &profile);
+    } else if translated {
+        img.meta.icc_profile = astrot_color::icc::default_bytes("sRGB", img.channels());
+    }
     let mut extra = String::new();
     if c.inverted {
         extra.push_str(" + Inverted");

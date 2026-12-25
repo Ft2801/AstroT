@@ -58,6 +58,7 @@ pub use commands::debayer::detect_pattern_from_header;
 pub use commands::external_tools::{
     CosmicPlan, Program, ProgramPath, ToolPaths, check_program, cosmic_plan, cosmic_plan_command, cosmic_ready, discover_tools,
 };
+pub use commands::limited_by_mask;
 pub use commands::live_filters::{LiveFrame, LiveFrameStatus};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
@@ -616,7 +617,7 @@ impl Engine {
     /// Resolve a path against the working directory.
     pub fn resolve(&self, p: &str) -> PathBuf {
         let path = Path::new(p);
-        if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) }
+        astrot_core::paths::native(&if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) })
     }
 
     /// The engine's thread budget (`com.max_thread`): the `setcpu` value, every core otherwise.
@@ -727,6 +728,16 @@ impl Engine {
 
     /// Execute a command given canonical JSON parameters.
     pub fn exec_json(&mut self, name: &str, params: &Value) -> Result<Outcome> {
+        let mut out = self.run_json(name, params)?;
+        for line in &mut out.messages {
+            if let std::borrow::Cow::Owned(text) = astrot_core::paths::in_line(line) {
+                *line = text;
+            }
+        }
+        Ok(out)
+    }
+
+    fn run_json(&mut self, name: &str, params: &Value) -> Result<Outcome> {
         let aliased = self.with_alias_params(name, params)?;
         let params = &aliased;
         limits::publish(&self.prefs);
@@ -887,12 +898,6 @@ impl Engine {
             words = with;
         }
         (spec.parse)(&words).ok()
-    }
-
-    /// The catalogue stars the colour calibrations of `img` will ask, to download on another thread
-    /// once the image is solved: `None` offline, without a solution or for a mono image.
-    pub fn calibration_stars_ahead(&self, img: &Image) -> Option<impl FnOnce() + Send + use<>> {
-        if self.online { commands::pcc::stars_ahead(img) } else { None }
     }
 
     /// The canonical parameters of a command written with nothing but the words it cannot do

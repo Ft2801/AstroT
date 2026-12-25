@@ -97,12 +97,12 @@ pub fn catch_panic<T>(op: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
 impl Error {
     /// Convenience constructor for parameter validation errors.
     pub fn param(name: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self::InvalidParameter { name: name.into(), reason: reason.into() }
+        Self::InvalidParameter { name: name.into(), reason: crate::paths::in_line(&reason.into()).into_owned() }
     }
 
     /// Convenience constructor for a failure that is explained by its message alone.
     pub fn message(text: impl Into<String>) -> Self {
-        Self::Message(text.into())
+        Self::Message(crate::paths::in_line(&text.into()).into_owned())
     }
 
     /// Convenience constructor for malformed-file errors.
@@ -117,6 +117,6 @@ impl Error {
 
     /// Attach a path to an I/O error.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        Self::Io { path: path.into(), source }
+        Self::Io { path: crate::paths::native(&path.into()), source }
     }
 }

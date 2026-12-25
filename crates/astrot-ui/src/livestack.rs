@@ -169,7 +169,7 @@ pub(crate) struct LiveRun {
 impl LiveRun {
     /// Stop the session now: the loop closes the engine and the poll is taken back on the
     /// next tick (the window keeps answering while a frame is processed).
-    fn stop_now(&mut self) {
+    pub(crate) fn stop_now(&mut self) {
         if let Some(c) = &self.control {
             c.request_stop();
         }

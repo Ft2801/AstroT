@@ -35,17 +35,26 @@ fn selection_outline(p: &egui::Painter, pts: &[Pos2], zoom: f32) {
     p.extend(egui::Shape::dashed_line(pts, Stroke::new(pen, Color32::YELLOW), 4.0 * pen, 2.0 * pen));
 }
 
+/// Where the magnifier goes: below and to the right of the pointer, on the other side of it where
+/// the window of the program ends, so it is always whole and never over the pointer.
+fn lens_rect(cursor: Pos2, screen: Rect) -> Rect {
+    const LENS: f32 = 120.0;
+    const GAP: f32 = 18.0;
+    let side = |at: f32, end: f32| if at + GAP + LENS > end { at - GAP - LENS } else { at + GAP };
+    Rect::from_min_size(Pos2::new(side(cursor.x, screen.max.x), side(cursor.y, screen.max.y)), Vec2::splat(LENS))
+}
+
 /// `AnnotationOverlay::drawAnnotation`: a circle (centre and a point of the rim), a rectangle, an
-/// arrow with 12 px heads at 30 degrees, or a 12 pt label, in the colour of the shape, 2 px wide;
-/// dashed while it is being drawn.
-fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, zoom: f32, dashed: bool) {
+/// arrow with 12 px heads at 30 degrees, or a 12 pt label, in the colour of the shape, 2 px wide.
+/// The outlines are dashed, the arrows are not.
+fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, zoom: f32) {
     let color = Color32::from_rgb(s.color[0], s.color[1], s.color[2]);
     let stroke = Stroke::new(2.0, color);
     let line = |pts: &[Pos2]| {
-        if dashed {
-            p.extend(egui::Shape::dashed_line(pts, stroke, 6.0, 4.0));
-        } else {
+        if s.kind == 3 {
             p.add(egui::Shape::line(pts.to_vec(), stroke));
+        } else {
+            p.extend(egui::Shape::dashed_line(pts, stroke, 6.0, 4.0));
         }
     };
     match s.kind {
@@ -61,7 +70,7 @@ fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, 
         3 => {
             line(&[a, b]);
             let angle = (b.y - a.y).atan2(b.x - a.x);
-            let size = if dashed { 15.0 } else { 12.0 };
+            let size = 12.0;
             for d in [-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_6] {
                 line(&[b, b - Vec2::angled(angle + d) * size]);
             }
@@ -232,7 +241,7 @@ fn is_compact(kind: &WindowKind) -> bool {
 }
 
 /// A dialog whose size is always the size of its rows: it has no resize handles, it follows its
-/// rows when they change, and past 90 % of the workspace it stops there and scrolls. The dialogs
+/// rows when they change, and past 95 % of the workspace it stops there and scrolls. The dialogs
 /// with a preview or a table inside keep their handles, so the user can make them larger.
 pub(crate) fn sized_by_content(kind: &WindowKind) -> bool {
     match kind {
@@ -407,6 +416,27 @@ pub(crate) fn proxy_mask(mask: &[f32], width: usize, height: usize, max_side: us
     Some(proxy)
 }
 
+/// The mask of a frame of `size` on `proxy`, a reduced copy of that frame.
+fn mask_at(mask: &[f32], size: [usize; 2], proxy: &astrot_core::Image) -> Option<Vec<f32>> {
+    let [w, h] = size;
+    let (pw, ph) = (proxy.width(), proxy.height());
+    if mask.len() != w * h || pw == 0 || ph == 0 {
+        return None;
+    }
+    if (pw, ph) == (w, h) {
+        return Some(mask.to_vec());
+    }
+    let step = (w.max(h) as f64 / pw.max(ph) as f64).round().max(1.0) as usize;
+    let mut out = vec![0.0f32; pw * ph];
+    crate::parx::chunks_exact_mut_enum(&mut out, pw, |y, row| {
+        let sy = (y * step).min(h - 1) * w;
+        for (x, slot) in row.iter_mut().enumerate() {
+            *slot = mask[sy + (x * step).min(w - 1)];
+        }
+    });
+    Some(out)
+}
+
 /// Commands whose tool window offers a live preview.
 pub(crate) fn previewable(command: &str) -> bool {
     command.starts_with("veralux_")
@@ -467,8 +497,8 @@ pub(crate) struct LiveCurve {
 fn curve_preview(command: &str, values: &serde_json::Value, channels: usize, masked: bool) -> bool {
     let text = |k: &str, default: &'static str| values.get(k).and_then(|v| v.as_str()).unwrap_or(default).to_string();
     match command {
-        "mtf" => true,
-        "curves" => channels != 3 || !text("channels", "rgb").contains(['l', 'c']),
+        "mtf" => !masked,
+        "curves" => !masked && (channels != 3 || !text("channels", "rgb").contains(['l', 'c'])),
         "ghs" => !masked && (channels != 3 || text("colour", "Independent") == "Independent"),
         _ => false,
     }
@@ -575,10 +605,12 @@ impl AstroTApp {
             let settling = !matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::Image { .. }))
                 && !ui.data(|d| d.get_temp::<WindowSettle>(settle_key)).is_some_and(|s| s.done);
             let progress = self.opened_at.entry(id).or_insert(-dt);
-            if !settling {
+            // The window of a large image appears with its picture, not empty.
+            let waiting = self.pending_textures.contains_key(&id) && !self.textures.contains_key(&id);
+            if !settling && !waiting {
                 *progress = (*progress + dt).min(0.25);
             }
-            let mut alpha = if settling { 0.0 } else { crate::anim::out_quad(*progress / 0.25) as f32 };
+            let mut alpha = if settling || waiting { 0.0 } else { crate::anim::out_quad(*progress / 0.25) as f32 };
             if let Some(start) = self.closing.get(&id) {
                 let t = ((self.time - start) / 0.15) as f32;
                 if t >= 1.0 {
@@ -775,7 +807,7 @@ impl AstroTApp {
         let t = PALETTE;
         let Some(w) = self.state.window(id).cloned() else { return };
         let outer = self.outer_rect(mdi, &w);
-        let active = self.state.active == Some(id);
+        let active = self.state.in_use(id);
         let wid = egui::Id::unique(("subwin", id));
         // Claim the whole window first (input does not leak to windows below).
         let bg = ui.interact(outer, wid, Sense::click_and_drag());
@@ -1132,9 +1164,9 @@ impl AstroTApp {
             self.content_need.remove(&id);
             return false;
         }
-        // A compact dialog is as tall as its rows: it scrolls only once it stops at 90 % of the
+        // A compact dialog is as tall as its rows: it scrolls only once it stops at 95 % of the
         // workspace.
-        let capped = self.state.window(id).is_some_and(|w| w.rect[3] >= (mdi.height() * 0.9).floor() - 1.0);
+        let capped = self.state.window(id).is_some_and(|w| w.rect[3] >= (mdi.height() * crate::state::MAX_HEIGHT).floor() - 1.0);
         if is_compact(&kind) && !capped {
             self.content_need.remove(&id);
             return false;
@@ -1152,7 +1184,7 @@ impl AstroTApp {
                 if let Some(w) = self.state.window_mut(id) {
                     let (old_w, old_h) = (w.rect[2], w.rect[3]);
                     w.rect[2] = (w.rect[2] + over[0].max(0.0).ceil()).min((mdi_w * 0.9).floor().max(old_w));
-                    w.rect[3] = (w.rect[3] + over[1].max(0.0).ceil()).min((mdi_h * 0.9).floor().max(old_h));
+                    w.rect[3] = (w.rect[3] + over[1].max(0.0).ceil()).min((mdi_h * crate::state::MAX_HEIGHT).floor().max(old_h));
                     w.rect[0] = w.rect[0].min((mdi_w - 10.0 - w.rect[2]).max(0.0)).floor();
                     w.rect[1] = w.rect[1].min((mdi_h - 10.0 - w.rect[3]).max(0.0)).floor();
                     if w.rect[2] > old_w || w.rect[3] > old_h {
@@ -1213,7 +1245,7 @@ impl AstroTApp {
 
     /// The compact dialogs are always as tall as their rows, as the tool windows are (`tool_ui`):
     /// in every frame the space `room` left under the last row is taken off the window, and a row
-    /// cut off (a negative room) makes it taller, up to 90 % of the workspace, whatever the
+    /// cut off (a negative room) makes it taller, up to 95 % of the workspace, whatever the
     /// scaling and the language. True when the window changed and the next frame is needed.
     fn fit_compact_height(&mut self, id: u64, room: f32, mdi_h: f32) -> bool {
         let passes = self.fit_passes.entry(id).or_insert(0);
@@ -1223,7 +1255,7 @@ impl AstroTApp {
         let Some(w) = self.state.window_mut(id) else { return false };
         let before = w.rect;
         if room.abs() > 1.0 {
-            w.rect[3] = (w.rect[3] - room).clamp(80.0, (mdi_h * 0.9).floor().max(80.0));
+            w.rect[3] = (w.rect[3] - room).clamp(80.0, (mdi_h * crate::state::MAX_HEIGHT).floor().max(80.0));
         }
         if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
             w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
@@ -1725,6 +1757,9 @@ impl AstroTApp {
         let stars = edit_stars(&source.image, filter_stars(all, cfg.threshold), &add, &points("erase_stars"), number("erase_radius", 20.0));
         let mut out = (*base).clone();
         render_spikes_scaled(&mut out, &stars, &cfg, scale);
+        if let Some(mask) = source.mask.as_ref().and_then(|m| mask_at(m, [source.image.width(), source.image.height()], &base)) {
+            crate::session::blend_result(&mut out, &base, &mask);
+        }
         let out = std::sync::Arc::new(out);
         self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
         (Some((key, out)), false)
@@ -1741,6 +1776,10 @@ impl AstroTApp {
             return;
         }
         let Some(source) = self.session.doc(doc) else { return };
+        // A curve moves the numbers of the image: those of another space are not the ones on screen.
+        if crate::viewcolor::differs(&source.image) {
+            return;
+        }
         let channels = source.image.channels();
         let levels = (0..65536u32).map(|i| i as f32 / 65535.0).collect::<Vec<f32>>().repeat(channels);
         let Ok(mut ramp) = astrot_core::Image::from_planar(65536, 1, channels, levels) else { return };
@@ -1806,7 +1845,8 @@ impl AstroTApp {
         if source.image.width().max(source.image.height()) <= PREVIEW_SIDE {
             return None;
         }
-        let mask = if matches!(command, "clahe" | "ghs") { source.mask.clone() } else { None };
+        let mask = source.mask.clone();
+        let (blends, limited) = (matches!(command, "clahe" | "ghs"), astrot_engine::limited_by_mask(command, values));
         let frame = self.frame_arc(doc)?;
         let spec = self.session.engine.find(command);
         let base = self.session.engine.dialog_defaults(command);
@@ -1821,8 +1861,12 @@ impl AstroTApp {
             let out = in_background(|| {
                 let mut engine = astrot_engine::Engine::new();
                 engine.image = Some((*frame).clone());
-                engine.mask = mask;
-                engine.exec_json(&command, &values).ok().and_then(|_| engine.image.take())
+                engine.mask = mask.clone().filter(|_| blends);
+                let mut out = engine.exec_json(&command, &values).ok().and_then(|_| engine.image.take())?;
+                if let Some(mask) = mask.filter(|_| limited) {
+                    crate::session::blend_result(&mut out, &frame, &mask);
+                }
+                Some(out)
             });
             let _ = tx.send(out);
             if let Some(ctx) = wake {
@@ -1883,7 +1927,11 @@ impl AstroTApp {
 
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
         let revision = source_doc.revision;
-        let uses_mask = matches!(command, "clahe" | "ghs");
+        // CLAHE and GHS blend through the mask themselves; the result of the others is blended here,
+        // as Apply does.
+        let blends = matches!(command, "clahe" | "ghs");
+        let limited = astrot_engine::limited_by_mask(command, values);
+        let uses_mask = blends || limited;
         // The fingerprint of the mask reads 4096 samples spread over it: hashing a mask of a
         // large frame at every frame of the dialog cost more than the preview itself.
         let mut mask_hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1956,10 +2004,11 @@ impl AstroTApp {
             }
             self.preview_debounce.remove(&tool_id);
         }
-        // the sharpening of a solar stack works in pixels of the stack: the whole frame
-        let (input, mask) = if command == "clahe" || command == "solar_process" {
+        // the sharpening of a solar stack and the crop of a planet work in pixels of the image: the
+        // whole frame
+        let (input, own_mask) = if matches!(command, "clahe" | "solar_process" | "planetproj") {
             let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
-            (source_doc.image.clone(), mask)
+            (source_doc.image.clone(), mask.clone().filter(|_| blends))
         } else if command.starts_with("veralux_") {
             let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
             let Some(proxy) = veralux_proxy(&source_doc.image) else { return (None, false) };
@@ -1968,8 +2017,8 @@ impl AstroTApp {
             let Some(proxy) = self.doc_proxy(doc) else { return (None, false) };
             let proxy = (*proxy).clone();
             let proxy_mask = if command == "ghs" {
-                match mask {
-                    Some(mask) => match proxy_mask(&mask, width, height, PREVIEW_SIDE) {
+                match &mask {
+                    Some(mask) => match proxy_mask(mask, width, height, PREVIEW_SIDE) {
                         Some(mask) => Some(mask),
                         None => return (None, false),
                     },
@@ -1987,13 +2036,17 @@ impl AstroTApp {
             Some(spec) => crate::dialogs::normalize_lists(spec.params, base.as_ref(), values.clone()),
             None => values.clone(),
         };
+        let under = mask.filter(|_| limited).and_then(|m| mask_at(&m, [width, height], &input)).map(|m| (m, input.clone()));
         let mut engine = astrot_engine::Engine::new();
         engine.image = Some(input);
-        engine.mask = mask;
+        engine.mask = own_mask;
         if engine.exec_json(command, &values).is_err() {
             return (None, false);
         }
-        let Some(out) = engine.image.take() else { return (None, false) };
+        let Some(mut out) = engine.image.take() else { return (None, false) };
+        if let Some((mask, before)) = &under {
+            crate::session::blend_result(&mut out, before, mask);
+        }
         let out = std::sync::Arc::new(out);
         self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
         (Some((key, out)), false)
@@ -2029,9 +2082,9 @@ impl AstroTApp {
             return Some((vt.tex.id(), full));
         }
         // A large frame is drawn on a thread of its own: the window keeps its pace and shows the
-        // previous view, at the same size, until the new one arrives.
+        // previous view until the new one arrives, at the size it had when the command changed it.
         if full[0] * full[1] > ASYNC_VIEW_PIXELS && !overlay {
-            let previous = self.textures.get(&id).filter(|vt| vt.image_size == full).map(|vt| (vt.tex.id(), full));
+            let previous = self.textures.get(&id).map(|vt| (vt.tex.id(), vt.image_size));
             if let Some((pending, rx)) = self.pending_textures.get(&id)
                 && *pending == key
             {
@@ -2063,13 +2116,8 @@ impl AstroTApp {
             let (ctx, wanted) = (ctx.clone(), key.clone());
             std::thread::spawn(move || {
                 let out = in_background(|| {
-                    let mut disp = astrot_stretch::display::render_with_tables(&src, &opt, tables.as_ref().map(|t| t.as_slice()));
-                    (disp.width > 0 && disp.height > 0).then(|| {
-                        if let Some(l) = &lut {
-                            crate::app::apply_preview_lut(&mut disp.rgba, l);
-                        }
-                        color_image([disp.width, disp.height], &disp.rgba)
-                    })
+                    let disp = crate::viewcolor::render_view(&src, &opt, tables.as_ref().map(|t| t.as_slice()), lut.as_ref());
+                    (disp.width > 0 && disp.height > 0).then(|| color_image([disp.width, disp.height], &disp.rgba))
                 });
                 let out = out.map(|img| {
                     let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);
@@ -2088,13 +2136,10 @@ impl AstroTApp {
             None => d.preview_tables.clone(),
         };
         let src: &astrot_core::Image = preview.as_ref().map(|p| p.1.as_ref()).unwrap_or(&d.image);
-        let mut disp = astrot_stretch::display::render_with_tables(src, &opt, tables.as_ref().map(|t| t.as_slice()));
+        // `setPreviewLUT`: per-window display LUT applied after the stretch.
+        let mut disp = crate::viewcolor::render_view(src, &opt, tables.as_ref().map(|t| t.as_slice()), lut.as_ref());
         if disp.width == 0 || disp.height == 0 {
             return None;
-        }
-        // `setPreviewLUT`: per-window display LUT applied after the stretch.
-        if let Some(l) = &lut {
-            crate::app::apply_preview_lut(&mut disp.rgba, l);
         }
         if overlay && let Some(mask) = &d.mask {
             mask_overlay(&mut disp.rgba, [disp.width, disp.height], mask, [src.width(), src.height()]);
@@ -2115,6 +2160,9 @@ impl AstroTApp {
         let area = Rect::from_min_max(Pos2::new(strip.max.x + 2.0, content.min.y + 2.0), content.max);
         let ctx = ui.ctx().clone();
         let Some((tex, [iw, ih])) = self.ensure_texture(&ctx, id, doc) else { return };
+        if let Some(d) = self.session.doc(doc) {
+            self.shown_dims.insert(doc, [d.image.width(), d.image.height()]);
+        }
         let zoom = {
             let fitz = (area.width() / iw.max(1) as f32).min(area.height() / ih.max(1) as f32);
             match self.state.window(id) {
@@ -2129,6 +2177,14 @@ impl AstroTApp {
         let p = ui.painter_at(area);
         // Image pixels and screen, row 0 of a FITS image at the bottom as the engine shows it.
         let flip = self.session.doc(doc).is_some_and(|d| !d.image.meta.display_top_down);
+        // The picture from before a crop or a resize, for the moment the new one takes: nothing of the
+        // image is under the pointer yet.
+        if self.session.doc(doc).is_some_and(|d| [d.image.width(), d.image.height()] != [iw, ih]) {
+            p.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
+            self.note_rect(&format!("window.{id}.image"), img_rect);
+            ui.ctx().request_repaint();
+            return;
+        }
         let ihf = ih as f32;
         let origin = img_rect.min;
         let to_view = move |x: f32, y: f32| Pos2::new(origin.x + x * zoom, origin.y + (if flip { ihf - y } else { y }) * zoom);
@@ -2137,39 +2193,6 @@ impl AstroTApp {
             Pos2::new((pos.x - origin.x) / zoom, if flip { ihf - v } else { v })
         };
         p.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
-        // The reference magnifier (`display/hide_magnifier`): while the pointer is over the image, a
-        // loupe shows the pixels around it at four times the current zoom.
-        if !self.settings.hide_magnifier
-            && let Some(cursor) = ui.ctx().pointer_hover_pos()
-            && area.contains(cursor)
-            && img_rect.contains(cursor)
-        {
-            const LENS: f32 = 120.0;
-            const MAGNIFICATION: f32 = 4.0;
-            let half_u = (LENS * 0.5) / (img_rect.width() * MAGNIFICATION);
-            let half_v = (LENS * 0.5) / (img_rect.height() * MAGNIFICATION);
-            let u = (cursor.x - img_rect.min.x) / img_rect.width();
-            let v = (cursor.y - img_rect.min.y) / img_rect.height();
-            let (v_top, v_bottom) = if flip { (1.0 - v + half_v, 1.0 - v - half_v) } else { (v - half_v, v + half_v) };
-            let uv = Rect::from_min_max(
-                Pos2::new((u - half_u).clamp(0.0, 1.0), v_top.clamp(0.0, 1.0)),
-                Pos2::new((u + half_u).clamp(0.0, 1.0), v_bottom.clamp(0.0, 1.0)),
-            );
-            let mut lens = Rect::from_min_size(cursor + Vec2::new(18.0, 18.0), Vec2::splat(LENS));
-            if lens.max.x > area.max.x {
-                lens = lens.translate(Vec2::new(area.max.x - lens.max.x, 0.0));
-            }
-            if lens.max.y > area.max.y {
-                lens = lens.translate(Vec2::new(0.0, area.max.y - lens.max.y));
-            }
-            p.image(tex, lens, uv, Color32::WHITE);
-            p.rect_stroke(lens, CornerRadius::ZERO, Stroke::new(1.0, t.sub_border_active), StrokeKind::Inside);
-            // the central cross of the loupe (white, 1 px, 5 px arms)
-            let c = lens.center();
-            let cross = Stroke::new(1.0, Color32::WHITE);
-            p.line_segment([c - Vec2::new(5.0, 0.0), c + Vec2::new(5.0, 0.0)], cross);
-            p.line_segment([c - Vec2::new(0.0, 5.0), c + Vec2::new(0.0, 5.0)], cross);
-        }
         if self.star_overlay_doc == Some(doc) {
             for star in &self.star_overlays {
                 let at = to_view(star.x as f32, star.y as f32);
@@ -2333,6 +2356,28 @@ impl AstroTApp {
             }
         }
         let resp = ui.interact(area, egui::Id::unique(("view", id)), Sense::click_and_drag());
+        // The magnifier (`display/hide_magnifier`), while the pointer is on this image and not on
+        // a window or a menu over it. It is drawn over everything, so it can leave the window.
+        if !self.settings.hide_magnifier
+            && resp.hovered()
+            && let Some(cursor) = ui.ctx().pointer_hover_pos()
+            && img_rect.contains(cursor)
+        {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("magnifier"));
+            let lens = lens_rect(cursor, ui.ctx().viewport_rect());
+            let over = ui.ctx().layer_painter(layer).with_clip_rect(lens);
+            over.rect_filled(lens, CornerRadius::ZERO, Color32::BLACK);
+            // the image at four times its zoom, the point under the pointer in the middle
+            const MAGNIFICATION: f32 = 4.0;
+            let c = lens.center();
+            let large = Rect::from_min_size(c + (img_rect.min - cursor) * MAGNIFICATION, img_rect.size() * MAGNIFICATION);
+            over.image(tex, large, crate::theme::image_uv(!flip), Color32::WHITE);
+            over.rect_stroke(lens, CornerRadius::ZERO, Stroke::new(1.0, t.sub_border_active), StrokeKind::Inside);
+            // the central cross (white, 1 px, 5 px arms)
+            let cross = Stroke::new(1.0, Color32::WHITE);
+            over.line_segment([c - Vec2::new(5.0, 0.0), c + Vec2::new(5.0, 0.0)], cross);
+            over.line_segment([c - Vec2::new(0.0, 5.0), c + Vec2::new(0.0, 5.0)], cross);
+        }
         if resp.clicked() || resp.drag_started() {
             self.state.activate(id);
         }
@@ -2583,7 +2628,7 @@ impl AstroTApp {
             let to_screen = |q: [f32; 2]| to_view(q[0], q[1]);
             if let Some(layer) = self.annot.get(&doc) {
                 for s in &layer.shapes {
-                    paint_shape(&p, s, to_screen(s.a), to_screen(s.b), zoom, false);
+                    paint_shape(&p, s, to_screen(s.a), to_screen(s.b), zoom);
                 }
             }
             let tool = v.get("tool").and_then(serde_json::Value::as_i64).unwrap_or(0);
@@ -2618,8 +2663,8 @@ impl AstroTApp {
                         && let Some(now) = ui.input(|i| i.pointer.latest_pos())
                     {
                         let shape = crate::app::AnnotShape { kind: tool as u8, a: start, b: at(now), color, text: String::new() };
-                        // `m_isDrawing`: the shape follows the pointer, dashed, until the release.
-                        paint_shape(&p, &shape, to_screen(shape.a), now, zoom, true);
+                        // `m_isDrawing`: the shape follows the pointer until the release.
+                        paint_shape(&p, &shape, to_screen(shape.a), now, zoom);
                         if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                             self.annot_drag = None;
                             let size = ((shape.b[0] - shape.a[0]).hypot(shape.b[1] - shape.a[1])) * zoom;
@@ -2764,6 +2809,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_magnifier_stays_in_the_program_and_off_the_pointer() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
+        for at in [[10.0, 10.0], [500.0, 300.0], [995.0, 300.0], [500.0, 695.0], [995.0, 695.0]].map(Pos2::from) {
+            let lens = lens_rect(at, screen);
+            assert!(screen.contains_rect(lens) && !lens.contains(at), "{at:?} {lens:?}");
+        }
+    }
+
+    #[test]
     fn proxy_keeps_aspect_and_bounds() {
         let img = astrot_core::Image::filled(3000, 1000, 3, 0.5).unwrap();
         let p = proxy_image(&img, 1024).unwrap();
@@ -2779,6 +2833,37 @@ mod tests {
         assert_eq!(proxy_mask(&mask, 8, 4, 8).unwrap(), mask);
         assert!(proxy_mask(&mask[..31], 8, 4, 3).is_none());
         assert!(proxy_mask(&mask, 8, 4, 0).is_none());
+    }
+
+    /// The preview of a tool shows what Apply will write: the image outside the mask stays.
+    #[test]
+    fn the_previews_are_limited_by_the_mask() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(8, 6, 3, (0..144).map(|i| 0.1 + i as f32 / 300.0).collect()).unwrap();
+        let doc = app.session.add_image("mask.fit", image.clone(), None);
+        app.show_doc(doc);
+        app.session.attach_mask(doc, (0..48).map(|i| if i % 8 < 4 { 0.0 } else { 1.0 }).collect(), "test").unwrap();
+        for command in ["asinh", "mtf", "scnr", "stat_stretch", "morphology"] {
+            let tool = app.open_tool(command).unwrap();
+            let Some(WindowKind::Tool { values, .. }) = app.state.window(tool).map(|w| w.kind.clone()) else { panic!("{command}") };
+            let mut values = values;
+            match command {
+                "mtf" => values = app.session.engine.parse_words("mtf", &["0".into(), "0.2".into(), "1".into()]).unwrap().1,
+                "asinh" => values["beta"] = serde_json::json!(50.0),
+                _ => {}
+            }
+            let (preview, _) = app.tool_preview_for(tool, doc, command, &values, false);
+            let (_, out) = preview.unwrap_or_else(|| panic!("{command} has a preview"));
+            let mut inside = false;
+            for (p, o) in out.planes().zip(image.planes()) {
+                for i in 0..48 {
+                    assert!(i % 8 >= 4 || p[i].to_bits() == o[i].to_bits(), "{command}: pixel {i} is outside the mask");
+                    inside |= i % 8 >= 4 && p[i] != o[i];
+                }
+            }
+            assert!(inside, "{command} works inside the mask");
+            app.close_window(tool);
+        }
     }
 
     /// The reference's red tint: half a mask over a grey of 100 gives 177, 50, 50; no mask, no change.

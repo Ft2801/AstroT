@@ -691,7 +691,7 @@ fn exec_icctool(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let source = astrot_color::icc::builtin("srgb")
         .ok_or_else(|| Error::Internal { op: "icctool".into(), message: "no srgb profile".to_string() })?;
     let intent = astrot_color::icc::intent_or_default(Some(intent_name));
-    astrot_color::icc::convert(img.data_mut(), channels, &source, &target, intent)
+    astrot_color::icc::convert_exact(img.data_mut(), channels, &source, &target, intent)
         .map_err(|err| Error::param("icctool", format!("the ICC conversion failed: {err}")))?;
     super::icc::exec_icc_assign(e, &request)?;
     Ok(Outcome::msg(format!("icctool: converted to profile {profile_name} ({intent_name})")))

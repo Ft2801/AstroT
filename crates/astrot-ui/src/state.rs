@@ -207,6 +207,8 @@ pub struct SubWindow {
 
 /// Width of a shaded window (`1.5 * FixedUI::minShadedWidth`).
 pub const SHADED_WIDTH: f32 = 450.0;
+/// The most of the height of the workspace a window takes when it opens or follows its rows.
+pub const MAX_HEIGHT: f32 = 0.95;
 
 /// Whole interface state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,9 +237,10 @@ pub struct UiState {
     /// `m_curvesStates`, `m_satStates`, `m_tempTintStates`), by command and document.
     #[serde(skip)]
     pub tool_states: std::collections::HashMap<(String, u64), Value>,
-    /// The tool windows that turned to another image since the interface last looked.
+    /// The tool windows that turned to another image since the interface last looked, with the
+    /// image each one left.
     #[serde(skip)]
-    pub retargeted: Vec<u64>,
+    pub retargeted: Vec<(u64, Option<u64>)>,
     /// True once the user picks a display mode by hand: the Settings "Default Display Stretch"
     /// then no longer overrides the current choice for newly opened images.
     #[serde(default)]
@@ -383,10 +386,13 @@ impl UiState {
                 }
                 if let Some(saved) = states.get(&(command.clone(), doc)) {
                     *values = saved.clone();
+                } else if let Some(map) = values.as_object_mut() {
+                    // a rectangle drawn on the image that is left
+                    map.remove("sel_rect");
                 }
             }
-            *target = Some(doc);
-            self.retargeted.push(w.id);
+            let left = target.replace(doc);
+            self.retargeted.push((w.id, left));
         }
         self.tool_states = states;
     }
@@ -398,6 +404,12 @@ impl UiState {
             std::mem::take(&mut self.windows).into_iter().partition(|w| matches!(w.kind, WindowKind::Image { .. }));
         self.windows = images;
         self.windows.extend(tools);
+    }
+
+    /// Whether a window is drawn as the one in use: the active window, and the image the tools
+    /// work on, which stays marked while one of them is active.
+    pub fn in_use(&self, id: u64) -> bool {
+        self.active == Some(id) || self.display_owner == Some(id)
     }
 
     /// Document shown by the active window, or by the top-most image window.
@@ -446,10 +458,10 @@ impl UiState {
         // dialog.
         let (win_w, win_h) =
             if matches!(kind, WindowKind::Image { .. }) { (size[0].max(300.0), size[1].max(200.0)) } else { (size[0], size[1]) };
-        // No window opens larger than 90 % of the workspace (small screens, 150-200 % scaling): the
-        // windows scroll what they cannot show.
+        // No window opens larger than its share of the workspace (small screens, 150-200 % scaling):
+        // the windows scroll what they cannot show.
         let (win_w, win_h) = if self.mdi_size[0] > 0.0 && self.mdi_size[1] > 0.0 {
-            (win_w.min((self.mdi_size[0] * 0.9).floor()), win_h.min((self.mdi_size[1] * 0.9).floor()))
+            (win_w.min((self.mdi_size[0] * 0.9).floor()), win_h.min((self.mdi_size[1] * MAX_HEIGHT).floor()))
         } else {
             (win_w, win_h)
         };
@@ -548,7 +560,7 @@ impl UiState {
                             && *target == Some(doc)
                         {
                             *target = None;
-                            self.retargeted.push(w.id);
+                            self.retargeted.push((w.id, Some(doc)));
                         }
                     }
                 }
@@ -604,7 +616,9 @@ mod tests {
             WindowKind::Tool { command: "ghs".into(), target: Some(1), values: serde_json::json!({"d": 2.0}), preview: false },
             [300.0, 200.0],
         );
+        assert!(s.in_use(tool) && s.in_use(a) && !s.in_use(b), "the tool and its image are both marked");
         s.activate(b);
+        assert!(s.in_use(b) && !s.in_use(a));
         let target = |s: &UiState| match &s.window(tool).unwrap().kind {
             WindowKind::Tool { target, values, .. } => (*target, values.clone()),
             _ => unreachable!(),

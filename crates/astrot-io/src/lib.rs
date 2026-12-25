@@ -382,6 +382,29 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
     }
 }
 
+/// The samples a file must not carry to be read the same way everywhere, brought in range: the
+/// floats have no declared scale, and a program that finds one above 1 takes the whole picture
+/// for one of 8 or 16 bits and shows it black, or leaves holes where a sample is not a number.
+/// What is above 1 becomes 1 (the display shows it so) and what is not finite 0; the formats that
+/// declare the range 0 to 1 lose the negative samples too. An image on another scale (its highest
+/// sample above 10) keeps its values. `None` when there is nothing to change, the image and the
+/// number of samples changed otherwise.
+pub fn in_range(img: &Image, format: FileFormat) -> Option<(Image, usize)> {
+    let high = img.data().iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
+    let top = if high > 10.0 { f32::MAX } else { 1.0 };
+    let low = if format == FileFormat::Fits || high > 10.0 { f32::MIN } else { 0.0 };
+    let fits = |v: f32| v.is_finite() && v >= low && v <= top;
+    let changed = img.data().iter().filter(|v| !fits(**v)).count();
+    if changed == 0 {
+        return None;
+    }
+    let mut out = img.clone();
+    crate::parx::each_mut(out.data_mut(), |v| {
+        *v = if v.is_finite() { v.clamp(low, top) } else { 0.0 };
+    });
+    Some((out, changed))
+}
+
 /// Reverse the row order of every channel in place.
 pub fn flip_rows(img: &mut Image) {
     let (w, h, c) = (img.width(), img.height(), img.channels());
@@ -740,6 +763,18 @@ mod tests {
     use super::*;
 
     /// A file that only starts like a PNG is told damaged, not described by its chunks.
+    #[test]
+    fn a_saved_picture_stays_between_zero_and_one() {
+        let img = Image::from_planar(5, 1, 1, vec![-0.1, 0.5, 1.002, f32::NAN, f32::INFINITY]).unwrap();
+        let (fits, n) = in_range(&img, FileFormat::Fits).unwrap();
+        assert_eq!((fits.data(), n), (&[-0.1, 0.5, 1.0, 0.0, 0.0][..], 3));
+        let (tiff, n) = in_range(&img, FileFormat::Tiff).unwrap();
+        assert_eq!((tiff.data(), n), (&[0.0, 0.5, 1.0, 0.0, 0.0][..], 4));
+        assert!(in_range(&Image::from_planar(2, 1, 1, vec![0.0, 1.0]).unwrap(), FileFormat::Xisf).is_none());
+        // Counts of the camera are not a picture between 0 and 1.
+        assert!(in_range(&Image::from_planar(2, 1, 1, vec![-3.0, 4000.0]).unwrap(), FileFormat::Fits).is_none());
+    }
+
     #[test]
     fn a_damaged_png_is_named_so() {
         let dir = std::env::temp_dir().join(format!("astrot_png_damaged_{}", std::process::id()));
