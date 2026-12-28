@@ -15,9 +15,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Check that the distributed binaries run on every machine of their system.
 
     python packaging/scripts/check_binaries.py windows target/x86_64-pc-windows-msvc/dist

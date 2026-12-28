@@ -604,7 +604,7 @@ mod tests {
         e.image = Some(mono());
         let before = e.image.as_ref().map(|i| i.data().to_vec()).unwrap_or_default();
         // The dialog model of `saturation` (mode Dialog, the default) and the magenta correction.
-        let out = e.exec_line("magenta_correction 0.5").expect("a mono frame is accepted");
+        let out = e.exec_line("magenta_correction -amount=0.5").expect("a mono frame is accepted");
         assert!(out.messages.iter().any(|m| m.contains("no cast to correct")), "{:?}", out.messages);
         let now = e.image.as_ref().map(|i| i.data().to_vec()).unwrap_or_default();
         assert_eq!(now, before, "the magenta correction must leave a mono frame as it was");

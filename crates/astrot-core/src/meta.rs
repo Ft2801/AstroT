@@ -218,6 +218,26 @@ impl Metadata {
         self.get_str("BAYERPAT").map(str::trim)
     }
 
+    /// The mosaic of a frame of `h` rows named from the row at the top of the view. `ROWORDER =
+    /// BOTTOM-UP` already names it so; otherwise `BAYERPAT` starts from the first row in memory, the
+    /// one at the bottom, and its rows are taken from the other end.
+    pub fn mosaic_from_the_top(&mut self, h: usize) {
+        if self.get_str("ROWORDER").is_some_and(|o| o.trim().eq_ignore_ascii_case("BOTTOM-UP")) {
+            return;
+        }
+        let Some(pattern) = self.bayer_pattern().map(str::to_string) else { return };
+        let side = match pattern.len() {
+            4 => 2,
+            36 => 6,
+            _ => return,
+        };
+        let rows: Vec<&str> = (0..side).filter_map(|r| pattern.get(r * side..(r + 1) * side)).collect();
+        if rows.len() == side {
+            let turned: String = (0..side).map(|r| rows[(h + side * 2 - 1 - r) % side]).collect();
+            self.set("BAYERPAT", CardValue::Str(turned), "");
+        }
+    }
+
     /// Exposure time in seconds (`EXPTIME` or `EXPOSURE`).
     pub fn exposure(&self) -> Option<f64> {
         self.get_f64("EXPTIME").or_else(|| self.get_f64("EXPOSURE"))
@@ -228,6 +248,22 @@ impl Metadata {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mosaic_is_named_from_the_top_row() {
+        let named = |pattern: &str, order: Option<&str>, h: usize| {
+            let mut m = Metadata::default();
+            m.set("BAYERPAT", CardValue::Str(pattern.into()), "");
+            if let Some(o) = order {
+                m.set("ROWORDER", CardValue::Str(o.into()), "");
+            }
+            m.mosaic_from_the_top(h);
+            m.bayer_pattern().unwrap().to_string()
+        };
+        assert_eq!(named("RGGB", None, 10), "GBRG");
+        assert_eq!(named("RGGB", Some("TOP-DOWN"), 11), "RGGB");
+        assert_eq!(named("RGGB", Some("BOTTOM-UP"), 10), "RGGB");
+    }
 
     #[test]
     fn set_replaces_and_history_appends() {

@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// The colours are the viridis, magma and hsv maps of Matplotlib (hosted at
+// https://github.com/matplotlib/matplotlib), Copyright (C) 2012-2025
+// Matplotlib Development Team; viridis and magma are in the public domain (CC0).
+// -----------------------------------------------------------------------------
 
 //! The colours of the maps of the focal plane, as bytes.
 

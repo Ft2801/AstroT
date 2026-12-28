@@ -32,18 +32,6 @@ pub fn out_quad(t: f64) -> f64 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-/// `QEasingCurve::InQuad`.
-pub fn in_quad(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * t
-}
-
-/// `QEasingCurve::InOutQuad`.
-pub fn in_out_quad(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 }
-}
-
 /// One animated value.
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
@@ -107,9 +95,6 @@ mod tests {
         assert_eq!(out_quad(0.0), 0.0);
         assert_eq!(out_quad(0.5), 0.75);
         assert_eq!(out_quad(1.0), 1.0);
-        assert_eq!(in_quad(0.5), 0.25);
-        assert_eq!(in_out_quad(0.25), 0.125);
-        assert_eq!(in_out_quad(0.75), 0.875);
     }
 
     #[test]

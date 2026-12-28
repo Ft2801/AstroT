@@ -51,9 +51,12 @@ pub mod dirs;
 pub mod host;
 pub mod live;
 pub mod logger;
+pub mod names;
 pub mod path_parse;
 pub mod paths;
 pub mod qsort;
+mod samples;
+pub mod scratch;
 pub mod textfile;
 pub mod time;
 pub mod wcs;
@@ -62,6 +65,7 @@ pub use error::{Error, Result, catch_panic};
 pub use geom::Rect;
 pub use image::{Image, MAX_CHANNELS, MAX_DIMENSION};
 pub use meta::{Card, CardValue, Metadata, RowOrder, SampleFormat};
+pub use samples::Samples;
 
 /// Rec.709 luminance weights (R, G, B) used across the reference and by the `-human` option of the stretches.
 pub const LUMA_REC709: [f32; 3] = [0.2126, 0.7152, 0.0722];

@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The zoom of the image windows for the canvases inside the tools: fitted to the area until the
@@ -80,9 +79,15 @@ impl ViewZoom {
         self.pan = (area.center() - new_centre) / nz;
     }
 
-    /// The buttons of the windows: a step in or out about the centre, fit, actual pixels.
-    pub fn step(&mut self, area: Rect, size: Vec2, factor: f32) {
-        self.zoom_about(area, size, area.center(), factor);
+    /// The zoom bar under the picture; `unit` is the pixels of the picture per image pixel.
+    pub fn bar(&mut self, ui: &mut egui::Ui, area: Rect, size: Vec2, unit: f32) {
+        let scale = self.scale(area, size);
+        match zoom_bar(ui, scale * unit).1 {
+            Some(ZoomAsk::Step(f)) => self.zoom_about(area, size, area.center(), f),
+            Some(ZoomAsk::Fit) => *self = Self::default(),
+            Some(ZoomAsk::Actual) => self.zoom_about(area, size, area.center(), 1.0 / (scale * unit).max(1e-4)),
+            None => {}
+        }
     }
 
     /// The wheel over the area zooms, a drag of `pan_drag` moves the view.
@@ -169,6 +174,82 @@ pub fn canvas_view(
         d.insert_temp(now_key, zoom);
     });
     (zoom, shift)
+}
+
+/// What the zoom bar of a preview asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ZoomAsk {
+    /// A step in or out about the centre.
+    Step(f32),
+    /// The whole picture.
+    Fit,
+    /// One screen pixel per image pixel.
+    Actual,
+}
+
+/// The zoom bar of every preview, centred under its picture: "Zoom:", "-", "+", "Fit", "1:1" and
+/// `scale` as `0.75x`. Gives the places of the four buttons and the one pressed.
+pub fn zoom_bar(ui: &mut egui::Ui, scale: f32) -> ([Rect; 4], Option<ZoomAsk>) {
+    use crate::qt;
+    const BUTTONS: [(&str, f32); 4] = [("-", 30.0), ("+", 30.0), ("Fit", 40.0), ("1:1", 40.0)];
+    let font = egui::FontId::proportional(crate::theme::TEXT);
+    let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), egui::Color32::WHITE).size().x;
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let widths = BUTTONS.map(|(t, least)| (width(crate::l10n::t(t)) + pad).max(least));
+    let (label_w, value_w) = (width(crate::l10n::t("Zoom:")), width("00.00x"));
+    let total = label_w + widths.iter().sum::<f32>() + value_w + 5.0 * qt::SPACING;
+    let mut places = [Rect::NOTHING; 4];
+    let mut ask = None;
+    qt::row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = qt::SPACING;
+        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+        qt::label(ui, "Zoom:");
+        let asks = [ZoomAsk::Step(0.8), ZoomAsk::Step(1.25), ZoomAsk::Fit, ZoomAsk::Actual];
+        for (i, ((text, _), w)) in BUTTONS.into_iter().zip(widths).enumerate() {
+            let r = ui
+                .add(
+                    egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE))
+                        .min_size(egui::vec2(w, qt::ROW_H)),
+                )
+                .on_hover_text(crate::l10n::t("Zoom with the wheel, drag to pan, double-click to fit."));
+            places[i] = r.rect;
+            if r.clicked() {
+                ask = Some(asks[i]);
+            }
+        }
+        let (r, _) = ui.allocate_exact_size(egui::vec2(value_w, qt::ROW_H), egui::Sense::hover());
+        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, format!("{scale:.2}x"), font.clone(), egui::Color32::WHITE);
+    });
+    (places, ask)
+}
+
+/// The pixels of the picture drawn in the canvas `id` per pixel of the image, below 1 for a
+/// reduced copy.
+pub fn set_canvas_unit(ui: &egui::Ui, id: u64, unit: f32) {
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.unit", id)), unit));
+}
+
+/// The zoom bar of a canvas drawn with [`canvas_view`].
+pub fn canvas_bar(ui: &mut egui::Ui, id: u64) -> [Rect; 4] {
+    let key = |k: &'static str| egui::Id::unique((k, id));
+    let zoom_key = key("tstar.view.zoom");
+    let (now, unit) = ui.data(|d| (d.get_temp(key("tstar.view.zoom_now")), d.get_temp(key("tstar.view.unit"))));
+    let (now, unit): (f32, f32) = (now.unwrap_or(1.0), unit.unwrap_or(1.0));
+    let (places, ask) = zoom_bar(ui, now * unit);
+    ui.data_mut(|d| match ask {
+        Some(ZoomAsk::Step(f)) => {
+            d.insert_temp(zoom_key, now * f);
+        }
+        Some(ZoomAsk::Fit) => {
+            d.remove::<f32>(zoom_key);
+            d.remove::<Vec2>(key("tstar.view.pan"));
+        }
+        Some(ZoomAsk::Actual) => {
+            d.insert_temp(zoom_key, 1.0 / unit.max(1e-4));
+        }
+        None => {}
+    });
+    places
 }
 
 /// The triangles of a simple polygon (ear clipping), any winding, concave or not.
@@ -272,6 +353,47 @@ mod tests {
         });
         output.textures_delta.clear();
         out
+    }
+
+    #[test]
+    fn the_zoom_bar_is_centred_and_counts_the_pixels_of_the_image() {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let mut out = ([Rect::NOTHING; 4], 0.0);
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 340.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 300.0), egui::Sense::hover());
+                let resp = ui.interact(area, egui::Id::unique("canvas"), egui::Sense::drag());
+                // a copy of 800 x 600 of an image of 3200 x 2400
+                set_canvas_unit(ui, 9, 0.25);
+                let zoom = canvas_view(ui, 9, &resp, Vec2::new(800.0, 600.0), 0.5, (0.05, 40.0), Vec2::ZERO, false).0;
+                let places = canvas_bar(ui, 9);
+                assert!(places[0].top() >= area.bottom());
+                let middle = (places[0].left() + places[3].right()) / 2.0;
+                assert!((middle - area.center().x).abs() < 20.0, "{middle}");
+                out = (places, zoom);
+            });
+            output.textures_delta.clear();
+            out
+        };
+        frame(vec![]);
+        let (places, zoom) = frame(vec![]);
+        assert_eq!(zoom, 0.5);
+        let press = |at: Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            frame(vec![]).1
+        };
+        assert_eq!(press(places[1].center()), 0.5 * 1.25);
+        assert_eq!(press(places[3].center()), 4.0);
+        assert_eq!(press(places[2].center()), 0.5);
     }
 
     #[test]

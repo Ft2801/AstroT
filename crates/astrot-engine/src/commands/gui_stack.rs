@@ -750,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn surfacemosaic_reprojects_two_plate_solved_frames() {
+    fn the_mosaic_builder_reprojects_two_plate_solved_frames() {
         let dir = scratch("surfacemosaic");
         for (k, cx) in [(1i32, 0.0f64), (2, 0.2)] {
             let mut img = astrot_core::Image::from_planar(16, 16, 1, (0..256).map(|i| 0.1 + i as f32 / 3000.0).collect()).expect("tile");
@@ -768,7 +768,7 @@ mod tests {
             astrot_fits::write_image(dir.join(format!("tile_{k}.fit")), &img, astrot_core::SampleFormat::F32).expect("tile written");
         }
         let mut e = engine_in(&dir);
-        let r = e.exec_line("surfacemosaic tile_1.fit tile_2.fit -out=mosaic.fit").expect("the mosaic builder runs");
+        let r = e.exec_line("wcs_mosaic_builder tile_1.fit tile_2.fit -out=mosaic.fit").expect("the mosaic builder runs");
         let mosaic = astrot_fits::read_image(dir.join("mosaic.fit"), Default::default()).expect("the mosaic reads");
         assert!(mosaic.width() >= 16 && mosaic.meta.card("CRVAL1").is_some(), "the mosaic carries a valid WCS: {:?}", r.messages);
         let _ = std::fs::remove_dir_all(&dir);

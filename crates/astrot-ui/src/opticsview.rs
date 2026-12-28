@@ -64,7 +64,7 @@ pub(crate) fn focal_plane_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(260.0);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(360.0);
+            ui.set_width(360.0 + qt::column_extra(ui));
             ui.set_min_height(h);
             let top = ui.cursor().min.y;
             let lw = Form::form_width(

@@ -342,7 +342,7 @@ pub fn samples_at_positions(p: &Planes, w: usize, h: usize, positions: &[(i32, i
 pub fn update_median_samples(samples: &mut [Sample], p: &Planes, w: usize, h: usize) {
     for c in 0..p.channels().min(3) {
         let data = channel_image(p, w, h, c, None);
-        crate::parx::each_mut(&mut (samples)[..], |s| {
+        crate::parx::each_task(samples, |s| {
             s.median[c] = get_sample_median(&data, s.x, s.y, w, h);
         });
     }

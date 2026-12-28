@@ -15,9 +15,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Offline tests of the Python lock command and its platform markers."""
 
 from __future__ import annotations

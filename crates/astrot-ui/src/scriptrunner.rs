@@ -169,10 +169,10 @@ impl AstroTApp {
                                     ui.label(crate::l10n::t("(No scripts found)"));
                                 }
                                 for (i, (name, path)) in f.files.clone().iter().enumerate() {
-                                    let r = ui.selectable_label(f.selected == Some(i), crate::l10n::t(name));
+                                    let r = qt::list_row(ui, f.selected == Some(i), crate::l10n::t(name));
                                     if r.clicked() {
                                         f.selected = Some(i);
-                                        f.preview = std::fs::read_to_string(path).unwrap_or_default();
+                                        f.preview = astrot_core::textfile::read(path).unwrap_or_default();
                                     }
                                     if r.double_clicked() {
                                         open_script = true;
@@ -242,7 +242,7 @@ impl AstroTApp {
     /// The Script Runner on the script `path` (a script opened from the file manager too).
     pub(crate) fn open_script_file(&mut self, path: &str) {
         self.open_script_runner();
-        let text = std::fs::read_to_string(path);
+        let text = astrot_core::textfile::read(path);
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
         match text {
             Ok(text) => {
@@ -270,7 +270,7 @@ impl AstroTApp {
                 .width(260.0)
                 .show_ui(ui, |ui| {
                     for (name, body) in PREDEFINED {
-                        if ui.selectable_label(false, crate::l10n::t(name)).clicked() {
+                        if crate::qt::menu_item(ui, false, crate::l10n::t(name)).clicked() {
                             f.text = (*body).to_string();
                             f.file = None;
                         }
@@ -300,7 +300,10 @@ impl AstroTApp {
             .show(ui, |ui| {
                 ui.add_sized(
                     [ui.available_width(), editor_h],
-                    egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY),
+                    egui::TextEdit::multiline(&mut f.text)
+                        .hint_text(crate::examples::shown("load M42\nautostretch\nsave M42_stretched"))
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY),
                 );
             });
         ui.label(RichText::new(crate::l10n::t("Output")).color(t.title_text));

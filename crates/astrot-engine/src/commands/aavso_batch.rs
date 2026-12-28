@@ -405,7 +405,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let out = s("out").ok_or_else(|| Error::param("out", "give the file with -out="))?;
             let text = format_extended(&e.aavso_rows, &code)?;
             let path = e.resolve(&out);
-            std::fs::write(&path, text).map_err(|err| Error::param("out", format!("Failed to write file: {err}")))?;
+            astrot_core::atomic::save(&path, text).map_err(|err| Error::param("out", format!("Failed to write file: {err}")))?;
             Ok(Outcome {
                 messages: vec![format!("Wrote {} row(s) to {}", e.aavso_rows.len(), path.display())],
                 data: Some(json!({ "file": path.display().to_string(), "rows": e.aavso_rows })),

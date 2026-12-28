@@ -16,8 +16,7 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 
 # Builds the Linux packages of AstroT: the AppImage and the Debian package.

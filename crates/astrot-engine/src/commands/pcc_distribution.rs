@@ -82,7 +82,7 @@ pub struct CalibrationPoint {
 /// The dialog of the reference keeps these pairs in memory and draws them; AstroT reads them back from
 /// the file the command writes, so the window shows the same numbers a script would.
 pub fn read_distribution(path: &std::path::Path) -> Result<Vec<CalibrationPoint>> {
-    let text = std::fs::read_to_string(path)
+    let text = astrot_core::textfile::read(path)
         .map_err(|err| Error::param("pcc_distribution", format!("could not read {}: {err}", path.display())))?;
     read_csv(&text)
 }
@@ -177,7 +177,7 @@ fn panel(points: &[CalibrationPoint], title: &str, x0: f64, colour: &str) -> Str
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: DistributionParams = de(v)?;
     let path = e.resolve(&p.dist);
-    let text = std::fs::read_to_string(&path)
+    let text = astrot_core::textfile::read(&path)
         .map_err(|err| Error::param("pcc_distribution", format!("could not read {}: {err}", path.display())))?;
     let points = read_csv(&text)?;
     if points.is_empty() {
@@ -192,7 +192,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     svg.push_str(&panel(&rg, "R/G Distribution", 0.0, "#ff8080"));
     svg.push_str(&panel(&bg, "B/G Distribution", 400.0, "#8080ff"));
     let target = e.resolve(&p.out);
-    std::fs::write(&target, svg).map_err(|err| Error::param("pcc_distribution", format!("could not write {}: {err}", target.display())))?;
+    astrot_core::atomic::save(&target, svg)
+        .map_err(|err| Error::param("pcc_distribution", format!("could not write {}: {err}", target.display())))?;
     let fit = |set: &[CalibrationPoint]| set.first().map(|p| (p.slope, p.intercept)).unwrap_or((0.0, 0.0));
     let (sr, ir) = fit(&rg);
     let (sb, ib) = fit(&bg);

@@ -86,7 +86,12 @@ pub const QUANTUM_COEFFS: &[(&str, [f64; 9])] = &[
 ];
 
 fn coefficients(name: &str) -> [f64; 9] {
-    QUANTUM_COEFFS.iter().find(|(n, _)| *n == name).map_or(QUANTUM_COEFFS[0].1, |(_, c)| *c)
+    let low = name.trim().to_ascii_lowercase();
+    QUANTUM_COEFFS
+        .iter()
+        .find(|(n, _)| n.to_ascii_lowercase() == low)
+        .or_else(|| QUANTUM_COEFFS.iter().find(|(n, _)| !low.is_empty() && n.to_ascii_lowercase().starts_with(&low)))
+        .map_or(QUANTUM_COEFFS[0].1, |(_, c)| *c)
 }
 
 /// The controls of the window, in the units of its sliders.
@@ -125,7 +130,7 @@ pub(crate) fn parse_alchemy(args: &[String]) -> Result<Value> {
     for a in args {
         let int = |v: &str, name: &str| -> Result<i64> { Ok(words::num(v, name)?.round() as i64) };
         if let Some(v) = a.strip_prefix("-sensor=") {
-            p.sensor_profile = v.replace('_', " ");
+            p.sensor_profile = super::hypermetric::known_name("sensor", v, QUANTUM_COEFFS.iter().map(|(n, _)| *n))?;
         } else if a == "-unmix" {
             p.quantum_unmix = true;
         } else if a == "-no_bg" {

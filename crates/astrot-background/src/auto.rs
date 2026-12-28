@@ -145,18 +145,52 @@ fn ag_gauss(input: &[f32], output: &mut [f32], w: usize, h: usize, sigma: f64) {
         return;
     }
     let mut tmp = vec![0.0f32; n];
+    let mut strips = vec![0.0f32; n];
     output[..n].copy_from_slice(&input[..n]);
     for _ in 0..AG_PASSES {
-        crate::parx::simd(|| {
-            for y in 0..h {
-                let row = y * w;
-                ag_box1d_line(&output[row..row + w], &mut tmp[row..row + w], w, 1, r);
+        crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row| ag_box1d_line(&output[y * w..(y + 1) * w], row, w, 1, r));
+        ag_box_columns(&tmp, &mut strips, w, h, r);
+        crate::parx::chunks_mut_enum(&mut output[..n], w, |y, row| {
+            for (s, out) in row.chunks_mut(AG_STRIP).enumerate() {
+                let at = s * AG_STRIP * h + y * out.len();
+                out.copy_from_slice(&strips[at..at + out.len()]);
             }
         });
-        for x in 0..w {
-            ag_box1d_line(&tmp[x..n], &mut output[x..n], h, w, r);
-        }
     }
+}
+
+/// The columns [`ag_box_columns`] sums side by side.
+const AG_STRIP: usize = 64;
+
+/// [`ag_box1d_line`] down every column of `input`, a strip of [`AG_STRIP`] columns at a time: the
+/// strips are written one after the other in `strips`, the rows of each one together.
+fn ag_box_columns(input: &[f32], strips: &mut [f32], w: usize, h: usize, r: i32) {
+    if h == 0 {
+        return;
+    }
+    let last = h as i32 - 1;
+    crate::parx::chunks_mut_enum(strips, AG_STRIP * h, |s, strip| {
+        let (x0, sw) = (s * AG_STRIP, strip.len() / h);
+        let line = |y: i32| &input[y as usize * w + x0..][..sw];
+        let mut sum = [0.0f32; AG_STRIP];
+        let sum = &mut sum[..sw];
+        for y in 0..=r.min(last) {
+            sum.iter_mut().zip(line(y)).for_each(|(s, &v)| *s += v);
+        }
+        for (y, out) in strip.chunks_exact_mut(sw).enumerate() {
+            let y = y as i32;
+            if y > 0 {
+                if y + r <= last {
+                    sum.iter_mut().zip(line(y + r)).for_each(|(s, &v)| *s += v);
+                }
+                if y - r > 0 {
+                    sum.iter_mut().zip(line(y - r - 1)).for_each(|(s, &v)| *s -= v);
+                }
+            }
+            let count = ((y + r).min(last) - (y - r).max(0) + 1) as f32;
+            out.iter_mut().zip(&*sum).for_each(|(o, &s)| *o = s / count);
+        }
+    });
 }
 
 /// `ag_mad_sigma`: the median of `x` and `1.4826` times its mean absolute deviation, from
@@ -262,12 +296,10 @@ fn ag_structure_mask(
     grown: &mut [f32],
 ) {
     let n = w * h;
-    let mut any = false;
-    for i in 0..n {
-        det[i] = if residual[i] > protect_threshold { 1.0 } else { 0.0 };
-        any |= det[i] > 0.0;
-    }
-    if !any {
+    crate::parx::each_mut_enum(&mut det[..n], |i, det_at| {
+        (*det_at) = if residual[i] > protect_threshold { 1.0 } else { 0.0 };
+    });
+    if !det[..n].iter().any(|v| *v > 0.0) {
         structure_mask[..n].fill(false);
         return;
     }
@@ -337,31 +369,44 @@ fn ag_poly_fit(ch: &[f32], mask: &[bool], w: usize, h: usize, degree: usize, xn:
             ej.push(j);
         }
     }
-    let mut ata = vec![0.0f64; t * t];
-    let mut atb = vec![0.0f64; t];
-    let mut tv = vec![0.0f64; t];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let idx = y * w + x;
-                if !mask[idx] {
-                    continue;
-                }
-                crate::parx::each_mut_enum(&mut tv[..t], |k, tv_at| {
-                    (*tv_at) = xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
-                });
-                let b = f64::from(ch[idx]);
-                for a in 0..t {
-                    let ta = tv[a];
-                    let row = a * t;
-                    for c in 0..t {
-                        ata[row + c] += ta * tv[c];
+    // the powers of the two axes: every term of a pixel is the product of one of each
+    let powers = |axis: &[f64]| -> Vec<Vec<f64>> { (0..=degree).map(|e| axis.iter().map(|v| v.powf(e as f64)).collect()).collect() };
+    let (xp, yp) = (powers(xn), powers(yn));
+    // Each row of the normal equations is a sum of its own over the kept pixels, in their order;
+    // the matrix is symmetric, so a row starts at its diagonal.
+    let rows = crate::parx::task_range(t, |a| {
+        crate::parx::simd(|| {
+            let mut row = vec![0.0f64; t - a];
+            let mut rhs = 0.0f64;
+            let xa = &xp[ei[a]];
+            let xs: Vec<&[f64]> = ei[a..].iter().map(|&e| &xp[e][..]).collect();
+            for y in 0..h {
+                let ya = yp[ej[a]][y];
+                let ys: Vec<f64> = ej[a..].iter().map(|&e| yp[e][y]).collect();
+                for x in 0..w {
+                    let idx = y * w + x;
+                    if !mask[idx] {
+                        continue;
                     }
-                    atb[a] += ta * b;
+                    let ta = xa[x] * ya;
+                    for ((sum, xc), yc) in row.iter_mut().zip(&xs).zip(&ys) {
+                        *sum += ta * (xc[x] * yc);
+                    }
+                    rhs += ta * f64::from(ch[idx]);
                 }
             }
-        }
+            (row, rhs)
+        })
     });
+    let mut ata = vec![0.0f64; t * t];
+    let mut atb = vec![0.0f64; t];
+    for (a, (row, rhs)) in rows.into_iter().enumerate() {
+        for (c, v) in (a..).zip(row) {
+            ata[a * t + c] = v;
+            ata[c * t + a] = v;
+        }
+        atb[a] = rhs;
+    }
     // A tiny ridge term keeps the normal equations well conditioned.
     for a in 0..t {
         ata[a * t + a] += 1e-9;
@@ -377,7 +422,7 @@ fn ag_poly_fit(ch: &[f32], mask: &[bool], w: usize, h: usize, degree: usize, xn:
         for x in 0..w {
             let mut v = 0.0f64;
             for k in 0..t {
-                v += coef[k] * xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
+                v += coef[k] * xp[ei[k]][x] * yp[ej[k]][y];
             }
             row_out[x] = v as f32;
         }
@@ -479,7 +524,7 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
         if kept < min_keep {
             // never empty the fit set
             sortbuf[..n].copy_from_slice(&reference[..n]);
-            sortbuf[..n].sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
+            crate::parx::sort_stable(&mut sortbuf[..n], |a, b| crate::parx::cmp_nan_last(a, b));
             let rank = if min_keep >= n { n - 1 } else { min_keep };
             let thr = sortbuf[rank];
             kept = 0;
@@ -700,6 +745,24 @@ mod tests {
 
     /// A ramp survives the low pass at its ends: a window that runs off the line is averaged over
     /// the samples it holds, which for a straight line is the value at its centre.
+    #[test]
+    fn the_columns_side_by_side_match_the_columns_one_by_one() {
+        for (w, h, r) in [(150, 40, 3), (64, 9, 20), (5, 1, 2), (130, 33, 16)] {
+            let v: Vec<f32> = (0..(w * h) as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 8) as f32 / 1e7).collect();
+            let mut strips = vec![0.0f32; w * h];
+            ag_box_columns(&v, &mut strips, w, h, r);
+            for x in 0..w {
+                let mut line = vec![0.0f32; w * h - x];
+                ag_box1d_line(&v[x..], &mut line, h, w, r);
+                let (strip, sw) = (x / AG_STRIP, AG_STRIP.min(w - x / AG_STRIP * AG_STRIP));
+                for y in 0..h {
+                    let got = strips[strip * AG_STRIP * h + y * sw + x % AG_STRIP];
+                    assert_eq!(got.to_bits(), line[y * w].to_bits(), "{w}x{h} radius {r} at {x},{y}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_low_pass_has_no_edge_bias_on_a_ramp() {
         let (w, h) = (64, 64);

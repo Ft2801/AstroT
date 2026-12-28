@@ -274,11 +274,11 @@ impl CatalogStar {
 /// names of their columns (`vmag`, `bmag`, `rmag`, `mag`), a third column without a name being
 /// `mag`. Any number of comment lines starts with `#`.
 fn read_catalog(path: &std::path::Path, wcs: Option<&astrot_core::wcs::Wcs>) -> Result<Vec<CatalogStar>> {
-    let text = std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+    let text = astrot_core::textfile::read_table(path).map_err(|e| Error::io(path, e))?;
     let mut out = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let fields: Vec<&str> = line.split([',', ';', '\t']).map(|f| f.trim().trim_matches('"')).collect();
+        let fields: Vec<&str> = line.split([',', '\t']).map(|f| f.trim().trim_matches('"')).collect();
         if names.is_empty() {
             let header = fields.iter().any(|f| f.parse::<f64>().is_err() && !f.is_empty());
             names =
@@ -401,7 +401,7 @@ fn gaia_stars(img: &Image, wcs: &astrot_core::wcs::Wcs) -> Vec<CatalogStar> {
     by_dec.sort_by(|a, b| all[*a].dec.total_cmp(&all[*b].dec));
     let decs: Vec<f64> = by_dec.iter().map(|i| all[*i].dec).collect();
     let rows: Vec<usize> = (0..hi).step_by(step).collect();
-    let picked: Vec<Vec<usize>> = crate::parx::map_collect(&rows[..], |&yr| {
+    let picked: Vec<Vec<usize>> = crate::parx::tasks(&rows[..], |&yr| {
         let mut out = Vec::new();
         for xr in (0..wi).step_by(step) {
             let Some([ra, dec]) = wcs.pixel_to_world([xr as f64 + 1.0, (hi - yr) as f64]) else { continue };
@@ -433,7 +433,7 @@ fn gaia_stars(img: &Image, wcs: &astrot_core::wcs::Wcs) -> Vec<CatalogStar> {
     chosen.sort_unstable();
     chosen.dedup();
     let table: Vec<&astrot_ops::spcc_gaia::XpStar> = chosen.iter().map(|k| &all[*k]).collect();
-    crate::parx::map_collect(&table[..], |star| {
+    crate::parx::tasks(&table[..], |star| {
         let [x, y] = wcs.world_to_pixel(star.ra, star.dec)?;
         let (x, y) = (x - 1.0, y - 1.0);
         let yr = if img.meta.display_top_down { y } else { h - 1.0 - y };
@@ -458,7 +458,7 @@ fn separation(ra0: f64, dec0: f64, ra1: f64, dec1: f64) -> f64 {
 /// `_match_starlist_to_sources`: the catalogue stars and the detections that are each other's
 /// nearest, within `max_dist` pixels.
 fn match_stars(catalog: &[CatalogStar], sources: &[sep::Source], max_dist: f64) -> Vec<(usize, usize)> {
-    let nearest_cat: Vec<(usize, f64)> = crate::parx::map_collect(sources, |s| {
+    let nearest_cat: Vec<(usize, f64)> = crate::parx::tasks(sources, |s| {
         let (mut best, mut at) = (f64::INFINITY, 0usize);
         for (i, c) in catalog.iter().enumerate() {
             let (dx, dy) = (c.x - s.x, c.y - s.y);
@@ -471,7 +471,7 @@ fn match_stars(catalog: &[CatalogStar], sources: &[sep::Source], max_dist: f64) 
         (at, best)
     });
     let r2 = max_dist * max_dist;
-    let found: Vec<Option<(usize, usize)>> = crate::parx::collect_range(catalog.len(), |i| {
+    let found: Vec<Option<(usize, usize)>> = crate::parx::task_range(catalog.len(), |i| {
         let c = &catalog[i];
         if !c.x.is_finite() || !c.y.is_finite() {
             return None;
@@ -547,7 +547,7 @@ fn write_library(path: &std::path::Path, regions: &[Value]) -> Result<()> {
     }
     let text = serde_json::to_string_pretty(&json!({ "version": 1, "regions": regions }))
         .map_err(|e| Error::Internal { op: "magnitude_measure".into(), message: e.to_string() })?;
-    std::fs::write(path, text).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::save(path, text).map_err(|e| Error::io(path, e))
 }
 
 fn region_names(regions: &[Value]) -> Vec<String> {

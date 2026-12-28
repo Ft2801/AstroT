@@ -152,14 +152,12 @@ pub fn mono_plane(img: &Image) -> Vec<f32> {
     if img.channels() >= 3 {
         let planes: Vec<&[f32]> = (0..3).filter_map(|c| img.plane(c)).collect();
         if planes.len() == 3 {
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..n {
+            out = crate::parx::collect_range(n, |i| {
                 let r = planes[0][i].clamp(0.0, 1.0);
                 let g = planes[1][i].clamp(0.0, 1.0);
                 let b = planes[2][i].clamp(0.0, 1.0);
-                out.push(0.2989 * r + 0.5870 * g + 0.1140 * b);
-            }
-            let _ = &planes;
+                0.2989 * r + 0.5870 * g + 0.1140 * b
+            });
         }
     } else if let Some(p) = img.plane(0) {
         out.extend(p.iter().map(|v| v.clamp(0.0, 1.0)));

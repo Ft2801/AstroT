@@ -199,12 +199,6 @@ pub fn render_palette_balanced(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<
     Some(vec![div(r), div(g), div(b)])
 }
 
-/// True when the name is one of the nineteen palettes of the gallery, whatever its case.
-pub fn is_palette(name: &str) -> bool {
-    let up = name.trim().to_ascii_uppercase();
-    PALETTES.iter().any(|p| p.to_ascii_uppercase() == up)
-}
-
 /// The name of the palette as the gallery writes it, or nothing when the name is unknown.
 pub fn canonical_palette(name: &str) -> Option<&'static str> {
     let up = name.trim().to_ascii_uppercase();
@@ -279,7 +273,5 @@ mod tests {
     fn the_names_are_found_whatever_their_case() {
         assert_eq!(canonical_palette("sho"), Some("SHO"));
         assert_eq!(canonical_palette(" dynamic inverse "), Some("Dynamic Inverse"));
-        assert!(is_palette("foraxx"));
-        assert!(!is_palette("HaOIII"));
     }
 }

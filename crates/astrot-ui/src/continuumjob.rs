@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The passes of the Continuum Subtraction window on a worker thread: with Cosmic Clarity they can
@@ -50,8 +49,12 @@ struct Made {
     error: Option<String>,
 }
 
+/// What the interface does with the result of the work, once it has the engine back.
+pub(crate) type Done = Box<dyn FnOnce(&mut AstroTApp, &egui::Context) + Send>;
+
+/// The work of a tool window on the worker thread.
 pub(crate) struct ContinuumJob {
-    rx: Receiver<(Engine, Made)>,
+    rx: Receiver<(Engine, Done)>,
     pub(crate) window: u64,
 }
 
@@ -65,7 +68,7 @@ fn run_passes(engine: &mut Engine, id: u64, passes: Vec<Pass>) -> Made {
     let saved = (engine.image.take(), engine.image_path.take(), engine.mask.take());
     let mut made = Made::default();
     let caught = astrot_core::catch_panic("continuum", || {
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         std::fs::create_dir_all(&dir)?;
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let mut recipe: Option<(&'static str, Value)> = None;
@@ -115,23 +118,36 @@ fn run_passes(engine: &mut Engine, id: u64, passes: Vec<Pass>) -> Made {
 }
 
 impl AstroTApp {
-    /// The passes on the worker thread on the desktop, here otherwise.
+    /// The passes of the Continuum Subtraction.
     pub(crate) fn start_continuum(&mut self, ctx: &egui::Context, window: u64, passes: Vec<Pass>) {
         continuum_status(ctx, window, "Processing...".into());
+        let made = move |made: Made| -> Done { Box::new(move |app, ctx| app.continuum_done(ctx, window, made)) };
+        let stopped = made(Made { error: Some(crate::linejobs::STOPPED.into()), ..Made::default() });
+        self.start_window_work(ctx, window, move |engine| made(run_passes(engine, window, passes)), stopped);
+    }
+
+    /// `work` for a tool window: on the worker thread on the desktop, here otherwise. `stopped` is
+    /// what follows when the user stops it.
+    pub(crate) fn start_window_work(
+        &mut self,
+        ctx: &egui::Context,
+        window: u64,
+        work: impl FnOnce(&mut Engine) -> Done + Send + 'static,
+        stopped: Done,
+    ) {
         self.show_console_temporarily(2.0);
         if !self.background_jobs {
-            let made = run_passes(&mut self.session.engine, window, passes);
-            self.continuum_done(ctx, window, made);
+            let done = work(&mut self.session.engine);
+            done(self, ctx);
             return;
         }
         astrot_core::stop::clear();
         let mut engine = self.session.lend_engine();
         let (tx, rx) = channel();
         let repaint = ctx.clone();
-        let spawned = std::thread::Builder::new().name("astrot-continuum".into()).spawn(move || {
-            let made = astrot_core::stop::run(|| run_passes(&mut engine, window, passes))
-                .unwrap_or_else(|| Made { error: Some(crate::linejobs::STOPPED.into()), ..Made::default() });
-            let _ = tx.send((engine, made));
+        let spawned = std::thread::Builder::new().name("astrot-window".into()).spawn(move || {
+            let done = astrot_core::stop::run(|| work(&mut engine)).unwrap_or(stopped);
+            let _ = tx.send((engine, done));
             repaint.request_repaint();
         });
         match spawned {
@@ -144,13 +160,13 @@ impl AstroTApp {
         let Some(job) = &self.continuum_job else { return };
         let window = job.window;
         match job.rx.try_recv() {
-            Ok((engine, made)) => {
+            Ok((engine, done)) => {
                 self.continuum_job = None;
                 self.session.restore_engine(engine);
                 self.live_progress = None;
                 // nothing is shown of a tool whose window was closed
                 if self.state.window(window).is_some() {
-                    self.continuum_done(ctx, window, made);
+                    done(self, ctx);
                 }
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),

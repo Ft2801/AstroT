@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Planetary Wavelets: the sharpening of a planetary stack in one pass, with the controls of the
@@ -348,25 +346,30 @@ fn gains(p: &PlanetWavelets, w: usize, h: usize) -> Vec<f64> {
 }
 
 /// A spectrum of [`spectrum`] multiplied by the gains of [`gains`] and brought back to the
-/// `w` x `h` plane.
-fn filtered(mut data: Vec<Complex>, g: &[f64], w: usize, h: usize) -> Vec<f32> {
+/// `w` x `h` plane; with `sharp`, also the plane those other gains give. The plane is real and the
+/// gains are even, so each result is real: the second one travels in the imaginary part of the
+/// same transform, which costs neither time nor memory.
+fn filtered(mut data: Vec<Complex>, g: &[f64], sharp: Option<&[f64]>, w: usize, h: usize) -> (Vec<f32>, Option<Vec<f32>>) {
     let (pw, ph) = (2 * w, 2 * h);
     crate::parx::chunks_mut_enum(&mut data[..], pw, |y, row| {
         let gy = if y <= h { y } else { ph - y };
-        let grow = &g[gy * (w + 1)..(gy + 1) * (w + 1)];
+        let line = gy * (w + 1)..(gy + 1) * (w + 1);
+        let (g, sharp) = (&g[line.clone()], sharp.map(|s| &s[line]));
         for (x, c) in row.iter_mut().enumerate() {
-            let k = grow[if x <= w { x } else { pw - x }];
-            *c = Complex::new(c.re * k, c.im * k);
+            let at = if x <= w { x } else { pw - x };
+            let (k, i) = (g[at], sharp.map_or(0.0, |s| s[at]));
+            *c = Complex::new(c.re * k - c.im * i, c.im * k + c.re * i);
         }
     });
     ifft2(&mut data, pw, ph);
-    let mut out = vec![0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = data[y * pw + x].re as f32;
-        }
-    });
-    out
+    let part = |of: fn(&Complex) -> f64| {
+        let mut out = vec![0f32; w * h];
+        crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+            row.iter_mut().zip(&data[y * pw..]).for_each(|(o, c)| *o = of(c) as f32);
+        });
+        out
+    };
+    (part(|c| c.re), sharp.map(|_| part(|c| c.im)))
 }
 
 /// Apply the settings to `img`, every channel; the result is clipped to `[0, 1]`.
@@ -402,13 +405,14 @@ pub fn apply(img: &mut Image, p: &PlanetWavelets) -> Result<()> {
     let g_sharp = adaptive.then(|| gains(&PlanetWavelets { noise: 0.0, ..p.clone() }, w, h));
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(cn);
     let mut removed: Vec<Vec<f32>> = Vec::new();
-    for plane in &planes {
-        let spec = spectrum(plane, w, h);
-        let full = g_sharp.as_ref().map(|gs| filtered(spec.clone(), gs, w, h));
-        let smooth = filtered(spec, &g, w, h);
-        if let Some(full) = full {
+    for plane in &mut planes {
+        // the plane has given its spectrum: its memory goes back before the transforms
+        let spec = spectrum(&std::mem::take(plane), w, h);
+        let (smooth, full) = filtered(spec, &g, g_sharp.as_deref(), w, h);
+        if let Some(mut detail) = full {
             // The sharpened plane without the noise reduction, and the detail it takes away.
-            removed.push(crate::parx::collect_range(w * h, |i| full[i] - smooth[i]));
+            crate::parx::each_mut_enum(&mut detail[..], |i, v| *v -= smooth[i]);
+            removed.push(detail);
         }
         out.push(smooth);
     }
@@ -429,11 +433,12 @@ pub fn apply(img: &mut Image, p: &PlanetWavelets) -> Result<()> {
             });
         }
     }
-    for (c, (plane, filtered)) in planes.iter_mut().zip(&out).enumerate() {
+    drop(removed);
+    for (c, plane) in out.iter_mut().enumerate() {
         let k = p.rgb.get(c).copied().unwrap_or(1.0) as f32;
-        *plane = crate::parx::map_collect(&filtered[..], |x| (x * k).clamp(0.0, 1.0));
+        crate::parx::each_mut(&mut plane[..], |x| *x = (*x * k).clamp(0.0, 1.0));
     }
-    let data = planes.concat();
+    let data = out.concat();
     *img = img.with_data(w, h, cn, data)?;
     Ok(())
 }

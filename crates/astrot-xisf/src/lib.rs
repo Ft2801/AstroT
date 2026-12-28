@@ -24,7 +24,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
 use astrot_core::{Card, CardValue, Error, Image, MAX_CHANNELS, MAX_DIMENSION, Metadata, Result, SampleFormat};
@@ -58,6 +58,9 @@ struct BlockRef {
     embedded: Option<String>,
 }
 
+/// The property that tells the files of AstroT whose first row is the top one.
+const ROW_ORDER: &str = "AstroT:RowOrder";
+
 #[derive(Debug, Default)]
 struct ImageHeader {
     width: usize,
@@ -70,6 +73,10 @@ struct ImageHeader {
     cards: Vec<Card>,
     properties: Vec<(String, String, String)>,
     icc: Option<BlockRef>,
+    /// The values a float sample runs between.
+    bounds: Option<(f64, f64)>,
+    /// The mosaic of the `ColorFilterArray` element, from the top row.
+    mosaic: Option<String>,
 }
 
 fn attr(e: &BytesStart<'_>, name: &str) -> Option<String> {
@@ -161,6 +168,11 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                                     compression: attr(e, "compression"),
                                     embedded: None,
                                 },
+                                bounds: attr(e, "bounds").and_then(|b| {
+                                    let (lo, hi) = b.split_once(':')?;
+                                    let (lo, hi) = (lo.trim().parse::<f64>().ok()?, hi.trim().parse::<f64>().ok()?);
+                                    (hi > lo && (lo, hi) != (0.0, 1.0)).then_some((lo, hi))
+                                }),
                                 ..Default::default()
                             });
                             if is_empty {
@@ -193,6 +205,11 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                                 None if !is_empty => in_property = Some((id, ty)),
                                 None => img.properties.push((id, ty, String::new())),
                             }
+                        }
+                    }
+                    b"ColorFilterArray" => {
+                        if let Some(img) = current.as_mut() {
+                            img.mosaic = attr(e, "pattern").map(|p| p.trim().to_ascii_uppercase()).filter(|p| matches!(p.len(), 4 | 36));
                         }
                     }
                     b"ICCProfile" => {
@@ -273,7 +290,7 @@ fn unshuffle(data: &[u8], item: usize) -> Vec<u8> {
     let n = data.len() / item;
     let tail = n * item;
     let mut out = vec![0u8; data.len()];
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+    let threads = astrot_core::host::cores().min(32);
     let per = n.div_ceil(threads).max(1 << 16);
     if n <= per || threads <= 1 {
         for (i, px) in out[..tail].chunks_exact_mut(item).enumerate() {
@@ -307,7 +324,7 @@ fn shuffle(data: &[u8], item: usize) -> Vec<u8> {
     let n = data.len() / item;
     let tail = n * item;
     let mut out = vec![0u8; data.len()];
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+    let threads = astrot_core::host::cores().min(32);
     let per = n.div_ceil((threads / item).max(1)).max(1 << 16);
     if n <= per || threads <= 1 {
         for (j, plane) in out[..tail].chunks_exact_mut(n).enumerate() {
@@ -408,7 +425,7 @@ fn decode_text(enc: &str, text: &str) -> Result<Vec<u8>> {
     }
 }
 
-/// Read the `index`-th image of an XISF file held in memory.
+/// Read the `index`-th image of an XISF file held in memory, its rows in the order of the file.
 pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     if file.len() < 16 || &file[..8] != SIGNATURE {
         return Err(Error::format(FMT, "missing XISF0100 signature"));
@@ -456,6 +473,11 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
             .collect(),
         _ => bytes.as_chunks::<4>().0.iter().take(n).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
     };
+    if let (Some((lo, hi)), SampleFormat::F16 | SampleFormat::F32 | SampleFormat::F64) = (hdr.bounds, fmt) {
+        for v in &mut samples {
+            *v = ((f64::from(*v) - lo) / (hi - lo)) as f32;
+        }
+    }
     if !hdr.planar && hdr.channels > 1 {
         samples = Image::from_interleaved(hdr.width, hdr.height, hdr.channels, &samples)?.into_data();
     }
@@ -464,6 +486,15 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     if let Some(icc) = &hdr.icc {
         meta.icc_profile = load_block(file, icc, 64 << 20).ok().filter(|p| !p.is_empty());
     }
+    if hdr.channels == 1
+        && meta.bayer_pattern().is_none()
+        && let Some(pattern) = hdr.mosaic
+    {
+        meta.set("BAYERPAT", CardValue::Str(pattern), "Bayer color pattern");
+    }
+    // The first row of the format is the top one. The files of the versions of AstroT before the
+    // property below start from the bottom row.
+    meta.display_top_down = !xml.contains("value=\"AstroT ") || xml.contains(ROW_ORDER);
     meta.xisf_properties.push(("AstroT:ColorSpace".into(), "String".into(), hdr.color_space));
     img.meta = meta;
     Ok(img)
@@ -503,6 +534,57 @@ fn xml_escape(s: &str) -> String {
     o
 }
 
+/// The bytes each core compresses on its own.
+const ZLIB_BLOCK: usize = 1 << 20;
+
+/// `data` as one zlib stream, its blocks compressed on every core: each one ends on a byte, so the
+/// blocks one after the other are the stream any reader expects.
+fn zlib(data: &[u8]) -> Result<Vec<u8>> {
+    use flate2::{Compress, Compression, FlushCompress, Status};
+    let blocks: Vec<&[u8]> = data.chunks(ZLIB_BLOCK).collect();
+    let packed = astrot_par::task_range(blocks.len(), |i| -> Result<Vec<u8>> {
+        let (block, last) = (blocks[i], i + 1 == blocks.len());
+        let mut enc = Compress::new(Compression::new(6), false);
+        let mut out = Vec::with_capacity(block.len() / 2 + 1024);
+        let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+        loop {
+            let from = enc.total_in() as usize;
+            let status = enc.compress_vec(&block[from..], &mut out, flush).map_err(|e| Error::format(FMT, format!("zlib: {e}")))?;
+            // a flush is complete when it leaves room in the output
+            if status == Status::StreamEnd || (!last && enc.total_in() as usize == block.len() && out.len() < out.capacity()) {
+                return Ok(out);
+            }
+            out.reserve(out.capacity().max(1024));
+        }
+    });
+    // the header of a deflate stream with a 32 KiB window at the default level
+    let mut stream = vec![0x78, 0x9C];
+    if blocks.is_empty() {
+        stream.extend_from_slice(&[0x03, 0x00]);
+    }
+    for block in packed {
+        stream.extend_from_slice(&block?);
+    }
+    stream.extend_from_slice(&adler32(data).to_be_bytes());
+    Ok(stream)
+}
+
+/// The Adler-32 checksum that closes a zlib stream.
+fn adler32(data: &[u8]) -> u32 {
+    const BASE: u32 = 65_521;
+    let (mut a, mut b) = (1u32, 0u32);
+    // the sums of 5552 bytes still fit in 32 bits
+    for part in data.chunks(5552) {
+        for &v in part {
+            a += u32::from(v);
+            b += a;
+        }
+        a %= BASE;
+        b %= BASE;
+    }
+    (b << 16) | a
+}
+
 /// Serialise an image as a monolithic XISF unit.
 pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) -> Result<Vec<u8>> {
     let (sf_name, item) = match format {
@@ -518,7 +600,22 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     };
     let q = |v: f32, m: f64| if v.is_nan() { 0.0 } else { (f64::from(v) * m).round().clamp(0.0, m) };
     let mut raw: Vec<u8> = Vec::with_capacity(img.data().len() * item);
-    for &v in img.data() {
+    // The first row of the file is the one at the top of the view, and so is the one of the mosaic.
+    let (w, h) = (img.width(), img.height());
+    let mut meta = img.meta.clone();
+    if !meta.display_top_down {
+        meta.mosaic_from_the_top(h);
+    }
+    if meta.card("ROWORDER").is_some() {
+        meta.set("ROWORDER", CardValue::Str("TOP-DOWN".into()), "");
+    }
+    let rows = img.data().chunks_exact(w * h).flat_map(|plane| {
+        (0..h).map(move |y| {
+            let from = if img.meta.display_top_down { y } else { h - 1 - y };
+            &plane[from * w..(from + 1) * w]
+        })
+    });
+    for &v in rows.flatten() {
         match format {
             SampleFormat::U8 => raw.push(q(v, 255.0) as u8),
             SampleFormat::U16 => raw.extend_from_slice(&(q(v, 65535.0) as u16).to_le_bytes()),
@@ -533,11 +630,7 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     if opts.codec != Codec::None {
         let src = if opts.shuffle { shuffle(&raw, item) } else { raw.clone() };
         let (name, packed) = match opts.codec {
-            Codec::Zlib => {
-                let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
-                enc.write_all(&src).map_err(Error::IoBare)?;
-                ("zlib", enc.finish().map_err(Error::IoBare)?)
-            }
+            Codec::Zlib => ("zlib", zlib(&src)?),
             Codec::Lz4 => ("lz4", lz4_flex::block::compress(&src)),
             Codec::None => ("", src),
         };
@@ -550,7 +643,7 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     }
     let color = if img.channels() == 3 { "RGB" } else { "Gray" };
     let mut body = String::new();
-    for c in &img.meta.cards {
+    for c in &meta.cards {
         let (value, comment) = match c.value {
             CardValue::None => (String::new(), c.comment.clone()),
             ref v => (format_fits_value(v), c.comment.clone()),
@@ -572,6 +665,10 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
         let text = base64::engine::general_purpose::STANDARD.encode(icc);
         body.push_str(&format!("<ICCProfile location=\"inline:base64\">{text}</ICCProfile>\n"));
     }
+    if let Some(pattern) = meta.bayer_pattern().filter(|p| img.channels() == 1 && matches!(p.len(), 4 | 36)) {
+        let side = if pattern.len() == 4 { 2 } else { 6 };
+        body.push_str(&format!("<ColorFilterArray pattern=\"{}\" width=\"{side}\" height=\"{side}\"/>\n", xml_escape(pattern)));
+    }
     let render = |pos: usize| -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\" \
@@ -579,7 +676,7 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
              xsi:schemaLocation=\"http://www.pixinsight.com/xisf http://pixinsight.com/xisf/xisf-1.0.xsd\">\n\
              <Image geometry=\"{}:{}:{}\" sampleFormat=\"{sf_name}\" bounds=\"0:1\" colorSpace=\"{color}\" \
              pixelStorage=\"Planar\" location=\"attachment:{pos}:{}\"{compression}>\n{body}</Image>\n\
-             <Metadata>\n<Property id=\"XISF:CreatorApplication\" type=\"String\" value=\"AstroT {}\"/>\n</Metadata>\n</xisf>",
+             <Metadata>\n<Property id=\"XISF:CreatorApplication\" type=\"String\" value=\"AstroT {}\"/>\n<Property id=\"{ROW_ORDER}\" type=\"String\" value=\"TOP-DOWN\"/>\n</Metadata>\n</xisf>",
             img.width(),
             img.height(),
             img.channels(),
@@ -616,6 +713,16 @@ pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat, op
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_stream_compressed_in_blocks_reads_back() {
+        for n in [0, 1, ZLIB_BLOCK - 1, ZLIB_BLOCK, ZLIB_BLOCK + 1, 3 * ZLIB_BLOCK + 77] {
+            let data: Vec<u8> = (0..n as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 27) as u8).collect();
+            let mut back = Vec::new();
+            flate2::read::ZlibDecoder::new(&zlib(&data).unwrap()[..]).read_to_end(&mut back).unwrap();
+            assert!(back == data, "{n} bytes");
+        }
+    }
+
     fn sample(c: usize) -> Image {
         let (w, h) = (13, 7);
         let n = w * h * c;
@@ -644,7 +751,11 @@ mod tests {
                             SampleFormat::F16 => 0.5 * 2f32.powi(-10) + 1e-7,
                             _ => 0.0,
                         };
-                        let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                        // the first row of the file is the top one, the last of the image
+                        assert!(back.meta.display_top_down);
+                        let (w, h) = (img.width(), img.height());
+                        let rows = img.data().chunks_exact(w * h).flat_map(|p| p.chunks_exact(w).rev().flatten());
+                        let err = rows.zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
                         assert!(err <= tol, "{fmt:?} {codec:?} sh={sh} err={err}");
                         assert_eq!(back.meta.exposure(), Some(300.0));
                         assert_eq!(back.meta.bayer_pattern(), Some("RGGB"));

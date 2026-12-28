@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The stop of a long operation. The work runs inside [`run`]; [`request`] asks it to stop, and
 //! it does at the next [`point`] of its thread: the stack unwinds, temporary files are removed by
@@ -51,6 +53,14 @@ impl Token {
         if self.requested() {
             resume_unwind(Box::new(Stopped));
         }
+    }
+}
+
+impl Token {
+    /// Runs `f` on this thread as a part of the work the token comes from.
+    pub fn carry<T>(self, f: impl FnOnce() -> T) -> T {
+        let _back = Hold(ACTIVE.with(|a| a.replace(self.0)));
+        f()
     }
 }
 

@@ -13,6 +13,10 @@
 //
 // You should have received a copy of the GNU General Public License along with
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The optional stages of the `spcc` calibration: a background model removed before the stars
 //! are measured, the full 3 x 3 colour matrix fitted in the R/G, B/G ratio space, and the

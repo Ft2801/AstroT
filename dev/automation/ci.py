@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Local pre-commit CI and the exact same per-runner commands on GitHub Actions."""
 
 from __future__ import annotations
@@ -46,8 +46,8 @@ from common import (
 def check_prettier_version() -> None:
     exe = os.environ.get("PRETTIER") or ("prettier.cmd" if machine()[0] == "windows" else "prettier")
     result = subprocess.run([exe, "--version"], cwd=ROOT, text=True, capture_output=True, check=True).stdout.strip()
-    if result != "3.10.2":
-        raise ValueError(f"Prettier 3.10.2 required, found {result}")
+    if result != "3.10.3":
+        raise ValueError(f"Prettier 3.10.3 required, found {result}")
     print(f"Prettier {result}", flush=True)
 
 

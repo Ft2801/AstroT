@@ -124,7 +124,11 @@ fn exec_seqheader(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for &i in &indices {
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let records = astrot_fits::image_header_records(&path)?;
+        let records = match seq.seq_type {
+            astrot_seq::SeqType::Regular => astrot_fits::image_header_records(&path)?,
+            astrot_seq::SeqType::FitSeq => astrot_fits::image_header_records_at(&path, i)?,
+            astrot_seq::SeqType::Ser => return Err(no_keywords()),
+        };
         let values = header_values(&records, &p.keys);
         if let Some(t) = file_text.as_mut() {
             t.push_str(&format!("{},{values}\n", i + 1));
@@ -141,7 +145,7 @@ fn exec_seqheader(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     if let (Some(out), Some(text)) = (&p.out, &file_text) {
         let dest = e.resolve(out);
-        std::fs::write(&dest, text.as_bytes()).map_err(|err| Error::io(&dest, err))?;
+        astrot_core::atomic::save(&dest, text.as_bytes()).map_err(|err| Error::io(&dest, err))?;
     }
     Ok(Outcome { messages, data: Some(json!({ "images": indices.len(), "keys": p.keys })) })
 }
@@ -160,6 +164,10 @@ fn parse_sequpdate_key(args: &[String]) -> Result<Value> {
     ser(&SeqKeyParams { seq: seq.clone(), op })
 }
 
+fn no_keywords() -> Error {
+    Error::param("sequence", "a SER file has no header keywords")
+}
+
 /// `process_seq_update_key` + `start_sequence_keywords`: every selected frame is read like
 /// `load`, updated, and saved back under its sequence name with the current extension
 /// (`savefits`); a frame whose update fails is left untouched without failing the command.
@@ -173,6 +181,33 @@ fn exec_sequpdate_key(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages = vec!["Updating keywords...".to_string(), "keywords update: processing...".to_string()];
     let ext = seqproc::fits_ext(e);
     let mut updated = 0usize;
+    match seq.seq_type {
+        astrot_seq::SeqType::Regular => {}
+        astrot_seq::SeqType::Ser => return Err(no_keywords()),
+        astrot_seq::SeqType::FitSeq => {
+            // every frame is an HDU of the same file, whose header alone is written again
+            let path = seq.image_path(0).ok_or_else(|| Error::param("sequence", format!("image 1 of sequence {} not found", seq.name)))?;
+            let mut header = astrot_core::Image::new(1, 1, 1)?;
+            updated = astrot_fits::rewrite_header_file(&path, |hdu, cards| {
+                if !indices.contains(&hdu) {
+                    return Ok(false);
+                }
+                header.meta.cards.clone_from(cards);
+                match apply_key_op(&mut header, &p.op) {
+                    Ok(_) => {
+                        cards.clone_from(&header.meta.cards);
+                        Ok(true)
+                    }
+                    Err(err) => {
+                        messages.push(format!("image {}: {err}", hdu + 1));
+                        Ok(false)
+                    }
+                }
+            })?;
+            messages.push("Sequence processing succeeded.".into());
+            return Ok(Outcome { messages, data: Some(json!({ "images": indices.len(), "updated": updated })) });
+        }
+    }
     for &i in &indices {
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)))?;

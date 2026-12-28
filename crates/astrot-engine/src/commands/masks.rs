@@ -71,7 +71,7 @@ fn mask_of(e: &Engine) -> Result<Mask> {
 /// Store a mask on the engine together with its depth.
 fn put_mask(e: &mut Engine, m: Mask) {
     e.mask_bitpix = m.bitpix();
-    e.mask = Some(m.to_normalized());
+    e.mask = Some(m.to_normalized().into());
 }
 
 /// The channels of the loaded image as planar row-major buffers (AstroT's top-down frame).
@@ -80,10 +80,10 @@ fn channels_of(e: &Engine) -> Result<Vec<Vec<f32>>> {
     Ok((0..img.channels()).filter_map(|c| img.plane(c).map(<[f32]>::to_vec)).collect())
 }
 
-/// The channels of another image, read through the FITS reader.
+/// The channels of another image, of any format `load` reads.
 fn channels_of_file(e: &Engine, name: &str) -> Result<(Vec<Vec<f32>>, usize, usize)> {
-    let path = e.resolve(name);
-    let img = astrot_fits::read_image(&path, astrot_fits::ReadOptions::default())
+    let img = super::io::find_input(e, name)
+        .and_then(astrot_io::load)
         .map_err(|err| Error::param("filename", format!("Failed to load mask image: {name} ({err})")))?;
     let channels: Vec<Vec<f32>> = (0..img.channels()).filter_map(|c| img.plane(c).map(<[f32]>::to_vec)).collect();
     Ok((channels, img.width(), img.height()))
@@ -131,8 +131,17 @@ fn parse_bitdepth(args: &[String]) -> Result<Option<u8>> {
 }
 
 /// `-bitdepth=` as an optional value, resolved against the image once the command runs.
-fn bitdepth_or(p: &Value, e: &Engine) -> u8 {
-    p.get("bitdepth").and_then(Value::as_u64).map(|v| v as u8).unwrap_or_else(|| default_bitpix(e))
+fn bitdepth_or(p: &Value, e: &Engine) -> Result<u8> {
+    let Some(n) = number(p, "bitdepth")? else { return Ok(default_bitpix(e)) };
+    if n == 8.0 || n == 16.0 || n == 32.0 {
+        return Ok(n as u8);
+    }
+    Err(Error::param("bitdepth", format!("Invalid argument {n}, bitdepth must be 8, 16 or 32, aborting.")))
+}
+
+/// An optional number, as the command line gives it or as the text of a window: empty is none.
+fn number(p: &Value, key: &str) -> Result<Option<f64>> {
+    super::de_opt_num(p.get(key).unwrap_or(&Value::Null)).map_err(|e| Error::param(key, e.to_string()))
 }
 
 // --------------------------------------------------------------------------- clear_mask
@@ -188,7 +197,7 @@ fn exec_mask_autostretch(e: &mut Engine, _p: &Value) -> Result<Outcome> {
 
 fn parse_mask_bitpix(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
-    let [v] = pos.as_slice() else { return Err(words::usage_err("mask_bitpix")) };
+    let [v] = pos.as_slice() else { return Err(words::usage_err("mask_bitpix 8|16|32")) };
     let n: u32 =
         v.trim().parse().map_err(|_| Error::param("bitdepth", format!("Invalid argument {v}, bitdepth must be 8, 16 or 32, aborting.")))?;
     if !matches!(n, 8 | 16 | 32) {
@@ -320,7 +329,7 @@ fn parse_mask_from_channel(args: &[String]) -> Result<Value> {
 
 fn exec_mask_from_channel(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let channel = p.get("channel").and_then(Value::as_i64).unwrap_or(0).max(0) as usize;
-    let bitpix = bitdepth_or(p, e);
+    let bitpix = bitdepth_or(p, e)?;
     let (mut channels, width, height) = match p.get("filename").and_then(Value::as_str) {
         Some(name) if !name.is_empty() => channels_of_file(e, name)?,
         _ => {
@@ -397,7 +406,7 @@ fn parse_mask_from_lum(args: &[String]) -> Result<Value> {
 }
 
 fn exec_mask_from_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let bitpix = bitdepth_or(p, e);
+    let bitpix = bitdepth_or(p, e)?;
     let (mut channels, width, height) = match p.get("filename").and_then(Value::as_str) {
         Some(name) if !name.is_empty() => channels_of_file(e, name)?,
         _ => {
@@ -418,12 +427,12 @@ fn exec_mask_from_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if p.get("autostretch").and_then(Value::as_bool).unwrap_or(false) {
         autostretch_channels(&mut channels, width, height);
     }
-    let get = |k: &str| p.get(k).and_then(Value::as_f64).map(|v| v as f32);
+    let get = |k: &str| number(p, k).map(|v| v.map(|v| v as f32));
     let mut m = if p.get("even").and_then(Value::as_bool).unwrap_or(false) {
         Mask::from_luminance_even(width, height, &channels, bitpix)
     } else if p.get("human").and_then(Value::as_bool).unwrap_or(false) {
         Mask::from_luminance_human(width, height, &channels, bitpix)
-    } else if let (Some(rw), Some(gw), Some(bw)) = (get("rw"), get("gw"), get("bw")) {
+    } else if let (Some(rw), Some(gw), Some(bw)) = (get("rw")?, get("gw")?, get("bw")?) {
         Mask::from_luminance(width, height, &channels, [rw, gw, bw], bitpix)
     } else {
         // Without options the human weights are the default (masks.c, `mask_from_lum_hook`).
@@ -505,7 +514,7 @@ fn exec_mask_from_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
         (img.width(), img.height())
     };
     let channels = channels_of(e)?;
-    let bitpix = bitdepth_or(p, e);
+    let bitpix = bitdepth_or(p, e)?;
     let g = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
     let mut m = Mask::from_chromaticity_luminance(
         width,
@@ -575,7 +584,7 @@ fn parse_mask_from_stars(args: &[String]) -> Result<Value> {
 /// the top-down frame of the engine mask.
 fn exec_mask_from_stars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n_fwhm = p.get("r").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    let bitpix = bitdepth_or(p, e);
+    let bitpix = bitdepth_or(p, e)?;
     let (width, height, mono) = {
         let img = e.image()?;
         (img.width(), img.height(), img.channels() == 1)
@@ -664,9 +673,9 @@ fn parse_mask_threshold(args: &[String]) -> Result<Value> {
 fn exec_mask_threshold(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut m = mask_of(e)?;
     let max = m.max_value();
-    let lo = p.get("lo").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(0.0);
-    let hi = p.get("hi").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(max);
-    let fr = p.get("fr").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(0.0);
+    let lo = number(p, "lo")?.map(|v| v as f32).unwrap_or(0.0);
+    let hi = number(p, "hi")?.map(|v| v as f32).unwrap_or(max);
+    let fr = number(p, "fr")?.map(|v| v as f32).unwrap_or(0.0);
     if lo >= hi {
         return Err(Error::param("mask_threshold", "Low value must be less than high value, aborting."));
     }
@@ -803,8 +812,9 @@ pub fn limited_by_mask(name: &str, params: &Value) -> bool {
 ///
 /// The USHORT form of the reference works on WORDs and is reproduced on the integers, so the
 /// result is bit-identical there too; the float form is the linear interpolation.
-pub(crate) fn blend_processed(e: &mut Engine, original: &[Vec<f32>], use_byte_depth: bool) {
-    let Some(values) = e.mask.clone() else { return };
+pub(crate) fn blend_processed(e: &mut Engine, original: &Image, use_byte_depth: bool) {
+    let Some(mask) = e.mask.clone() else { return };
+    let values = &mask[..];
     let bitpix = e.mask_bitpix;
     let Some(img) = e.image.as_mut() else { return };
     let n = img.width() * img.height();
@@ -814,7 +824,7 @@ pub(crate) fn blend_processed(e: &mut Engine, original: &[Vec<f32>], use_byte_de
     let max = if use_byte_depth { 255.0f32 } else { 65535.0f32 };
     let integer_blend = use_byte_depth || super::plan_ushort(img);
     for (c, plane) in img.planes_mut().enumerate() {
-        let Some(orig) = original.get(c) else { continue };
+        let Some(orig) = original.plane(c) else { continue };
         if orig.len() != plane.len() {
             continue;
         }
@@ -888,7 +898,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "mask_bitpix",
-            "mask_bitpix",
+            "mask_bitpix 8|16|32",
             "Change the storage depth of the mask to 8, 16 or 32 bits",
             true,
             parse_mask_bitpix,
@@ -985,7 +995,7 @@ mod tests {
         img.data_mut().copy_from_slice(&[0.5, 0.5, 0.5, 0.5]);
         img.meta.plan_float = true;
         e.image = Some(img);
-        e.mask = Some(vec![1.0, 0.0, 0.5, 0.25]);
+        e.mask = Some(vec![1.0, 0.0, 0.5, 0.25].into());
         e.mask_bitpix = 32;
         assert_eq!(run(&mut e, "fmul 2 -mask"), "");
         let values = e.image.as_ref().expect("image").data().to_vec();
@@ -1003,7 +1013,7 @@ mod tests {
         img.data_mut().copy_from_slice(&[0.002_712_3, 0.002_712_3, 0.6]);
         img.meta.source_format = Some(astrot_core::SampleFormat::F32);
         e.image = Some(img);
-        e.mask = Some(vec![0.0, 0.5, 1.0]);
+        e.mask = Some(vec![0.0, 0.5, 1.0].into());
         assert_eq!(run(&mut e, "gauss 0.01 -mask"), "");
         assert!((e.image.as_ref().expect("image").data()[0] - 0.002_712_3).abs() < 1e-9);
         assert_eq!(run(&mut e, "fmul 2 -mask"), "");
@@ -1024,7 +1034,7 @@ mod tests {
         img.meta.plan_float = false;
         img.meta.source_format = Some(astrot_core::SampleFormat::U16);
         e.image = Some(img);
-        e.mask = Some(vec![1.0, 0.0, 0.5]);
+        e.mask = Some(vec![1.0, 0.0, 0.5].into());
         e.mask_bitpix = 16;
         // `mtf 0 0.25 1` sends 0.5 to 0.75 and keeps the image in integers.
         assert_eq!(run(&mut e, "mtf 0 0.25 1 -mask"), "");

@@ -188,85 +188,6 @@ fn bayer_luma_row(src: &[u16], w: usize, h: usize, p: &[u8], y: usize, row: &mut
     }
 }
 
-/// Bayer bilinear demosaic of `demosaicing.cpp` for a CV_16U mosaic
-/// (`COLOR_BayerBG2BGR` and friends) - the plain (non-AA) path used on
-/// `MPP_AVI_BAYER_*` hints and on `COLOR_Bayer*` conversion of the raw SER
-/// raster for the analysis frames. Border pixels follow OpenCV: the frame
-/// border keeps demosaiced values from the inner loops where computable,
-/// with clipped neighbourhoods at the very edge. Output RGB (no blue swap).
-///
-/// Layout encoding is the CFA pattern at index (0..3) = positions
-/// (0,0),(0,1),(1,0),(1,1): e.g. RGGB -> [0,2,2,1] with R=0,G=1,B=2 after the
-/// blueIdx mapping below. Value order matches `cv::demosaicing` exactly for
-/// the color planes; the last border column/row replicates like OpenCV's
-/// `for (; x < width; ++x)` trailing block.
-pub fn bayer_to_rgb_u16(src: &[u16], width: usize, height: usize, pattern: [usize; 4], dst: &mut [u16]) {
-    // OpenCV Bayer2RGB16U walks rows in a (y-2,y-1,y,y+1,y+2) stair; the closed
-    // form below reproduces the same bilinear averages at every inner pixel and
-    // the replicated edge behaviour at the border ring.
-    assert_eq!(src.len(), width * height);
-    assert_eq!(dst.len(), width * height * 3);
-    if width < 2 || height < 2 {
-        // Degenerate: replicate the single sample to all channels.
-        for i in 0..width * height {
-            dst[i * 3] = src[i];
-            dst[i * 3 + 1] = src[i];
-            dst[i * 3 + 2] = src[i];
-        }
-        return;
-    }
-    let at = |x: isize, y: isize| -> i32 {
-        let xi = x.clamp(0, width as isize - 1) as usize;
-        let yi = y.clamp(0, height as isize - 1) as usize;
-        i32::from(src[yi * width + xi])
-    };
-    crate::parx::chunks_mut_enum(dst, width * 3, |yu, drow| {
-        let y = yu as isize;
-        for x in 0..width as isize {
-            // CFA role of this pixel.
-            let role = pattern[((y & 1) * 2 + (x & 1)) as usize];
-            // r,g,b
-            let (r, g, b) = match role {
-                // Red site: R = sample, G = x-mean of neighbours, B = diagonal mean.
-                0 => {
-                    let r = at(x, y);
-                    let g = (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1) + 2) / 4;
-                    let b = (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1) + 2) / 4;
-                    (r, g, b)
-                }
-                // Blue site: mirrors red.
-                2 => {
-                    let b = at(x, y);
-                    let g = (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1) + 2) / 4;
-                    let r = (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1) + 2) / 4;
-                    (r, g, b)
-                }
-                // Green sites: which side the red row/col sits on depends on the
-                // neighbouring pattern cells.
-                _ => {
-                    let g = at(x, y);
-                    // pattern[(y&1)*2 + ((x^1)&1)] tells if this G has R or B
-                    // horizontally; the vertical neighbour is the other.
-                    let horiz = pattern[((y & 1) * 2 + ((x + 1) & 1)) as usize];
-                    if horiz == 0 {
-                        let r = (at(x - 1, y) + at(x + 1, y) + 1) / 2;
-                        let b = (at(x, y - 1) + at(x, y + 1) + 1) / 2;
-                        (r, g, b)
-                    } else {
-                        let b = (at(x - 1, y) + at(x + 1, y) + 1) / 2;
-                        let r = (at(x, y - 1) + at(x, y + 1) + 1) / 2;
-                        (r, g, b)
-                    }
-                }
-            };
-            let d = x as usize * 3;
-            drow[d] = r.clamp(0, 65535) as u16;
-            drow[d + 1] = g.clamp(0, 65535) as u16;
-            drow[d + 2] = b.clamp(0, 65535) as u16;
-        }
-    });
-}
-
 /// `cv::Laplacian(src(CV_16U), dst(CV_32F), ddepth=CV_32F, ksize=1, scale=1, delta=0,
 /// borderType=BORDER_DEFAULT)`: the 3x3 kernel {0,1,0,1,-4,1,0,1,0} via filter2D
 /// (BORDER_REFLECT_101), accumulated in f32 (the OpenCV 16U->32F path uses float
@@ -622,49 +543,6 @@ pub fn resize_linear_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize
 /// INTER_CUBIC (bicubic, A=-0.75) on CV_32F, 4-tap.
 pub fn resize_cubic_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
     resize_f32_generic(src, sw, sh, dw, dh, true)
-}
-
-/// INTER_AREA on CV_32F for downscale: exact pixel-area averaging (`cv::resize`
-/// `INTER_AREA` semantics). Used by `mpp_frame_has_disc` to bin to 256 px on the
-/// long side. Each destination pixel is the area-weighted mean of the source
-/// pixels its footprint covers.
-pub fn resize_area_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
-    let mut dst = vec![0f32; dw * dh];
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
-        return dst;
-    }
-    let scale_x = sw as f64 / dw as f64;
-    let scale_y = sh as f64 / dh as f64;
-    crate::parx::chunks_mut_enum(&mut dst, dw, |dy, drow| {
-        let y_from = dy as f64 * scale_y;
-        let y_to = (((dy + 1) as f64) * scale_y).min(sh as f64);
-        let sy_lo = y_from.floor() as usize;
-        let sy_hi = (y_to.ceil() as usize).min(sh).max(sy_lo + 1);
-        for dx in 0..dw {
-            let x_from = dx as f64 * scale_x;
-            let x_to = (((dx + 1) as f64) * scale_x).min(sw as f64);
-            let sx_lo = x_from.floor() as usize;
-            let sx_hi = (x_to.ceil() as usize).min(sw).max(sx_lo + 1);
-            let mut acc = 0f64;
-            let mut area = 0f64;
-            for sy in sy_lo..sy_hi {
-                let wy = ((sy + 1) as f64).min(y_to) - (sy as f64).max(y_from);
-                if wy <= 0.0 {
-                    continue;
-                }
-                for sx in sx_lo..sx_hi {
-                    let wx = ((sx + 1) as f64).min(x_to) - (sx as f64).max(x_from);
-                    if wx <= 0.0 {
-                        continue;
-                    }
-                    acc += f64::from(src[sy * sw + sx]) * wx * wy;
-                    area += wx * wy;
-                }
-            }
-            drow[dx] = if area > 0.0 { (acc / area) as f32 } else { 0.0 };
-        }
-    });
-    dst
 }
 
 // OpenCV interpolateCubic: Catmull-Rom spline with A = -0.75 over 4 taps at
@@ -1359,39 +1237,38 @@ pub fn rgb_to_hsv_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     use crate::fops::fma;
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    crate::parx::simd(|| {
-        for y in 0..height {
-            for x in 0..width {
-                let i = (y * width + x) * 3;
-                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
-                let v = r.max(g).max(b);
-                let vmin = r.min(g).min(b);
-                let diff = v - vmin;
-                let s = diff / (v.abs() + f32::EPSILON);
-                let d = 60.0 / (diff + f32::EPSILON);
-                let h = if x < vec_end {
-                    if v == r {
-                        let gb = g - b;
-                        fma(gb, d, if gb < 0.0 { 360.0 } else { 0.0 })
-                    } else if v == g {
-                        fma(b - r, d, 120.0)
-                    } else {
-                        fma(r - g, d, 240.0)
-                    }
+    crate::parx::chunks_mut_enum(&mut out[..width * height * 3], width * 3, |y, out| {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+            let i = x * 3;
+            let v = r.max(g).max(b);
+            let vmin = r.min(g).min(b);
+            let diff = v - vmin;
+            let s = diff / (v.abs() + f32::EPSILON);
+            let d = 60.0 / (diff + f32::EPSILON);
+            let h = if x < vec_end {
+                if v == r {
+                    let gb = g - b;
+                    fma(gb, d, if gb < 0.0 { 360.0 } else { 0.0 })
+                } else if v == g {
+                    fma(b - r, d, 120.0)
                 } else {
-                    let h = if v == r {
-                        (g - b) * d
-                    } else if v == g {
-                        (b - r) * d + 120.0
-                    } else {
-                        (r - g) * d + 240.0
-                    };
-                    if h < 0.0 { h + 360.0 } else { h }
+                    fma(r - g, d, 240.0)
+                }
+            } else {
+                let h = if v == r {
+                    (g - b) * d
+                } else if v == g {
+                    (b - r) * d + 120.0
+                } else {
+                    (r - g) * d + 240.0
                 };
-                out[i] = h;
-                out[i + 1] = s;
-                out[i + 2] = v;
-            }
+                if h < 0.0 { h + 360.0 } else { h }
+            };
+            out[i] = h;
+            out[i + 1] = s;
+            out[i + 2] = v;
         }
     });
     out
@@ -1402,11 +1279,13 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
     const SECTORS: [[usize; 3]; 6] = [[1, 3, 0], [1, 0, 2], [3, 0, 1], [0, 2, 1], [0, 1, 3], [2, 1, 0]];
     let hscale = (6.0f64 / 360.0) as f32;
     let mut out = vec![0f32; src.len()];
-    for (o, px) in out.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0.iter()) {
+    let pixels = src.as_chunks::<3>().0;
+    crate::parx::each_mut_enum(out.as_chunks_mut::<3>().0, |i, o| {
+        let px = &pixels[i];
         let (h, s, v) = (px[0], px[1], px[2]);
         if s == 0.0 {
             o.copy_from_slice(&[v, v, v]);
-            continue;
+            return;
         }
         let mut h = (h * hscale) % 6.0;
         let mut sector = h.floor() as i32;
@@ -1421,7 +1300,7 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
         o[0] = tab[k[2]];
         o[1] = tab[k[1]];
         o[2] = tab[k[0]];
-    }
+    });
     out
 }
 
@@ -1429,7 +1308,7 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
 /// it: `fma(b, 0.114, fma(r, 0.299, g * 0.587))` for every pixel.
 pub fn rgb_to_gray_f32_411(src: &[f32]) -> Vec<f32> {
     use crate::fops::fma;
-    src.as_chunks::<3>().0.iter().map(|p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587))).collect()
+    crate::parx::map_collect(src.as_chunks::<3>().0, |p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587)))
 }
 
 #[cfg(test)]
@@ -1684,14 +1563,6 @@ mod tests {
         let tpl = vec![1.0f32; 8 * 8];
         let out = match_template_ccoeff_normed_f32(&img, 16, 16, &tpl, 8, 8);
         assert!(out.iter().all(|&v| v.abs() < 1e-12));
-    }
-
-    #[test]
-    fn resize_area_half_mean() {
-        // 4x4 constant -> any window equals the constant.
-        let src = vec![3.0f32; 16];
-        let out = resize_area_f32(&src, 4, 4, 2, 2);
-        assert!(out.iter().all(|&v| v == 3.0));
     }
 
     #[test]

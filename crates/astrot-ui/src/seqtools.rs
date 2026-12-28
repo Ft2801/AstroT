@@ -58,7 +58,7 @@ const PLANET_SEQ: &str = "astrot_planet";
 
 /// Quote a whole word for a console line (the engine only honours a quote at the start of a
 /// word, so options are quoted as `"-out=/a b/c.fit"`, never as `-out="..."`).
-fn q(word: &str) -> String {
+pub(crate) fn q(word: &str) -> String {
     format!("\"{word}\"")
 }
 
@@ -96,7 +96,7 @@ pub fn clear_links_of(dir: &std::path::Path, seq: &str) {
 
 /// The line that makes the sequence `seq` from the images of `folder`: the FITS files are linked,
 /// the RAW files (or the TIFF, PNG and XISF ones) are converted, as the scripts do.
-fn import_line(folder: &str, seq: &str, out: &str) -> String {
+pub(crate) fn import_line(folder: &str, seq: &str, out: &str) -> String {
     use astrot_seq::convert::{FolderImages, folder_images};
     match folder_images(std::path::Path::new(folder)).0 {
         FolderImages::Raw => format!("convert {seq} -raw {out}"),
@@ -161,7 +161,7 @@ fn step_combo(ui: &mut egui::Ui, id: (&str, u64), steps: &[String], seq: &mut St
 
 /// Whether the frame `path` is an undebayered colour one, and its pattern as an index of
 /// [`DEBAYER_PATTERNS`] when the file names it.
-fn frame_mosaic(path: &std::path::Path) -> (bool, Option<usize>) {
+pub(crate) fn frame_mosaic(path: &std::path::Path) -> (bool, Option<usize>) {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if astrot_io::raw::is_raw_ext(&ext) {
         return (true, None);
@@ -598,6 +598,24 @@ impl StackingForm {
         if self.seq.is_empty() { abs_from(&self.folder, name) } else { abs_from(&self.work_dir(), name) }
     }
 
+    /// Sets the scale of the drizzle that suits the frames and says why in the log.
+    fn suggest_scale(&mut self) {
+        let dir = self.work_dir();
+        let of = |seq: &str| crate::stack_advice::sampling_of(&std::path::Path::new(&dir).join(format!("{seq}.seq")));
+        let line = match of(self.unregistered()).or_else(|| of(&self.seq)) {
+            Some(mut s) => {
+                s.frames = s.frames.min(self.files.iter().filter(|x| x.1).count().max(1));
+                let (scale, why) = crate::stack_advice::drizzle_scale_for(&s, self.first_is_mosaic());
+                self.drizzle_scale = scale;
+                let text = crate::l10n::t("Suggested scale: %1x (stars of %2 px, %3 frames).");
+                let text = text.replace("%1", &scale.to_string()).replace("%2", &format!("{:.1}", s.fwhm));
+                format!("{} {}", text.replace("%3", &s.frames.to_string()), crate::l10n::t(why))
+            }
+            None => crate::l10n::t("Register the frames first: the scale is chosen from the stars the registration measures.").to_string(),
+        };
+        self.log.push(line);
+    }
+
     /// The first frame of the list is an undebayered colour one.
     pub(crate) fn first_is_mosaic(&self) -> bool {
         // drizzle takes the frames before their registration
@@ -994,6 +1012,13 @@ pub struct PlanetForm {
     /// Several shares stacked from one analysis (`-keeps=`), empty: the Keep share only.
     #[serde(default)]
     pub keeps: String,
+    /// The frames are calibrated before the stack, with a master or a film of darks and of flats.
+    #[serde(default)]
+    pub calibrate: bool,
+    #[serde(default)]
+    pub dark: String,
+    #[serde(default)]
+    pub flat: String,
     pub output: String,
     pub log: Vec<String>,
     pub done: bool,
@@ -1037,6 +1062,9 @@ impl PlanetForm {
             prom_margin: default_prom_margin(),
             prom_ratio: default_prom_ratio(),
             keeps: String::new(),
+            calibrate: false,
+            dark: String::new(),
+            flat: String::new(),
             log: Vec::new(),
             done: false,
         };
@@ -1105,11 +1133,13 @@ impl PlanetForm {
                         // the files the window writes itself (the imported capture, the map of
                         // the points) are not frames: a second run would read them as frames
                         !n.starts_with('.')
-                            && !l.starts_with(&format!("{PLANET_SEQ}."))
+                            && !l.starts_with(PLANET_SEQ)
+                            && !l.starts_with(&format!("pp_{PLANET_SEQ}"))
                             && l != "planet_aps.fit"
                             && (l.ends_with(".fit")
                                 || l.ends_with(".fits")
                                 || l.ends_with(".fts")
+                                || [".fit.fz", ".fits.fz", ".fts.fz"].iter().any(|e| l.ends_with(e))
                                 || l.ends_with(".ser")
                                 || l.ends_with(".avi"))
                     })
@@ -1302,9 +1332,64 @@ impl PlanetForm {
                 format!("{PLANET_SEQ}_")
             }
         };
+        let seq = if self.calibrates() {
+            let mut words = String::new();
+            for (kind, file, norm) in [("dark", &self.dark, "-nonorm"), ("flat", &self.flat, "-norm=mul")] {
+                if file.trim().is_empty() {
+                    continue;
+                }
+                let mut master = abs_from(&self.folder, file.trim());
+                if is_capture(&master) {
+                    // a film of darks or of flats: its frames make the master
+                    let film = format!("{PLANET_SEQ}_{kind}");
+                    lines.push(format!("import {film} {} -16b", q(&format!("-from={master}"))));
+                    lines.push(format!("stack {film} rej 3 3 {norm} -out={film}_master"));
+                    master = format!("{film}_master.fit");
+                }
+                words += &format!(" {}", q(&format!("-{kind}={master}")));
+            }
+            // the tint of the light of the flats stays out of a colour film
+            if self.capture_is_mosaic() && !self.flat.trim().is_empty() {
+                words += " -cfa -equalize_cfa";
+            }
+            // one file for all the frames, not one for each
+            lines.push(format!("calibrate {seq}{words} -fitseq"));
+            format!("pp_{seq}")
+        } else {
+            seq
+        };
         lines.push(format!("planetarystacker {seq} {} {}", self.command_words(), q(&format!("-out={}", self.output_path()))));
         lines.push(format!("cd {}", q(&self.folder)));
         lines
+    }
+
+    /// The frames are calibrated before the stack.
+    fn calibrates(&self) -> bool {
+        self.calibrate && !(self.dark.trim().is_empty() && self.flat.trim().is_empty())
+    }
+
+    /// The capture is a film of undebayered colour frames.
+    fn capture_is_mosaic(&self) -> bool {
+        self.capture()
+            .and_then(|c| astrot_io::ser::SerReader::open(abs_from(&self.folder, c)).ok())
+            .is_some_and(|r| r.header().color.bayer_pattern().is_some())
+    }
+
+    /// Removes the calibrated frames and the films of the masters, which a run no longer needs.
+    fn clear_calibration(&self) {
+        for dir in [self.folder.clone(), self.work_dir()] {
+            let dir = std::path::Path::new(&dir);
+            for name in [format!("pp_{PLANET_SEQ}"), format!("{PLANET_SEQ}_dark"), format!("{PLANET_SEQ}_flat")] {
+                clear_seq(dir, &name);
+            }
+        }
+    }
+
+    /// Removes the sequences of an earlier run from the folder and from the work folder.
+    fn clear_run(&self) {
+        let dir = std::path::Path::new(&self.folder);
+        clear_links_of(dir, PLANET_SEQ);
+        self.clear_calibration();
     }
 
     /// Output file, relative names being taken from the source folder.
@@ -1810,7 +1895,7 @@ pub(crate) fn smart_telescope(folder: &std::path::Path) -> (usize, usize) {
         let path = entry.path();
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
         match ext.as_str() {
-            "fit" | "fits" | "fts" => fits.push(path),
+            "fit" | "fits" | "fts" | "fz" => fits.push(path),
             "jpg" | "jpeg" => jpgs += 1,
             _ => {}
         }
@@ -2083,7 +2168,7 @@ fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
                 .width(160.0)
                 .show_ui(ui, |ui| {
                     for (i, name) in STACK_METRICS.iter().enumerate() {
-                        ui.selectable_value(&mut f.plot_metric, i, crate::l10n::t(name));
+                        crate::qt::menu_pick(ui, &mut f.plot_metric, i, crate::l10n::t(name));
                     }
                 });
         });
@@ -2120,12 +2205,9 @@ pub(crate) fn measured(ui: &egui::Ui, key: egui::Id, first: f32) -> f32 {
     ui.data(|d| d.get_temp(key)).unwrap_or(first)
 }
 
-/// Keeps the height `now` under `key` for the next frame, asked for at once when it changed.
+/// Keeps the height `now` under `key` ([`crate::qt::remember_size`]).
 pub(crate) fn measure(ui: &egui::Ui, key: egui::Id, now: f32) {
-    if ui.data(|d| d.get_temp::<f32>(key)).is_none_or(|old| (old - now).abs() > 0.5) {
-        ui.data_mut(|d| d.insert_temp(key, now));
-        ui.ctx().request_repaint();
-    }
+    crate::qt::remember_size(ui, key, now);
 }
 
 /// The smallest height of the console of [`progress_column`].
@@ -2244,6 +2326,11 @@ const TIPS: &[(&str, &str)] = &[
     ("every", "Time between two frames, in seconds"),
 ];
 
+/// The text of [`TIPS`] for a control, in the language of the interface.
+pub(crate) fn tip_text(label: &str) -> Option<&'static str> {
+    TIPS.iter().find(|x| x.0 == label).map(|x| crate::l10n::t(x.1))
+}
+
 /// Shows the text of [`TIPS`] for `key` under the pointer, also while the control is off.
 fn tip(r: egui::Response, key: &str) -> egui::Response {
     match TIPS.iter().find(|x| x.0 == key) {
@@ -2271,7 +2358,7 @@ fn choice(ui: &mut egui::Ui, label: &str, id: (&str, u64), items: &[&str], sel: 
     let shown = crate::l10n::t(items.get(*sel).copied().unwrap_or(""));
     let list = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
         for (i, it) in items.iter().enumerate() {
-            ui.selectable_value(sel, i, crate::l10n::t(it));
+            crate::qt::menu_pick(ui, sel, i, crate::l10n::t(it));
         }
     });
     tip(list.response, label);
@@ -2279,7 +2366,7 @@ fn choice(ui: &mut egui::Ui, label: &str, id: (&str, u64), items: &[&str], sel: 
 
 /// "Progress" in the right column of the stacking windows: the rows of `head`, the console, which
 /// takes all the height the column has left, and the row of buttons of `foot`, from the right edge.
-fn progress_column(
+pub(crate) fn progress_column(
     ui: &mut egui::Ui,
     key: (&str, u64),
     log: &[String],
@@ -2361,7 +2448,8 @@ impl AstroTApp {
         // over the console: a column scrolls when it is taller than the window, while the console
         // and the Start button always stay in view.
         // The list of the frames takes the height the other rows leave.
-        let rest_key = egui::Id::unique(("stack.rest", id));
+        // each tab has rows of its own
+        let rest_key = egui::Id::unique(("stack.rest", id, f.tab));
         let list_h = (ui.available_height() - measured(ui, rest_key, 900.0) - 2.0).max(100.0);
         let [left, right] = two_rooms(ui, 0.58);
         ui.scope_builder(left, |ui| {
@@ -2384,7 +2472,7 @@ impl AstroTApp {
                         ui.horizontal(|ui| {
                             ui.label(crate::l10n::t("Folder:"));
                             let width = ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."));
-                            if ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(width)).lost_focus() {
+                            if ui.add(egui::TextEdit::singleline(&mut f.folder).hint_text(crate::examples::shown(crate::examples::FOLDER)).desired_width(width)).lost_focus() {
                                 f.scan();
                             }
                             if ui.button(crate::l10n::t("Load Folder...")).clicked() {
@@ -2422,7 +2510,7 @@ impl AstroTApp {
                                     let mut set_ref = None;
                                     for (i, (name, sel)) in f.files.iter_mut().enumerate() {
                                         ui.horizontal(|ui| {
-                                            ui.checkbox(sel, "");
+                                            ui.checkbox(sel, "").on_hover_text(crate::l10n::t("Without its tick the frame is left out"));
                                             let is_ref = f.reference == Some(i);
                                             let mut label = if is_ref { format!("{name}  {}", crate::l10n::t("(reference)")) } else { name.clone() };
                                             if f.table_sel == Some(i) {
@@ -2542,6 +2630,13 @@ impl AstroTApp {
                                         "fraction of the input pixel that reaches the output grid (register -pixfrac=)",
                                     ));
                             });
+                            let r = ui.horizontal(|ui| ui.button(crate::l10n::t("Suggest the Scale"))).inner.on_hover_text(crate::l10n::t(
+                                "Chooses the scale from the size of the stars, the number of the frames and how much they moved, as the registration measured them",
+                            ));
+                            self.note_rect(&format!("window.{id}.suggest_scale"), r.rect);
+                            if r.clicked() {
+                                f.suggest_scale();
+                            }
                             field(ui, label_w, "Kernel:", |ui| choice(ui, "Kernel:", ("stack_drizzle_kernel", id), &DRIZZLE_KERNELS, &mut f.drizzle_kernel));
                         });
                         ui.add_enabled_ui(f.method == 0, |ui| {
@@ -2624,7 +2719,11 @@ impl AstroTApp {
                         group(ui, crate::l10n::t("Output"), |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(crate::l10n::t("Save to:"));
-                                ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(f32::INFINITY));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut f.output)
+                                        .hint_text(crate::examples::shown("M42_stacked.fit"))
+                                        .desired_width(f32::INFINITY),
+                                );
                             });
                         });
                     },
@@ -2697,7 +2796,7 @@ impl AstroTApp {
             });
             self.run_lines_then(id, lines, move |app, out| {
                 if let Some((path, text)) = kept.flatten()
-                    && let Err(e) = std::fs::write(&path, text)
+                    && let Err(e) = astrot_core::atomic::save(&path, text)
                 {
                     app.session.log(LogLevel::Error, format!("{}: {e}", path.display()));
                 }
@@ -2900,7 +2999,7 @@ impl AstroTApp {
                     "ADU added after the dark subtraction (a pedestal applied as a negative bias level)",
                 ));
                 ui.label(crate::l10n::t("Prefix:"));
-                tip(ui.add(egui::TextEdit::singleline(&mut f.prefix).desired_width(60.0)), "Prefix:");
+                tip(ui.add(egui::TextEdit::singleline(&mut f.prefix).hint_text("pp_").desired_width(60.0)), "Prefix:");
             });
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer:")).on_hover_text(crate::l10n::t(
@@ -2912,7 +3011,7 @@ impl AstroTApp {
                         .width(100.0)
                         .show_ui(ui, |ui| {
                             for (i, name) in DEBAYER_PATTERNS.iter().enumerate() {
-                                ui.selectable_value(&mut f.bayer_pattern, i, crate::l10n::t(name));
+                                crate::qt::menu_pick(ui, &mut f.bayer_pattern, i, crate::l10n::t(name));
                             }
                         });
                     tip(list.response, "pattern");
@@ -2921,7 +3020,7 @@ impl AstroTApp {
                         .width(110.0)
                         .show_ui(ui, |ui| {
                             for i in [3, 0, 1, 2] {
-                                ui.selectable_value(&mut f.debayer_algo, i, crate::l10n::t(DEBAYER_ALGOS[i]));
+                                crate::qt::menu_pick(ui, &mut f.debayer_algo, i, crate::l10n::t(DEBAYER_ALGOS[i]));
                             }
                         });
                     tip(list.response, "algorithm");
@@ -2973,8 +3072,7 @@ impl AstroTApp {
                     }
                     for (i, path) in f.lights.clone().iter().enumerate() {
                         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let name = crate::qt::elide(ui, &name, ui.available_width() - 12.0);
-                        if ui.selectable_label(selected == Some(i), name).on_hover_text(path).clicked() {
+                        if crate::qt::list_row(ui, selected == Some(i), name).on_hover_text(path).clicked() {
                             selected = Some(i);
                         }
                     }
@@ -2983,7 +3081,7 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(selected_id, selected));
             ui.horizontal(|ui| {
                 ui.label(crate::l10n::t("Folder:"));
-                ui.add(egui::TextEdit::singleline(&mut f.lights_folder).desired_width(ui.available_width() - 40.0));
+                ui.add(egui::TextEdit::singleline(&mut f.lights_folder).hint_text(crate::examples::shown(crate::examples::FOLDER)).desired_width(ui.available_width() - 40.0));
                 if ui.button("...").clicked() {
                     pick = Some("prep_lights_dir".into());
                 }
@@ -3172,7 +3270,7 @@ impl AstroTApp {
             return Err(vec![format!("error: choose at least three {kind} frames to build a master")]);
         }
         let parent = std::path::Path::new(&first).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-        let stage = std::env::temp_dir().join(format!("astrot-master-{kind}-{}", std::process::id()));
+        let stage = astrot_core::scratch::folder().join(format!("astrot-master-{kind}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&stage);
         if std::fs::create_dir_all(&stage).is_err() {
             return Err(vec!["error: the working folder of the master could not be created".into()]);
@@ -3249,7 +3347,7 @@ impl AstroTApp {
 
     /// The bar of a window that runs commands: the step the engine is at and how far it is, and
     /// `rest` when nothing runs.
-    fn run_bar(&self, id: u64, rest: f32) -> egui::ProgressBar {
+    pub(crate) fn run_bar(&self, id: u64, rest: f32) -> egui::ProgressBar {
         match self.live_progress.as_ref().filter(|_| self.runs_for(id)) {
             Some((text, fraction)) => {
                 egui::ProgressBar::new(*fraction).text(format!("{} {:.0}%", crate::l10n::t_dyn(text), fraction * 100.0))
@@ -3277,7 +3375,7 @@ impl AstroTApp {
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Folder:"));
-                    ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."))));
+                    ui.add(egui::TextEdit::singleline(&mut f.folder).hint_text(crate::examples::shown(crate::examples::FOLDER)).desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."))));
                     if ui.button(crate::l10n::t("Load Folder...")).clicked() {
                         f.scan();
                     }
@@ -3302,7 +3400,7 @@ impl AstroTApp {
                             let mut set_ref = None;
                             for (i, (name, sel)) in f.files.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(sel, "");
+                                    ui.checkbox(sel, "").on_hover_text(crate::l10n::t("Without its tick the frame is left out"));
                                     let is_ref = f.reference == Some(i);
                                     let label = if is_ref { format!("{name}  {}", crate::l10n::t("(reference)")) } else { name.clone() };
                                     let width = ui.available_width();
@@ -3471,10 +3569,30 @@ let ui = &mut cols[last];
                             });
                         });
                     });
+                    group(ui, crate::l10n::t("Calibration"), |ui| {
+                        let r = ui.checkbox(&mut f.calibrate, crate::l10n::t("Dark and flat before the stack")).on_hover_text(crate::l10n::t(
+                            "Optional: removes the hot pixels, the amplifier glow and the dust of the sensor from every frame. Without it the frames are stacked as they are",
+                        ));
+                        self.note_rect(&format!("window.{id}.calibrate"), r.rect);
+                        if f.calibrate {
+                            let w = labels_width(ui, &["Dark:", "Flat:"]);
+                            for (label, key, value) in [("Dark:", "dark", &mut f.dark), ("Flat:", "flat", &mut f.flat)] {
+                                field(ui, w, label, |ui| {
+                                    let room = ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Browse..."));
+                                    ui.add(egui::TextEdit::singleline(value).hint_text(crate::examples::shown(crate::examples::of("calibrate", key).unwrap_or_default())).desired_width(room)).on_hover_text(crate::l10n::t(
+                                        "A master, or a SER or AVI film taken with the same area of the sensor: its frames make the master. Empty: not used",
+                                    ));
+                                    if ui.button(crate::l10n::t("Browse...")).clicked() {
+                                        self.pending.push(Pending::PickToolFile { window: id, key: format!("planet_{key}") });
+                                    }
+                                });
+                            }
+                        }
+                    });
                     group(ui, crate::l10n::t("Output"), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(crate::l10n::t("File:"));
-                            ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(ui.available_width()));
+                            ui.add(egui::TextEdit::singleline(&mut f.output).hint_text(crate::examples::shown("M42_stacked.fit")).desired_width(ui.available_width()));
                         });
                         if let Some(err) = f.script_error() {
                             ui.label(RichText::new(crate::l10n::t_dyn(&err)).color(t.log_error).size(crate::theme::TEXT));
@@ -3524,7 +3642,7 @@ let ui = &mut cols[last];
                     f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))];
                 }
                 None => {
-                    clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
+                    f.clear_run();
                     let lines = f.script();
                     f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
                     if let Some(w) = self.state.window_mut(id) {
@@ -3533,6 +3651,7 @@ let ui = &mut cols[last];
                     self.run_lines_then(id, lines, move |app, out| {
                         let Some(w) = app.state.window_mut(id) else { return };
                         let WindowKind::PlanetStacking(f) = &mut w.kind else { return };
+                        f.clear_calibration();
                         f.done = !out.iter().any(|l| l.starts_with("error"));
                         f.log.extend(out.into_iter().filter(|l| l != crate::linejobs::STOPPED_LINE));
                         if f.done {
@@ -3556,7 +3675,7 @@ let ui = &mut cols[last];
             match f.script_error() {
                 Some(err) => f.log = vec![format!("error: {}", crate::l10n::t_dyn(&err))],
                 None => {
-                    clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
+                    f.clear_run();
                     let lines = f.ap_script();
                     f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
                     if let Some(w) = self.state.window_mut(id) {
@@ -3565,6 +3684,7 @@ let ui = &mut cols[last];
                     self.run_lines_then(id, lines, move |app, out| {
                         let Some(w) = app.state.window_mut(id) else { return };
                         let WindowKind::PlanetStacking(f) = &mut w.kind else { return };
+                        f.clear_calibration();
                         let ok = !out.iter().any(|l| l.starts_with("error"));
                         f.log.extend(out.into_iter().filter(|l| l != crate::linejobs::STOPPED_LINE));
                         if ok {
@@ -3606,7 +3726,14 @@ impl AstroTApp {
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Folder:"));
                         let width = ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Images..."));
-                        if ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(width)).lost_focus() {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut f.folder)
+                                    .hint_text(crate::examples::shown(crate::examples::FOLDER))
+                                    .desired_width(width),
+                            )
+                            .lost_focus()
+                        {
                             load = true;
                         }
                         if ui.button(crate::l10n::t("Load Images...")).clicked() {
@@ -4305,6 +4432,29 @@ mod tests {
         f.weighting = 1;
         assert!(f.script_error().is_some(), "the merged sequence has no registration data");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The calibration of a film is off until it is asked for, and its files are not frames.
+    #[test]
+    fn a_film_is_calibrated_only_when_asked() {
+        let dir = std::env::temp_dir().join(format!("astrot-planet-cal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.ser", "astrot_planet.ser", "astrot_planet_dark.ser", "pp_astrot_planet.fit"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let mut f = PlanetForm::new(dir.display().to_string());
+        assert_eq!(f.files.len(), 1, "{:?}", f.files);
+        (f.dark, f.flat) = ("dark.ser".into(), "flat.fit".into());
+        assert!(!f.script().iter().any(|l| l.starts_with("calibrate")));
+        f.calibrate = true;
+        let lines = f.script();
+        assert!(lines.iter().any(|l| l.starts_with("stack astrot_planet_dark rej 3 3 -nonorm")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("astrot_planet_flat")), "a master is used as it is");
+        assert!(lines.iter().any(|l| l.starts_with("planetarystacker pp_astrot_planet ")));
+        f.clear_calibration();
+        assert!(dir.join("a.ser").exists() && dir.join("astrot_planet.ser").exists() && !dir.join("pp_astrot_planet.fit").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

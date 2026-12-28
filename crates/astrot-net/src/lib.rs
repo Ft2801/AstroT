@@ -560,13 +560,15 @@ pub mod server {
     /// The SIMBAD mirror of the CfA, asked when Strasbourg does not answer.
     pub const SIMBAD_MIRROR: &str = "https://simbad.harvard.edu/simbad/sim-tap/sync";
     /// `GAIA_DR3_QUERY` (the reference posts asynchronously; the synchronous endpoint answers
-    /// the same ADQL and is used here). The ESA archive is the only TAP service that still carries
-    /// the gaiadr3 tables with the sampled XP spectra: the ARI Heidelberg serves gaiadr4 alone
-    /// since the fourth release (December 2026).
+    /// the same ADQL and is used here). It carries the gaiadr3 tables but not the sampled XP
+    /// spectra; the ARI Heidelberg serves gaiadr4 alone since the fourth release (December 2026).
     pub const GAIA: &str = "https://gea.esac.esa.int/tap-server/tap/sync";
     /// The mirror of the ARI Heidelberg, with the gaiadr4 tables, asked for DR4 when the ESA
     /// archive does not answer.
     pub const GAIA_DR4_MIRROR: &str = "https://gaia.ari.uni-heidelberg.de/tap/sync";
+    /// The TAP service of the GAVO data center, with the sampled XP spectra of Gaia DR3
+    /// (`gdr3spec.withpos`: 41 fluxes from 400 to 800 nm).
+    pub const GAIA_SPECTRA: &str = "https://dc.g-vo.org/tap/sync";
 }
 
 /// One catalogue the engine knows, with the table code and the columns of its TAP query.
@@ -1118,6 +1120,9 @@ fn describe_error(url: &str, err: ureq::Error) -> String {
     }
 }
 
+/// The longest answer of a catalogue, about 600,000 stars.
+const LONGEST_ANSWER: u64 = 64 << 20;
+
 /// Fetch a URL. The timeout is a connect and read timeout; the user agent names AstroT and the
 /// catalogue interfaces it speaks, as the reference identifies itself.
 pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
@@ -1126,6 +1131,9 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
 }
 
 fn fetch_here(url: &str, timeout: Duration) -> Result<String, String> {
+    if std::env::var_os("ASTROT_NO_NETWORK").is_some() {
+        return Err("network disabled (ASTROT_NO_NETWORK is set)".to_string());
+    }
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         // A host that does not accept the connection fails fast, so the mirrors get their turn.
@@ -1136,9 +1144,13 @@ fn fetch_here(url: &str, timeout: Duration) -> Result<String, String> {
     let mut body = String::new();
     response
         .into_reader()
-        .take(16 * 1024 * 1024)
+        .take(LONGEST_ANSWER + 1)
         .read_to_string(&mut body)
         .map_err(|err| format!("the answer could not be read: {err}"))?;
+    // A table cut in the middle would pass for a whole one.
+    if body.len() as u64 > LONGEST_ANSWER {
+        return Err(format!("the answer is longer than {} MB: ask for a smaller field or for brighter stars", LONGEST_ANSWER >> 20));
+    }
     // a table asked as CSV that comes back as a page or a VOTable is the error of the service
     // (a maintenance page, a redirection, a DALI error), not an empty table
     if url.contains("FORMAT=csv") && body.trim_start().starts_with('<') {
@@ -1299,7 +1311,7 @@ pub fn parse_sesame(text: &str) -> Option<(f64, f64)> {
 /// Resolve an object name to its J2000 coordinates through CDS Sesame (`/-oI/A?name`), as the
 /// astrometry dialog of the engine does.
 pub fn sesame(name: &str) -> Result<(f64, f64), String> {
-    let name = name.trim();
+    let name = &astrot_core::names::object(name);
     if name.is_empty() {
         return Err("no object name".into());
     }
@@ -1493,7 +1505,7 @@ pub fn parse_simbad_ascii(text: &str, query: &str) -> Result<SimbadObject, Strin
 
 /// Query SIMBAD for a single object by identifier (primary CDS server then CfA mirror).
 pub fn simbad_lookup(name: &str) -> Result<SimbadObject, String> {
-    let query = name.trim();
+    let query = &astrot_core::names::object(name);
     if query.is_empty() {
         return Err("empty object identifier".into());
     }

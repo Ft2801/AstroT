@@ -83,7 +83,7 @@ fn exec_download_astap(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     e.require_online("download_astap")?;
     let file_name = astap_installer_name();
     let url = format!("{ASTAP_BASE}/{file_name}");
-    let dest = std::env::temp_dir().join(file_name);
+    let dest = astrot_core::scratch::folder().join(file_name);
     let mut messages: Vec<String> = vec![
         format!("Downloading the ASTAP D50 star database ({url}) ..."),
         "This is a large download and may take several minutes.".into(),

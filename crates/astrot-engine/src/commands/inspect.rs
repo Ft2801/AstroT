@@ -382,7 +382,8 @@ struct Catalogue {
 /// the ones of an engine catalogue (`ra`, `dec`, `mag`, `name`, `type`, `diameter`, `ra1`,
 /// `dec1` and the others), the lines that start with a hash being comments.
 fn load_catalogue(path: &std::path::Path) -> Result<Catalogue> {
-    let text = std::fs::read_to_string(path).map_err(|err| Error::param("show", format!("Could not open the catalog ({err})")))?;
+    let text =
+        astrot_core::textfile::read_table(path).map_err(|err| Error::param("show", format!("Could not open the catalog ({err})")))?;
     let mut columns: Option<Vec<String>> = None;
     let mut index = (None, None, None, None, None, None, None, None);
     let mut cat = Catalogue { has_name: false, has_mag: false, has_kind: false, items: Vec::new() };

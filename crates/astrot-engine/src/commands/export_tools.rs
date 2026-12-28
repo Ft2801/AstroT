@@ -136,7 +136,8 @@ fn parse_catalogue_export(args: &[String]) -> Result<Value> {
 }
 
 fn exec_catalogue_export(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: CatalogueExportParams = de(v)?;
+    let mut p: CatalogueExportParams = de(v)?;
+    p.name = astrot_core::names::for_file(&p.name);
     // The dialog refuses an export without a name or a master folder when Export is pressed.
     if p.name.trim().is_empty() {
         return Err(Error::param("catalogue_export", "Please enter an Image Name (e.g. M31, NGC5060)."));
@@ -163,11 +164,11 @@ fn save_any(path: &Path, img: &astrot_core::Image) -> Result<()> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" => {
-            let bytes = astrot_io::export::jpeg_bytes(img, 95, img.meta.row_order == astrot_core::RowOrder::BottomUp)?;
+            let bytes = astrot_io::export::jpeg_bytes(img, 95, !img.meta.display_top_down)?;
             astrot_io::export::write_bytes(path, &bytes)
         }
-        "tif" | "tiff" => astrot_io::save(path, img, &astrot_io::SaveOptions { sample: SampleFormat::U16, ..Default::default() }),
-        _ => astrot_io::save(path, img, &astrot_io::SaveOptions::default()),
+        "tif" | "tiff" => astrot_io::save_as_shown(path, img, &astrot_io::SaveOptions { sample: SampleFormat::U16, ..Default::default() }),
+        _ => astrot_io::save_as_shown(path, img, &astrot_io::SaveOptions::default()),
     }
 }
 

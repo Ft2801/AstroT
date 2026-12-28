@@ -245,15 +245,13 @@ pub fn chrominance_nr(planes: &mut [&mut [f32]], w: usize, h: usize, sigma: f32)
     });
     let cb = crate::wavescale::gauss_blur(&cb, w, h, f64::from(sigma));
     let cr = crate::wavescale::gauss_blur(&cr, w, h, f64::from(sigma));
-    for i in 0..n {
+    let [red, green, blue, ..] = planes else { return };
+    crate::parx::each_mut_enum3(&mut red[..n], &mut green[..n], &mut blue[..n], |i, r, g, b| {
         let (cbs, crs) = (cb[i] - 0.5, cr[i] - 0.5);
-        let r = y[i] + 1.402 * crs;
-        let g = y[i] - 0.344_14 * cbs - 0.714_14 * crs;
-        let b = y[i] + 1.772 * cbs;
-        planes[0][i] = r.clamp(0.0, 1.0);
-        planes[1][i] = g.clamp(0.0, 1.0);
-        planes[2][i] = b.clamp(0.0, 1.0);
-    }
+        *r = (y[i] + 1.402 * crs).clamp(0.0, 1.0);
+        *g = (y[i] - 0.344_14 * cbs - 0.714_14 * crs).clamp(0.0, 1.0);
+        *b = (y[i] + 1.772 * cbs).clamp(0.0, 1.0);
+    });
 }
 
 #[cfg(test)]

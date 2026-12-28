@@ -15,6 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
+
 //! What the live stacking adds to its running stack: the measure and the limits a frame must
 //! meet (`-maxfwhm=`, `-minround=`, `-minstars=`), the weight of a frame against the first one
 //! (`-weighted`), the stack of each filter of a mono camera (`-filters`) and their composition

@@ -29,10 +29,12 @@
 
 use std::path::{Path, PathBuf};
 
-use astrot_core::{Error, Image, Result};
+use astrot_core::{Error, Image, Result, Samples};
 use astrot_engine::{Engine, Outcome};
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::states::State;
 
 /// Undo depth per document: full-image snapshots, bounded per document.
 pub const UNDO_DEPTH: usize = 10;
@@ -77,7 +79,7 @@ pub struct ApplyJob {
     /// Whether the mask of the image limits the result: for the windows and the menus. A command
     /// line, typed or of a script, says so itself with `-mask`.
     pub masked: bool,
-    before_mask: Option<Vec<f32>>,
+    before_mask: Option<Samples>,
 }
 
 /// A command line ready for the worker thread (the engine is loaded when it works on an image).
@@ -114,6 +116,13 @@ pub enum LineStart {
 }
 
 impl ApplyJob {
+    /// The job of a step of the history: on the image itself, under the mask only as it was.
+    pub(crate) fn into_step(mut self, kind: StepKind) -> Self {
+        self.new_view = None;
+        self.masked = kind == StepKind::Tool;
+        self
+    }
+
     /// Runs the command on `engine` (loaded by `prepare_apply`).
     pub fn run(engine: &mut Engine, job: &ApplyJob) -> Result<Outcome> {
         engine.exec_json(&job.canon, &job.params)
@@ -185,35 +194,164 @@ fn has_fraction(text: &str) -> bool {
 
 /// The memory the undo steps of one image may hold: a quarter of the memory of the machine, at
 /// least 1 GiB (4 GiB when the machine does not tell its memory).
-fn undo_budget() -> u64 {
+pub(crate) fn undo_budget() -> u64 {
     static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| astrot_core::host::total_memory_bytes().map_or(4 << 30, |total| (total / 4).max(1 << 30)))
 }
 
-/// The bytes a step of undo holds: its image and its mask, in 32-bit floats.
-fn snapshot_bytes(s: &Snapshot) -> u64 {
-    ((s.image.data().len() + s.mask.as_ref().map_or(0, Vec::len)) * 4) as u64
+/// The free memory left to the system and to the other programs: an eighth of the memory of the
+/// machine, from 1 to 4 GiB.
+pub(crate) fn memory_reserve(total: u64) -> u64 {
+    (total / 8).clamp(1 << 30, 4 << 30)
 }
 
-/// After a step joins the undo list: at most [`UNDO_DEPTH`] steps, and the oldest ones go while
-/// the list holds more than [`undo_budget`] (the last step always stays), so large images cannot
-/// fill the memory with their history.
-fn trim_undo(undo: &mut Vec<Snapshot>) {
-    while undo.len() > UNDO_DEPTH {
-        undo.remove(0);
+/// The memory the history of `d` may hold: [`undo_budget`], less when the histories of all the
+/// images together would pass half of the memory of the machine.
+pub(crate) fn history_room(d: &Document) -> u64 {
+    let all = undo_budget().saturating_mul(2);
+    undo_budget().min(all.saturating_sub(d.elsewhere))
+}
+
+/// The samples the image of `d` shows now: a state that shares them takes no memory for them.
+fn shown_parts(d: &Document) -> std::collections::HashSet<usize> {
+    std::iter::once(d.image.samples().id()).chain(d.mask.as_ref().map(Samples::id)).collect()
+}
+
+/// The memory the states of `d` hold beside the image: the ones Undo and Redo reach and the ones
+/// set aside. Pixels shared by several states count once.
+pub(crate) fn history_bytes(d: &Document) -> u64 {
+    let mut seen = shown_parts(d);
+    let aside = d.replaced.iter().flat_map(|r| &r.steps).chain(d.hold.iter().flat_map(|h| &h.lost));
+    let parts = d.undo.iter().chain(&d.redo).chain(aside).flat_map(|s| s.state.parts()).flatten();
+    parts.filter(|(id, _)| seen.insert(*id)).map(|(_, bytes)| bytes).sum()
+}
+
+/// Whether the next step takes the oldest one away: neither the memory nor the disk has room.
+pub(crate) fn history_full(d: &Document) -> bool {
+    d.no_disk && !d.undo.is_empty() && d.undo.len() < UNDO_DEPTH && history_bytes(d) + image_bytes(d) > history_room(d)
+}
+
+pub(crate) fn image_bytes(d: &Document) -> u64 {
+    (d.image.data().len() * 4) as u64
+}
+
+/// After a change of the history: at most [`UNDO_DEPTH`] steps, and the oldest states leave the
+/// memory while they hold more than [`history_room`] or the machine is short of memory. They go
+/// to temporary files on the disk; when the disk has no room the oldest steps are lost. The
+/// states beside the current one always stay in memory.
+pub(crate) fn trim_undo(d: &mut Document) {
+    // small histories free nothing that matters
+    const SMALL: u64 = 256 << 20;
+    let (held, room) = (history_bytes(d), history_room(d));
+    let short = if held > SMALL {
+        // with a disk to go to, the steps leave twice as much free and the room the next one works in
+        let reserve = astrot_core::host::total_memory_bytes().map_or(0, memory_reserve);
+        let reserve = if crate::states::disk_takes(image_bytes(d)) { 2 * (reserve + image_bytes(d)) } else { reserve };
+        reserve.saturating_sub(crate::states::free_memory())
+    } else {
+        0
+    };
+    trim_to(d, room, short, &crate::states::disk_takes);
+    if held > SMALL {
+        crate::states::settle(astrot_core::host::total_memory_bytes().map_or(0, memory_reserve) + 4 * image_bytes(d));
     }
-    let budget = undo_budget();
-    while undo.len() > 1 && undo.iter().map(snapshot_bytes).sum::<u64>() > budget {
-        undo.remove(0);
+    let next = image_bytes(d);
+    d.no_disk = history_bytes(d) + next > room && !crate::states::disk_takes(next);
+}
+
+/// [`trim_undo`] with the memory the states may hold, the one to give back and whether the disk
+/// takes some bytes more.
+fn trim_to(d: &mut Document, room: u64, mut short: u64, disk: &dyn Fn(u64) -> bool) {
+    // the state an edit of the history started from stays
+    let free = |d: &Document| d.hold.as_ref().is_none_or(|h| d.dropped < h.from);
+    while free(d) && d.undo.len() > UNDO_DEPTH {
+        d.undo.remove(0);
+        d.dropped += 1;
     }
+    let shown = shown_parts(d);
+    let mut all = history_bytes(d);
+    while short > 0 || all > room {
+        let frees = |s: &Snapshot| s.state.parts().iter().flatten().any(|(id, _)| !shown.contains(id));
+        let held = |s: &&Snapshot| frees(s);
+        let aside = d.replaced.iter().flat_map(|r| &r.steps).chain(d.hold.iter().flat_map(|h| &h.lost)).find(held);
+        let older = d.undo.iter().take(d.undo.len().saturating_sub(1)).position(frees);
+        let far = d.redo.iter().take(d.redo.len().saturating_sub(1)).find(held);
+        let Some(step) = aside.or(older.map(|i| &d.undo[i])).or(far) else { break };
+        let bytes = step.state.bytes();
+        if disk(bytes) {
+            step.state.park();
+            d.moved += 1;
+        } else if d.replaced.take().is_some() {
+            // the steps before the last change of the history go first
+        } else if let Some(i) = older.filter(|_| free(d)) {
+            let gone = d.hold.as_ref().map_or(i + 1, |h| (i + 1).min(h.from - d.dropped));
+            d.undo.drain(..gone);
+            d.dropped += gone;
+            d.forgotten += gone;
+        } else {
+            break;
+        }
+        // pixels that another state still holds leave the memory with the last of them
+        let left = history_bytes(d);
+        short = short.saturating_sub(all.saturating_sub(left));
+        all = left;
+    }
+}
+
+/// A new step leaves nothing to redo; the steps hidden by an open edit of the history are set aside.
+fn drop_redo(d: &mut Document) {
+    let undone = std::mem::take(&mut d.redo);
+    if let Some(h) = d.hold.as_mut().filter(|_| !undone.is_empty()) {
+        h.lost = undone;
+    }
+}
+
+/// What an edit of the history needs of its image.
+#[derive(Debug, Clone, Default)]
+pub struct Hold {
+    /// The number of the state it started from: Undo must be able to reach it.
+    pub from: usize,
+    /// The later steps, when something else has changed the image meanwhile.
+    pub lost: Vec<Snapshot>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub label: String,
-    pub image: Image,
-    /// The image's mask is part of the undoable state, just as it is on the reference's ImageBuffer.
-    pub mask: Option<Vec<f32>>,
+    /// The image and its mask.
+    pub state: State,
+    /// The line of the history of an undone step, with its settings: Redo writes it back.
+    pub entry: Option<String>,
+    pub kind: StepKind,
+}
+
+impl Snapshot {
+    pub fn new(label: &str, image: Image, mask: Option<Samples>, kind: StepKind) -> Self {
+        Self { label: label.to_string(), state: State::new(image, mask), entry: None, kind }
+    }
+}
+
+/// How a step was made, for the history to make it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepKind {
+    /// A tool: the mask of the image limits it.
+    #[default]
+    Tool,
+    /// A line of the console: it works on the whole image.
+    Line,
+    /// Only the mask has changed.
+    Mask,
+}
+
+/// The steps an edit of the history has replaced, kept to go back to them.
+#[derive(Debug, Clone)]
+pub struct Replaced {
+    /// The states of before, in the order of the redo list.
+    pub steps: Vec<Snapshot>,
+    /// The steps that took their place.
+    pub made: usize,
+    /// The revision the edit left: any later change makes the old steps useless.
+    pub revision: u64,
 }
 
 /// One open image.
@@ -224,11 +362,28 @@ pub struct Document {
     pub path: Option<PathBuf>,
     pub image: Image,
     /// The reference's mask belongs to its image buffer, not to whichever document was processed last.
-    pub mask: Option<Vec<f32>>,
+    pub mask: Option<Samples>,
     pub undo: Vec<Snapshot>,
     pub redo: Vec<Snapshot>,
     /// Commands applied since the document was opened (canonical form), oldest first.
     pub history: Vec<String>,
+    /// The steps that left the undo list, so that a state keeps its number.
+    pub dropped: usize,
+    pub replaced: Option<Replaced>,
+    pub hold: Option<Hold>,
+    /// The steps that went away for lack of memory and have not been told yet.
+    pub forgotten: usize,
+    /// The states that went to the disk and have not been told yet, and whether some have been.
+    pub moved: usize,
+    pub told_moved: bool,
+    /// Whether the disk has no room for the next state that leaves the memory.
+    pub no_disk: bool,
+    /// The file of the project that holds the image, and its revision there.
+    pub saved: Option<(u64, crate::states::Saved)>,
+    /// Whether the console has told that the memory for the history is full.
+    pub told_full: bool,
+    /// The memory the histories of the other images hold.
+    pub elsewhere: u64,
     /// Bumped on every pixel change (texture cache key).
     pub revision: u64,
     /// The revision the file on disk holds (`ImageViewer::isModified` is false there): set
@@ -242,6 +397,55 @@ pub struct Document {
     /// `view.setPreviewLUT([r, g, b])`: one table per channel over the 16-bit levels of the
     /// data, in place of the display stretch. Display-only like `preview_lut`.
     pub preview_tables: Option<std::sync::Arc<Vec<Vec<u8>>>>,
+}
+
+impl Document {
+    /// The number of the state on the screen: 0 is the image as it was opened.
+    pub fn current_step(&self) -> usize {
+        self.dropped + self.undo.len()
+    }
+
+    /// The state `step`, among those that Undo and Redo reach; `None` is the one on the screen.
+    pub fn state_at(&self, step: Option<usize>) -> Option<Shown<'_>> {
+        let now = self.current_step();
+        match step {
+            None => Some(Shown::Now(&self.image)),
+            Some(s) if s == now => Some(Shown::Now(&self.image)),
+            Some(s) if s < now => self.undo.get(s.checked_sub(self.dropped)?).map(|x| Shown::Then(&x.state)),
+            Some(s) => self.redo.len().checked_sub(s - now).and_then(|i| self.redo.get(i)).map(|x| Shown::Then(&x.state)),
+        }
+    }
+}
+
+/// The image on the screen, or a state of its history.
+#[derive(Debug, Clone, Copy)]
+pub enum Shown<'a> {
+    Now(&'a Image),
+    Then(&'a State),
+}
+
+impl Shown<'_> {
+    pub fn size(&self) -> (usize, usize) {
+        match self {
+            Self::Now(i) => (i.width(), i.height()),
+            Self::Then(s) => (s.look().size.0, s.look().size.1),
+        }
+    }
+
+    pub fn top_down(&self) -> bool {
+        match self {
+            Self::Now(i) => i.meta.display_top_down,
+            Self::Then(s) => s.look().top_down,
+        }
+    }
+
+    /// The pixels, for `f`; `None` when they cannot be read back.
+    pub fn with<T>(&self, f: impl FnOnce(&Image) -> T) -> Option<T> {
+        match self {
+            Self::Now(i) => Some(f(i)),
+            Self::Then(s) => s.frame().map(|x| f(&x.image)),
+        }
+    }
 }
 
 /// All documents plus the engine that executes commands on them.
@@ -397,6 +601,16 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             history: Vec::new(),
+            replaced: None,
+            hold: None,
+            forgotten: 0,
+            moved: 0,
+            told_moved: false,
+            no_disk: false,
+            saved: None,
+            told_full: false,
+            elsewhere: 0,
+            dropped: 0,
             revision: 1,
             clean_revision,
             preview_lut: None,
@@ -535,7 +749,10 @@ impl Session {
         if let Some(mut new_image) = new_image {
             // A colour image made mono, or the reverse, takes the profile of its new channels.
             let channels = new_image.channels();
-            if new_image.meta.icc_profile.as_deref().is_some_and(|p| !astrot_color::icc::describes(p, channels)) {
+            let left_out = new_image.meta.icc_profile.is_none()
+                && canon != "icc_remove"
+                && self.doc(doc).is_some_and(|d| d.image.meta.icc_profile.is_some());
+            if left_out || new_image.meta.icc_profile.as_deref().is_some_and(|p| !astrot_color::icc::describes(p, channels)) {
                 new_image.meta.icc_profile = astrot_color::icc::default_bytes(&self.default_profile, channels);
             }
             let next_mask = match next_mask {
@@ -550,9 +767,10 @@ impl Session {
             let d = self.doc_mut(doc)?;
             let before = std::mem::replace(&mut d.image, new_image);
             let mask_before = std::mem::replace(&mut d.mask, next_mask);
-            d.undo.push(Snapshot { label: canon.clone(), image: before, mask: mask_before });
-            trim_undo(&mut d.undo);
-            d.redo.clear();
+            let kind = if masked { StepKind::Tool } else { StepKind::Line };
+            d.undo.push(Snapshot::new(&canon, before, mask_before, kind));
+            drop_redo(d);
+            trim_undo(d);
             d.history.push(format!("{canon} {params}"));
             d.revision += 1;
             self.engine.mask = d.mask.clone();
@@ -571,13 +789,13 @@ impl Session {
     /// `setMask` on the document's buffer: the image is untouched and the mask replaced.
     /// The change is undoable and bumps the revision like a regular command, so the overlay
     /// state of every preview reflects the new mask immediately.
-    pub fn attach_mask(&mut self, doc: u64, mask: Vec<f32>, label: &str) -> Result<()> {
+    pub fn attach_mask(&mut self, doc: u64, mask: impl Into<Samples>, label: &str) -> Result<()> {
         let d = self.doc_mut(doc)?;
         let before = d.image.clone();
-        let mask_before = d.mask.replace(mask);
-        d.undo.push(Snapshot { label: label.to_string(), image: before, mask: mask_before });
-        trim_undo(&mut d.undo);
-        d.redo.clear();
+        let mask_before = d.mask.replace(mask.into());
+        d.undo.push(Snapshot::new(label, before, mask_before, StepKind::Mask));
+        drop_redo(d);
+        trim_undo(d);
         d.history.push(label.to_string());
         d.revision += 1;
         self.engine.mask = d.mask.clone();
@@ -589,10 +807,10 @@ impl Session {
     /// can return to with `App.undo()`).
     pub fn push_undo(&mut self, doc: u64, label: &str) -> Result<()> {
         let d = self.doc_mut(doc)?;
-        let snapshot = Snapshot { label: label.to_string(), image: d.image.clone(), mask: d.mask.clone() };
+        let snapshot = Snapshot::new(label, d.image.clone(), d.mask.clone(), StepKind::Tool);
         d.undo.push(snapshot);
-        trim_undo(&mut d.undo);
-        d.redo.clear();
+        drop_redo(d);
+        trim_undo(d);
         Ok(())
     }
 
@@ -619,9 +837,9 @@ impl Session {
         if d.mask.as_ref().is_some_and(|m| m.len() != d.image.pixel_count()) {
             d.mask = None;
         }
-        d.undo.push(Snapshot { label: "setBuffer".into(), image: before, mask: mask_before });
-        trim_undo(&mut d.undo);
-        d.redo.clear();
+        d.undo.push(Snapshot::new("setBuffer", before, mask_before, StepKind::Tool));
+        drop_redo(d);
+        trim_undo(d);
         d.history.push("setBuffer".into());
         d.revision = d.revision.wrapping_add(1);
         Ok(())
@@ -641,9 +859,9 @@ impl Session {
             d.mask = None;
         }
         let before = std::mem::replace(&mut d.image, img);
-        d.undo.push(Snapshot { label: "load".into(), image: before, mask: mask_before });
-        trim_undo(&mut d.undo);
-        d.redo.clear();
+        d.undo.push(Snapshot::new("load", before, mask_before, StepKind::Tool));
+        drop_redo(d);
+        trim_undo(d);
         d.history.push(format!("load {}", full.display()));
         d.revision = d.revision.wrapping_add(1);
         self.log(LogLevel::Success, format!("Loaded {} into the buffer", full.display()));
@@ -844,7 +1062,8 @@ impl Session {
                 let file = params.get("path").and_then(Value::as_str).ok_or_else(|| Error::param("load", "missing file"))?;
                 let path = self.resolve_image_path(file);
                 let id = self.open(&path)?;
-                Ok((Some(id), Outcome::msg(format!("Opened {}", path.display()))))
+                // opening it has told it already
+                Ok((Some(id), Outcome::default()))
             }
             "save" | "savetif" | "savetif8" | "savetif32" | "savepng" | "savexisf" => {
                 let d = doc.ok_or(Error::NoImage)?;
@@ -875,8 +1094,24 @@ impl Session {
         if p.exists() || p.extension().is_some() {
             return p;
         }
-        for ext in [self.engine.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"]
-        {
+        for ext in [
+            self.engine.fits_ext.as_str(),
+            "fit",
+            "fits",
+            "fts",
+            "xisf",
+            "tif",
+            "tiff",
+            "png",
+            "jpg",
+            "jpeg",
+            "webp",
+            "bmp",
+            "jxl",
+            "ppm",
+            "pgm",
+            "pnm",
+        ] {
             let c = p.with_extension(ext);
             if c.exists() {
                 return c;
@@ -893,35 +1128,45 @@ impl Session {
     }
 
     pub fn undo(&mut self, doc: u64) -> Result<String> {
-        let d = self.doc_mut(doc)?;
-        let snap = d.undo.pop().ok_or_else(|| Error::param("undo", "nothing to undo"))?;
-        let current = std::mem::replace(&mut d.image, snap.image);
-        let current_mask = std::mem::replace(&mut d.mask, snap.mask);
-        d.redo.push(Snapshot { label: snap.label.clone(), image: current, mask: current_mask });
-        // The reference HistoryPanel semantics: the applied list shortens on undo and grows on redo.
-        // A document created by a command (e.g. `extract`) has its provenance entry that is
-        // not on the undo stack: undoing must never pop it.
-        if d.history.len() > d.undo.len() {
-            d.history.pop();
-        }
-        let restored_mask = d.mask.clone();
-        d.revision += 1;
-        self.engine.mask = restored_mask;
-        Ok(snap.label)
+        self.go(doc, false)
     }
 
     pub fn redo(&mut self, doc: u64) -> Result<String> {
+        self.go(doc, true)
+    }
+
+    /// One step back or forward: the state on the screen changes place with the next one of the list.
+    fn go(&mut self, doc: u64, forward: bool) -> Result<String> {
         let d = self.doc_mut(doc)?;
-        let snap = d.redo.pop().ok_or_else(|| Error::param("redo", "nothing to redo"))?;
-        let current = std::mem::replace(&mut d.image, snap.image);
-        let current_mask = std::mem::replace(&mut d.mask, snap.mask);
-        d.undo.push(Snapshot { label: snap.label.clone(), image: current, mask: current_mask });
-        // Mirror of undo(): the applied list grows back with the redone operation.
-        d.history.push(snap.label.clone());
-        let restored_mask = d.mask.clone();
+        let from = if forward { &mut d.redo } else { &mut d.undo };
+        let Some(next) = from.last() else {
+            return Err(if forward { Error::param("redo", "nothing to redo") } else { Error::param("undo", "nothing to undo") });
+        };
+        // read before anything changes: a state that cannot be read leaves everything as it is
+        let Some(read) = next.state.frame() else {
+            return Err(Error::param(if forward { "redo" } else { "undo" }, "this step cannot be read back from the disk"));
+        };
+        let Some(Snapshot { label, state, entry, kind }) = from.pop() else { return Err(Error::NoImage) };
+        drop(state);
+        let read = std::sync::Arc::try_unwrap(read).unwrap_or_else(|f| (*f).clone());
+        let image = std::mem::replace(&mut d.image, read.image);
+        let mask = std::mem::replace(&mut d.mask, read.mask);
+        let mut step = Snapshot::new(&label, image, mask, kind);
+        // The reference HistoryPanel semantics: the applied list shortens on undo and grows on redo.
+        if forward {
+            d.undo.push(step);
+            d.history.push(entry.unwrap_or_else(|| label.clone()));
+        } else {
+            // A document created by a command (e.g. `extract`) has its provenance entry that is
+            // not on the undo stack: undoing must never pop it.
+            step.entry = if d.history.len() > d.undo.len() { d.history.pop() } else { None };
+            d.redo.push(step);
+        }
         d.revision += 1;
+        trim_undo(d);
+        let restored_mask = d.mask.clone();
         self.engine.mask = restored_mask;
-        Ok(snap.label)
+        Ok(label)
     }
 
     /// Save a document with the engine's `save` semantics (format from the extension).
@@ -974,7 +1219,8 @@ impl Session {
     pub fn write_file(&self, full: &Path, image: &Image, sample: astrot_core::SampleFormat) -> Result<()> {
         let ext = full.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if ext == "webp" {
-            let bytes = astrot_io::export::webp_bytes(image, self.webp.0, self.webp.1, !image.meta.display_top_down)?;
+            let bytes =
+                astrot_io::export::webp_bytes(&astrot_engine::in_srgb(image), self.webp.0, self.webp.1, !image.meta.display_top_down)?;
             return astrot_io::export::write_bytes(full, &bytes);
         }
         // The rows are written so the file shows the image the way the window does: the raster
@@ -982,20 +1228,8 @@ impl Session {
         let format = astrot_io::FileFormat::from_extension(&ext);
         let fixed = format.and_then(|f| astrot_io::in_range(image, f));
         let image = fixed.as_ref().map_or(image, |(image, _)| image);
-        let top_down = image.meta.display_top_down;
-        let (flip_rows, image) = match format {
-            Some(astrot_io::FileFormat::Tiff | astrot_io::FileFormat::Png | astrot_io::FileFormat::Jpeg) => {
-                (!top_down, std::borrow::Cow::Borrowed(image))
-            }
-            Some(astrot_io::FileFormat::Fits) if top_down => {
-                let mut out = image.clone();
-                out.meta.set("ROWORDER", astrot_core::CardValue::Str("TOP-DOWN".into()), "Order of the rows in image array");
-                (true, std::borrow::Cow::Owned(out))
-            }
-            _ => (false, std::borrow::Cow::Borrowed(image)),
-        };
-        let opts = astrot_io::SaveOptions { sample, flip_rows, ..Default::default() };
-        astrot_core::catch_panic("save", || astrot_io::save(full, &image, &opts))
+        let opts = astrot_io::SaveOptions { sample, ..Default::default() };
+        astrot_core::catch_panic("save", || astrot_io::save_as_shown(full, image, &opts))
     }
 
     /// `ImageViewer::isModified`: the pixels differ from the file they came from (or the
@@ -1165,7 +1399,7 @@ mod tests {
         let path = dir.join("other.fit");
         astrot_io::save(&path, &Image::filled(6, 5, 1, 0.25).unwrap(), &astrot_io::SaveOptions::default()).unwrap();
         let (mut s, id) = session_with_image();
-        let mask: Vec<f32> = (0..12).map(|i| i as f32 / 12.0).collect();
+        let mask: astrot_core::Samples = (0..12).map(|i| i as f32 / 12.0).collect();
         s.doc_mut(id).unwrap().mask = Some(mask.clone());
         s.load_into(id, &path).unwrap();
         assert!(s.doc(id).unwrap().mask.is_none(), "the mask no longer covers the pixels the file brings");
@@ -1181,8 +1415,8 @@ mod tests {
         let first = s.add_image("first", image.clone(), None);
         let second = s.add_image("second", image, None);
         let before_mask = vec![0.0, 0.25, 0.5, 1.0].into_iter().cycle().take(16).collect::<Vec<_>>();
-        s.doc_mut(first).unwrap().mask = Some(before_mask.clone());
-        s.engine.mask = Some(vec![1.0; 16]); // must not override the target document's mask
+        s.doc_mut(first).unwrap().mask = Some(before_mask.clone().into());
+        s.engine.mask = Some(vec![1.0; 16].into()); // must not override the target document's mask
 
         s.apply(first, "invert_mask", &json!({})).unwrap();
         let inverted = s.doc(first).unwrap().mask.clone().unwrap();
@@ -1197,7 +1431,7 @@ mod tests {
         s.undo(first).unwrap();
         assert_eq!(s.doc(first).unwrap().mask.as_ref().unwrap(), &inverted, "undo restores the source mask with the pixels");
 
-        s.engine.mask = Some(vec![1.0; 16]); // a stale engine mask must not leak into the other image
+        s.engine.mask = Some(vec![1.0; 16].into()); // a stale engine mask must not leak into the other image
         assert!(s.apply(second, "invert_mask", &json!({})).is_err());
         assert!(s.doc(second).unwrap().mask.is_none());
         assert!(s.engine.mask.is_none());
@@ -1210,7 +1444,7 @@ mod tests {
         let (w, h) = (48usize, 32usize);
         let data: Vec<f32> = (0..w * h * 3).map(|i| 0.05 + ((i * 37) % 101) as f32 / 300.0).collect();
         let image = Image::from_planar(w, h, 3, data).unwrap();
-        let mask: Vec<f32> = (0..w * h).map(|i| (i % 7) as f32 / 6.0).collect();
+        let mask: astrot_core::Samples = (0..w * h).map(|i| (i % 7) as f32 / 6.0).collect();
         for line in [
             "neg",
             "asinh 20",
@@ -1223,7 +1457,7 @@ mod tests {
             "unsharp 2 1",
             "fmedian 3 1",
             "abe",
-            "morphology erode 3",
+            "morphology -op=erode -size=3",
             "wavelets -type=2 -layers=3 -w1=2",
             "pm \"$T*0.5\"",
             "classical_denoise",
@@ -1260,7 +1494,7 @@ mod tests {
     fn the_mask_limits_new_views_and_leaves_turned_frames_whole() {
         let (w, h) = (6usize, 4usize);
         let image = Image::from_planar(w, h, 1, (0..w * h).map(|i| i as f32 / 40.0).collect()).unwrap();
-        let mask: Vec<f32> = (0..w * h).map(|i| if i % w < 3 { 0.0 } else { 1.0 }).collect();
+        let mask: astrot_core::Samples = (0..w * h).map(|i| if i % w < 3 { 0.0 } else { 1.0 }).collect();
         let mut s = Session::new();
         let id = s.add_image("a", image.clone(), None);
         s.doc_mut(id).unwrap().mask = Some(mask);
@@ -1325,5 +1559,64 @@ mod tests {
             s.apply(id, "neg", &json!({})).unwrap();
         }
         assert_eq!(s.doc(id).unwrap().undo.len(), UNDO_DEPTH);
+    }
+
+    #[test]
+    fn the_history_gives_memory_back_and_counts_what_it_loses() {
+        let mut s = Session::new();
+        let id = s.add_image("a", Image::from_planar(10, 10, 1, vec![0.2; 100]).unwrap(), None);
+        for _ in 0..5 {
+            s.apply(id, "neg", &json!({})).unwrap();
+        }
+        let d = s.doc_mut(id).unwrap();
+        // five steps of 400 bytes: room for four, then 700 bytes to give back
+        let (none, plenty) = (|_: u64| false, |_: u64| true);
+        trim_to(d, 1600, 0, &none);
+        assert_eq!((d.undo.len(), d.dropped, d.forgotten), (4, 1, 1));
+        trim_to(d, 1600, 700, &none);
+        assert_eq!((d.undo.len(), d.dropped, d.forgotten), (2, 3, 3));
+        trim_to(d, 0, 0, &none);
+        assert_eq!(d.undo.len(), 1, "the last step always stays");
+        // the histories of the other images take the room, and the disk has none
+        assert!(!history_full(d));
+        (d.elsewhere, d.no_disk) = (undo_budget() * 2, true);
+        assert!(history_room(d) == 0 && history_full(d));
+        (d.elsewhere, d.no_disk) = (0, false);
+        for _ in 0..5 {
+            s.apply(id, "neg", &json!({})).unwrap();
+        }
+        // with the disk nothing is lost, and undo reaches the first state
+        let d = s.doc_mut(id).unwrap();
+        trim_to(d, 400, 0, &plenty);
+        assert_eq!((d.undo.len(), d.dropped, d.moved, history_bytes(d)), (6, 4, 5, 400));
+        assert!(d.undo[..5].iter().all(|x| x.state.on_disk()));
+        let now = d.image.data()[0];
+        for k in 0..6 {
+            s.undo(id).unwrap();
+            let v = s.doc(id).unwrap().image.data()[0];
+            assert!((v - if k % 2 == 0 { 1.0 - now } else { now }).abs() < 1e-6);
+        }
+        assert_eq!(s.doc(id).unwrap().redo.len(), 6);
+        const GB: u64 = 1 << 30;
+        assert_eq!([memory_reserve(4 * GB), memory_reserve(16 * GB), memory_reserve(128 * GB)], [GB, 2 * GB, 4 * GB]);
+    }
+
+    #[test]
+    fn pixels_shared_by_the_states_and_the_image_count_once() {
+        let (mut s, id) = session_with_image();
+        let bytes = s.doc(id).unwrap().image.data().len() as u64 * 4;
+        // two restore points of the image as it is: nothing more in memory
+        s.push_undo(id, "a").unwrap();
+        s.push_undo(id, "b").unwrap();
+        assert_eq!(history_bytes(s.doc(id).unwrap()), 0);
+        // the image changes: the two states hold the old pixels together
+        s.doc_mut(id).unwrap().image.map_inplace(|v| v * 0.5);
+        assert_eq!(history_bytes(s.doc(id).unwrap()), bytes);
+        let (a, b) = {
+            let d = s.doc(id).unwrap();
+            (d.undo[0].state.frame().unwrap(), d.undo[1].state.frame().unwrap())
+        };
+        assert_eq!(a.image.samples().id(), b.image.samples().id());
+        assert_ne!(a.image.data(), s.doc(id).unwrap().image.data(), "the states keep the pixels of before");
     }
 }

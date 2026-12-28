@@ -60,7 +60,7 @@ fn parse_level(args: &[String]) -> Result<Value> {
     let words_only: Vec<&String> = args.iter().filter(|a| !is_unit_flag(a)).collect();
     match words_only.as_slice() {
         [l] if unit => ser(&LevelParams { level: 0, value: Some(words::num(l, "level")?), unit }),
-        [l] => ser(&LevelParams { level: words::uint(l, "level")?, value: words::num(l, "level").ok(), unit }),
+        [l] => ser(&LevelParams { level: words::adu(l, "level", true)?, value: words::num(l, "level").ok(), unit }),
         _ => Err(Error::param("arguments", "expected one level (0 to 65535)")),
     }
 }
@@ -81,13 +81,17 @@ fn check_level(img: &Image, level: u64) -> Result<f32> {
 fn exec_nozero(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: LevelParams = de(p)?;
     let img = e.image_mut()?;
-    let l = check_level(img, pp.level)?;
+    let l = match pp.value.filter(|_| pp.unit) {
+        Some(v) if (0.0..=1.0).contains(&v) => v as f32,
+        Some(_) => return Err(Error::param("level", "Replacement value is out of range (0 - 1)")),
+        None => check_level(img, pp.level)?,
+    };
     crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         if *v <= 0.0 {
             *v = l;
         }
     });
-    img.meta.push_history(format!("Replaced zeros with {}", pp.level));
+    img.meta.push_history(if pp.unit { format!("Replaced zeros with {l}") } else { format!("Replaced zeros with {}", pp.level) });
     Ok(Outcome::default())
 }
 
@@ -187,12 +191,12 @@ fn parse_thresh(args: &[String]) -> Result<Value> {
                 let lo = if let Some(v) = lo_flag {
                     adu(v)
                 } else {
-                    words::uint(positional.first().ok_or_else(|| words::usage_err("thresh lo hi"))?, "lo")?
+                    words::adu(positional.first().ok_or_else(|| words::usage_err("thresh lo hi"))?, "lo", true)?
                 };
                 let hi = if let Some(v) = hi_flag {
                     adu(v)
                 } else {
-                    words::uint(positional.get(1).ok_or_else(|| words::usage_err("thresh lo hi"))?, "hi")?
+                    words::adu(positional.get(1).ok_or_else(|| words::usage_err("thresh lo hi"))?, "hi", true)?
                 };
                 if lo >= hi {
                     return Err(Error::param("lo", "lo must be strictly smaller than hi"));
@@ -209,7 +213,7 @@ fn parse_thresh(args: &[String]) -> Result<Value> {
                 p.values = Some((v, v));
             } else {
                 let v = match (positional.first(), level_flag) {
-                    (Some(x), _) => words::uint(x, "level")?,
+                    (Some(x), _) => words::adu(x, "level", true)?,
                     (None, Some(f)) => adu(f),
                     (None, None) => return Err(words::usage_err("thresh level [-mode=]")),
                 };
@@ -308,13 +312,23 @@ fn parse_fdiv(args: &[String]) -> Result<Value> {
 
 /// Read an operand image like the engine's `readfits(..., force_float)`.
 fn read_operand(e: &Engine, name: &str) -> Result<Vec<f32>> {
-    let path = astrot_calib::resolve_master(&e.cwd, name)?;
-    let m = astrot_calib::read_float(&path)?;
+    let path = astrot_calib::resolve_master(&e.cwd, name).or_else(|err| super::io::find_input(e, name).map_err(|_| err))?;
+    // the pictures and the XISF files are read as `load` reads them, on the rows of a FITS frame
+    let (w, h, c, data) = match astrot_io::detect(&path) {
+        Some(f) if f != astrot_io::FileFormat::Fits => {
+            let img = astrot_io::load(&path)?;
+            (img.width(), img.height(), img.channels(), img.data().to_vec())
+        }
+        _ => {
+            let m = astrot_calib::read_float(&path)?;
+            (m.width, m.height, m.channels, m.data)
+        }
+    };
     let img = e.image()?;
-    if m.width != img.width() || m.height != img.height() || m.channels != img.channels() {
+    if w != img.width() || h != img.height() || c != img.channels() {
         return Err(Error::param("image", "Images must have same dimensions."));
     }
-    Ok(m.data)
+    Ok(data)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,9 +420,9 @@ struct FillParams {
 
 fn parse_fill(args: &[String]) -> Result<Value> {
     match args {
-        [l] => ser(&FillParams { level: words::uint(l, "level")?, area: None }),
+        [l] => ser(&FillParams { level: words::adu(l, "level", false)?, area: None }),
         [l, x, y, w, h] => ser(&FillParams {
-            level: words::uint(l, "level")?,
+            level: words::adu(l, "level", false)?,
             area: Some([
                 words::uint(x, "x")? as usize,
                 words::uint(y, "y")? as usize,
@@ -597,6 +611,28 @@ mod tests {
         img
     }
 
+    #[test]
+    fn the_second_image_can_be_a_picture_or_an_xisf() {
+        let dir = std::env::temp_dir().join(format!("astrot_operand_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // every row its own value: a file read from the wrong side would leave a difference
+        let mut img = Image::new(4, 3, 1).unwrap();
+        for (i, v) in img.data_mut().iter_mut().enumerate() {
+            *v = (i * 5) as f32 / 255.0;
+        }
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        e.image = Some(img.clone());
+        e.run_script("save a.fit\nsavepng b\nsavetif c\nsave d.xisf\nsavepnm e").unwrap();
+        for name in ["a", "b.png", "b", "c.tif", "d.xisf", "e.pgm"] {
+            e.run_script("load a.fit").unwrap();
+            e.run_script(&format!("isub {name}")).unwrap();
+            let worst = e.image.as_ref().unwrap().data().iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(worst < 1e-4, "{name}: {worst}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn run(values: &[f32], line: &str, unit: bool) -> Vec<f32> {
         let mut e = Engine::new();
         e.image = Some(ramp(values));
@@ -607,6 +643,15 @@ mod tests {
         };
         e.run_script(&line).expect("the line runs");
         e.image.as_ref().expect("image").data().to_vec()
+    }
+
+    #[test]
+    fn nozero_takes_a_level_from_zero_to_one() {
+        assert_eq!(run(&[0.0, 0.5, -0.1], "nozero 0.25", true), [0.25, 0.5, 0.25]);
+        assert_eq!(run(&[0.0, 0.5], "nozero 65535", false), [1.0, 0.5]);
+        let mut e = Engine::new();
+        e.image = Some(ramp(&[0.0, 0.5]));
+        assert!(e.run_script("nozero 0.25").is_err() && e.run_script("nozero -unit 2").is_err());
     }
 
     #[test]

@@ -51,7 +51,8 @@ const RAW_EXT: &[&str] = &[
 ];
 
 /// The image formats of the "All Supported" filter of `MainWindow::openFile`.
-const IMAGE_EXT: &[&str] = &["fits", "fit", "tiff", "tif", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "xisf"];
+const IMAGE_EXT: &[&str] =
+    &["fits", "fit", "fts", "fz", "tiff", "tif", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "pnm", "ppm", "pgm", "xisf"];
 
 /// The filters of `MainWindow::saveFile`, in its order; the first one is the format a name without
 /// an extension is saved in.
@@ -66,6 +67,15 @@ enum Kind {
     Files,
     Folder,
     Save,
+}
+
+/// The extensions of a filter. The dialogs of Linux tell `.FIT` from `.fit`, so both are asked for.
+fn spellings(exts: &[&str], case_counts: bool) -> Vec<String> {
+    let mut all: Vec<String> = exts.iter().map(|e| (*e).to_string()).collect();
+    if case_counts {
+        all.extend(exts.iter().map(|e| e.to_ascii_uppercase()).filter(|e| !exts.contains(&e.as_str())));
+    }
+    all
 }
 
 /// A dialog to show: its title, folder, filters and proposed name.
@@ -85,7 +95,7 @@ impl Spec {
     }
 
     fn filter(mut self, label: &str, exts: &[&str]) -> Self {
-        self.filters.push((label.to_string(), exts.iter().map(|e| (*e).to_string()).collect()));
+        self.filters.push((label.to_string(), spellings(exts, cfg!(target_os = "linux"))));
         self
     }
 
@@ -215,8 +225,10 @@ impl Waiting {
 /// opened with, which the format chosen in the dialog replaces, and without what no file name holds.
 pub(crate) fn name_for(title: &str) -> String {
     let title = title.trim_end_matches('*').trim();
+    // `M42.fit.fz` (a compressed FITS) has two
+    let title = title.strip_suffix(".fz").unwrap_or(title);
     let stem = match title.rsplit_once('.') {
-        Some((stem, ext)) if IMAGE_EXT.iter().chain(RAW_EXT).chain(&["fts"]).any(|e| ext.eq_ignore_ascii_case(e)) => stem,
+        Some((stem, ext)) if IMAGE_EXT.iter().chain(RAW_EXT).any(|e| ext.eq_ignore_ascii_case(e)) => stem,
         _ => title,
     };
     let clean: String = stem.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
@@ -246,10 +258,10 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Show
             let all: Vec<&str> = IMAGE_EXT.iter().chain(RAW_EXT).copied().collect();
             Spec::new(Kind::Files, title, dir, "")
                 .filter(t("All Supported"), &all)
-                .filter(t("FITS Files"), &["fits", "fit"])
+                .filter(t("FITS Files"), &["fits", "fit", "fts", "fz"])
                 .filter(t("XISF Files"), &["xisf"])
                 .filter(t("TIFF Files"), &["tiff", "tif"])
-                .filter(t("Images"), &["png", "jpg", "jpeg"])
+                .filter(t("Images"), &["png", "jpg", "jpeg", "webp", "bmp", "jxl", "pnm", "ppm", "pgm"])
                 .filter(t("RAW Camera Files"), RAW_EXT)
                 .filter(t("All Files"), &["*"])
         }
@@ -263,7 +275,7 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Show
         BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => Spec::new(Kind::Folder, title, dir, ""),
         BrowserMode::PickMany => Spec::new(Kind::Files, title, dir, "")
             .filter(t("RAW Files"), RAW_EXT)
-            .filter(t("FITS Files"), &["fits", "fit", "fts"])
+            .filter(t("FITS Files"), &["fits", "fit", "fts", "fz"])
             .filter(t("TIFF Files"), &["tiff", "tif"])
             .filter(t("All Files"), &["*"]),
         BrowserMode::Script => Spec::new(Kind::File, title, dir, "").filter(t("Scripts"), &["atsf", "ssf"]).filter(t("All Files"), &["*"]),
@@ -304,11 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_shows_the_files_named_in_capitals_too() {
+        assert_eq!(spellings(&["fit", "fz"], true), ["fit", "fz", "FIT", "FZ"]);
+        assert_eq!(spellings(&["fit", "fz"], false), ["fit", "fz"]);
+        assert_eq!(spellings(&["*"], true), ["*"]);
+    }
+
+    #[test]
     fn an_image_is_saved_under_its_name() {
         for (title, name) in [
             ("M42.fit*", "M42"),
             ("NGC 7000_stretched", "NGC 7000_stretched"),
             ("Orion.CR3", "Orion"),
+            ("M42.fit.fz", "M42"),
+            ("M42.fts", "M42"),
             ("M42 1.5h", "M42 1.5h"),
             ("Ha/OIII: mix", "Ha_OIII_ mix"),
         ] {
@@ -318,7 +339,10 @@ mod tests {
 
     #[test]
     fn the_open_filter_covers_every_format_the_loader_reads() {
-        for ext in ["fits", "fit", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "cr2", "nef", "arw", "dng", "raf"] {
+        for ext in [
+            "fits", "fit", "fts", "fz", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "pnm", "ppm", "pgm", "cr2",
+            "nef", "arw", "dng", "raf",
+        ] {
             assert!(IMAGE_EXT.contains(&ext) || RAW_EXT.contains(&ext), "{ext}");
         }
     }

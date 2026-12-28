@@ -22,7 +22,6 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_cv::ocv::mean_std_dev;
 use rayon::prelude::*;
 
 use super::ap::MppAps;
@@ -232,48 +231,6 @@ struct RemapScratch {
     map_x: Vec<f32>,
     map_y: Vec<f32>,
     patch: Vec<f32>,
-}
-
-/// `stack_remap_subpixel`: Lanczos4 fractional-shift accumulation.
-/// `warp_lanczos4_subpixel_patch` is the cv::warpAffine(INTER_LANCZOS4 |
-/// WARP_INVERSE_MAP, BORDER_REPLICATE) equivalent for a pure translation.
-#[allow(clippy::too_many_arguments)]
-pub fn stack_remap_subpixel(
-    frame: &[f32],
-    frame_w: usize,
-    frame_h: usize,
-    num_layers: usize,
-    buffer: &mut [f32],
-    buf_park: usize,
-    shift_y: f64,
-    shift_x: f64,
-    y_low: i32,
-    y_high: i32,
-    x_low: i32,
-    x_high: i32,
-    border: &mut RemapBorder,
-    weight: f32,
-) {
-    let mut scratch = RemapScratch::default();
-    crate::parx::simd(|| {
-        stack_remap_subpixel_with_scratch(
-            frame,
-            frame_w,
-            frame_h,
-            num_layers,
-            buffer,
-            buf_park,
-            shift_y,
-            shift_x,
-            y_low,
-            y_high,
-            x_low,
-            x_high,
-            border,
-            weight,
-            &mut scratch,
-        );
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -553,7 +510,6 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
             })
         })
         .collect();
-    let _ = mean_std_dev(&[0.0f32]);
     for (f, col) in results.iter().enumerate() {
         if let Some(col) = col {
             for (a, &v) in col.iter().enumerate() {

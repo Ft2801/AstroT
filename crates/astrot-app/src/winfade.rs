@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The opacity of the whole window, title bar and borders of the system included, as

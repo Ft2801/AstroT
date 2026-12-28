@@ -34,12 +34,12 @@ marked `SKIP`. The final result is negative if even one required check fails or 
 cannot run tests that do not compile: `--no-fail-fast` continues among the compiled tests, it
 does not remove this limit.
 
-Git, Python 3.10 or later (an up-to-date 3.14 is recommended), Node.js and Prettier 3.10.2 are
+Git, Python 3.10 or later (an up-to-date 3.14 is recommended), Node.js and Prettier 3.10.3 are
 required. GitHub uses Node 24 and an up-to-date Python 3.14 in the ordinary jobs; the Debian 11
 container keeps its system Python 3.9. Install Prettier before the check:
 
 ```bash
-npm install --global --ignore-scripts prettier@3.10.2
+npm install --global --ignore-scripts prettier@3.10.3
 ```
 
 Native build tools, disk space and network access are also needed. For FFTW the number of
@@ -82,8 +82,8 @@ presence of other errors. Packages depending on a failed prerequisite are marked
 the final result is negative. Files of the same target and version produced by a previous run
 are deleted before starting, so an old package is not mistaken for a new one.
 
-The packages are in `dist/`, with a checksum per target. Windows produces the installer; macOS
-the DMG; Linux an AppImage and a Debian package. On local computers the scripts do not silently
+The packages are in `dist/`, with a checksum per target. Windows produces the installer
+and a portable zip; macOS the DMG and a portable zip; Linux an AppImage and a Debian package. On local computers the scripts do not silently
 install the application: the test of the Windows installer and of the Debian installation runs
 only on the temporary GitHub runners. The DMG is mounted, verified and run locally too; the
 AppImage is started with `--version`, then extracted to verify the runtime and the bridge.
@@ -178,6 +178,23 @@ Git fetches have a default timeout of 180 seconds; for slow networks
 `ASTROT_DATA_TIMEOUT_SECONDS` can be set between 1 and 3600. The HTTP limit concerns the
 operations on the socket, not the total duration of an active download.
 
+## Network failures
+
+A server that is busy or a connection that drops does not fail a run. The downloads of the scripts
+and the installers of the workflows go through `scripts/netretry.py`, which tries up to five times
+over about four minutes (ten minutes in all for one process); a missing file or a refused request
+fails at once. Cargo, rustup, pip and curl use their own repeated attempts, set in the workflows
+and in the scripts. A job that hangs is stopped after three hours.
+
+## The caches of the workflows
+
+Each job keeps the Cargo registry, the verified data and the compiled dependencies. The key holds the
+version of the compiler, the lock files and the Cargo configuration, so a new stable Rust starts a new
+cache instead of building everything again at every push. Before a cache is saved,
+`cargo xtask tidy --cache` removes the crates of the repository, which a new checkout always builds
+again, and the dependencies no longer used: GitHub keeps 10 GB of caches in all and deletes the oldest
+ones beyond that.
+
 ## Single version
 
 The project version lives in one place, `[workspace.package]` of the root `Cargo.toml`: the
@@ -233,7 +250,8 @@ summary), as well as in the step summary on GitHub.
    and then at this step; after the last failure the draft can remain incomplete: check the log and
    rerun the workflow. An unrecognizable draft or more drafts for the same version block the
    publication and require a
-   manual check. The build artifacts are kept for 30 days according to the GitHub configuration.
+   manual check. The packages and the summaries of a run are kept for 30 days, the reports of the
+   single jobs for 14.
 
 The publications are serialized. GitHub allows up to 100 queued jobs and does not guarantee the
 order of the executions; if a newer version has already been published, an older build cannot
@@ -245,8 +263,7 @@ The replacement requires **non-immutable** releases and the GitHub `contents: wr
 in the publication job only. A release already made immutable by GitHub cannot be replaced nor
 its tag reused, even if it is deleted. Check the repository settings and any rulesets on the
 tags. The default branch must be `main`, with both workflows present, and Actions and the
-necessary runners must be enabled. With the manual start no push, not even the one produced by
-the publication, can start the CI. The runners for private repositories consume minutes and can
+necessary runners must be enabled. The runners for private repositories consume minutes and can
 generate costs.
 
 The current updater compares version numbers: replacing a `1.0.0` with another `1.0.0` is **not**
@@ -264,8 +281,8 @@ operating system, with the full detail of the jobs at the end. Locally `ci.py` a
 Rust always follows the latest stable, both on GitHub and locally: `ci.py` and `build_release.py`
 run `rustup update stable`, and `cargo xtask` does it on its own once a day
 (`ASTROT_NO_RUST_UPDATE=1` skips it). A local toolchain older than the runners' does not see the
-new Clippy lints: it happened with 1.99 locally against 1.100 on GitHub. Prettier must also be
-installed at the pinned version (`npm install --global prettier@3.10.2`), otherwise its local
+new Clippy lints. No manifest declares a minimum version of Rust. Prettier must also be
+installed at the pinned version (`npm install --global prettier@3.10.3`), otherwise its local
 check does not start.
 
 The versions of the runners, the SDKs and Rust stable can change between a local execution and

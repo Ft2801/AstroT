@@ -86,7 +86,7 @@ impl Default for BlindSiOptions {
             intermediate_weight: 3000.0,
             final_weight: 3000.0,
             seed: 0x5EED_2026,
-            threads: std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1),
+            threads: astrot_core::host::cores(),
         }
     }
 }
@@ -684,6 +684,12 @@ fn shift_backward(line: &[f32], width: usize) -> Vec<f32> {
 /// that only lives in the top left corner of the kernel size, the support constraint being what
 /// separates the kernel from its mirror.
 pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: usize, rng: &mut Rng) -> Img {
+    let draws: Vec<f32> = (0..magnitude.width * magnitude.height).map(|_| rng.unit_f32()).collect();
+    retrieve_from(magnitude, kernel_size, iterations, &draws)
+}
+
+/// [`single_phase_retrieval`] with the random numbers of its starting phases drawn beforehand.
+fn retrieve_from(magnitude: &Img, kernel_size: usize, iterations: usize, draws: &[f32]) -> Img {
     let (w, h) = (magnitude.width, magnitude.height);
     let n = w * h;
     let alpha = 0.95f64 as f32;
@@ -692,7 +698,7 @@ pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: u
     let cis = |p: f32| C32::new(p.cos(), p.sin());
     let mut ftkernel = AlignedBuf::zeroed(n);
     for i in 0..n {
-        let phase = (f64::from(rng.unit_f32()) * std::f64::consts::PI * 2.0 - std::f64::consts::PI) as f32;
+        let phase = (f64::from(draws[i]) * std::f64::consts::PI * 2.0 - std::f64::consts::PI) as f32;
         let e = cis(phase);
         ftkernel[i] = C32::new(magnitude.data[i] * e.re, magnitude.data[i] * e.im);
     }
@@ -934,8 +940,13 @@ pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: u
     // `std::numeric_limits<T>::max()`
     let mut best_score = f32::MAX;
     let mut best_kernel = Img::new(kernel_size, kernel_size, 1);
-    for _ in 0..opts.tries {
-        let mut kernel = single_phase_retrieval(&unshifted, kernel_size, opts.inner_iterations, rng);
+    // The tries are independent once their random numbers are drawn, one try after the other as a
+    // single thread draws them; they run together, as many as the cores and the memory allow, and
+    // are compared in their order.
+    let n = unshifted.width * unshifted.height;
+    let together = rayon::current_num_threads().min((1usize << 30) / (n * 48).max(1)).max(1);
+    let one = |draws: Vec<f32>| -> (f32, Img) {
+        let mut kernel = retrieve_from(&unshifted, kernel_size, opts.inner_iterations, &draws);
         center_kernel_wrapping(&mut kernel);
         let mut mirrored = Img::new(kernel.width, kernel.height, 1);
         for y in 0..kernel.height {
@@ -945,12 +956,20 @@ pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: u
         }
         let score = evaluate_kernel(&kernel, blurred_patch, opts.intermediate_weight);
         let score_mirror = evaluate_kernel(&mirrored, blurred_patch, opts.intermediate_weight);
-        let (score, candidate) = if score_mirror < score { (score_mirror, mirrored) } else { (score, kernel) };
-        // The comparison is strict, so with equal scores the first kernel of the round stays,
-        // which is what the reference does per thread.
-        if score < best_score {
-            best_score = score;
-            best_kernel = candidate;
+        if score_mirror < score { (score_mirror, mirrored) } else { (score, kernel) }
+    };
+    let mut left = opts.tries;
+    while left > 0 {
+        let draws: Vec<Vec<f32>> = (0..left.min(together)).map(|_| (0..n).map(|_| rng.unit_f32()).collect()).collect();
+        left -= draws.len();
+        let found: Vec<(f32, Img)> = draws.into_par_iter().map(one).collect();
+        for (score, candidate) in found {
+            // The comparison is strict, so with equal scores the first kernel of the round stays,
+            // which is what the reference does per thread.
+            if score < best_score {
+                best_score = score;
+                best_kernel = candidate;
+            }
         }
     }
     best_kernel

@@ -14,7 +14,11 @@
 #
 # You should have received a copy of the GNU General Public License along with
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
 # -----------------------------------------------------------------------------
+# This file is an original work of AstroT.
+# -----------------------------------------------------------------------------
+
 """Fetch the FFTW libraries the Windows packages ship next to astrot.exe, in deps/fftw/.
 
 AstroT computes the Fourier transforms of its engine-compatible tools (fftd/ffti, wiener, rl, sb,
@@ -44,6 +48,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from netretry import Damaged, with_retries  # noqa: E402
+
 CACHE = ROOT / "deps" / "cache"
 MIRRORS = {"x86_64": "https://repo.msys2.org/mingw/ucrt64/", "aarch64": "https://repo.msys2.org/mingw/clangarm64/"}
 
@@ -113,6 +120,10 @@ def sha256(path: Path) -> str:
 
 
 def download(url: str, target: Path, digest: str) -> None:
+    with_retries(target.name, lambda: download_once(url, target, digest))
+
+
+def download_once(url: str, target: Path, digest: str) -> None:
     if target.exists() and sha256(target) == digest:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -127,7 +138,7 @@ def download(url: str, target: Path, digest: str) -> None:
     got = sha256(target)
     if got != digest:
         target.unlink()
-        raise SystemExit(f"error: {target.name} has SHA-256 {got}, expected {digest}")
+        raise Damaged(f"{target.name} has SHA-256 {got}, expected {digest}")
 
 
 def tar_program() -> str:

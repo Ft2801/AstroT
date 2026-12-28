@@ -248,6 +248,10 @@ impl FrameInfo {
 pub struct SerWriter {
     path: PathBuf,
     file: File,
+    /// The frames go to a file beside `path`, which takes its place once it is complete: a run that
+    /// fails leaves the previous film as it was, and a `path` that is another name of the original
+    /// film never empties it.
+    staged: astrot_core::atomic::StagedFile,
     info: FrameInfo,
     planes: usize,
     frames: u32,
@@ -276,10 +280,12 @@ impl SerWriter {
     /// does, and rewritten by [`SerWriter::finish`].
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = File::create(&path).map_err(|e| Error::io(&path, e))?;
+        let staged = astrot_core::atomic::StagedFile::new(&path)?;
+        let file = staged.create()?;
         let mut writer = SerWriter {
             path,
             file,
+            staged,
             info: FrameInfo::default(),
             planes: 0,
             frames: 0,
@@ -321,7 +327,8 @@ impl SerWriter {
         } else {
             match img.meta.get_str("BAYERPAT").and_then(SerColor::from_bayer) {
                 Some(pat) => {
-                    let name = if top_down {
+                    // on an odd number of rows the last one starts like the first
+                    let name = if top_down && img.height().is_multiple_of(2) {
                         flip_bayer_pattern(pat.bayer_pattern().unwrap_or(""))
                     } else {
                         pat.bayer_pattern().unwrap_or("").to_string()
@@ -389,9 +396,6 @@ impl SerWriter {
     /// Write the header and the timestamp trailer, then close. Returns the number of frames.
     pub fn finish(mut self, messages: &mut Vec<String>) -> Result<u32> {
         if self.frames == 0 {
-            let path = self.path.clone();
-            drop(self);
-            let _ = std::fs::remove_file(&path);
             return Err(Error::param("SER", "The SER sequence is being created with no image in it."));
         }
         self.write_header(messages)?;
@@ -406,6 +410,8 @@ impl SerWriter {
             self.file.write_all(&trailer).map_err(|e| Error::io(&self.path, e))?;
         }
         self.file.flush().map_err(|e| Error::io(&self.path, e))?;
+        drop(self.file);
+        self.staged.publish_quick()?;
         Ok(self.frames)
     }
 
@@ -458,6 +464,26 @@ mod tests {
         }
         img.meta.source_format = Some(SampleFormat::U16);
         img
+    }
+
+    #[test]
+    fn a_film_that_is_another_name_of_the_original_never_changes_it() {
+        let dir = tmp("link").parent().unwrap().to_path_buf();
+        let (original, linked) = (dir.join("original.ser"), dir.join("linked.ser"));
+        std::fs::write(&original, b"the film of the user").unwrap();
+        std::fs::hard_link(&original, &linked).unwrap();
+        // interrupted after one frame, then complete
+        let mut w = SerWriter::create(&linked).unwrap();
+        w.append(&gray(4, 4, 1), SerDepth::U16, &mut Vec::new()).unwrap();
+        drop(w);
+        assert_eq!(read(&linked), b"the film of the user");
+        let mut w = SerWriter::create(&linked).unwrap();
+        w.append(&gray(4, 4, 1), SerDepth::U16, &mut Vec::new()).unwrap();
+        w.finish(&mut Vec::new()).unwrap();
+        assert_eq!(read(&original), b"the film of the user");
+        assert!(read(&linked).starts_with(FILE_ID));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn read(path: &Path) -> Vec<u8> {

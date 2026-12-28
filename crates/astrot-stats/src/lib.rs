@@ -78,23 +78,6 @@ pub fn median(data: &[f32]) -> Option<f64> {
     median_inplace(&mut s)
 }
 
-/// Quantile with linear interpolation between order statistics (numpy `linear`).
-pub fn quantile(data: &[f32], q: f64) -> Option<f64> {
-    let mut s = finite_samples(data, false);
-    if s.is_empty() || !(0.0..=1.0).contains(&q) {
-        return None;
-    }
-    let n = s.len();
-    let pos = q * (n - 1) as f64;
-    let i = pos.floor() as usize;
-    let frac = pos - i as f64;
-    let (_, a_ref, right) = s.select_nth_unstable_by(i, f32::total_cmp);
-    let a_val = *a_ref;
-    let a = f64::from(a_val);
-    let b = if i + 1 < n { f64::from(right.iter().copied().min_by(f32::total_cmp).unwrap_or(a_val)) } else { a };
-    Some(a + (b - a) * frac)
-}
-
 /// Raw median absolute deviation around `center` (not normalised).
 pub fn mad(data: &[f32], center: f64) -> Option<f64> {
     let mut dev: Vec<f32> = data.iter().filter(|v| v.is_finite()).map(|&v| (f64::from(v) - center).abs() as f32).collect();
@@ -153,30 +136,6 @@ pub struct ClippedStats {
     pub mean: f64,
     pub median: f64,
     pub sigma: f64,
-}
-
-/// Kappa-sigma clipped statistics (rejects `v < med - kl*σ` or `v > med + kh*σ`).
-pub fn sigma_clipped(data: &[f32], kappa_low: f64, kappa_high: f64, max_iter: usize) -> Option<ClippedStats> {
-    let mut s = finite_samples(data, false);
-    let mut med = median_inplace(&mut s)?;
-    let (_, mut mean, mut sigma) = mean_sigma(&s, false);
-    for _ in 0..max_iter {
-        if sigma <= 0.0 {
-            break;
-        }
-        let (lo, hi) = (med - kappa_low * sigma, med + kappa_high * sigma);
-        let before = s.len();
-        s.retain(|&v| {
-            let x = f64::from(v);
-            x >= lo && x <= hi
-        });
-        if s.len() == before || s.is_empty() {
-            break;
-        }
-        med = median_inplace(&mut s)?;
-        (_, mean, sigma) = mean_sigma(&s, false);
-    }
-    Some(ClippedStats { n: s.len(), mean, median: med, sigma })
 }
 
 /// Square root of the biweight midvariance (the engine `sqrtbwmv`), with c = 9.
@@ -305,15 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn quantile_matches_numpy_linear() {
-        let v = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(quantile(&v, 0.5), Some(2.5));
-        assert_eq!(quantile(&v, 0.0), Some(1.0));
-        assert_eq!(quantile(&v, 1.0), Some(4.0));
-        assert!((quantile(&v, 0.25).unwrap() - 1.75).abs() < 1e-12);
-    }
-
-    #[test]
     fn mad_and_sigma_of_gaussianish() {
         let mut seed = 11;
         // Sum of uniforms ~ normal-ish, sigma = sqrt(12 * 1/12) = 1 around 6.
@@ -335,18 +285,6 @@ mod tests {
         let n = bgnoise(&plane, w, h);
         assert!((n - f64::from(sigma)).abs() < 0.0005, "bgnoise {n}");
         assert_eq!(bgnoise(&plane[..2], 2, 1), 0.0);
-    }
-
-    #[test]
-    fn sigma_clip_rejects_outliers() {
-        let mut v = vec![1.0f32; 1000];
-        v.extend([100.0, -100.0, 50.0]);
-        for (i, x) in v.iter_mut().enumerate().take(1000) {
-            *x += (i % 7) as f32 * 0.01;
-        }
-        let c = sigma_clipped(&v, 3.0, 3.0, 5).unwrap();
-        assert_eq!(c.n, 1000);
-        assert!(c.mean < 1.05);
     }
 
     #[test]

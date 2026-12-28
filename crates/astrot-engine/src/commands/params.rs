@@ -818,6 +818,96 @@ pub(crate) const TABLES: &[ParamTable] = &[
             b("apply", "Rename the files", false, "Off previews the rename; on renames the files"),
         ],
     },
+    // The steps of a file or of a Function Bundle on every image of a folder.
+    ParamTable {
+        command: "batch_process",
+        defaults: ". -steps=steps.json",
+        params: &[
+            text("folder", "Folder", "", false, "The folder of the images"),
+            text("steps", "Steps File", "", false, "A list of steps, or a script with one command per line"),
+            text("bundle", "Function Bundle", "", false, "The name of a Function Bundle, instead of the file"),
+            text("out", "Save In", "", false, "The folder of the results; the folder processed inside that of the images when empty"),
+            Param {
+                key: "format",
+                label: "Format",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("same", "Same as the original"),
+                        ("fit", "FITS"),
+                        ("xisf", "XISF"),
+                        ("tif", "TIFF"),
+                        ("png", "PNG (16 bit)"),
+                        ("jpg", "JPEG"),
+                    ],
+                    default: "same",
+                },
+                tooltip: "The kind of file of the results",
+            },
+            Param {
+                key: "bits",
+                label: "Bit depth",
+                kind: ParamKind::IntChoice { options: &[(0, "As in Settings"), (16, "16 bit"), (32, "32 bit")], default: 0 },
+                tooltip: "The depth of the results, for FITS, XISF and TIFF",
+            },
+            text("suffix", "Add to the name", "", false, "Text added to the name of each result"),
+            b("overwrite", "Replace the results that exist already", false, "Off leaves the results of an earlier run as they are"),
+        ],
+    },
+    // The panels of the Moon or of the Sun.
+    ParamTable {
+        command: "surface_mosaic",
+        defaults: "a.fit b.fit",
+        params: &[
+            text("files", "Panels", "", true, "The panels, one file on each line: they must overlap and have the same scale"),
+            text("out", "Save In", "", false, "The file of the mosaic; the loaded image when empty"),
+            Param {
+                key: "bits",
+                label: "Bit depth",
+                kind: ParamKind::IntChoice { options: &[(0, "As in Settings"), (16, "16 bit"), (32, "32 bit")], default: 0 },
+                tooltip: "The depth of the file of the mosaic",
+            },
+            i(
+                "reference",
+                "Reference",
+                0,
+                60000,
+                0,
+                "The number of the panel the others are placed on; 0 takes the one with the most neighbours",
+            ),
+            i("trim", "Border left out", 0, 2000, 10, "Pixels cut from the border of each panel, where a stack is often damaged"),
+            i("blend", "Blend", 0, 1024, 64, "The width of the blend across the seams in pixels; 0 cuts them sharp"),
+            b("light", "Match the brightness", true, "Gives every panel the brightness of the reference"),
+            b("local", "Follow the seeing", true, "Bends the panels by the small shifts the air leaves between them"),
+            b("crop", "Crop the empty corners", false, "Keeps the largest rectangle the panels cover"),
+        ],
+    },
+    // The picture for a site, a forum or a phone.
+    ParamTable {
+        command: "export_web",
+        defaults: "picture.jpg",
+        params: &[
+            text("file", "File", "", false, "The picture to write"),
+            Param {
+                key: "format",
+                label: "Format",
+                kind: ParamKind::Choice { options: &[("jpg", "JPEG"), ("png", "PNG"), ("webp", "WebP")], default: "jpg" },
+                tooltip: "The kind of file",
+            },
+            i("side", "Longest side", 0, 65535, 2048, "In pixels; 0 keeps the size of the image, which is never enlarged"),
+            f("quality", "Quality", 10.0, 100.0, 90.0, 1.0, 0, "JPEG and WebP: a higher number keeps more detail in a larger file"),
+            b("stretch", "AutoStretch, for an image still linear", false, "Applies the AutoStretch of the screen to the picture"),
+            text("signature", "Signature", "", false, "PNG with an alpha channel to blend over the picture"),
+            Param {
+                key: "anchor",
+                label: "Position",
+                kind: ParamKind::Choice { options: SIGNATURE_ANCHORS, default: "bottom_right" },
+                tooltip: "Where the signature goes",
+            },
+            f("size", "Width", 1.0, 100.0, 20.0, 1.0, 0, "The width of the signature in per cent of the picture"),
+            f("margin", "Margin", 0.0, 10000.0, 20.0, 1.0, 0, "The distance of the signature from the border, in pixels"),
+            f("opacity", "Opacity", 0.0, 100.0, 100.0, 1.0, 0, "How much the signature covers the picture"),
+        ],
+    },
     // The batch FITS header dialog: `BatchFITSHeaderDialog`: one keyword at a time
     // on the first HDU
     // or on every one
@@ -1707,7 +1797,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
                     options: &[("gaussian", "Gaussian"), ("median", "Median"), ("bilateral", "Bilateral")],
                     default: "gaussian",
                 },
-                tooltip: "Blur method for creating the Low Frequency layer:\n- Gaussian: Smooth blur, best for general use\n- Median: Preserves edges, good for noise reduction (radius under 6)\n- Bilateral: Edge-aware blur, protects fine boundaries",
+                tooltip: "Blur method for creating the Low Frequency layer:\n- Gaussian: Smooth blur, best for general use\n- Median: Preserves edges, good for noise reduction\n- Bilateral: Edge-aware blur, protects fine boundaries",
             },
             f("radius", "Radius:", 0.1, 100.0, 10.0, 0.1, 2, "Controls the frequency cutoff between LF and HF"),
             i("tolerance", "Tolerance:", 0, 100, 50, "Bilateral filter edge sensitivity (only for Bilateral method)"),
@@ -2733,10 +2823,19 @@ Essential for linear images.",
         defaults: "-lat=45 -az=90 -alt=45 -ra=0 -dec=0 -lon=0 -date= -exposure=600 -sw=36 -sh=24 -pitch=3.76 -maxpix=1",
         params: &[
             f("lat", "Latitude:", -90.0, 90.0, 45.0, 0.1, 4, "North positive"),
-            f("az", "Azimuth:", 0.0, 360.0, 90.0, 0.5, 3, "From the north through the east; empty follows the coordinates"),
+            Param {
+                key: "mode",
+                label: "Target given by:",
+                kind: ParamKind::Choice {
+                    options: &[("altaz", "Azimuth and altitude"), ("radec", "Right ascension and declination")],
+                    default: "altaz",
+                },
+                tooltip: "Azimuth and altitude are where the telescope points now. With right ascension and declination they follow from the longitude and the time",
+            },
+            f("az", "Azimuth:", 0.0, 360.0, 90.0, 0.5, 3, "From the north through the east"),
             f("alt", "Altitude:", -90.0, 90.0, 45.0, 0.5, 3, ""),
-            f("ra", "Right ascension:", 0.0, 360.0, 0.0, 0.5, 4, "Degrees, used when the azimuth is empty"),
-            f("dec", "Declination:", -90.0, 90.0, 0.0, 0.5, 4, "Degrees, used when the azimuth is empty"),
+            f("ra", "Right ascension:", 0.0, 360.0, 0.0, 0.5, 4, "Position of the target, in degrees"),
+            f("dec", "Declination:", -90.0, 90.0, 0.0, 0.5, 4, "Position of the target, in degrees"),
             f("lon", "Longitude:", -180.0, 180.0, 0.0, 0.1, 4, "East positive"),
             text("date", "Universal time:", "", false, "YYYY-MM-DDThh:mm:ss; empty reads the clock"),
             f("exposure", "Exposure (s):", 0.0, 86_400.0, 600.0, 1.0, 1, ""),
@@ -3923,6 +4022,7 @@ Essential for linear images.",
             text("dec", "Dec (deg):", "", false, "Centre of the region; empty: the centre of the plate-solved image"),
             f("radius", "Radius (deg):", 0.05, 10.0, 1.0, 0.05, 2, "Radius of the region (the image: its half diagonal)"),
             f("mag", "Limit magnitude (G):", 6.0, 20.0, 15.5, 0.1, 1, "Faintest star downloaded"),
+            b("stars", "Download the stars", true, "Positions, magnitudes and proper motions, for the local catalogue"),
             b("xp", "Download the XP spectra", true, "The sampled Gaia XP spectra of the stars that have them"),
             i("max", "Max stars:", 100, 500000, 20000, "Most stars downloaded, brightest first"),
         ],
@@ -4041,6 +4141,7 @@ Essential for linear images.",
                     ("psf", "One star (needs a selection)"),
                     ("dft", "Image pattern (needs a selection)"),
                     ("kombat", "KOMBAT (needs a selection)"),
+                    ("radial", "Lateral color of the optics"),
                 ],
                 default: "global",
             },
@@ -4345,23 +4446,7 @@ Essential for linear images.",
     ParamTable {
         command: "icc_assign",
         defaults: "sRGB",
-        params: &[
-            text("profile", "Profile:", "sRGB", false, "Built-in colour space or path of an ICC profile"),
-            Param {
-                key: "intent",
-                label: "Rendering intent:",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("perceptual", "Perceptual"),
-                        ("relative", "Relative colorimetric"),
-                        ("saturation", "Saturation"),
-                        ("absolute", "Absolute colorimetric"),
-                    ],
-                    default: "perceptual",
-                },
-                tooltip: "How the colours are mapped into the profile",
-            },
-        ],
+        params: &[text("profile", "Profile:", "sRGB", false, "Built-in colour space or path of an ICC profile")],
     },
     ParamTable {
         command: "icc_convert_to",
@@ -4378,7 +4463,7 @@ Essential for linear images.",
                         ("saturation", "Saturation"),
                         ("absolute", "Absolute colorimetric"),
                     ],
-                    default: "perceptual",
+                    default: "relative",
                 },
                 tooltip: "How the colours are mapped into the profile",
             },
@@ -4776,7 +4861,11 @@ Essential for linear images.",
             },
         ],
     },
-    ParamTable { command: "catsearch", defaults: "1", params: &[text("name", "Name:", "", false, "catalog search")] },
+    ParamTable {
+        command: "catsearch",
+        defaults: "1",
+        params: &[text("name", "Name:", "", false, "The object to look for: m42, M 42 and Messier 42 are the same")],
+    },
     ParamTable {
         command: "conesearch",
         defaults: "",
@@ -4803,7 +4892,7 @@ Essential for linear images.",
                 "Trixel:",
                 "",
                 false,
-                "Number of a trixel of the local catalogue (0 to 511) to list instead of the field of the image",
+                "Number of a trixel of the sky, from 0 to 511, as the trixel command lists them: only the objects inside it are kept",
             ),
             text("out", "Output file:", "", false, "CSV file the list is written to (empty: none)"),
         ],
@@ -4874,7 +4963,11 @@ Essential for linear images.",
         ],
     },
     ParamTable { command: "stop_ls", defaults: "", params: &[] },
-    ParamTable { command: "trixel", defaults: "", params: &[b("p", "P:", false, "HTM trixel")] },
+    ParamTable {
+        command: "trixel",
+        defaults: "",
+        params: &[b("p", "List the corners:", false, "Print the coordinates of the three corners of each trixel too")],
+    },
     ParamTable {
         command: "addmax",
         defaults: "1",
@@ -4894,12 +4987,6 @@ Essential for linear images.",
         params: &[
             f("amount", "Amount:", 0.0, 1000.0, 2.0, 0.01, 3, "Strength of the stretch (D of the generalised hyperbolic stretch)"),
             f("b", "B:", -5.0, 15.0, 13.0, 0.01, 3, "Local intensity of the stretch around the symmetry point (B)"),
-            Param {
-                key: "clip",
-                label: "Clip:",
-                kind: ParamKind::Choice { options: CLIP_MODES, default: "RgbBlend" },
-                tooltip: "How the colour values pushed out of range are brought back",
-            },
             f("hp", "HP:", 0.0, 1.0, 0.699999988079071, 0.01, 3, "Highlight protection: above this level the stretch is linear"),
             b("linked", "Linked:", false, "Use the same stretch for the three channels, which keeps the colour balance"),
             f("lp", "LP:", 0.0, 1.0, 0.0, 0.01, 3, "Shadow protection: below this level the stretch is linear"),
@@ -5247,7 +5334,6 @@ Essential for linear images.",
         defaults: "-D=1",
         params: &[
             f("b", "B:", 0.0, 15.0, 0.0, 0.01, 2, "Strength of the local stretch (B of the generalised hyperbolic stretch)"),
-            f("bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "Black point, read by the linear stretch only"),
             Param {
                 key: "channels",
                 label: "Channels:",
@@ -5304,7 +5390,6 @@ Essential for linear images.",
         defaults: "-D=1",
         params: &[
             f("b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "Local intensity around the symmetry point (B); only the hyperbolic stretches use it"),
-            f("bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "Black point of the linear stretch: values below it become zero"),
             Param {
                 key: "channels",
                 label: "Channels:",
@@ -5340,7 +5425,6 @@ Essential for linear images.",
         defaults: "-D=1",
         params: &[
             f("b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "Local intensity around the symmetry point (B); only the hyperbolic stretches use it"),
-            f("bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "Black point of the linear stretch: values below it become zero"),
             Param {
                 key: "channels",
                 label: "Channels:",
@@ -5390,7 +5474,7 @@ Essential for linear images.",
     ParamTable {
         command: "light_curve",
         defaults: "1 2 3",
-        params: &[text("words", "Words:", "", true, "the light curve of a variable star and its comparison stars (LC-001)")],
+        params: &[text("words", "Words:", "", true, "the light curve of a variable star and its comparison stars")],
     },
     ParamTable {
         command: "limit",
@@ -5431,13 +5515,18 @@ Essential for linear images.",
                 },
                 tooltip: "Pattern of a single plane colour capture; the demosaicing stays in the stacking stage",
             },
+            b(
+                "deep",
+                "16 bit",
+                false,
+                "Write the frames of an 8-bit film on 16 bits, for a film of darks: its master is then on the scale of the frames",
+            ),
         ],
     },
     ParamTable {
         command: "linstretch",
         defaults: "-BP=0.1",
         params: &[
-            f("b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "Local intensity around the symmetry point (B); only the hyperbolic stretches use it"),
             f("bp", "BP:", 0.0, 1.0, 0.10000000149011612, 0.01, 3, "Black point of the linear stretch: values below it become zero"),
             Param {
                 key: "channels",
@@ -5446,33 +5535,17 @@ Essential for linear images.",
                 tooltip: "Channels the command works on",
             },
             Param {
-                key: "clip",
-                label: "Clip:",
-                kind: ParamKind::Choice { options: CLIP_MODES, default: "RgbBlend" },
-                tooltip: "How the colour values pushed out of range are brought back",
-            },
-            Param {
                 key: "colour",
                 label: "Colour:",
                 kind: ParamKind::Choice { options: GHS_COLOUR, default: "Independent" },
                 tooltip: "How the stretch is spread over the colour of a pixel",
-            },
-            f("d", "D:", 0.0, 1000.0, 0.0, 0.01, 3, "Strength of the stretch (D); the linear stretch does not use it"),
-            f("hp", "HP:", 0.0, 1.0, 1.0, 0.01, 3, "Highlight protection: above this level the stretch is linear"),
-            f("lp", "LP:", 0.0, 1.0, 0.0, 0.01, 3, "Shadow protection: below this level the stretch is linear"),
-            f("sp", "SP:", 0.0, 1.0, 0.0, 0.01, 3, "Symmetry point: where the stretch pivots between shadows and highlights"),
-            Param {
-                key: "stretch",
-                label: "Stretch:",
-                kind: ParamKind::Choice { options: &[("Linear", "Linear")], default: "Linear" },
-                tooltip: "Form of the curve",
             },
         ],
     },
     ParamTable {
         command: "load",
         defaults: "1",
-        params: &[text("path", "File:", "", false, "Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, JXL, camera RAW)")],
+        params: &[text("path", "File:", "", false, "Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, NetPBM, JXL, camera RAW)")],
     },
     ParamTable { command: "log", defaults: "", params: &[] },
     ParamTable { command: "ls", defaults: "", params: &[text("path", "File:", "", false, "List the images and sequences of a directory")] },
@@ -5575,7 +5648,6 @@ Essential for linear images.",
         defaults: "0 -r=3",
         params: &[
             text("bitdepth", "Bit depth:", "", false, "Precision of the mask: 8, 16 or 32 bits (empty: the one of the image)"),
-            i("channel", "Channel:", 0, 2, 0, "Channel used: 0 red (or mono), 1 green, 2 blue"),
             f("feather", "Feather:", 0.0, 2000.0, 0.0, 0.01, 3, "Softens the edge of each disc over this many pixels"),
             b("invert", "Invert:", false, "Invert the mask: the selected areas are protected and the rest is processed"),
             f("r", "Radius:", 0.0, 100.0, 3.0, 0.01, 3, "Radius of the disc on each star, in multiples of its FWHM"),
@@ -5684,7 +5756,6 @@ Essential for linear images.",
         defaults: "-D=1",
         params: &[
             f("b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "Local intensity around the symmetry point (B); only the hyperbolic stretches use it"),
-            f("bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "Black point of the linear stretch: values below it become zero"),
             Param {
                 key: "channels",
                 label: "Channels:",
@@ -5838,7 +5909,6 @@ Essential for linear images.",
         params: &[
             text("path", "File:", "", false, "File the command reads or writes"),
             i("quality", "Quality:", 10, 100, 100, "JPEG quality from 10 to 100: higher keeps more detail and makes a larger file"),
-            text("raw_quality", "Raw quality:", "", false, "Quality kept when a raw frame is written"),
         ],
     },
     ParamTable {
@@ -5846,7 +5916,7 @@ Essential for linear images.",
         defaults: "1",
         params: &[
             i("effort", "Effort:", 1, 9, 7, "Effort of the encoder: higher is slower and leaves a smaller file"),
-            b("force_8bit", "Force 8-bit:", false, "Write the frame as 8-bit even when it holds more"),
+            b("force_8bit", "Force 8-bit:", false, "Write 8 bits for each sample instead of 16"),
             text("path", "File:", "", false, "File the command reads or writes"),
             f("quality", "Quality:", 0.0, 100.0, 94.0, 0.01, 3, "JPEG XL quality: higher keeps more detail and makes a larger file"),
         ],
@@ -6060,7 +6130,6 @@ Essential for linear images.",
         defaults: "lights_ -D=1",
         params: &[
             f("inner.b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "ght on every selected image of a sequence (prefix stretch_)"),
-            f("inner.bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "ght on every selected image of a sequence (prefix stretch_)"),
             Param {
                 key: "inner.channels",
                 label: "Channels:",
@@ -6108,7 +6177,6 @@ Essential for linear images.",
         defaults: "lights_ -D=1",
         params: &[
             f("inner.b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "invght on every selected image of a sequence (prefix stretch_)"),
-            f("inner.bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "invght on every selected image of a sequence (prefix stretch_)"),
             Param {
                 key: "inner.channels",
                 label: "Channels:",
@@ -6146,7 +6214,6 @@ Essential for linear images.",
         defaults: "lights_ -D=1",
         params: &[
             f("inner.b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "invmodasinh on every selected image of a sequence (prefix stretch_)"),
-            f("inner.bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "invmodasinh on every selected image of a sequence (prefix stretch_)"),
             Param {
                 key: "inner.channels",
                 label: "Channels:",
@@ -6192,7 +6259,6 @@ Essential for linear images.",
         command: "seqlinstretch",
         defaults: "lights_ -BP=0.1",
         params: &[
-            f("inner.b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "linstretch on every selected image of a sequence (prefix stretch_)"),
             f(
                 "inner.bp",
                 "BP:",
@@ -6210,25 +6276,9 @@ Essential for linear images.",
                 tooltip: "Channels the command works on",
             },
             Param {
-                key: "inner.clip",
-                label: "Clip:",
-                kind: ParamKind::Choice { options: CLIP_MODES, default: "RgbBlend" },
-                tooltip: "linstretch on every selected image of a sequence (prefix stretch_)",
-            },
-            Param {
                 key: "inner.colour",
                 label: "Colour:",
                 kind: ParamKind::Choice { options: GHS_COLOUR, default: "Independent" },
-                tooltip: "linstretch on every selected image of a sequence (prefix stretch_)",
-            },
-            f("inner.d", "D:", 0.0, 1000.0, 0.0, 0.01, 3, "linstretch on every selected image of a sequence (prefix stretch_)"),
-            f("inner.hp", "HP:", 0.0, 1.0, 1.0, 0.01, 3, "linstretch on every selected image of a sequence (prefix stretch_)"),
-            f("inner.lp", "LP:", 0.0, 1.0, 0.0, 0.01, 3, "linstretch on every selected image of a sequence (prefix stretch_)"),
-            f("inner.sp", "SP:", 0.0, 1.0, 0.0, 0.01, 3, "linstretch on every selected image of a sequence (prefix stretch_)"),
-            Param {
-                key: "inner.stretch",
-                label: "Stretch:",
-                kind: ParamKind::Choice { options: &[("Linear", "Linear")], default: "Linear" },
                 tooltip: "linstretch on every selected image of a sequence (prefix stretch_)",
             },
             text("prefix", "Prefix:", "stretch_", false, "linstretch on every selected image of a sequence (prefix stretch_)"),
@@ -6257,7 +6307,6 @@ Essential for linear images.",
         defaults: "lights_ -D=1",
         params: &[
             f("inner.b", "B:", -5.0, 15.0, 0.0, 0.01, 3, "modasinh on every selected image of a sequence (prefix stretch_)"),
-            f("inner.bp", "BP:", 0.0, 1.0, 0.0, 0.01, 3, "modasinh on every selected image of a sequence (prefix stretch_)"),
             Param {
                 key: "inner.channels",
                 label: "Channels:",
@@ -6735,13 +6784,13 @@ Essential for linear images.",
         params: &[
             f(
                 "mod",
-                "Strength:",
+                "Blue kept:",
                 0.0,
-                1000.0,
+                1.0,
                 1.0,
                 0.01,
                 3,
-                "How strongly the blue of the purple pixels is pulled towards the green (0 to 1)",
+                "How much of their blue the purple pixels keep: 1 changes nothing, lower values correct more",
             ),
             b("starmask", "Stars only:", false, "Correct only the pixels inside a mask of the detected stars"),
             f("thresh", "Threshold:", 0.0, 1.0, 0.0, 0.01, 3, "Only pixels brighter than this level are corrected"),
@@ -7345,6 +7394,25 @@ pub fn normalize_lists(params: &[Param], base: Option<&Value>, mut values: Value
         };
         if let Value::Object(map) = &mut values {
             map.insert(p.key.to_string(), Value::Array(list));
+        }
+    }
+    values
+}
+
+/// The parameters of a few commands keep the line they were read from (`words`) beside the fields.
+/// A window opens on the line of the defaults: once a row has another value, the line would hide
+/// it, so it goes and the fields decide.
+pub fn rows_over_words(command: &str, base: Option<&Value>, mut values: Value) -> Value {
+    let (Some(t), Some(base)) = (table(command), base) else { return values };
+    let line = values.get("words").filter(|w| w.is_array());
+    if line.is_some() && line == base.get("words") && !t.params.iter().any(|p| p.key == "words") {
+        let same = |a: &Value, b: &Value| a == b || matches!((a.as_f64(), b.as_f64()), (Some(a), Some(b)) if a == b);
+        let changed = t.params.iter().any(|p| {
+            let (now, then) = (value_at(&values, p.key), value_at(base, p.key));
+            !same(now.unwrap_or(&Value::Null), then.unwrap_or(&Value::Null))
+        });
+        if changed && let Some(map) = values.as_object_mut() {
+            map.remove("words");
         }
     }
     values

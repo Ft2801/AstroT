@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Replacement of a file in one step, so that a crash, a full disk or a power
@@ -27,8 +26,8 @@
 //! a rename publishes them. The rename is atomic on every file system the
 //! suite supports: a reader sees the old file or the new one, never a mixed
 //! state. The temporary file is removed if the write fails, and the name of a
-//! temporary file left by an interrupted process is marked, so that a later
-//! sweep can recognize it (`is_temporary`).
+//! temporary file left by an interrupted process is marked, so that the next
+//! write in the same folder removes it once it is a day old (`sweep`).
 //!
 //! The temporary file lives in the destination directory, not in the system
 //! temporary directory, because a rename across file systems is a copy: the
@@ -39,13 +38,13 @@
 //! frame and avoids touching a file another reader has open.
 
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
 
 /// Prefix of every temporary file of the module: the suffix carries the process
-/// id and a counter, and `is_temporary` recognizes it from a file name.
+/// id and a counter.
 pub const TEMP_PREFIX: &str = ".astrot-write-";
 /// Independent files published by this process, to keep the names distinct
 /// when two threads write in the same directory in the same millisecond.
@@ -57,6 +56,10 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub fn temporary_path_for(path: &Path) -> PathBuf {
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // the end of a long name, so that the prefix does not take it past the limit of the system
+    let from = file_name.len().saturating_sub(180);
+    let from = (from..=file_name.len()).find(|&i| file_name.is_char_boundary(i)).unwrap_or(0);
+    let file_name = &file_name[from..];
     let temp_name = format!("{TEMP_PREFIX}{}-{seq}-{file_name}", std::process::id());
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
@@ -64,10 +67,30 @@ pub fn temporary_path_for(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether a file name is a temporary file of this module (an interrupted
-/// write, or one in progress in another process).
-pub fn is_temporary(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(TEMP_PREFIX))
+/// How old a temporary file has to be before it counts as left behind: no write lasts that long.
+const LEFT_BEHIND: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Remove from `dir` the temporary files of processes that ended half way, once per folder and
+/// per run.
+fn sweep(dir: &Path) {
+    static SWEPT: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let first = SWEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir.to_path_buf());
+    if first {
+        remove_left_behind(dir);
+    }
+}
+
+fn remove_left_behind(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX)
+            && let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > LEFT_BEHIND)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// A temporary file that removes itself unless it is published.
@@ -89,6 +112,7 @@ impl StagedFile {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))?;
         }
+        sweep(&parent);
         let path = temporary_path_for(destination);
         // Create the file at once: a directory without write permission fails
         // here, before any byte is produced, with the destination in the error.
@@ -115,11 +139,16 @@ impl StagedFile {
 
     /// Flush the bytes to the disk and rename the temporary file over the
     /// destination. The rename is the only step another process can observe.
-    pub fn publish(mut self) -> Result<()> {
+    pub fn publish(self) -> Result<()> {
         let file = std::fs::OpenOptions::new().write(true).open(&self.path).map_err(|e| Error::io(&self.destination, e))?;
         file.sync_all().map_err(|e| Error::io(&self.destination, e))?;
         drop(file);
-        std::fs::rename(&self.path, &self.destination).map_err(|e| Error::io(&self.destination, e))?;
+        self.publish_quick()
+    }
+
+    /// [`publish`](Self::publish) without waiting for the disk, for the large files of a sequence.
+    pub fn publish_quick(mut self) -> Result<()> {
+        replace(&self.path, &self.destination).map_err(|e| Error::io(&self.destination, e))?;
         self.published = true;
         sync_parent(&self.destination);
         Ok(())
@@ -134,6 +163,22 @@ impl Drop for StagedFile {
     }
 }
 
+/// [`std::fs::rename`] over an existing file. On Windows an antivirus or an indexer may hold the
+/// file for a moment just after it was written: the rename is tried again for half a second.
+pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 10 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            // 5: access denied, 32: sharing violation
+            Err(e) if left > 0 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Write `bytes` to `path` through a [`StagedFile`].
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let staged = StagedFile::new(path)?;
@@ -143,6 +188,57 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         file.flush().map_err(|e| Error::io(path, e))?;
     }
     staged.publish()
+}
+
+/// A drop-in for [`std::fs::write`] for the files of the user (scripts, presets, tables): the
+/// previous file stays whole when the disk is full or the program ends half way.
+///
+/// It behaves like the plain write in everything else: a missing folder is an error, a link is
+/// followed, the permissions of the file stay, and a folder that takes no new file still lets an
+/// existing one be written in place.
+pub fn save(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    save_with(path.as_ref(), bytes.as_ref(), true)
+}
+
+/// [`save`] without waiting for the disk, for files written many times in a run.
+pub fn save_quick(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    save_with(path.as_ref(), bytes.as_ref(), false)
+}
+
+fn save_with(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+    let link = path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    let target = if link { std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()) } else { path.to_path_buf() };
+    let before = std::fs::metadata(&target).ok();
+    // a device or a pipe has no name to put a new file under, and a rename would go over a
+    // read-only file on some systems
+    if before.as_ref().is_some_and(|m| !m.is_file() || m.permissions().readonly()) {
+        return std::fs::write(&target, bytes);
+    }
+    let temp = temporary_path_for(&target);
+    let staged = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        if let Some(m) = &before {
+            let _ = file.set_permissions(m.permissions());
+        }
+        if sync {
+            file.sync_all()?;
+        }
+        drop(file);
+        replace(&temp, &target)
+    })();
+    let Err(error) = staged else {
+        if sync {
+            sync_parent(&target);
+        }
+        return Ok(());
+    };
+    let _ = std::fs::remove_file(&temp);
+    // 32: sharing violation, a program that has the file open but lets others write in it
+    if before.is_some() && (error.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && error.raw_os_error() == Some(32))) {
+        return std::fs::write(&target, bytes);
+    }
+    Err(error)
 }
 
 /// Like [`write_atomic`], but nil when the destination already holds exactly
@@ -183,25 +279,6 @@ fn sync_parent(path: &Path) {
     }
 }
 
-/// The name of `path` fits a filesystem path on the platform? The check is
-/// explicit because a write that fails only at the end of a long export is
-/// expensive: the components with a name longer than the limit of the platform
-/// are reported before any work is done.
-pub fn check_path_length(path: &Path) -> Result<()> {
-    #[cfg(windows)]
-    const NAME_LIMIT: usize = 255;
-    #[cfg(unix)]
-    const NAME_LIMIT: usize = 255;
-    for component in path.components() {
-        if let Component::Normal(name) = component
-            && name.to_string_lossy().chars().count() > NAME_LIMIT
-        {
-            return Err(Error::param("path", format!("a name of the path is longer than {NAME_LIMIT} characters: {}", path.display())));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -227,6 +304,58 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"old", "the destination is untouched until the publish");
         staged.publish().unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_replaces_the_file_and_leaves_nothing_beside_it() {
+        let dir = scratch("save");
+        let target = dir.join("script.atsf");
+        save(&target, "first").unwrap();
+        save_quick(&target, "second").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // a missing folder is an error, as with the plain write, and is not made
+        assert!(save(dir.join("none").join("a.txt"), "x").is_err());
+        assert!(!dir.join("none").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_old_temporary_files_are_removed() {
+        let dir = scratch("sweep");
+        let old = |name: &str| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - LEFT_BEHIND * 2).unwrap();
+        };
+        old(".astrot-write-1-0-a.fit");
+        old("light.fit");
+        std::fs::write(dir.join(".astrot-write-2-0-b.fit"), "being written").unwrap();
+        remove_left_behind(&dir);
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [".astrot-write-2-0-b.fit", "light.fit"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_refuses_a_read_only_file_and_keeps_it() {
+        let dir = scratch("readonly");
+        let target = dir.join("preset.xml");
+        std::fs::write(&target, "kept").unwrap();
+        let mut p = std::fs::metadata(&target).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&target, p).unwrap();
+        let done = save(&target, "new");
+        if cfg!(windows) {
+            assert!(done.is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let mut p = std::fs::metadata(&target).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&target, p).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -259,9 +388,35 @@ mod tests {
         let second = temporary_path_for(target);
         assert_ne!(first, second, "two writes never share a temporary name");
         assert_eq!(first.parent(), target.parent(), "the temporary file lives beside the destination");
-        assert!(is_temporary(&first), "the name is recognizable");
-        assert!(!is_temporary(target));
+        assert!(first.file_name().is_some_and(|n| n.to_string_lossy().starts_with(TEMP_PREFIX)), "the name is recognizable");
         assert!(first.to_string_lossy().ends_with("out.fit"), "the extension is preserved: {first:?}");
+    }
+
+    #[test]
+    fn a_file_with_the_longest_name_is_written() {
+        let dir = scratch("long");
+        let target = dir.join(format!("{}.fit", "è".repeat(if cfg!(windows) { 100 } else { 125 })));
+        write_atomic(&target, b"bytes").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"bytes");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("held");
+        let target = dir.join("out.fit");
+        std::fs::write(&target, b"old").unwrap();
+        let held = std::fs::File::options().read(true).share_mode(0).open(&target).unwrap();
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        write_atomic(&target, b"new").unwrap();
+        free.join().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -286,13 +441,5 @@ mod tests {
         write_atomic(&target, b"bytes").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"bytes");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_short_name_is_accepted_and_a_too_long_one_is_named() {
-        assert!(check_path_length(Path::new("/data/lights/out.fit")).is_ok());
-        let long = "x".repeat(300);
-        let err = check_path_length(Path::new(&format!("/data/{long}.fit"))).expect_err("the name is too long");
-        assert!(err.to_string().contains("longer than"), "{err}");
     }
 }

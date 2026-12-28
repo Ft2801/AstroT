@@ -26,7 +26,7 @@
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
 // -----------------------------------------------------------------------------
 
-use crate::{Error, Metadata, Rect, Result};
+use crate::{Error, Metadata, Rect, Result, Samples};
 
 /// Largest accepted width/height (protects against hostile headers allocating terabytes).
 pub const MAX_DIMENSION: usize = 1 << 20;
@@ -44,7 +44,8 @@ pub struct Image {
     width: usize,
     height: usize,
     channels: usize,
-    data: Vec<f32>,
+    /// Shared by the copies of the image until one of them changes.
+    data: Samples,
     /// Header cards, properties, ICC profile and processing history.
     pub meta: Metadata,
 }
@@ -70,17 +71,22 @@ impl Image {
     /// A black image.
     pub fn new(width: usize, height: usize, channels: usize) -> Result<Self> {
         let n = check_dims(width, height, channels)?;
-        Ok(Self { width, height, channels, data: vec![0.0; n], meta: Metadata::default() })
+        Ok(Self { width, height, channels, data: vec![0.0; n].into(), meta: Metadata::default() })
     }
 
     /// An image filled with `value`.
     pub fn filled(width: usize, height: usize, channels: usize, value: f32) -> Result<Self> {
         let n = check_dims(width, height, channels)?;
-        Ok(Self { width, height, channels, data: vec![value; n], meta: Metadata::default() })
+        Ok(Self { width, height, channels, data: vec![value; n].into(), meta: Metadata::default() })
     }
 
     /// Wrap planar data (`[plane0 | plane1 | …]`).
     pub fn from_planar(width: usize, height: usize, channels: usize, data: Vec<f32>) -> Result<Self> {
+        Self::from_samples(width, height, channels, data.into())
+    }
+
+    /// Wrap planar samples other copies may hold.
+    pub fn from_samples(width: usize, height: usize, channels: usize, data: Samples) -> Result<Self> {
         let n = check_dims(width, height, channels)?;
         if data.len() != n {
             return Err(Error::InvalidDimensions { width, height, channels, reason: "data length does not match width*height*channels" });
@@ -96,7 +102,7 @@ impl Image {
         }
         let np = width * height;
         let mut data = vec![0.0f32; n];
-        let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+        let threads = crate::host::cores().min(32);
         let per = np.div_ceil((threads / channels).max(1)).max(1 << 16);
         if np <= per || threads <= 1 {
             for (c, plane) in data.chunks_exact_mut(np).enumerate() {
@@ -118,7 +124,7 @@ impl Image {
                 }
             });
         }
-        Ok(Self { width, height, channels, data, meta: Metadata::default() })
+        Ok(Self { width, height, channels, data: data.into(), meta: Metadata::default() })
     }
 
     /// Copy out as interleaved data.
@@ -131,7 +137,7 @@ impl Image {
         }
         // Large frames are copied on every core: blocks of pixels, each writing its own part of
         // the output.
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(32);
+        let threads = crate::host::cores().min(32);
         let per = np.div_ceil(threads).max(1 << 16);
         let data = &self.data;
         std::thread::scope(|scope| {
@@ -185,7 +191,15 @@ impl Image {
     }
     /// Consume the image, returning its planar buffer.
     pub fn into_data(self) -> Vec<f32> {
+        self.data.into_vec()
+    }
+    /// Consume the image, returning its samples as its copies share them.
+    pub fn into_samples(self) -> Samples {
         self.data
+    }
+    /// The samples as the copies of the image share them.
+    pub fn samples(&self) -> &Samples {
+        &self.data
     }
 
     /// One channel plane. Returns `None` when `c >= channels`.
@@ -247,13 +261,7 @@ impl Image {
 
     /// Apply `f` to every sample.
     pub fn map_inplace(&mut self, f: impl Fn(f32) -> f32 + Sync) {
-        use rayon::prelude::*;
-        // every sample on its own: the blocks run on every core and give the same samples
-        self.data.par_chunks_mut(1 << 14).for_each(|block| {
-            for v in block {
-                *v = f(*v);
-            }
-        });
+        self.data.map(f);
     }
 
     /// Replace pixel data and geometry, keeping metadata.
@@ -265,7 +273,7 @@ impl Image {
         self.width = width;
         self.height = height;
         self.channels = channels;
-        self.data = data;
+        self.data = data.into();
         Ok(())
     }
 

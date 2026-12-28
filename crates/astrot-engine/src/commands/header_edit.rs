@@ -169,7 +169,7 @@ fn exec_header_import(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if p.from.trim().is_empty() {
         return Err(Error::param("from", "no image to import the header from, aborting."));
     }
-    let source = astrot_io::load(&p.from)?;
+    let source = astrot_io::load(super::io::find_input(e, &super::io::expand_home(p.from.trim()))?)?;
     let cards = source.meta.cards.clone();
     let n = cards.len();
     let img = e.image_mut()?;

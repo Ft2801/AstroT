@@ -15,6 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
+
 //! The rectangle of an image that holds data on every side: the frame of a stack whose
 //! registered frames did not all cover the canvas (maximized framing, field rotation, a mosaic)
 //! has empty borders, zero or not a number. The empty pixels connected to the edge of the frame
@@ -73,7 +76,7 @@ fn border_region(empty: &[bool], w: usize, h: usize) -> Vec<bool> {
 /// The largest rectangle of `inside` pixels: the histogram of the run of inside pixels above
 /// every column, row after row, and the largest rectangle under each histogram (a stack of
 /// increasing bars). The first of several equal rectangles is kept.
-fn largest_rectangle(inside: impl Fn(usize) -> bool, w: usize, h: usize) -> Option<Rect> {
+pub(crate) fn largest_rectangle(inside: impl Fn(usize) -> bool, w: usize, h: usize) -> Option<Rect> {
     let mut heights = vec![0usize; w];
     let mut best: Option<(usize, Rect)> = None;
     let mut stack: Vec<usize> = Vec::with_capacity(w + 1);

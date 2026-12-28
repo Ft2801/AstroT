@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT; the processing it drives is the port of
+// This file is an original work of AstroT. The processing it drives is the port of
 // ImPPG in astrot-ops (see crates/astrot-ops/src/imppg.rs).
 // -----------------------------------------------------------------------------
 
@@ -280,7 +280,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages = Vec::new();
     if !p.preset.is_empty() {
         let path = e.resolve(&p.preset);
-        let text = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
+        let text = astrot_core::textfile::read(&path).map_err(|err| Error::io(&path, err))?;
         let s = imppg::from_xml(&text)?;
         p = params_of(&s, &p);
         messages.push(format!("Settings read from {}", path.display()));
@@ -288,7 +288,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let settings = settings_of(&p)?;
     if !p.save_preset.is_empty() {
         let path = e.resolve(&p.save_preset);
-        std::fs::write(&path, imppg::to_xml(&settings)).map_err(|err| Error::io(&path, err))?;
+        astrot_core::atomic::save(&path, imppg::to_xml(&settings)).map_err(|err| Error::io(&path, err))?;
         messages.push(format!("Settings saved to {}", path.display()));
     }
     let img = e.image_mut()?;

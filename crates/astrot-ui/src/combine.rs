@@ -20,6 +20,7 @@
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
+
 //! Combine Channels: three mono frames become one colour image, with an optional luminance, or up
 //! to eight tinted, weighted and shifted layers. Every frame is an open image or a file.
 
@@ -240,7 +241,7 @@ impl AstroTApp {
                 if ok.clicked() {
                     self.pending.push(Pending::CombineRun(id));
                 }
-                let cancel = crate::qt::button(ui, "Cancel", false);
+                let cancel = crate::qt::button(ui, "Close", false);
                 self.note_rect(&format!("window.{id}.cancel"), cancel.rect);
                 if cancel.clicked() {
                     self.pending.push(Pending::CloseWindow(id));
@@ -370,13 +371,15 @@ impl AstroTApp {
         }
         if form.lum == Source::None {
             let refs: Vec<&Image> = imgs.iter().collect();
-            return astrot_ops::merge_channels(&refs).map_err(|e| e.to_string());
+            let mut merged = astrot_ops::merge_channels(&refs).map_err(|e| e.to_string())?;
+            astrot_engine::merge_headers(&mut merged, &refs, true);
+            return Ok(merged);
         }
         let (_, lum) = self.combine_frame(&form.lum)?;
         if lum.width() != imgs[0].width() || lum.height() != imgs[0].height() {
             return Err(SAME_SIZE.into());
         }
-        astrot_engine::compose_lrgb(&lum, &imgs).map_err(|e| e.to_string())
+        astrot_engine::compose_lrgb(&lum, &imgs, "hsl", true).map_err(|e| e.to_string())
     }
 
     /// Apply: the colour image opens as the new view "RGB_combined".

@@ -299,14 +299,19 @@ fn parse_three_files(args: &[String]) -> Result<Value> {
 /// layer before it because the window writes them in that order.
 fn parse_rgbcomp(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
+    // without `-nosum` the exposures of the frames are added in the header of the result
+    let sum = !words::flag(args, "nosum");
     // `rgbcomp -lum=image rgb_image` / `rgbcomp -lum=image red green blue` (the engine LRGB form,
     // the luminance only as the first word).
     if let Some(lum) = args.first().and_then(|a| a.strip_prefix("-lum=")) {
         if !(pos.len() == 1 || pos.len() >= 3) {
-            return Err(words::usage_err("rgbcomp -lum=image { rgb_image | red green blue } [-out=result_filename] [-nosum]"));
+            return Err(words::usage_err(
+                "rgbcomp -lum=image { rgb_image | red green blue } [-hsl|-hsv|-lab] [-out=result_filename] [-nosum]",
+            ));
         }
         let out = words::opt(args, "out").filter(|o| !o.is_empty()).map(String::from);
-        return Ok(json!({ "lum": lum, "colours": pos, "out": out, "layers": [] }));
+        let space = ["hsl", "hsv", "lab"].into_iter().rfind(|s| words::flag(args, s)).unwrap_or("hsl");
+        return Ok(json!({ "lum": lum, "colours": pos, "space": space, "out": out, "sum": sum, "layers": [] }));
     }
     let mut layers: Vec<Value> = Vec::new();
     for a in args {
@@ -346,12 +351,12 @@ fn parse_rgbcomp(args: &[String]) -> Result<Value> {
             let [Some(r), Some(g), Some(b)] = flags else {
                 return Err(Error::param("arguments", "give all three of -r= -g= -b="));
             };
-            return Ok(json!({ "files": [&r, &g, &b], "red": r, "green": g, "blue": b, "out": out, "layers": [] }));
+            return Ok(json!({ "files": [&r, &g, &b], "red": r, "green": g, "blue": b, "out": out, "sum": sum, "layers": [] }));
         }
         let [r, g, b] = pos.as_slice() else {
             return Err(words::usage_err("rgbcomp red green blue | rgbcomp -r= -g= -b= [-out=file] | rgbcomp -layer=file ..."));
         };
-        return Ok(json!({ "files": [r, g, b], "red": r, "green": g, "blue": b, "out": out, "layers": [] }));
+        return Ok(json!({ "files": [r, g, b], "red": r, "green": g, "blue": b, "out": out, "sum": sum, "layers": [] }));
     }
     if !pos.is_empty() {
         return Err(Error::param("arguments", "the layered form takes only -layer= entries, not file names"));
@@ -398,7 +403,7 @@ fn exec_split(e: &mut Engine, p: &Value) -> Result<Outcome> {
             _ if words16 => astrot_core::SampleFormat::U16,
             _ => astrot_core::SampleFormat::F32,
         };
-        astrot_io::save(&path, &ch, &SaveOptions { sample, ..Default::default() })?;
+        astrot_io::save_as_shown(&path, &ch, &SaveOptions { sample, ..Default::default() })?;
         out.messages.push(format!("Saving image: {}", path.display()));
     }
     Ok(out)
@@ -587,10 +592,26 @@ pub fn compose_rgb_layers(layers: &[RgbLayer], imgs: &[Image]) -> Result<Image> 
     Ok(img)
 }
 
+/// `hsv_to_rgb`, in double.
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
+    let h6 = (h - h.floor()) * 6.0;
+    let f = h6 - h6.floor();
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match h6 as i32 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
 /// The LRGB composition: each pixel of the colour frames (three mono ones, or one of three
-/// channels) goes to HSL and comes back with the lightness of the luminance frame (`rgb_to_hsl`,
-/// `hsl_to_rgb` in double, stored as float).
-pub fn compose_lrgb(lum: &Image, colours: &[Image]) -> Result<Image> {
+/// channels) goes to the colour space asked for (`hsl`, `hsv` or `lab`) and comes back with the
+/// lightness of the luminance frame (HSL and HSV in double, stored as float). `sum`: the header
+/// of the result adds the exposures of the frames.
+pub fn compose_lrgb(lum: &Image, colours: &[Image], space: &str, sum: bool) -> Result<Image> {
     let refuse = || Error::param("rgbcomp", "Image must all have the same dimensions and be monochrome");
     let (w, h) = (lum.width(), lum.height());
     let same = |i: &Image| i.width() == w && i.height() == h;
@@ -605,8 +626,20 @@ pub fn compose_lrgb(lum: &Image, colours: &[Image]) -> Result<Image> {
     let n = w * h;
     let l = lum.plane(0).unwrap_or_default();
     let px: Vec<[f32; 3]> = crate::parx::collect_range(n, |i| {
-        let (hh, s, _) = super::misc::rgb_to_hsl(f64::from(planes[0][i]), f64::from(planes[1][i]), f64::from(planes[2][i]));
-        let (r, g, b) = super::misc::hsl_to_rgb(hh, s, f64::from(l[i]));
+        let (r, g, b) = (planes[0][i], planes[1][i], planes[2][i]);
+        if space == "lab" {
+            let (_, a, bb) = astrot_color::wavescale::rgb_to_lab(r, g, b);
+            let (r, g, b) = astrot_color::wavescale::lab_to_rgb(l[i] * 100.0, a, bb);
+            return [r, g, b];
+        }
+        let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+        let (r, g, b) = if space == "hsv" {
+            let (hh, s, _) = rgb_to_hsv(r, g, b);
+            hsv_to_rgb(hh, s, f64::from(l[i]))
+        } else {
+            let (hh, s, _) = super::misc::rgb_to_hsl(r, g, b);
+            super::misc::hsl_to_rgb(hh, s, f64::from(l[i]))
+        };
         [r as f32, g as f32, b as f32]
     });
     let mut out = vec![0.0f32; 3 * n];
@@ -617,6 +650,8 @@ pub fn compose_lrgb(lum: &Image, colours: &[Image]) -> Result<Image> {
     }
     let mut img = Image::from_planar(w, h, 3, out)?;
     img.meta = lum.meta.clone();
+    let frames: Vec<&Image> = std::iter::once(lum).chain(colours).collect();
+    super::pixelmath::merge_headers(&mut img, &frames, sum);
     img.meta.push_history("LRGB composition");
     Ok(img)
 }
@@ -632,14 +667,15 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
             colours.push(load_frame(e, name)?);
         }
     }
-    let img = compose_lrgb(&lum, &colours)?;
+    let space = p.get("space").and_then(Value::as_str).unwrap_or("hsl");
+    let img = compose_lrgb(&lum, &colours, space, p.get("sum").and_then(Value::as_bool).unwrap_or(true))?;
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_lrgb");
     let path = if std::path::Path::new(out_name).extension().is_some() {
         e.resolve(out_name)
     } else {
         e.resolve(&format!("{out_name}.{}", e.fits_ext))
     };
-    astrot_io::save(&path, &img, &SaveOptions { sample: e.save_format, ..Default::default() })?;
+    astrot_io::save_as_shown(&path, &img, &SaveOptions { sample: e.save_format, ..Default::default() })?;
     Ok(Outcome {
         messages: vec!["Successful RGB composition with metadata accumulate option enable.".into()],
         data: Some(json!({ "file": path.display().to_string() })),
@@ -665,7 +701,7 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
         } else {
             e.resolve(&format!("{out_name}.{}", e.fits_ext))
         };
-        astrot_io::save(&path, &composed, &SaveOptions { sample: e.save_format, ..Default::default() })?;
+        astrot_io::save_as_shown(&path, &composed, &SaveOptions { sample: e.save_format, ..Default::default() })?;
         return Ok(Outcome {
             messages: vec![format!("RGB composition of {} layer(s), saving image: {}", layers.len(), path.display())],
             data: Some(json!({ "layers": layers.len(), "file": path.display().to_string() })),
@@ -697,14 +733,15 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let imgs = files.iter().map(|f| load_frame(e, f)).collect::<Result<Vec<_>>>()?;
     let refs: Vec<&Image> = imgs.iter().collect();
-    let merged = astrot_ops::merge_channels(&refs)?;
+    let mut merged = astrot_ops::merge_channels(&refs)?;
+    super::pixelmath::merge_headers(&mut merged, &refs, p.get("sum").and_then(Value::as_bool).unwrap_or(true));
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
     let path = if std::path::Path::new(out_name).extension().is_some() {
         e.resolve(out_name)
     } else {
         e.resolve(&format!("{out_name}.{}", e.fits_ext))
     };
-    astrot_io::save(&path, &merged, &SaveOptions { sample: e.save_format, ..Default::default() })?;
+    astrot_io::save_as_shown(&path, &merged, &SaveOptions { sample: e.save_format, ..Default::default() })?;
     Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.display().to_string() })) })
 }
 
@@ -748,7 +785,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "fmul",
             &["scale_img"],
             "fmul scalar | fmul -factor=f",
-            "Multiply every pixel by a constant (the old scale_img)",
+            "Multiply every pixel by a constant",
             &[Engine, Toolkit],
             parse_fmul,
             exec_fmul,
@@ -771,7 +808,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "rgbcomp",
                 &["combinechannels", "rgbcompose"],
-                "rgbcomp red green blue | rgbcomp -r= -g= -b= [-out=file] | rgbcomp -layer=file [-tint=r,g,b] [-weight=w] [-dx=] [-dy=] ... [-out=file]",
+                "rgbcomp red green blue [-out=file] [-nosum] | rgbcomp -r= -g= -b= [-out=file] [-nosum] | rgbcomp -lum=image { rgb_image | red green blue } [-hsl|-hsv|-lab] [-out=file] [-nosum] | rgbcomp -layer=file [-tint=r,g,b] [-weight=w] [-dx=] [-dy=] ... [-out=file]",
                 "Compose RGB from three mono files, or from one to eight tinted, weighted and shifted layers",
                 &[Engine, Application, Toolkit],
                 parse_rgbcomp,

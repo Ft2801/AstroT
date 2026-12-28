@@ -16,9 +16,9 @@ rem You should have received a copy of the GNU General Public License along with
 rem AstroT.  If not, see <https://www.gnu.org/licenses/>.
 rem
 rem -----------------------------------------------------------------------------
-rem This file is an original work of AstroT: no code of another suite is
-rem incorporated in it.
+rem This file is an original work of AstroT.
 rem -----------------------------------------------------------------------------
+
 where python >nul 2>&1 || (echo Python 3.10+ is required & exit /b 1)
 python "%~dp0build_release.py" --target aarch64-pc-windows-msvc %*
 exit /b %ERRORLEVEL%

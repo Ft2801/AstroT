@@ -319,7 +319,7 @@ fn center_kernel(kernel: &mut Img) {
         return;
     }
     // every thread sums its static share of the rows, the shares added together after
-    let threads = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1).saturating_sub(1).max(1);
+    let threads = astrot_core::host::cores().saturating_sub(1).max(1);
     let (rows, t) = (kernel.height, threads);
     let (q, r) = (rows / t, rows % t);
     let (mut dx, mut dy) = (0.0f32, 0.0f32);
@@ -645,7 +645,7 @@ impl Default for BlindL0Options {
             upscale_blur: 0.0,
             downscale_blur: 1.6,
             k_l1: 0.5,
-            threads: std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1),
+            threads: astrot_core::host::cores(),
         }
     }
 }
@@ -1053,25 +1053,6 @@ fn multiscale_l0_kernel_estimation(v: &Img, opts: &mut BlindL0Options, messages:
         }
     }
     (k, u)
-}
-
-/// The stages of the l0 estimation on a one channel plane, for the comparison with the
-/// reference's own functions: `preprocess_image` (`stage == 0`), then `l0_kernel_estimation`
-/// from the preprocessed plane (`1`, the kernel then the sharp image appended).
-#[doc(hidden)]
-pub fn stage_check(plane: &[f32], width: usize, height: usize, ks: usize, stage: u32) -> Vec<f32> {
-    let input = Img { width, height, depth: 1, data: plane.to_vec() };
-    let _session = crate::fftwf::Session::begin(std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1));
-    if stage == 0 {
-        return preprocess_image(&input, ks).map(|(v, _)| v.data).unwrap_or_default();
-    }
-    let input = if stage == 2 { preprocess_image(&input, ks).map(|(v, _)| v).unwrap_or_default() } else { input };
-    let mut opts = BlindL0Options { kernel_size: ks, ..BlindL0Options::default() };
-    let mut messages = Vec::new();
-    let (k, u) = l0_kernel_estimation(&input, &input, &mut opts, &mut messages);
-    let mut out = k.data;
-    out.extend_from_slice(&u.data);
-    out
 }
 
 /// the engine's l0 blind PSF estimation (`makepsf blind -l0`, and the estimator `rl`, `sb` and

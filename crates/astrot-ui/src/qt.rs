@@ -57,7 +57,7 @@ pub fn style(ui: &mut Ui) {
     v.override_text_color = Some(Color32::WHITE);
     v.extreme_bg_color = BASE;
     v.text_edit_bg_color = Some(BASE);
-    v.selection.bg_fill = Color32::from_rgb(120, 58, 4);
+    v.selection.bg_fill = ROW_SELECTED;
     v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(255, 176, 96));
     for (w, face, stroke) in [
         (&mut v.widgets.inactive, BUTTON_FACE, OUTLINE),
@@ -84,7 +84,26 @@ pub fn style(ui: &mut Ui) {
 /// A `QLabel`.
 pub fn label(ui: &mut Ui, text: &str) -> Response {
     let text = crate::l10n::t_dyn(text);
-    ui.add(egui::Label::new(egui::RichText::new(text.as_ref()).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend))
+    let resp = ui.add(egui::Label::new(egui::RichText::new(text.as_ref()).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend));
+    ui.data_mut(|d| d.insert_temp(last_label_id(), (resp.id, resp.rect)));
+    resp
+}
+
+fn last_label_id() -> egui::Id {
+    egui::Id::unique("qt_last_label")
+}
+
+/// Ties a control to the label drawn before it in its row: a screen reader says its text.
+fn with_row_label(ui: &Ui, resp: Response) -> Response {
+    match ui.data(|d| d.get_temp::<(egui::Id, Rect)>(last_label_id())) {
+        Some((id, label)) if label.y_range().contains(resp.rect.center().y) && label.max.x <= resp.rect.min.x + 1.0 => resp.labelled_by(id),
+        _ => resp,
+    }
+}
+
+/// The name a screen reader says for a button drawn by hand.
+pub fn named(resp: &Response, text: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), crate::l10n::t_dyn(text)));
 }
 
 /// A `QDoubleSpinBox` (or a `QSpinBox` with `decimals == 0`): the value on the field background,
@@ -162,7 +181,7 @@ pub fn spin_suffix(ui: &mut Ui, value: &mut f64, (min, max, decimals, step): (f6
     if *value != before {
         resp.mark_changed();
     }
-    resp
+    with_row_label(ui, resp)
 }
 
 /// The notches of the wheel over the box `id` in this frame: one step of the value each, whatever
@@ -217,7 +236,11 @@ impl QuietScroll for egui::ScrollArea {
             ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(bars).push(format!("{hidden:.0} px")));
         }
         let out = self.id_salt(id).scroll_bar_visibility(if hidden > UNSEEN { VisibleWhenNeeded } else { AlwaysHidden }).show(ui, add);
-        ui.data_mut(|d| d.insert_temp(id, out.content_size.y - out.inner_rect.height()));
+        let now = out.content_size.y - out.inner_rect.height();
+        ui.data_mut(|d| d.insert_temp(id, now));
+        if (now > UNSEEN) != (hidden > UNSEEN) {
+            lay_out_again(ui.ctx());
+        }
         out
     }
 }
@@ -364,6 +387,35 @@ pub fn slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64) -> Response {
     slider_of_width(ui, value, min, max, width.max(40.0))
 }
 
+/// The width of the number box of a range: the same for the usual ranges, so the sliders of a
+/// window end on one line.
+pub fn spin_width(min: f64, max: f64, decimals: usize) -> f32 {
+    let digits = |x: f64| if x.abs() < 1.0 { 1 } else { x.abs().log10().floor() as usize + 1 };
+    let sign = usize::from(min < 0.0);
+    let chars = sign + digits(min).max(digits(max)) + if decimals > 0 { decimals + 1 } else { 0 };
+    (chars as f32 * 8.5 + 30.0).max(90.0)
+}
+
+/// The widest range a slider covers with useful steps.
+pub const SLIDER_RANGE: f64 = 65_535.0;
+
+/// A slider and its number box over the rest of the row: the value moves by `step` on the
+/// slider and takes any number of the range in the box. True when it changed.
+pub fn value_slider(ui: &mut Ui, v: &mut f64, (min, max, decimals, step): (f64, f64, usize, f64), suffix: &str) -> bool {
+    right(ui, |ui| {
+        let width = spin_width(min, max, decimals) + suffix.len() as f32 * 8.0;
+        let mut changed = spin_suffix(ui, v, (min, max, decimals, step), width, suffix).changed();
+        if max > min && max - min <= SLIDER_RANGE {
+            let mut moved = *v;
+            if slider(ui, &mut moved, min, max).changed() {
+                *v = if step > 0.0 { (min + ((moved - min) / step).round() * step).clamp(min, max) } else { moved };
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
 /// A small slider of a toolbar, `width` px wide: it keeps its size and lines up with nothing.
 pub fn toolbar_slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64, width: f32) -> Response {
     slider_of_width(ui, value, min, max, width)
@@ -398,7 +450,8 @@ fn slider_of_width(ui: &mut Ui, value: &mut f64, min: f64, max: f64, width: f32)
     let centre = Pos2::new(x, rect.center().y);
     p.circle_filled(centre, handle_r, if hot { Color32::WHITE } else { Color32::from_gray(225) });
     p.circle_stroke(centre, handle_r, Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { HIGHLIGHT } else { Color32::from_gray(20) }));
-    resp
+    resp.widget_info(|| egui::WidgetInfo::slider(enabled, *value, ""));
+    with_row_label(ui, resp)
 }
 
 /// A `QCheckBox`: a rounded box, filled in orange with a white tick when checked.
@@ -516,16 +569,74 @@ pub fn elide(ui: &Ui, text: &str, width: f32) -> String {
     cut(low)
 }
 
-/// A row of a list with the name of a file, cut to the room left and shown whole on hover.
+/// The distance between the start of the highlight of a list row and its text.
+pub const LIST_PAD: f32 = 8.0;
+
+/// The highlight of the selected row of a list or of a menu, and of the row under the pointer.
+const ROW_SELECTED: Color32 = Color32::from_rgb(120, 58, 4);
+
+/// A row of a list: the highlight fills the room of the list from side to side, with the text at
+/// [`LIST_PAD`] from its start; a text longer than the row is cut and shown whole on hover.
+pub fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
+    row_of(ui, selected, text.into(), false)
+}
+
+/// The width of a menu made of [`menu_item`] rows: its longest text.
+pub fn menu_fit(ui: &mut Ui, texts: &[&str]) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let long = |t: &&str| ui.painter().layout_no_wrap((*t).to_string(), font.clone(), Color32::WHITE).size().x;
+    let w = (texts.iter().map(long).fold(0.0, f32::max) + 2.0 * LIST_PAD).ceil();
+    ui.set_min_width(w);
+    ui.set_max_width(w);
+}
+
+/// A row of a menu or of the list of a combo box, which grows to the longest of its rows.
+pub fn menu_item(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
+    row_of(ui, selected, text.into(), true)
+}
+
+/// A row of the list of a combo box that sets `current` to `value`.
+pub fn menu_pick<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: impl Into<egui::RichText>) -> Response {
+    let mut r = menu_item(ui, *current == value, text);
+    if r.clicked() && *current != value {
+        *current = value;
+        r.mark_changed();
+    }
+    r
+}
+
+fn row_of(ui: &mut Ui, selected: bool, text: egui::RichText, grow: bool) -> Response {
+    let whole = text.text().to_string();
+    // a panel sliding in clips what passes its edge
+    let room = ui.available_width().min(if grow { f32::INFINITY } else { ui.clip_rect().right() - ui.cursor().left() });
+    let wrap = if grow { egui::TextWrapMode::Extend } else { egui::TextWrapMode::Truncate };
+    let galley = egui::WidgetText::from(text).into_galley(ui, Some(wrap), (room - 2.0 * LIST_PAD).max(1.0), egui::TextStyle::Button);
+    let cut = galley.elided;
+    let width = if grow { room.max(galley.size().x + 2.0 * LIST_PAD) } else { room.max(2.0 * LIST_PAD) };
+    let height = (galley.size().y + 6.0).max(ROW_H);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &whole));
+    let back = if selected { Some(ROW_SELECTED) } else { (r.hovered() || r.has_focus()).then_some(crate::theme::PALETTE.menu_selected) };
+    if let Some(back) = back {
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), back);
+    }
+    let color = if selected { Color32::from_rgb(255, 176, 96) } else { ui.visuals().text_color() };
+    let at = egui::pos2(rect.left() + LIST_PAD, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+    if cut { r.on_hover_text(whole) } else { r }
+}
+
+/// A row of a list with the name of a file.
 pub fn name_row(ui: &mut Ui, selected: bool, name: &str, color: Option<Color32>, width: f32) -> Response {
-    let shown = elide(ui, name, width - 2.0 * ui.spacing().button_padding.x - 2.0);
-    let cut = shown != name;
-    let mut text = egui::RichText::new(shown);
+    let mut text = egui::RichText::new(name);
     if let Some(c) = color {
         text = text.color(c);
     }
-    let r = ui.selectable_label(selected, text);
-    if cut { r.on_hover_text(name) } else { r }
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        list_row(ui, selected, text)
+    })
+    .inner
 }
 
 /// A label with the name of a file, cut to the room left and shown whole on hover.
@@ -545,9 +656,11 @@ fn combo_within(
     grow: f32,
 ) -> (bool, Response) {
     let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
+    // an empty box says why it is empty
+    let hint = shown.is_empty().then_some(if options.is_empty() { "Nothing in the list yet" } else { "Choose..." });
     let mut changed = false;
     // The list shows every option up to 400 px (egui stops at 200 and scrolls the rest).
-    let list_h = (options.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
+    let list_h = (options.len() as f32 * (ROW_H + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
     // A choice longer than the box (a file name) is cut with an ellipsis and shown whole on hover:
     // without it the box grows past the window and pushes the buttons of the last row out.
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -557,7 +670,7 @@ fn combo_within(
     let full = (need > room).then(|| shown.clone());
     let list = |ui: &mut Ui| {
         for (v, l) in options {
-            if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
+            if menu_item(ui, v == current, crate::l10n::t(l)).clicked() && v != current {
                 *current = v.clone();
                 changed = true;
             }
@@ -573,13 +686,17 @@ fn combo_within(
         })
         .inner
     } else {
+        let shown = match hint {
+            Some(hint) => egui::RichText::new(crate::l10n::t(hint)).weak(),
+            None => shown.into(),
+        };
         combo.selected_text(shown).show_ui(ui, list)
     };
     let response = match full {
         Some(text) => response.response.on_hover_text(text),
         None => response.response,
     };
-    (changed, response)
+    (changed, with_row_label(ui, response))
 }
 
 /// The width of the column of a table that takes the room the others leave, so that the table
@@ -633,6 +750,21 @@ pub fn button_room(ui: &Ui, text: &str) -> f32 {
     button_width(ui, crate::l10n::t(text)).max(75.0 + ui.spacing().item_spacing.x)
 }
 
+/// Keeps under `key` a size measured in this frame, which the next one is laid out with. When it
+/// changed, this frame was laid out with the wrong one: it is laid out again before it is shown.
+pub fn remember_size(ui: &Ui, key: egui::Id, now: f32) {
+    if ui.data(|d| d.get_temp::<f32>(key)).is_none_or(|old| (old - now).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(key, now));
+        lay_out_again(ui.ctx());
+    }
+}
+
+/// The frame in hand is not shown: it is laid out once more with the sizes it has just found.
+pub fn lay_out_again(ctx: &egui::Context) {
+    ctx.request_discard("a size changed");
+    ctx.request_repaint();
+}
+
 /// The height of a table, a list or a log that fills what a window has left, so that the last
 /// row of the window ends on its bottom edge: the room left where it is asked less the height of
 /// everything else from there to the end (the group titles and margins, the rows before the
@@ -651,12 +783,7 @@ pub fn fill_height(ui: &Ui, key: egui::Id, guess: f32, min: f32) -> f32 {
 pub fn fill_end(ui: &Ui, key: egui::Id) {
     if let Some((top, height)) = ui.data(|d| d.get_temp::<(f32, f32)>(key.with("fill.start"))) {
         let rest = (ui.min_rect().bottom() - top - height).max(0.0);
-        let old: Option<f32> = ui.data(|d| d.get_temp(key.with("fill.rest")));
-        ui.data_mut(|d| d.insert_temp(key.with("fill.rest"), rest));
-        // A change shows on the next frame: draw it now rather than at the next input.
-        if old.is_none_or(|o| (o - rest).abs() > 0.5) {
-            ui.ctx().request_repaint();
-        }
+        remember_size(ui, key.with("fill.rest"), rest);
     }
 }
 
@@ -741,4 +868,28 @@ pub fn bold_label(ui: &mut Ui, text: &str, color: Color32) -> Response {
 /// window grows by it while it opens.
 pub(crate) fn note_hidden(ui: &egui::Ui, window: u64, hidden: f32) {
     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", window)), hidden.max(0.0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A size that changed is laid out again before the frame is shown, not in the next one.
+    #[test]
+    fn a_changed_size_is_right_in_the_frame_that_shows_it() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let key = egui::Id::unique("remembered");
+        let mut shown = Vec::new();
+        for now in [40.0f32, 40.0, 90.0, 20.0] {
+            let mut used = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                used = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+                remember_size(ui, key, now);
+            });
+            shown.push(used);
+            output.textures_delta.clear();
+        }
+        assert_eq!(shown, [40.0, 40.0, 90.0, 20.0]);
+    }
 }

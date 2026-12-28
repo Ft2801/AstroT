@@ -173,9 +173,8 @@ fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let ext = e.fits_ext.clone();
         path = e.resolve(&format!("{file}.{ext}"));
     }
-    let bytes = std::fs::read(&path).map_err(|err| Error::io(&path, err))?;
     let headers: Vec<Value> =
-        astrot_fits::header_keyvals(&bytes).into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect();
+        astrot_fits::read_header_keyvals(&path)?.into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect();
 
     let mut out = Outcome::default();
     let statistics = if !p.get("nostats").and_then(Value::as_bool).unwrap_or(false) {
@@ -212,7 +211,7 @@ fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // YYJSON_WRITE_PRETTY: four spaces, the members in the order they were added, no final
     // newline.
     let text = yyjson_pretty(&Value::Object(doc));
-    std::fs::write(&out_path, text).map_err(|err| Error::io(&out_path, err))?;
+    astrot_core::atomic::save(&out_path, text).map_err(|err| Error::io(&out_path, err))?;
     out.messages.push(format!("Save metadata to the JSON file '{out_name}'"));
     Ok(out)
 }

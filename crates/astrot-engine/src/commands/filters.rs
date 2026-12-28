@@ -234,7 +234,8 @@ fn exec_find_hot(e: &mut Engine, v: &Value) -> Result<Outcome> {
         text.push_str(&format!("P {} {} {}\n", x, h as i64 - *y as i64 - 1, if *kind == Defect::Hot { 'H' } else { 'C' }));
     }
     let path = e.resolve(&format!("{}.lst", p.file));
-    std::fs::write(&path, text).map_err(|err| Error::param("find_hot", format!("Could not open file: {}: {err}", path.display())))?;
+    astrot_core::atomic::save(&path, text)
+        .map_err(|err| Error::param("find_hot", format!("Could not open file: {}: {err}", path.display())))?;
     Ok(Outcome { messages: vec![format!("{cold} cold and {hot} hot pixels")], data: Some(json!({ "cold": cold, "hot": hot })) })
 }
 
@@ -254,7 +255,10 @@ fn lst_name(word: &str) -> String {
 /// The one cosmetic tool: the defect list of the engine (`cosme`, `cosme -cfa`) and the automatic
 /// hot/cold pixel correction of the reference dialog are two settings of it.
 fn parse_cosme_cfa(args: &[String]) -> Result<Value> {
-    let mut v = parse_cosme(args)?;
+    let mut v = parse_cosme(args).map_err(|err| match err {
+        Error::InvalidParameter { reason, .. } => Error::param("cosme_cfa", reason),
+        other => other,
+    })?;
     if let Some(o) = v.as_object_mut() {
         o.insert("cfa".into(), Value::Bool(true));
     }
@@ -390,7 +394,7 @@ fn defect_list_path(e: &Engine, name: &str) -> std::path::PathBuf {
 pub(crate) fn exec_cosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: CosmeParams = de(v)?;
     let path = defect_list_path(e, &p.file);
-    let text = std::fs::read_to_string(&path).map_err(|_| Error::param("cosme", format!("File [{}] does not exist.", p.file)))?;
+    let text = astrot_core::textfile::read(&path).map_err(|_| Error::param("cosme", format!("File [{}] does not exist.", p.file)))?;
     let bad = apply_defects(e.image_mut()?, &text, p.cfa);
     if !bad.is_empty() {
         return Err(Error::param("cosme", "There were some errors, please check your input file."));
@@ -437,7 +441,7 @@ fn parse_seqcosme_cfa(args: &[String]) -> Result<Value> {
 fn exec_seqcosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SeqCosmeParams = de(v)?;
     let seq = load_sequence(e, &p.seq)?;
-    let text = std::fs::read_to_string(defect_list_path(e, &p.file))
+    let text = astrot_core::textfile::read(defect_list_path(e, &p.file))
         .map_err(|_| Error::param("seqcosme", format!("File [{}] does not exist.", p.file)))?;
     let job = SeqJob {
         description: "Cosmetic Correction",
@@ -527,7 +531,7 @@ fn parse_unpurple(args: &[String]) -> Result<Value> {
     for a in args {
         if a == "-starmask" {
             starmask = true;
-        } else if let Some(v) = a.strip_prefix("-mod=") {
+        } else if let Some(v) = a.strip_prefix("-mod=").or_else(|| a.strip_prefix("-blue=")) {
             mod_b = strtod_prefix(v).ok_or_else(|| invalid(a))?;
         } else if let Some(v) = a.strip_prefix("-thresh=") {
             thresh = strtod_prefix(v).ok_or_else(|| invalid(a))?;
@@ -544,6 +548,9 @@ fn exec_unpurple(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let (w, h) = (img.width(), img.height());
     let mut messages = Vec::new();
+    if p.mod_b >= 1.0 {
+        messages.push("The image does not change: with -mod=1 all the blue is kept, use a lower value".to_string());
+    }
     let mask = if p.starmask {
         // generate_binary_starmask: stars of the green layer (com.stars is not kept)
         let (stars, mut log) = super::stars::peaker_stars(e, img, 1)?;
@@ -1076,7 +1083,7 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
     // back with `COLOR_Lab2BGR`; the words of the engine hold those bytes unchanged. The float
     // Lab path below is the sixteen-bit one, which the engine uses for every other image.
     if eight && !floats {
-        let planes: Vec<Vec<u16>> = crate::parx::collect_range(3, |c| match cfa::plan_plane(img, c) {
+        let planes: Vec<Vec<u16>> = crate::parx::task_range(3, |c| match cfa::plan_plane(img, c) {
             Samples::Words(v) => v,
             Samples::Floats(_) => Vec::new(),
         });
@@ -1106,7 +1113,7 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
     // Colour: the three planes go to Lab, the lightness is scaled to the sixteen-bit range OpenCV
     // needs (100 becomes 65535), equalised, and put back before the inverse conversion.
     use rayon::prelude::*;
-    let planes: Vec<Vec<f32>> = crate::parx::collect_range(3, |c| plane_floats(img, c));
+    let planes: Vec<Vec<f32>> = crate::parx::task_range(3, |c| plane_floats(img, c));
     let mut bgr = vec![0.0_f32; w * h * 3];
     crate::parx::chunks_mut_enum(&mut bgr[..], 3, |i, px| {
         px[0] = planes[2][i];
@@ -1160,10 +1167,10 @@ fn exec_clahe(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let src = original.data();
         for c in 0..channels {
             let base = c * pixels;
-            for i in 0..pixels {
+            crate::parx::each_mut_enum(&mut dst[base..base + pixels], |i, v| {
                 let alpha = opacity * mask.map_or(1.0, |m| m[i]);
-                dst[base + i] = dst[base + i] * alpha + src[base + i] * (1.0 - alpha);
-            }
+                *v = *v * alpha + src[base + i] * (1.0 - alpha);
+            });
         }
     }
     Ok(Outcome::msg(format!("CLAHE: clip limit {:.2}, tile size {}", p.clip, p.size)))
@@ -1266,7 +1273,7 @@ fn epf_settings(channels: usize, floats: bool, p: &EpfParams) -> (i64, f64) {
 /// `image_to_Mat`, which is the BGR of OpenCV, not the plane order of the image.
 fn interleaved_floats(img: &Image) -> Vec<f32> {
     let (w, h, cn) = (img.width(), img.height(), img.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::collect_range(cn, |c| plane_floats(img, c));
+    let planes: Vec<Vec<f32>> = crate::parx::task_range(cn, |c| plane_floats(img, c));
     let mut out = vec![0.0_f32; w * h * cn];
     if cn == 3 {
         crate::parx::chunks_exact_mut_enum(&mut out[..], 3, |i, px| {
@@ -1342,6 +1349,10 @@ pub(super) fn bilateral_filter_interleaved(
 fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()> {
     let (w, h) = (img.width(), img.height());
     let channels = img.channels();
+    // the distance between two colours is the one of a grey or of a red, green and blue pixel
+    if !p.guided && !matches!(channels, 1 | 3) {
+        return Err(Error::param("image", "bilateral mode requires a mono or RGB image; no image was modified."));
+    }
     let mut guide_data = match guide {
         Some(g) => {
             if g.width() != w || g.height() != h {
@@ -2794,7 +2805,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "unpurple",
-            "unpurple [-starmask] [-mod=value] [-thresh=value]",
+            "unpurple [-starmask] [-mod=value | -blue=value] [-thresh=value]",
             "Reduce purple fringing: pull the blue of purple pixels towards the green (above thresh or in a star mask)",
             true,
             true,
@@ -2953,7 +2964,7 @@ mod tests {
                 mask[y * w + x] = 0.5;
             }
         }
-        masked.mask = Some(mask);
+        masked.mask = Some(mask.into());
         masked.exec_line("clahe 2 8 -opacity=50").expect("the mask-aware half-opacity result");
         let result = masked.image.as_ref().expect("the result");
         for i in 0..w * h {
@@ -2970,7 +2981,7 @@ mod tests {
 
         let mut invalid_mask = Engine::new();
         invalid_mask.image = Some(original.clone());
-        invalid_mask.mask = Some(vec![1.0]);
+        invalid_mask.mask = Some(vec![1.0].into());
         assert!(invalid_mask.exec_line("clahe 2 8").is_err(), "a stale mask cannot be silently ignored");
         assert_eq!(invalid_mask.image.as_ref().expect("the image").data(), original.data(), "validation precedes mutation");
     }

@@ -39,12 +39,14 @@ One JSON object per line in each direction:
 | `ui.click`                               | `{"widget": "window.3.start"}`                                                                                                                                                                         | clicks the centre of a named widget rectangle (names in `ui.inspect` `widgets`)                              |
 | `ui.key`                                 | `{"key": "Z", "modifiers": ["ctrl", "shift"]}`                                                                                                                                                         | injected into the next frame                                                                                 |
 | `ui.text`                                | `{"text"}`                                                                                                                                                                                             | text input event                                                                                             |
+| `update.show`                            | `{"release": {...}}` (a release as the GitHub API describes it)                                                                                                                                        | opens the update window for that release                                                                     |
 | `ui.frames`                              | `{"n"}`                                                                                                                                                                                                | replies after n rendered frames                                                                              |
 | `ui.screenshot`                          | `{"path"?}`                                                                                                                                                                                            | PNG written to `path`, or returned as `png_base64`                                                           |
 
 Widget names reported by `ui.inspect` include `toolbar.<icon>`, `menu.<Button>`,
 `toolbar.display_mode`, `toolbar.channel_view`, `toolbar.median`, `tab.<Label>`, `mdi`,
 `window.<id>`, `window.<id>.title|close|maximize|shade|image|apply|reset|cancel|preview|ok`,
+`window.<id>.zoom_out|zoom_in|zoom_fit|zoom_1` (the zoom bar of a preview),
 `panel.left`, `panel.right`, `search.input`, `script.input`.
 
 ## Client

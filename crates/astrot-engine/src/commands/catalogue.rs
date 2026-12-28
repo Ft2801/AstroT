@@ -57,7 +57,10 @@ struct CatQueryParams {
     obscode: Option<String>,
 }
 
-const CATQUERY_USAGE: &str = "catquery [limit_magnitude] [-cat=] [-ra=] [-dec=] [-radius=] [-obscode=] [-out=filename]";
+/// The most stars of one file: the brightest ones.
+const CATQUERY_MOST: usize = 3000;
+
+const CATQUERY_USAGE: &str = "catquery [limit_magnitude] [-cat=] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-obscode=] [-out=filename]";
 
 /// The catalogues of the engine's `-cat=` that AstroT can ask, and the names of the ones it cannot
 /// reach at all (they need a local database or a service AstroT does not query).
@@ -179,16 +182,21 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let limit = p.limitmag.filter(|m| *m >= 0.0);
     let rows = if local {
-        super::gaia_library::local_cone(ra, dec, radius, limit, 3000)
+        super::gaia_library::local_cone(ra, dec, radius, limit, CATQUERY_MOST)
     } else {
-        astrot_net::cone_search(table, ra, dec, radius, limit, 3000)
+        astrot_net::cone_search(table, ra, dec, radius, limit, CATQUERY_MOST)
     }
     .map_err(|err| Error::param("catquery", format!("the catalogue query failed: {err}")))?;
     // The window leaves the name empty for the usual one.
     let target = e.resolve(if p.out.trim().is_empty() { "cat.csv" } else { &p.out });
-    std::fs::write(&target, astrot_net::to_csv(table, &rows))
+    astrot_core::atomic::save(&target, astrot_net::to_csv(table, &rows))
         .map_err(|err| Error::param("catquery", format!("could not write {}: {err}", target.display())))?;
     messages.push(format!("{} stars written to {}", rows.len(), target.display()));
+    if rows.len() >= CATQUERY_MOST {
+        messages.push(format!(
+            "The field may hold more stars: only the {CATQUERY_MOST} brightest are kept. Use a smaller radius or a brighter magnitude limit for all of them"
+        ));
+    }
     Ok(Outcome { messages, data: Some(json!({ "rows": rows.len() })) })
 }
 

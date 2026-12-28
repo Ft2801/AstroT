@@ -50,24 +50,30 @@ mod script;
 pub mod words;
 
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
-pub use commands::acquisition::{Acquisition, FilterTotal, acquisition_summary};
+pub use commands::acquisition::{Acquisition, FilterTotal, acquisition_summary, integration_forecast};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::astrospike::spike_stars as astrospike_stars;
+pub use commands::batch_process::{batch_refusal, bundles_file, images_of};
 pub use commands::colour::{RgbLayer, compose_lrgb, compose_rgb_layers};
 pub use commands::debayer::detect_pattern_from_header;
 pub use commands::external_tools::{
     CosmicPlan, Program, ProgramPath, ToolPaths, check_program, cosmic_plan, cosmic_plan_command, cosmic_ready, discover_tools,
 };
+pub use commands::icc::in_srgb;
 pub use commands::limited_by_mask;
 pub use commands::live_filters::{LiveFrame, LiveFrameStatus};
 pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
 pub use commands::params::normalize_lists;
+pub use commands::pixelmath::merge_headers;
 pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
+pub use commands::rgbalign::{ChannelFit, ChannelMoves, MOVE_REACH, channel_fit};
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
+pub use commands::surface_mosaic::{surface_panel, upright};
 pub use commands::wcs_check::WCS_MISMATCH;
+pub use commands::web_export::{WebOptions, web_bytes, web_picture, web_shown};
 pub use commands::{
     CalibrationPoint, SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, display_luts as tstar_display_luts, generate_tstar_mask,
     lut_lookup as tstar_lut_lookup, parse_distribution, read_distribution, spcc_lists, spcc_selection_curves,
@@ -222,7 +228,7 @@ pub struct Engine {
     pub selection: Option<Selection>,
     /// The mask of the image (`Mask` menu): one weight per pixel, one where the mask
     /// holds and nothing where it does not, or nothing at all when there is no mask.
-    pub mask: Option<Vec<f32>>,
+    pub mask: Option<astrot_core::Samples>,
     /// The images a command makes beside the current one (the star mask of `starnet -mask`),
     /// each with the suffix of its title; the front ends open them as new views.
     pub extra_views: Vec<(String, Image)>,
@@ -234,7 +240,7 @@ pub struct Engine {
     pub mask_bitpix: u8,
     /// Named mask registry (`MaskManager` singleton): (data, width, height) per name.
     /// The store belongs to the engine so the session keeps it across documents.
-    pub masks: std::collections::BTreeMap<String, (Vec<f32>, usize, usize)>,
+    pub masks: std::collections::BTreeMap<String, (astrot_core::Samples, usize, usize)>,
     /// The last measurement of the Magnitude Tool, for its AAVSO rows.
     pub aavso_last: Option<serde_json::Value>,
     /// The AAVSO rows gathered for the submission.
@@ -508,7 +514,9 @@ impl Engine {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, v.to_string());
+        if let Err(e) = astrot_core::atomic::save(file, v.to_string()) {
+            astrot_core::logger::warning("Settings", &format!("The preferences could not be saved to {}: {e}", file.display()));
+        }
     }
 }
 
@@ -622,7 +630,7 @@ impl Engine {
 
     /// The engine's thread budget (`com.max_thread`): the `setcpu` value, every core otherwise.
     pub fn max_threads(&self) -> usize {
-        self.threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)).max(1)
+        self.threads.unwrap_or_else(astrot_core::host::cores).max(1)
     }
 
     /// The loaded image or [`Error::NoImage`].
@@ -654,6 +662,9 @@ impl Engine {
             }
         }
         let mut params = (spec.parse)(&cleaned)?;
+        if let Some(word) = unused_word(spec, &cleaned, commands::alias_words(name).len(), &params) {
+            return Err(Error::param("arguments", format!("unknown argument `{word}`")));
+        }
         if wants_mask && let Value::Object(map) = &mut params {
             map.insert("mask".to_string(), Value::Bool(true));
         }
@@ -683,7 +694,7 @@ impl Engine {
         if !MOVES_PIXELS.contains(&canon) || mask.len() != img.pixel_count() {
             return None;
         }
-        let mut frame = Image::from_planar(img.width(), img.height(), 1, mask.clone()).ok()?;
+        let mut frame = Image::from_samples(img.width(), img.height(), 1, mask.clone()).ok()?;
         frame.meta = img.meta.clone();
         frame.meta.source_format = Some(SampleFormat::F32);
         frame.meta.plan_float = true;
@@ -721,14 +732,15 @@ impl Engine {
             && size == Some((frame.width(), frame.height()))
         {
             frame.map_inplace(|v| v.clamp(0.0, 1.0));
-            self.mask = Some(frame.data().to_vec());
+            self.mask = Some(frame.into_samples());
         }
         Ok(out)
     }
 
     /// Execute a command given canonical JSON parameters.
     pub fn exec_json(&mut self, name: &str, params: &Value) -> Result<Outcome> {
-        let mut out = self.run_json(name, params)?;
+        let cores = self.max_threads();
+        let mut out = astrot_core::host::with_cores(cores, || self.run_json(name, params))?;
         for line in &mut out.messages {
             if let std::borrow::Cow::Owned(text) = astrot_core::paths::in_line(line) {
                 *line = text;
@@ -760,8 +772,7 @@ impl Engine {
         // `-mask`: the processed image is blended with the image as it was before the command
         // (`blend_fits_with_mask`), so the planes are kept aside first.
         let mask_flag = params.get("mask").and_then(Value::as_bool).unwrap_or(false) && commands::mask_aware(canon) && self.mask.is_some();
-        let original: Option<Vec<Vec<f32>>> =
-            mask_flag.then(|| self.image.as_ref().map(|img| img.planes().map(<[f32]>::to_vec).collect()).unwrap_or_default());
+        let original: Option<Image> = if mask_flag { self.image.clone() } else { None };
         // A row of a window that addresses a field of a nested object (`inner.d`) is written into
         // that object before the command reads its parameters.
         let expanded = commands::params::expand_dotted(params);
@@ -771,6 +782,7 @@ impl Engine {
             (Some(t), Some(base)) => commands::params::normalize_lists(t.params, Some(&base), expanded),
             _ => expanded,
         };
+        let expanded = commands::params::rows_over_words(canon, self.dialog_defaults(canon).as_ref(), expanded);
         let params = &expanded;
         let size_before = self.image.as_ref().map(|img| (img.width(), img.height()));
         // A window whose image or file is still to be chosen says so, before the command reads an
@@ -1147,6 +1159,43 @@ impl Engine {
     }
 }
 
+/// The first word of a line that its command does not read: an option absent from the usage, a
+/// switch with a value or an option without its own, or a word too many. `canned` is the number of leading words an alias adds by itself.
+///
+/// The word is put to the parser again with other values: a word that is read changes the
+/// parameters with one of them, or is refused.
+fn unused_word<'a>(spec: &CommandSpec, args: &'a [String], canned: usize, params: &Value) -> Option<&'a str> {
+    // `-key` in the usage as it is written: a switch, or an option with its value
+    let documented = |key: &str, valued: bool| {
+        let (usage, name) = (spec.usage.to_ascii_lowercase(), format!("-{}", key.to_ascii_lowercase()));
+        usage.match_indices(&name).any(|(at, _)| {
+            let inside = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+            let after = &usage[at + name.len()..];
+            if usage[..at].ends_with(inside) || after.starts_with(inside) {
+                return false;
+            }
+            after.starts_with("[=") || after.starts_with('=') == valued
+        })
+    };
+    (canned..args.len()).map(|i| (i, args[i].as_str())).find_map(|(i, word)| {
+        let key =
+            word.strip_prefix('-').filter(|k| k.starts_with(|c: char| c.is_ascii_alphabetic())).map(|k| k.split('=').next().unwrap_or(k));
+        if key.is_some_and(|k| documented(k, word.contains('='))) {
+            return None;
+        }
+        let same = |words: &[String]| (spec.parse)(words).is_ok_and(|v| v == *params);
+        let mut without = args.to_vec();
+        without.remove(i);
+        let unread = same(&without)
+            && ["zzqx", "0.123", "7", "1"].iter().all(|probe| {
+                let mut other = args.to_vec();
+                other[i] = key.map_or_else(|| (*probe).to_string(), |k| format!("-{k}={probe}"));
+                same(&other)
+            });
+        unread.then_some(word)
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1260,5 +1309,45 @@ mod tests {
         let err = e.run_script("load nothere.fit\n").unwrap_err();
         assert!(matches!(err, Error::Script { line: 1, .. }));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A word a command does not read is an error, whatever the command: nothing is ignored.
+    #[test]
+    fn a_word_no_command_reads_is_refused() {
+        let e = Engine::new();
+        let parse = |line: &str| {
+            let w = words::split(line).expect("the words");
+            e.parse_words(&w[0], &w[1..])
+        };
+        for line in [
+            "blend -file=b.fit",
+            "wavescale_hdr -scale=3",
+            "magenta_correction 0.5",
+            "nb_normalization -fromimage -noscnr=1",
+            "extract 5 x",
+            "fx -blend_mode=2",
+            "stack s_ rej 3 3 -norm=other",
+            "extract_haoiii -resample=other",
+            "findstar -layer=7",
+            "veralux_hms -space=other",
+            "veralux_hms -mode=other",
+            "veralux_alchemy -sensor=other",
+            "histogram -bins=many",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+        for line in [
+            "blend -with=b.fit -opacity=1 -mode=normal",
+            "nb_normalization -fromimage -noscnr",
+            "fx -blend_mode=screen",
+            "stack s_ rej 3 3 -norm=addscale",
+            "veralux_hms -space=Sony_IMX571 -mode=scientific",
+            "veralux_alchemy -sensor=Generic_OSC",
+            "mirrory",
+            "satu 1",
+            "autostretch",
+        ] {
+            assert!(parse(line).is_ok(), "{line}");
+        }
     }
 }

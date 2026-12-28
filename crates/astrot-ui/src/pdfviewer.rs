@@ -84,6 +84,7 @@ impl AstroTApp {
             ui.label(RichText::new(crate::l10n::t("File:")).color(t.console_text));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut path)
+                    .hint_text(crate::examples::shown("manual.pdf"))
                     .desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Open"))),
             );
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

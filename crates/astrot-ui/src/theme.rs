@@ -200,6 +200,10 @@ pub const TEXT: f32 = 13.0;
 /// Apply the reference look to an egui context (Fusion dark palette + the reference stylesheet).
 pub fn apply(ctx: &egui::Context) {
     let t = PALETTE;
+    // A window finds its size in two or three layouts (`qt::remember_size`): only the last is shown.
+    if let Some(passes) = std::num::NonZeroUsize::new(4) {
+        ctx.options_mut(|o| o.max_passes = passes);
+    }
     ctx.all_styles_mut(|style| {
         style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(TEXT));
         let v = &mut style.visuals;

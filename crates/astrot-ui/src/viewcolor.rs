@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! Images drawn with the colours of their profile. The samples are translated to the space of the
 //! screen before the stretch of the view reads them, so an image looks the same whatever space it

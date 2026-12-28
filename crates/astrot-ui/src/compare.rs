@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The Compare Images window: two open images on one canvas, with the same zoom, pan and
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::{AstroTApp, MAX_VIEW_SIDE, ViewTex};
 use crate::qt;
 use crate::state::WindowKind;
+use crate::viewzoom::ZoomAsk;
 use astrot_stretch::display::{DisplayMode, DisplayOptions};
 
 /// What the Compare Images window holds.
@@ -38,9 +39,15 @@ pub struct CompareForm {
     pub a: Option<u64>,
     /// The image on the right of the line.
     pub b: Option<u64>,
+    /// The state of each image in its history, as `Document::image_at` counts them; `None` is
+    /// the image of now.
+    #[serde(default)]
+    pub a_step: Option<usize>,
+    #[serde(default)]
+    pub b_step: Option<usize>,
     /// 0 Swipe, 1 Side by side, 2 Difference.
     pub mode: usize,
-    /// 0 Linear, 1 AutoStretch.
+    /// 0 Linear, 1 AutoStretch of A for both, 2 one for each image.
     pub stretch: usize,
     /// Where the line of the swipe is, as a fraction of the width of the canvas.
     pub split: f32,
@@ -52,12 +59,12 @@ pub struct CompareForm {
 
 impl Default for CompareForm {
     fn default() -> Self {
-        Self { a: None, b: None, mode: 0, stretch: 1, split: 0.5, zoom: 0.0, pan: [0.0, 0.0] }
+        Self { a: None, b: None, a_step: None, b_step: None, mode: 0, stretch: 1, split: 0.5, zoom: 0.0, pan: [0.0, 0.0] }
     }
 }
 
 const MODES: [&str; 3] = ["Swipe", "Side by side", "Difference"];
-const STRETCHES: [&str; 2] = ["Linear", "AutoStretch"];
+const STRETCHES: [&str; 3] = ["Linear", "AutoStretch", "AutoStretch of each image"];
 
 /// |a - b| per channel on the grid of `a`; `b` is read bilinearly when its size differs and a
 /// mono image is repeated in the channels of a colour one.
@@ -115,8 +122,31 @@ impl AstroTApp {
         // A is the active image and B the last other one opened.
         let a = self.state.active_doc();
         let b = self.session.docs.iter().rev().map(|d| d.id).find(|d| Some(*d) != a);
-        let form = CompareForm { a: a.or(b), b: if a.is_some() { b } else { None }, ..CompareForm::default() };
+        let mut form = CompareForm { a: a.or(b), b: if a.is_some() { b } else { None }, ..CompareForm::default() };
+        // One image alone is compared with itself before its last step.
+        if form.b.is_none()
+            && let Some(d) = form.a.and_then(|d| self.session.doc(d)).filter(|d| !d.undo.is_empty())
+        {
+            (form.b, form.a_step, form.stretch) = (Some(d.id), Some(d.current_step() - 1), 2);
+        }
         self.state.add_window("Compare Images", WindowKind::Compare(Box::new(form)), [1040.0, 660.0]);
+    }
+
+    /// The window on the state `step` of `doc`, on the left, and the same image as it is now.
+    pub(crate) fn open_compare_step(&mut self, doc: u64, step: usize, with: Option<usize>) {
+        self.open_compare();
+        if let Some(w) = self.state.windows.iter_mut().find(|w| matches!(w.kind, WindowKind::Compare(_)))
+            && let WindowKind::Compare(f) = &mut w.kind
+        {
+            if (f.a, f.b) != (Some(doc), Some(doc)) {
+                (f.zoom, f.pan) = (0.0, [0.0, 0.0]);
+            }
+            (f.a, f.b, f.a_step, f.b_step) = (Some(doc), Some(doc), Some(step), with);
+            // before and after a stretch need a stretch each
+            if f.stretch == 1 {
+                f.stretch = 2;
+            }
+        }
     }
 
     /// The texture of `doc` drawn with `tables` (or its own linear view), cached in `slot`.
@@ -151,6 +181,12 @@ impl AstroTApp {
                 *side = None;
             }
         }
+        // A step that left the history shows the image of now.
+        for (side, step) in [(f.a, &mut f.a_step), (f.b, &mut f.b_step)] {
+            if side.and_then(|d| self.session.doc(d)).is_none_or(|d| d.state_at(*step).is_none()) {
+                *step = None;
+            }
+        }
         let options: Vec<(String, String)> = docs.iter().map(|(d, t)| (d.to_string(), t.clone())).collect();
         let h = ui.available_height();
         let mut canvas = Rect::NOTHING;
@@ -158,15 +194,27 @@ impl AstroTApp {
             ui.vertical(|ui| {
                 ui.set_width(250.0 + qt::column_extra(ui));
                 ui.set_min_height(h);
-                for (label, key, side) in [("Image A:", "a", &mut f.a), ("Image B:", "b", &mut f.b)] {
+                for (label, key, side, step) in [("Image A:", "a", &mut f.a, &mut f.a_step), ("Image B:", "b", &mut f.b, &mut f.b_step)] {
                     qt::row(ui, |ui| qt::label(ui, label));
                     let mut s = side.map(|d| d.to_string()).unwrap_or_default();
                     if qt::combo(ui, ("compare", id, key), &mut s, &options, 240.0) {
-                        *side = s.parse().ok();
+                        (*side, *step) = (s.parse().ok(), None);
+                    }
+                    let Some(d) = side.and_then(|d| self.session.doc(d)).filter(|d| !d.undo.is_empty() || !d.redo.is_empty()) else {
+                        continue;
+                    };
+                    let now = d.current_step();
+                    let states = crate::app::state_names(d).into_iter().filter(|(i, _)| *i != now).map(|(i, n)| (i.to_string(), n));
+                    let states: Vec<(String, String)> = std::iter::once((String::new(), "Now".to_string())).chain(states).collect();
+                    let mut s = step.filter(|s| *s != now).map(|s| s.to_string()).unwrap_or_default();
+                    qt::row(ui, |ui| qt::label(ui, "Step:"));
+                    if qt::combo(ui, ("compare", id, key, "step"), &mut s, &states, 240.0) {
+                        *step = s.parse().ok();
                     }
                 }
                 if qt::button(ui, "Swap A/B", false).clicked() {
                     std::mem::swap(&mut f.a, &mut f.b);
+                    std::mem::swap(&mut f.a_step, &mut f.b_step);
                 }
                 ui.add_space(qt::SPACING);
                 let pick = |ui: &mut egui::Ui, label: &str, key: &str, names: &[&str], value: &mut usize| {
@@ -180,33 +228,14 @@ impl AstroTApp {
                 pick(ui, "Mode:", "mode", &MODES, &mut f.mode);
                 pick(ui, "Stretch:", "stretch", &STRETCHES, &mut f.stretch);
                 ui.add_space(qt::SPACING);
-                qt::row(ui, |ui| qt::label(ui, "Zoom:"));
-                qt::row(ui, |ui| {
-                    let small =
-                        |ui: &mut egui::Ui, t: &str| ui.add(egui::Button::new(crate::l10n::t(t)).min_size(egui::vec2(48.0, qt::ROW_H)));
-                    let now = f.zoom;
-                    // from the fitted view a step is kept as a negative factor of the fitted scale
-                    if small(ui, "-").clicked() {
-                        f.zoom = if now > 0.0 { now / 1.25 } else { -1.0 / 1.25 };
-                    }
-                    if small(ui, "Fit").clicked() {
-                        f.zoom = 0.0;
-                        f.pan = [0.0, 0.0];
-                    }
-                    if small(ui, "1:1").clicked() {
-                        f.zoom = 1.0;
-                    }
-                    if small(ui, "+").clicked() {
-                        f.zoom = if now > 0.0 { now * 1.25 } else { -1.25 };
-                    }
-                });
-                ui.add_space(qt::SPACING);
-                let sizes: Vec<(usize, usize)> = [f.a, f.b]
+                let sizes: Vec<(usize, usize)> = [(f.a, f.a_step), (f.b, f.b_step)]
                     .iter()
-                    .filter_map(|d| d.and_then(|d| self.session.doc(d)).map(|d| (d.image.width(), d.image.height())))
+                    .filter_map(|(d, step)| d.and_then(|d| self.session.doc(d)).and_then(|d| d.state_at(*step)))
+                    .map(|i| i.size())
                     .collect();
-                if docs.len() < 2 {
-                    ui.label(egui::RichText::new(crate::l10n::t("Open at least two images to compare them.")).color(Color32::WHITE));
+                if docs.len() < 2 && self.session.docs.iter().all(|d| d.undo.is_empty() && d.redo.is_empty()) {
+                    let text = egui::RichText::new(crate::l10n::t("Open at least two images to compare them.")).color(Color32::WHITE);
+                    ui.add(egui::Label::new(text).selectable(false));
                 } else if let [sa, sb] = sizes[..]
                     && sa != sb
                 {
@@ -220,9 +249,25 @@ impl AstroTApp {
                     _ => "Drag to pan, use the wheel to zoom.",
                 })));
             });
-            let size = ui.available_size().max(egui::vec2(220.0, 160.0));
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            canvas = rect;
+            ui.vertical(|ui| {
+                let size = (ui.available_size() - egui::vec2(0.0, qt::ROW_H + qt::SPACING)).max(egui::vec2(220.0, 160.0));
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                canvas = rect;
+                let shown = f.a.and_then(|d| self.session.doc(d)).and_then(|d| d.state_at(f.a_step));
+                let of = shown.map(|i| Vec2::new(i.size().0 as f32, i.size().1 as f32));
+                let half = Rect::from_min_size(rect.min, egui::vec2(rect.width() / 2.0 - 2.0, rect.height()));
+                let scale = of.map_or(1.0, |s| placed(if f.mode == 1 { half } else { rect }, s, f.zoom, f.pan).1);
+                let mut to = |zoom: f32| {
+                    f.pan = f.pan.map(|p| p * zoom / scale);
+                    f.zoom = zoom;
+                };
+                match crate::viewzoom::zoom_bar(ui, scale).1 {
+                    Some(ZoomAsk::Step(by)) => to((scale * by).clamp(0.02, 64.0)),
+                    Some(ZoomAsk::Actual) => to(1.0),
+                    Some(ZoomAsk::Fit) => (f.zoom, f.pan) = (0.0, [0.0, 0.0]),
+                    None => {}
+                }
+            });
         });
         self.compare_canvas(ui, id, canvas, &mut f);
         if let Some(w) = self.state.window_mut(id) {
@@ -244,10 +289,25 @@ impl AstroTApp {
             return;
         };
         let (Some(da), Some(db)) = (self.session.doc(a), self.session.doc(b)) else { return };
-        let (rev_a, rev_b) = (da.revision, db.revision);
-        let (name_a, name_b) = (da.title.trim_end_matches('*').to_string(), db.title.trim_end_matches('*').to_string());
-        let size = Vec2::new(da.image.width() as f32, da.image.height() as f32);
-        let (uv_a, uv_b) = (crate::theme::image_uv(da.image.meta.display_top_down), crate::theme::image_uv(db.image.meta.display_top_down));
+        let (Some(ia), Some(ib)) = (da.state_at(f.a_step), db.state_at(f.b_step)) else { return };
+        let version = |d: &crate::session::Document, step: Option<usize>| match step {
+            Some(s) => format!("{}s{s}", d.revision),
+            None => d.revision.to_string(),
+        };
+        let (rev_a, rev_b) = (version(da, f.a_step), version(db, f.b_step));
+        // The same image twice is told apart by its steps.
+        let named = |d: &crate::session::Document, step: Option<usize>| {
+            let title = d.title.trim_end_matches('*');
+            let step = step.and_then(|s| crate::app::state_names(d).into_iter().find(|(i, _)| *i == s)).map(|(_, n)| n);
+            match step {
+                Some(n) => format!("{title}, {n}"),
+                None if a == b => format!("{title}, {}", crate::l10n::t("Now")),
+                None => title.to_string(),
+            }
+        };
+        let (name_a, name_b) = (named(da, f.a_step), named(db, f.b_step));
+        let size = Vec2::new(ia.size().0 as f32, ia.size().1 as f32);
+        let (uv_a, uv_b) = (crate::theme::image_uv(ia.top_down()), crate::theme::image_uv(ib.top_down()));
         let ctx = ui.ctx().clone();
         let base = id ^ (5u64 << 59);
         let st = f.stretch;
@@ -257,15 +317,25 @@ impl AstroTApp {
         let wanted = if f.mode == 2 { vec![(slot_d, &key_d)] } else { vec![(slot_a, &key_a), (slot_b, &key_b)] };
         // The images are read again only when one of them, or the stretch, has changed.
         if wanted.iter().any(|(slot, key)| self.aux_textures.get(slot).is_none_or(|t| t.key != **key)) {
-            let (img_a, img_b) = (crate::viewcolor::on_screen(&da.image).into_owned(), crate::viewcolor::on_screen(&db.image).into_owned());
+            let read = |s: crate::session::Shown| s.with(|i| crate::viewcolor::on_screen(i).into_owned());
+            let (Some(img_a), Some(img_b)) = (read(ia), read(ib)) else {
+                // back to the images of now, which are always there
+                (f.a_step, f.b_step) = (None, None);
+                self.session.log(crate::session::LogLevel::Error, crate::l10n::t("This step cannot be read back from the disk."));
+                return;
+            };
             // One stretch for both: the tables of A, read by B and by the difference too.
-            let tables = (st == 1).then(|| {
+            let tables = (st > 0).then(|| {
                 let opt = DisplayOptions { mode: DisplayMode::AutoStretch, ..Default::default() };
                 astrot_stretch::display::tables(&img_a, &opt)
             });
             if f.mode != 2 {
                 self.compare_texture(&ctx, slot_a, key_a, &img_a, tables.as_deref());
-                self.compare_texture(&ctx, slot_b, key_b, &img_b, tables.as_deref());
+                let own = (st == 2).then(|| {
+                    let opt = DisplayOptions { mode: DisplayMode::AutoStretch, ..Default::default() };
+                    astrot_stretch::display::tables(&img_b, &opt)
+                });
+                self.compare_texture(&ctx, slot_b, key_b, &img_b, own.or(tables).as_deref());
             } else if let Some(diff) = difference(&img_a, &img_b) {
                 self.compare_texture(&ctx, slot_d, key_d, &diff, tables.as_deref());
             }
@@ -274,11 +344,6 @@ impl AstroTApp {
         let halves = f.mode == 1;
         let left = if halves { Rect::from_min_max(rect.min, Pos2::new(rect.center().x - 2.0, rect.max.y)) } else { rect };
         let right = if halves { Rect::from_min_max(Pos2::new(rect.center().x + 2.0, rect.min.y), rect.max) } else { rect };
-        // A negative zoom from the buttons is a factor of the fitted scale.
-        if f.zoom < 0.0 {
-            let (_, fit) = placed(left, size, 0.0, f.pan);
-            f.zoom = fit * -f.zoom;
-        }
         let resp = ui.interact(rect, egui::Id::unique(("compare.canvas", id)), egui::Sense::drag());
         let split_x = rect.left() + rect.width() * f.split;
         let grab_key = egui::Id::unique(("compare.grab", id));
@@ -367,6 +432,46 @@ impl AstroTApp {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// The steps of a history keep their number and their picture through undo, redo and the
+    /// steps that leave the undo list, and a step done again keeps its settings.
+    #[test]
+    fn the_states_of_an_image_are_compared_with_the_image_of_now() {
+        let mut app = AstroTApp::new().without_splash();
+        let img = astrot_core::Image::from_planar(4, 2, 1, vec![0.25; 8]).unwrap();
+        let doc = app.session.add_image("m31.fit", img, None);
+        app.show_doc(doc);
+        app.session.apply(doc, "neg", &serde_json::json!({})).unwrap();
+        let (_, asinh) = app.session.engine.parse_words("asinh", &["37".to_string()]).unwrap();
+        app.session.apply(doc, "asinh", &asinh).unwrap();
+        let value = |app: &AstroTApp, step| app.session.doc(doc).unwrap().state_at(step).and_then(|s| s.with(|i| i.data()[0]));
+        let last = value(&app, None).unwrap();
+        assert_eq!((value(&app, Some(0)), value(&app, Some(1)), value(&app, Some(2))), (Some(0.25), Some(0.75), Some(last)));
+        assert_eq!(value(&app, Some(3)), None);
+        let entry = app.session.doc(doc).unwrap().history[1].clone();
+        app.session.undo(doc).unwrap();
+        app.session.undo(doc).unwrap();
+        assert_eq!((value(&app, Some(0)), value(&app, Some(1)), value(&app, Some(2))), (Some(0.25), Some(0.75), Some(last)));
+        assert_eq!(crate::app::state_names(app.session.doc(doc).unwrap()).len(), 3);
+        app.session.redo(doc).unwrap();
+        app.session.redo(doc).unwrap();
+        assert_eq!(app.session.doc(doc).unwrap().history[1], entry);
+        // one image alone opens against its last step
+        app.open_compare();
+        let form = |app: &AstroTApp| {
+            let kind = app.state.windows.iter().map(|w| &w.kind).find(|k| matches!(k, WindowKind::Compare(_)));
+            if let Some(WindowKind::Compare(f)) = kind { (**f).clone() } else { CompareForm::default() }
+        };
+        let f = form(&app);
+        assert_eq!((f.a, f.a_step, f.b, f.b_step), (Some(doc), Some(1), Some(doc), None));
+        app.open_compare_step(doc, 0, None);
+        assert_eq!(form(&app).a_step, Some(0));
+        // the first state leaves the list: the others keep their number
+        let d = app.session.doc_mut(doc).unwrap();
+        d.undo.remove(0);
+        d.dropped = 1;
+        assert_eq!((value(&app, Some(0)), value(&app, Some(1)), value(&app, Some(2))), (None, Some(0.75), Some(last)));
+    }
 
     #[test]
     fn difference_of_equal_images_is_zero_and_of_scaled_b_follows_a() {

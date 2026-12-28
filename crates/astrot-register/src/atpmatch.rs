@@ -912,19 +912,6 @@ fn cv_calcul_h(img: &[SStar], refs: &[SStar], ttype: Transformation) -> Option<H
     Some(Homography { h, pair_matched: 0, inliers })
 }
 
-/// `new_star_match(s1, s2, n1, n2, nobj_override, min_scale, max_scale, H, NULL, FALSE, type, ...)`:
-/// `s1` are the stars of the image, `s2` those of the reference.
-pub fn new_star_match(
-    s1: &[PsfStar],
-    s2: &[PsfStar],
-    nobj_override: i32,
-    min_scale: f64,
-    max_scale: f64,
-    ttype: Transformation,
-) -> Option<Homography> {
-    new_star_match_pairs(s1, s2, nobj_override, min_scale, max_scale, ttype).map(|(h, _)| h)
-}
-
 /// A homography and the matched star indices used to calculate it.
 pub type StarMatch = (Homography, Vec<(i32, i32)>);
 

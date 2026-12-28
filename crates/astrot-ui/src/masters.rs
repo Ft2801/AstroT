@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The images and the projects opened last, newest first, for the Open and Project menus of
 //! the toolbar. They live in `recent.json` beside the settings, apart from them: the Settings
@@ -71,7 +73,7 @@ fn day_of(date: &str) -> Option<i64> {
 }
 
 fn is_fits(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fit", "fits", "fts"].contains(&e.to_ascii_lowercase().as_str()))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fit", "fits", "fts", "fz"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn files_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -126,7 +128,7 @@ const FILTERS: [&str; 14] = ["l", "r", "g", "b", "lum", "luminance", "red", "gre
 fn masters_in(dir: &Path) -> Vec<Master> {
     let mut files = Vec::new();
     files_in(dir, 0, &mut files);
-    let all: Vec<Master> = crate::parx::map_collect(&files[..], |p| read(p)).into_iter().flatten().collect();
+    let all: Vec<Master> = crate::parx::tasks(&files[..], |p| read(p)).into_iter().flatten().collect();
     let alike = |a: &Master, b: &Master| {
         a.kind == b.kind
             && !b.stacked
@@ -291,6 +293,26 @@ mod tests {
         f.dark_optim = true;
         f.match_masters();
         assert_eq!(name(&f.dark), "master_dark_120.fit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_compressed_master_is_in_the_library() {
+        let dir = std::env::temp_dir().join(format!("astrot_master_fz_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut img = astrot_core::Image::from_planar(64, 48, 1, (0..64 * 48).map(|i| (i % 50) as f32 / 500.0).collect()).unwrap();
+        img.meta.set("IMAGETYP", astrot_core::CardValue::Str("DARK".into()), "");
+        img.meta.set("EXPTIME", astrot_core::CardValue::Real(300.0), "");
+        let mut e = astrot_engine::Engine::new();
+        e.cwd = dir.clone();
+        e.image = Some(img);
+        e.run_script("set32bits\nsetcompress 1 -type=rice 16\nsave master_dark").unwrap();
+        assert!(dir.join("master_dark.fit.fz").is_file());
+        let found = masters_in(&dir);
+        assert_eq!(found.len(), 1);
+        // the size is the one of the image, not of the table that holds it
+        assert!(found[0].kind == Kind::Dark && found[0].shot.size == (64, 48));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

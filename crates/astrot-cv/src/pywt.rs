@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file reproduces the behaviour of PyWavelets (hosted at
+// https://github.com/PyWavelets/pywt), which is licensed under MIT.
+// Original copyright (C) 2006-2012 Filip Wasilewski, 2012-2025 The PyWavelets Developers.
+// -----------------------------------------------------------------------------
 
 //! PyWavelets 1.8 `wavedecn` / `waverecn` of a float32 plane in the default `symmetric` mode, as
 //! its C kernels compute them (`downsampling_convolution`, `upsampling_convolution_valid_sf`):
@@ -685,15 +689,15 @@ impl<T: Real> Plane<T> {
         let (nl, len) = (lines.len(), lines.first().map_or(0, Vec::len));
         let (w, h) = if axis == 0 { (nl, len) } else { (len, nl) };
         let mut data = vec![T::default(); w * h];
-        for (l, line) in lines.iter().enumerate() {
-            for (i, v) in line.iter().enumerate() {
-                if axis == 0 {
-                    data[i * w + l] = *v;
-                } else {
-                    data[l * w + i] = *v;
+        crate::parx::chunks_mut_enum(&mut data, w.max(1), |y, row| {
+            if axis == 0 {
+                for (v, line) in row.iter_mut().zip(&lines) {
+                    *v = line[y];
                 }
+            } else {
+                row.copy_from_slice(&lines[y]);
             }
-        }
+        });
         Plane { w, h, data }
     }
 
@@ -711,7 +715,7 @@ impl<T: Real> Plane<T> {
     where
         T: Into<f64>,
     {
-        Plane { w: self.w, h: self.h, data: self.data.iter().map(|v| (*v).into()).collect() }
+        Plane { w: self.w, h: self.h, data: crate::parx::map_collect(&self.data, |v| (*v).into()) }
     }
 }
 
@@ -721,7 +725,7 @@ fn dwt_axis<T: Real>(p: &Plane<T>, f: &[T], axis: usize, mode: Mode) -> Plane<T>
         Mode::Symmetric => down_sym(&p.line(axis, l), f),
         Mode::Periodization => down_per(&p.line(axis, l), f),
     };
-    Plane::from_lines(crate::parx::collect_range(lines, run), axis)
+    Plane::from_lines(crate::parx::task_range(lines, run), axis)
 }
 
 fn idwt_axis<T: Real>(a: &Plane<T>, d: &Plane<T>, wv: &Wavelet<T>, axis: usize, mode: Mode) -> Plane<T> {
@@ -730,7 +734,7 @@ fn idwt_axis<T: Real>(a: &Plane<T>, d: &Plane<T>, wv: &Wavelet<T>, axis: usize, 
     let out_len = if mode == Mode::Periodization { 2 * n } else { 2 * n + 2 - wv.rec_lo.len() };
     let up = if mode == Mode::Periodization { up_per::<T> } else { up_valid_sf::<T> };
     Plane::from_lines(
-        crate::parx::collect_range(lines, |l| {
+        crate::parx::task_range(lines, |l| {
             let mut out = vec![T::default(); out_len];
             up(&a.line(axis, l), &wv.rec_lo, &mut out);
             up(&d.line(axis, l), &wv.rec_hi, &mut out);

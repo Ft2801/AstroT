@@ -109,7 +109,7 @@ fn is_fits_ext(e: &str) -> bool {
 
 /// Image types `convert` can read today.
 fn is_convertible_ext(e: &str) -> bool {
-    (is_fits_ext(e) && !e.ends_with(".fz")) || matches!(e, "xisf" | "tif" | "tiff" | "png") || astrot_io::raw::is_raw_ext(e)
+    is_fits_ext(e) || matches!(e, "xisf" | "tif" | "tiff" | "png") || astrot_io::raw::is_raw_ext(e)
 }
 
 /// The files of the working directory the conversion takes, and the message it gives when there
@@ -252,44 +252,90 @@ fn write_report(plan: &Plan, lines: &[String]) -> Result<()> {
 /// detected, the inputs are first renamed to hidden temporary paths, returned here; the
 /// caller then creates each destination from its staged path and, for real moves, finds the
 /// input bytes unchanged.
-fn stage_colliding_inputs(files: &[PathBuf], dests: &[PathBuf]) -> Result<Option<Vec<PathBuf>>> {
+fn stage_colliding_inputs(files: &[PathBuf], dests: &[PathBuf]) -> Result<Option<Staged>> {
     use std::collections::HashSet;
+    let folder_of = |p: &Path| {
+        let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
+    };
+    let named = |p: &Path| folder_of(p).join(p.file_name().unwrap_or_default());
     let canonical_srcs: HashSet<PathBuf> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect();
+    // a frame that is a link to another folder is in the way with its own name
+    let names: HashSet<PathBuf> = files.iter().map(|f| named(f)).collect();
     let collision = dests.iter().any(|d| {
-        let parent = d.parent().map(Path::new).unwrap_or_else(|| Path::new("."));
-        let base = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-        canonical_srcs.contains(&base.join(d.file_name().unwrap_or_default()))
-            && !matches!(std::fs::canonicalize(d), Ok(c) if !canonical_srcs.contains(&c))
+        let to = named(d);
+        names.contains(&to) || canonical_srcs.contains(&to) && !matches!(std::fs::canonicalize(d), Ok(c) if !canonical_srcs.contains(&c))
     });
     if !collision {
         return Ok(None);
     }
     let out_dir = dests.first().and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
-    let mut staged = Vec::with_capacity(files.len());
+    let mut staged = Staged { files: Vec::with_capacity(files.len()), done: false };
     for (k, src) in files.iter().enumerate() {
-        let tmp = out_dir.join(format!(".astrot_convert_stage_{}_{k:05}", std::process::id()));
+        // with its own name at the end: a computer that goes off half way leaves a file to recognize
+        let own = src.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| n.len() < 200).unwrap_or_default();
+        let tmp = out_dir.join(format!(".astrot_convert_stage_{}_{k:05}_{own}", std::process::id()));
         std::fs::rename(src, &tmp).map_err(|e| Error::io(&tmp, e))?;
-        staged.push(tmp);
+        staged.files.push((src.clone(), tmp));
     }
     Ok(Some(staged))
 }
 
-/// Creates `dest` from `src`: renamed straight in place when the input was staged (same
-/// directory), otherwise the usual link-or-copy of [`link_file`]. A destination equal to its
-/// (canonical) source keeps the file as is.
-fn place_frame(src: &Path, dest: &Path, staged: bool) -> Result<PathBuf> {
-    let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
-    if staged {
-        if std::fs::canonicalize(dest).ok().as_deref() != Some(src_abs.as_path()) {
-            if dest.exists() || dest.symlink_metadata().is_ok() {
-                std::fs::remove_file(dest).map_err(|e| Error::io(dest, e))?;
-            }
-            std::fs::rename(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
-        }
-        Ok(src_abs)
-    } else {
-        link_file(src, dest)
+/// The inputs under a temporary name, each with its own one. A conversion that fails gives them back.
+struct Staged {
+    files: Vec<(PathBuf, PathBuf)>,
+    done: bool,
+}
+
+impl Staged {
+    fn path(&self, k: usize) -> PathBuf {
+        self.files[k].1.clone()
     }
+
+    /// The conversion is complete: the inputs it replaced go.
+    fn finish(mut self) {
+        self.done = true;
+        for (_, tmp) in &self.files {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        for (own, tmp) in self.files.iter().filter(|(_, tmp)| tmp.symlink_metadata().is_ok()) {
+            // another frame may have taken the name already
+            let mut to = own.clone();
+            let mut n = 0;
+            while to.symlink_metadata().is_ok() {
+                n += 1;
+                to = own.with_file_name(format!("original{n}_{}", own.file_name().unwrap_or_default().to_string_lossy()));
+            }
+            if let Err(e) = std::fs::rename(tmp, &to) {
+                let line = format!("Warning: {} could not get its name back and is now {}: {e}", own.display(), tmp.display());
+                astrot_core::live::log(&line);
+                astrot_core::logger::warning("Convert", &line);
+            }
+        }
+    }
+}
+
+/// Creates `dest` from `src`: renamed straight in place when the input was staged (a link stays a
+/// link, and the file it names stays where it is), otherwise the usual link-or-copy of
+/// [`link_file`]. A destination equal to its (canonical) source keeps the file as is.
+fn place_frame(src: &Path, dest: &Path, staged: bool) -> Result<PathBuf> {
+    if !staged {
+        return link_file(src, dest);
+    }
+    let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    if dest.symlink_metadata().is_ok() {
+        std::fs::remove_file(dest).map_err(|e| Error::io(dest, e))?;
+    }
+    std::fs::rename(src, dest).map_err(|e| Error::io(dest, e))?;
+    Ok(src_abs)
 }
 
 /// the engine writes the `.seq` file at the end of a conversion only when the output root is not
@@ -348,7 +394,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     let placed = crate::parallel::map_ordered(&order, workers, |&k| -> Result<PathBuf> {
         let src = &files[k];
         let (rel, dest) = &dests[k];
-        let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
+        let from = staged.as_ref().map(|s| s.path(k)).unwrap_or_else(|| src.clone());
         let src_abs_place = place_frame(&from, dest, staged.is_some())?;
         if astrot_core::live::active()
             && let Ok(r) = astrot_fits::FitsImageReader::open(dest)
@@ -373,9 +419,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
         }
     }
     if let Some(staged) = staged {
-        for tmp in staged {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        staged.finish();
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("link", "nothing linked"))?;
@@ -766,6 +810,37 @@ pub fn convert_files(cwd: &Path, opts: &ConvertOptions, files: &[PathBuf], names
     run(cwd, opts, files, names, None)
 }
 
+/// Numbered FITS files out of `count` frames that `read` gives one at a time, for the sequences
+/// that keep all their frames in one file; `names` are the frames as the report writes them.
+pub fn convert_frames(
+    cwd: &Path,
+    opts: &ConvertOptions,
+    names: &[String],
+    read: &(dyn Fn(usize) -> Result<astrot_core::Image> + Sync),
+) -> Result<ConvertReport> {
+    let plan = plan(cwd, opts)?;
+    let order: Vec<usize> = (0..names.len()).collect();
+    let workers = crate::parallel::max_threads().min(order.len()).max(1);
+    let written = crate::parallel::map_ordered(&order, workers, |&k| -> Result<(String, PathBuf)> {
+        let img = read(k)?;
+        let (rel, dest) = out_name(&plan, opts.start + k as i32);
+        let format = match img.meta.source_format {
+            Some(f @ (SampleFormat::U8 | SampleFormat::U16)) => f,
+            Some(SampleFormat::I16) => SampleFormat::U16,
+            _ => SampleFormat::F32,
+        };
+        astrot_fits::write_image(&dest, &img, format)?;
+        Ok((rel, dest))
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    let report: Vec<String> = names.iter().zip(&written).map(|(name, (rel, _))| format!("'{name}' -> '{rel}'\n")).collect();
+    write_report(&plan, &report)?;
+    let (_, first) = written.first().ok_or_else(|| Error::param("convert", "nothing converted"))?;
+    let seq = finish(&plan, opts.start, written.len(), first, opts.out_dir.is_none())?;
+    Ok(ConvertReport { seq, converted: written.len(), messages: vec![succeeded(written.len())] })
+}
+
 fn run(
     cwd: &Path,
     opts: &ConvertOptions,
@@ -814,7 +889,7 @@ fn run_raw(
             let dest = &dests[k].1;
             let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let is_fits = ext_lower(&name).is_some_and(|e| is_fits_ext(&e) && !e.ends_with(".fz"));
-            let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
+            let from = staged.as_ref().map(|s| s.path(k)).unwrap_or_else(|| src.clone());
             if is_fits && hook.is_none() {
                 let placed = place_frame(&from, dest, staged.is_some());
                 tick();
@@ -863,9 +938,7 @@ fn run_raw(
         }
     }
     if let Some(staged) = staged {
-        for tmp in staged {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        staged.finish();
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("convert", "nothing converted"))?;
@@ -886,6 +959,86 @@ mod tests {
         let mut v = vec!["l10.fit", "l2.fit", "l1.fit", "l02.fit"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, vec!["l1.fit", "l2.fit", "l02.fit", "l10.fit"]);
+    }
+
+    #[test]
+    fn a_failed_conversion_gives_the_inputs_back() {
+        let dir = std::env::temp_dir().join(format!("astrot-convert-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = (1..=3).map(|k| dir.join(format!("a_{k}.fit"))).collect();
+        for (k, f) in files.iter().enumerate() {
+            std::fs::write(f, [k as u8]).unwrap();
+        }
+        let dests: Vec<PathBuf> = (2..=4).map(|k| dir.join(format!("a_{k}.fit"))).collect();
+        let staged = stage_colliding_inputs(&files, &dests).unwrap().expect("the names overlap");
+        assert!(files.iter().all(|f| !f.exists()));
+        // the first frame has been placed when the second one fails
+        place_frame(&staged.path(0), &dests[0], true).unwrap();
+        drop(staged);
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap()[0];
+        assert_eq!((read("a_2.fit"), read("original1_a_2.fit"), read("a_3.fit")), (0, 1, 2));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn linked_frames_numbered_again_keep_their_order_and_their_originals() {
+        let dir = std::env::temp_dir().join(format!("astrot-convert-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (lights, work) = (dir.join("lights"), dir.join("work"));
+        std::fs::create_dir_all(&lights).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        for k in 1..=4 {
+            let img = Image::from_planar(4, 4, 1, vec![k as f32 / 8.0; 16]).unwrap();
+            astrot_fits::write_image(lights.join(format!("x{k}.fit")), &img, SampleFormat::F32).unwrap();
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink(lights.join(format!("x{k}.fit")), work.join(format!("a_{k:05}.fit")));
+            #[cfg(windows)]
+            let linked = std::os::windows::fs::symlink_file(lights.join(format!("x{k}.fit")), work.join(format!("a_{k:05}.fit")));
+            if linked.is_err() {
+                // Windows without the Developer Mode has no links
+                std::fs::remove_dir_all(&dir).unwrap();
+                return;
+            }
+        }
+        let opts = ConvertOptions { dest_root: "a".into(), start: 2, ..Default::default() };
+        link(&work, &opts).unwrap();
+        for k in 1..=4 {
+            let value = |p: PathBuf| astrot_io::load(p).unwrap().data()[0];
+            assert_eq!(value(work.join(format!("a_{:05}.fit", k + 1))), k as f32 / 8.0);
+            assert_eq!(value(lights.join(format!("x{k}.fit"))), k as f32 / 8.0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compressed_frames_are_converted_with_the_others() {
+        let dir = std::env::temp_dir().join(format!("astrot-convert-fz-{}", std::process::id()));
+        let lights = dir.join("lights");
+        std::fs::create_dir_all(&lights).unwrap();
+        let frame = |k: usize| {
+            let data = (0..64 * 48).map(|i| ((i * 7 + k * 100) % 5000) as f32 / 65535.0).collect();
+            Image::from_planar(64, 48, 1, data).unwrap()
+        };
+        let plan = astrot_fits::CompressPlan::default();
+        for k in 0..3 {
+            let path = lights.join(format!("a_{k}.fit"));
+            if k == 1 {
+                let packed = lights.join("a_1.fit.fz");
+                astrot_fits::FitsSequenceWriter::create_compressed(&packed, &frame(k), SampleFormat::U16, &plan).unwrap().finish().unwrap();
+            } else {
+                astrot_fits::write_image(&path, &frame(k), SampleFormat::U16).unwrap();
+            }
+        }
+        let opts = ConvertOptions { dest_root: "light".into(), out_dir: Some("../process".into()), ..Default::default() };
+        convert(&lights, &opts).unwrap();
+        for k in 0..3 {
+            let got = astrot_io::load_plan(dir.join("process").join(format!("light_{:05}.fit", k + 1))).unwrap();
+            let far = got.data().iter().zip(frame(k).data()).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(far < 1e-6, "frame {k}: {far}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

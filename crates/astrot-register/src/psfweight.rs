@@ -99,11 +99,6 @@ pub fn match_psf_terms(stars: &[PsfStar], ref_stars: &[PsfStar], ttype: Transfor
     }
 }
 
-/// `psf_weight`: the PSF signal weight `psf_flux * psf_mean_flux` or the PSF SNR `psf_flux^2`.
-pub fn psf_weight(psf_flux: f64, psf_mean_flux: f64, signal_weight: bool) -> f64 {
-    if signal_weight { psf_flux * psf_mean_flux } else { psf_flux * psf_flux }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,7 +147,5 @@ mod tests {
         let mut invalid = stars.clone();
         invalid[0].a = f64::NAN;
         assert_eq!(psf_signal_ratios(&invalid, &refs, &pairs).0, 11, "unordered stellar values are skipped");
-        assert_eq!(psf_weight(2.0, 3.0, true), 6.0);
-        assert_eq!(psf_weight(2.0, 3.0, false), 4.0);
     }
 }

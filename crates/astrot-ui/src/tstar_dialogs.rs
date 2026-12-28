@@ -36,6 +36,7 @@ use crate::qt::{self, QuietScroll};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Btn {
     Reset,
+    /// Close, which reads Cancel and stops the tool while it runs.
     Cancel,
     Close,
     /// `Apply`; `true` when it is the default button of the dialog.
@@ -44,20 +45,12 @@ pub enum Btn {
     Stretch,
     /// The Preview checkbox of the window.
     PreviewCheck,
-    /// A "Preview" push button that turns the preview on.
-    PreviewButton,
     /// The checkbox of a boolean parameter (text, key).
     Check(&'static str, &'static str),
-    /// `setFixedWidth` of the push buttons of the row.
-    Width(f32),
     /// The button that runs the tool when the dialog names it otherwise ("Extract", "Align").
     Run(&'static str),
     /// A button that runs a console line of its own (label, line): "Clear Cache".
     Exec(&'static str, &'static str),
-    /// `Apply` with the green face of `GHSDialog` (`#3a7d44`).
-    ApplyGreen,
-    /// A run button that takes the width the other buttons leave (`QSizePolicy::Expanding`).
-    RunWide(&'static str),
     /// A button of the dialog itself (label, action): "Clear Selections".
     Action(&'static str, &'static str),
     /// A run button with a bold label (the Apply of `SPCCDialog`, whose only step it is).
@@ -81,6 +74,15 @@ pub struct Clicked {
     pub exec: Option<&'static str>,
     /// The action of an [`Btn::Action`] button that was clicked.
     pub action: Option<&'static str>,
+    /// The button that does the work of the window, when it can be pressed: the Enter key presses it.
+    pub main: Option<&'static str>,
+}
+
+impl Clicked {
+    /// The click of an Apply button drawn by the dialog itself.
+    fn apply_only(r: &egui::Response) -> Self {
+        Self { apply: r.clicked(), rects: vec![("apply", r.rect)], main: r.enabled().then_some("apply"), ..Default::default() }
+    }
 }
 
 /// The parameters of one window while its layout draws: reads and writes the values, remembers
@@ -118,6 +120,10 @@ pub struct Form<'a> {
     pub decimals: Vec<(&'static str, usize)>,
     /// Names of the buttons of the row that are greyed out.
     pub disabled: Vec<&'static str>,
+    /// Names of the buttons of the row that are not shown now.
+    pub hidden: Vec<&'static str>,
+    /// The other text a button of the row has now (name, text).
+    pub renamed: Vec<(&'static str, &'static str)>,
     /// The command of the window is running: its Cancel button stops it.
     pub running: bool,
 }
@@ -143,6 +149,8 @@ impl<'a> Form<'a> {
             ranges: Vec::new(),
             decimals: Vec::new(),
             disabled: Vec::new(),
+            hidden: Vec::new(),
+            renamed: Vec::new(),
             running: false,
         }
     }
@@ -240,30 +248,42 @@ impl<'a> Form<'a> {
     pub fn slider(&mut self, ui: &mut Ui, key: &'static str) {
         self.mark(key);
         let (min, max, _, _, int) = self.numeric(key);
+        let (_, _, decimals, step, _) = self.numeric(key);
         let mut v = self.f(key);
         let response = qt::slider(ui, &mut v, min, max);
         let response = self.with_tooltip(response, key);
         if response.changed() {
+            // The value kept is the one the number box shows; a whole number goes by its step.
+            let unit = if int { step.max(1.0) } else { 10f64.powi(-(decimals as i32)) };
+            let from = if int { min } else { 0.0 };
+            v = (from + ((v - from) / unit).round() * unit).clamp(min, max);
             self.store_number(key, v, int);
         }
     }
 
-    /// `QHBoxLayout { QLabel, addStretch, spin }`.
+    /// The label of `key`, its slider and its number box.
     pub fn label_spin(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
         qt::row(ui, |ui| {
             qt::label(ui, label);
-            qt::right(ui, |ui| self.spin(ui, key, 90.0));
+            self.value_field(ui, key, "");
         });
     }
 
-    /// `QHBoxLayout { QLabel, QSlider, spin }`: the slider takes the room between them.
-    pub fn label_slider_spin(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
-        qt::row(ui, |ui| {
-            qt::label(ui, label);
-            qt::right(ui, |ui| {
-                self.spin(ui, key, 70.0);
+    /// The slider of `key` and its number box over the rest of the row; a range too wide for a
+    /// slider keeps the box alone, on the right edge.
+    pub fn value_field(&mut self, ui: &mut Ui, key: &'static str, suffix: &str) {
+        let (min, max, decimals, step, int) = self.numeric(key);
+        qt::right(ui, |ui| {
+            self.mark(key);
+            let mut v = self.f(key);
+            let width = qt::spin_width(min, max, decimals) + suffix.len() as f32 * 8.0;
+            let response = qt::spin_suffix(ui, &mut v, (min, max, decimals, step), width, suffix);
+            if self.with_tooltip(response, key).changed() {
+                self.store_number(key, v, int);
+            }
+            if max > min && max - min <= qt::SLIDER_RANGE {
                 self.slider(ui, key);
-            });
+            }
         });
     }
 
@@ -319,46 +339,58 @@ impl<'a> Form<'a> {
         self.changed |= r.changed();
     }
 
-    /// A `QLabel` showing the value of `key` ("Stretch Amount: 5.00").
-    pub fn value_label(&self, ui: &mut Ui, text: &str, key: &str, decimals: usize) {
-        qt::label(ui, &format!("{} {:.*}", crate::l10n::t(text), decimals, self.f(key)));
-    }
-
     /// The parameters the reference layout did not show.
     pub fn rest(&self) -> Vec<&'static Param> {
         self.params.iter().filter(|p| !self.shown.contains(&p.key)).collect()
     }
 }
 
+/// The buttons of a tool in the order every window has: Reset and what belongs to the values on
+/// the left, then on the right Close and, last, the button that does the work.
+pub fn arranged(row: &[Btn]) -> Vec<Btn> {
+    let runs = |b: &Btn| matches!(b, Btn::Apply(_) | Btn::Run(_) | Btn::RunBold(_));
+    let dismiss = [Btn::Cancel, Btn::Close].into_iter().find(|b| row.contains(b));
+    let work: Vec<Btn> = if row.iter().any(runs) {
+        row.iter().copied().filter(runs).collect()
+    } else {
+        // the actions after Close do the work of a window without Apply
+        let after = row.iter().rposition(|b| matches!(b, Btn::Cancel | Btn::Close)).map_or(row.len(), |i| i + 1);
+        row[after..].iter().copied().filter(|b| matches!(b, Btn::Action(..))).collect()
+    };
+    let on_the_right = |b: &Btn| matches!(b, Btn::Stretch | Btn::Cancel | Btn::Close | Btn::Idle(_)) || work.contains(b);
+    let first = [Btn::Reset, Btn::PreviewCheck];
+    let mut out: Vec<Btn> = first.into_iter().filter(|b| row.contains(b)).collect();
+    out.extend(row.iter().filter(|b| !first.contains(b) && !on_the_right(b)));
+    out.push(Btn::Stretch);
+    out.extend(row.iter().filter(|b| matches!(b, Btn::Idle(_))));
+    out.extend(dismiss);
+    out.extend(work);
+    out
+}
+
 impl Form<'_> {
-    /// The button row of a dialog, laid out as its `QHBoxLayout`: without a stretch the push
-    /// buttons share the width of the row (a `QPushButton` grows), with stretches they keep
-    /// their size and the stretches share the room left. The row may also hold the Preview box,
-    /// a checkbox of a parameter and a Preview push button.
+    /// The button row of a dialog, in the order of [`arranged`]: the push buttons keep their size and
+    /// the stretch takes the room left. The row may also hold the Preview box and a checkbox of a
+    /// parameter.
     pub fn buttons(&mut self, ui: &mut Ui, row: &[Btn], apply_enabled: bool) -> Clicked {
+        const WIDTH: f32 = 75.0;
         let mut c = Clicked::default();
-        let is_button = |b: &Btn| {
-            matches!(
-                b,
-                Btn::Reset
-                    | Btn::Cancel
-                    | Btn::Close
-                    | Btn::Apply(_)
-                    | Btn::ApplyGreen
-                    | Btn::Run(_)
-                    | Btn::RunWide(_)
-                    | Btn::RunBold(_)
-                    | Btn::Idle(_)
-                    | Btn::Exec(..)
-                    | Btn::Action(..)
-                    | Btn::PreviewButton
-            )
+        let mut row = arranged(row);
+        row.retain(|b| !matches!(b, Btn::Action(_, a) if self.hidden.contains(a)));
+        let renamed = self.renamed.clone();
+        let running = self.running;
+        let label_of = |b: &Btn| -> Option<&'static str> {
+            match b {
+                Btn::Reset => Some("Reset"),
+                Btn::Cancel if running => Some("Cancel"),
+                Btn::Action(t, a) => Some(renamed.iter().find(|r| r.0 == *a).map_or(*t, |r| r.1)),
+                Btn::Cancel | Btn::Close => Some("Close"),
+                Btn::Apply(_) => Some("Apply"),
+                Btn::Run(t) | Btn::RunBold(t) | Btn::Idle(t) | Btn::Exec(t, _) => Some(t),
+                _ => None,
+            }
         };
-        let stretches = row.iter().filter(|b| **b == Btn::Stretch).count();
-        let n_buttons = row.iter().filter(|b| is_button(b)).count().max(1) as f32;
-        let fixed = row.iter().find_map(|b| if let Btn::Width(w) = b { Some(*w) } else { None });
         qt::row(ui, |ui| {
-            // Measure the widths of the elements that are not stretches, then share the rest.
             // The row ends on the visible edge of the window (its clip less the margin of the
             // content), even when a wide row above has stretched the room of the layout.
             let avail = ui.available_width().min(ui.clip_rect().right() - 8.0 - ui.cursor().min.x).max(60.0);
@@ -368,56 +400,22 @@ impl Form<'_> {
             let font = egui::TextStyle::Button.resolve(ui.style());
             let painter = ui.painter().clone();
             let text_w = |t: &str| painter.layout_no_wrap(crate::l10n::t(t).to_string(), font.clone(), egui::Color32::WHITE).size().x;
-            let others: f32 = row
+            let used: f32 = row
                 .iter()
                 .map(|b| match b {
                     Btn::PreviewCheck => text_w("Preview") + 24.0,
                     Btn::Check(t, _) => text_w(t) + 24.0,
-                    _ => 0.0,
+                    _ => label_of(b).map_or(0.0, |t| (text_w(t) + pad).max(WIDTH)),
                 })
                 .sum();
-            let items = row.iter().filter(|b| !matches!(b, Btn::Stretch | Btn::Width(_))).count() as f32;
-            let spacing = qt::SPACING * (items - 1.0).max(0.0);
-            let btn_w = match fixed {
-                Some(w) => w,
-                None if stretches == 0 => ((avail - others - spacing) / n_buttons).max(60.0),
-                None => 75.0,
-            };
-            let used = btn_w * if row.iter().any(is_button) { n_buttons } else { 0.0 } + others + spacing;
-            // The expanding button takes what the fixed ones leave.
-            let n_wide = row.iter().filter(|b| matches!(b, Btn::RunWide(_))).count() as f32;
-            let btn_w = if n_wide > 0.0 { fixed.unwrap_or(75.0) } else { btn_w };
-            let wide_w = if n_wide > 0.0 { ((avail - others - spacing - btn_w * (n_buttons - n_wide)) / n_wide).max(75.0) } else { btn_w };
-            let label_of = |b: &Btn| -> Option<&'static str> {
-                match b {
-                    Btn::Reset => Some("Reset"),
-                    Btn::Cancel => Some("Cancel"),
-                    Btn::Close => Some("Close"),
-                    Btn::Apply(_) | Btn::ApplyGreen => Some("Apply"),
-                    Btn::PreviewButton => Some("Preview"),
-                    Btn::Run(t) | Btn::RunWide(t) | Btn::RunBold(t) | Btn::Idle(t) | Btn::Exec(t, _) | Btn::Action(t, _) => Some(t),
-                    _ => None,
-                }
-            };
-            // A button with a longer text than the common width takes what its text needs.
-            let label_w = |b: &Btn| match b {
-                Btn::RunWide(_) => 0.0,
-                _ => label_of(b).map_or(0.0, |t| (text_w(t) + pad - btn_w).max(0.0)),
-            };
-            let used = used + row.iter().map(label_w).sum::<f32>();
-            let gap = if stretches > 0 { ((avail - used) / stretches as f32 - qt::SPACING).max(0.0) } else { 0.0 };
-            // Without a stretch the push buttons share the row as a `QHBoxLayout` shares it: each one
-            // its size hint, plus an equal part of what is left.
-            let shared = stretches == 0 && fixed.is_none() && n_wide == 0.0;
-            let hints: f32 = row.iter().filter_map(label_of).map(|t| text_w(t) + pad).sum();
-            let share_extra = ((avail - others - spacing - hints) / n_buttons).max(0.0);
-            for b in row {
-                let (name, text, _default) = match b {
+            let spacing = qt::SPACING * (row.len() as f32 - 1.0);
+            let gap = (avail - used - spacing).max(0.0);
+            for b in &row {
+                let (name, _default) = match b {
                     Btn::Stretch => {
                         ui.add_space(gap);
                         continue;
                     }
-                    Btn::Width(_) => continue,
                     Btn::PreviewCheck => {
                         self.preview_check(ui);
                         continue;
@@ -426,41 +424,46 @@ impl Form<'_> {
                         self.check(ui, t, key);
                         continue;
                     }
-                    Btn::PreviewButton => ("previewbtn", "Preview", false),
-                    Btn::Reset => ("reset", "Reset", false),
-                    Btn::Cancel => ("cancel", "Cancel", false),
-                    Btn::Close => ("cancel", "Close", false),
-                    Btn::Apply(d) => ("apply", "Apply", *d),
-                    Btn::Run(t) | Btn::RunWide(t) | Btn::RunBold(t) => ("apply", *t, false),
-                    Btn::Idle(t) => ("idle", *t, false),
-                    Btn::ApplyGreen => ("apply", "Apply", false),
-                    Btn::Exec(t, _) => ("exec", *t, false),
-                    Btn::Action(t, a) => (*a, *t, false),
+                    Btn::Reset => ("reset", false),
+                    Btn::Cancel | Btn::Close => ("cancel", false),
+                    Btn::Apply(d) => ("apply", *d),
+                    Btn::Run(_) | Btn::RunBold(_) => ("apply", false),
+                    Btn::Idle(_) => ("idle", false),
+                    Btn::Exec(..) => ("exec", false),
+                    Btn::Action(_, a) => (*a, false),
                 };
+                let text = label_of(b).unwrap_or_default();
+                let runs = matches!(b, Btn::Apply(_) | Btn::Run(_) | Btn::RunBold(_));
                 let enabled = !self.disabled.contains(&name)
-                    && (!matches!(b, Btn::Apply(_) | Btn::ApplyGreen | Btn::Run(_) | Btn::RunWide(_) | Btn::RunBold(_)) || apply_enabled)
+                    && (!runs || apply_enabled)
                     && (!matches!(b, Btn::Idle(_)) || (self.running && !astrot_core::stop::requested()));
-                let w = if matches!(b, Btn::RunWide(_)) { wide_w } else { btn_w };
-                let w = if shared { text_w(text) + pad + share_extra } else { w.max(text_w(text) + pad) };
                 let label = egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE);
                 let label = if matches!(b, Btn::RunBold(_)) { label.strong() } else { label };
-                let button = egui::Button::new(label).min_size(egui::vec2(w, qt::ROW_H));
+                let button = egui::Button::new(label).min_size(egui::vec2((text_w(text) + pad).max(WIDTH), qt::ROW_H));
                 let r = ui.add_enabled(enabled, button);
+                let r = match name {
+                    "align_preview" => r.on_hover_text(crate::l10n::t(
+                        "Shows the corners of the image before and after the alignment. The image does not change until you press Align",
+                    )),
+                    "align_run" => r.on_hover_text(crate::l10n::t("Writes the alignment into the image, with the moves made by hand")),
+                    "refresh_align" => r.on_hover_text(crate::l10n::t("Reads the list of the open images again")),
+                    _ => r,
+                };
                 match b {
                     Btn::Reset => c.reset = r.clicked(),
                     Btn::Idle(_) => c.stop = r.clicked(),
                     Btn::Cancel if self.running => c.stop = r.clicked(),
                     Btn::Cancel | Btn::Close => c.close = r.clicked(),
-                    Btn::Apply(_) | Btn::ApplyGreen | Btn::Run(_) | Btn::RunWide(_) | Btn::RunBold(_) => c.apply = r.clicked(),
+                    Btn::Apply(_) | Btn::Run(_) | Btn::RunBold(_) => c.apply = r.clicked(),
                     Btn::Exec(_, line) if r.clicked() => c.exec = Some(line),
                     Btn::Action(_, a) if r.clicked() => c.action = Some(a),
-                    Btn::PreviewButton if r.clicked() => {
-                        self.preview = true;
-                        self.changed = true;
-                    }
                     _ => {}
                 }
                 c.rects.push((name, r.rect));
+                // the last button of the row, on the right, is the one of the Enter key
+                if enabled && (runs || matches!(b, Btn::Action(..))) && row.last() == Some(b) {
+                    c.main = Some(name);
+                }
             }
         });
         c
@@ -487,18 +490,15 @@ impl Form<'_> {
         });
     }
 
-    /// `addRow(label, spin)` of a `QFormLayout` (the spin box keeps its size hint).
+    /// The same in a column of labels `label_w` wide.
     pub fn form_spin(&mut self, ui: &mut Ui, label_w: f32, label: &str, key: &'static str) {
-        self.form_row(ui, label_w, label, |f, ui| f.spin(ui, key, 90.0));
+        self.form_row(ui, label_w, label, |f, ui| f.value_field(ui, key, ""));
     }
 
-    /// Two numbers on one row, each in a half of the width: `label_w` is the wider label of both
-    /// columns.
+    /// Two numbers, one under the other.
     pub fn form_pair(&mut self, ui: &mut Ui, label_w: f32, a: (&str, &'static str), b: (&str, &'static str)) {
-        ui.columns(2, |cols| {
-            self.form_spin(&mut cols[0], label_w, a.0, a.1);
-            self.form_spin(&mut cols[1], label_w, b.0, b.1);
-        });
+        self.form_spin(ui, label_w, a.0, a.1);
+        self.form_spin(ui, label_w, b.0, b.1);
     }
 
     /// `addRow(label, combo)` of a `QFormLayout` (the combo takes the field column).
@@ -543,35 +543,6 @@ impl Form<'_> {
             self.set(key, json!(on));
         }
     }
-
-    /// A row of a `QGridLayout` of sliders: the label column, the slider, then the value in a
-    /// 40 px label (`format` turns the value into its text).
-    pub fn grid_slider(&mut self, ui: &mut Ui, label_w: f32, label: &str, key: &'static str, format: fn(f64) -> String) {
-        qt::row(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, qt::ROW_H), egui::Sense::hover());
-            // translated once: the column was measured on this text
-            let label = crate::l10n::t(label);
-            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), egui::Color32::WHITE);
-            let text = format(self.f(key));
-            // the value column is as wide as the longest value of the range ("360 deg"), so the
-            // sliders of the rows stay aligned and no value is cut
-            let (min, max, ..) = self.numeric(key);
-            let font = egui::FontId::proportional(13.0);
-            let width = |s: String| ui.painter().layout_no_wrap(s, font.clone(), egui::Color32::WHITE).size().x;
-            let value_w = width(format(min)).max(width(format(max))).max(34.0) + 6.0;
-            qt::right(ui, |ui| {
-                let (vr, _) = ui.allocate_exact_size(egui::vec2(value_w, qt::ROW_H), egui::Sense::hover());
-                ui.painter().text(
-                    vr.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    text,
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
-                );
-                self.slider(ui, key);
-            });
-        });
-    }
 }
 
 /// The layout of a reference dialog: its rows, then its button row.
@@ -600,7 +571,7 @@ pub type Body = fn(&mut Form, &mut Ui, &DialogCtx);
 /// One entry of [`layout_for`].
 type Entry = (&'static str, [f32; 2], bool, fn(&mut Form, &mut Ui, &DialogCtx), &'static [Btn]);
 
-use Btn::{Apply, Cancel, Close, PreviewButton, PreviewCheck, Reset, Stretch, Width};
+use Btn::{Apply, Cancel, Close, PreviewCheck, Reset, Stretch};
 
 /// `Reset | stretch | Cancel | Apply (default)`.
 const RESET_CANCEL_APPLY: &[Btn] = &[Reset, Stretch, Cancel, Apply(true)];
@@ -703,7 +674,7 @@ pub fn lists_spcc(command: &str) -> bool {
 
 /// The dialogs that report the plate solution of their image.
 pub fn reads_wcs(command: &str) -> bool {
-    matches!(command, "pcc")
+    matches!(command, "pcc" | "nbextract")
 }
 
 /// The dialogs that draw the histogram of their image.
@@ -720,9 +691,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "binning" => ("Image Binning", [206.0, 116.0], false, binning, CLOSE_APPLY_WIDE),
         "resample" => ("Image Upscale", [366.0, 156.0], false, upscale, CLOSE_APPLY_WIDE),
         "star_stretch" => ("Star Stretch", [456.0, 236.0], true, star_stretch, RESET_CANCEL_APPLY),
-        "stat_stretch" => {
-            ("Statistical Stretch", [500.0, 550.0], false, stat_stretch, &[Width(100.0), PreviewButton, Stretch, Cancel, Apply(true)])
-        }
+        "stat_stretch" => ("Statistical Stretch", [500.0, 550.0], true, stat_stretch, &[PreviewCheck, Reset, Stretch, Cancel, Apply(true)]),
         "planet_wavelets" => ("Planetary Wavelets", [470.0, 680.0], false, planet_wavelets, RESET_CANCEL_APPLY),
         "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "saturation" => ("Color Saturation", [546.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
@@ -775,7 +744,13 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             [436.0, 480.0],
             false,
             align_channels_dialog,
-            &[Btn::Action("Refresh List", "refresh_align"), Stretch, Close, Btn::Action("Align", "align_run")],
+            &[
+                Btn::Action("Refresh List", "refresh_align"),
+                Stretch,
+                Close,
+                Btn::Action("Show Preview", "align_preview"),
+                Btn::Action("Align", "align_run"),
+            ],
         ),
         "continuum_subtract" => (
             "Continuum Subtraction",
@@ -787,12 +762,12 @@ pub fn layout_for(command: &str) -> Option<Layout> {
                 Btn::Action("Refresh", "refresh_continuum"),
                 Stretch,
                 Close,
-                Btn::Action("Execute", "continuum_run"),
+                Btn::Action("Apply", "continuum_run"),
             ],
         ),
         "perfectpalette" => ("Perfect Palette Picker", [1006.0, 686.0], false, perfect_palette_picker, &[]),
         "astrospike" => ("AstroSpike", [1306.0, 736.0], false, astrospike, &[]),
-        "raw_editor" => ("RawEditor (Light and Color)", [1206.0, 786.0], false, raw_editor, &[Stretch, Cancel, Btn::ApplyGreen]),
+        "raw_editor" => ("RawEditor (Light and Color)", [1206.0, 786.0], false, raw_editor, &[Stretch, Cancel, Apply(false)]),
         "blink_comparator" => ("Blink Comparator", [906.0, 636.0], false, blink_comparator, &[]),
         // `setMinimumWidth(400)`: the rows of the translations need a little more.
         "annotate" => ("Annotation Tool", [540.0, 436.0], false, annotate, &[]),
@@ -854,7 +829,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "planetproj" => ("Planet Projection", [1156.0, 640.0], false, rows_and_preview, &[]),
         "veralux_curves" => ("VeraLux Curves", [650.0, 660.0], true, veralux_curves, &[Reset, PreviewCheck, Stretch, Cancel, Apply(false)]),
         "solar_process" => ("Solar Post-Processing", [1300.0, 820.0], false, solar_process_dialog, &[]),
-        "pcc" => ("Photometric Color Calibration", [480.0, 380.0], false, pcc, &[Cancel, Btn::RunWide("Run PCC")]),
+        "pcc" => ("Photometric Color Calibration", [480.0, 380.0], false, pcc, &[Stretch, Cancel, Apply(false)]),
         "denoise" => ("Denoise", [420.0, 330.0], false, denoise, &[Stretch, Close, Apply(false)]),
         // HeaderEditorDialog: 700 x 600, the Add/Update row, the table of the cards and its buttons.
         "header_edit" => (
@@ -865,8 +840,8 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             &[
                 Btn::Action("Delete Selected", "hdr_delete"),
                 Btn::Action("Import...", "hdr_import"),
-                Btn::Action("Save Changes", "hdr_save"),
                 Close,
+                Btn::Action("Save Changes", "hdr_save"),
             ],
         ),
         // ColorProfileDialog: 450 x 350, Apply and Cancel.
@@ -877,19 +852,19 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         // PCCDistributionDialog: 800 x 400, the two scatter plots paint the whole window.
         "pcc_distribution" => ("PCC Distribution", [806.0, 436.0], false, pcc_distribution, &[]),
         "debayer" => ("Debayer", [356.0, 236.0], false, debayer, &[Stretch, Cancel, Apply(false)]),
-        "ghs" => ("Generalized Hyperbolic Stretch", [450.0, 650.0], true, ghs, &[PreviewCheck, Reset, Stretch, Btn::ApplyGreen]),
+        "ghs" => ("Generalized Hyperbolic Stretch", [450.0, 650.0], true, ghs, &[PreviewCheck, Reset, Stretch, Cancel, Apply(false)]),
         "mtf" => ("Histogram Stretch", [520.0, 600.0], true, histogram, &[PreviewCheck, Reset, Stretch, Cancel, Apply(false)]),
         "curves" => ("Curves Transformation", [650.0, 500.0], true, curves, &[Reset, PreviewCheck, Stretch, Cancel, Apply(false)]),
-        "graxpert" => ("GraXpert", [356.0, 286.0], false, graxpert, &[Stretch, Cancel, Btn::Run("OK")]),
-        "cosmic_clarity" => ("Cosmic Clarity", [506.0, 536.0], false, cosmic_clarity, &[Stretch, Cancel, Btn::Run("OK")]),
-        "starnet" => ("Remove Stars (StarNet)", [406.0, 212.0], false, starnet, &[Stretch, Close, Btn::Run("Run")]),
-        "rar" => ("Aberration Remover", [406.0, 336.0], false, rar, &[Stretch, Close, Btn::Run("Run")]),
+        "graxpert" => ("GraXpert", [356.0, 286.0], false, graxpert, &[Stretch, Cancel, Apply(false)]),
+        "cosmic_clarity" => ("Cosmic Clarity", [506.0, 536.0], false, cosmic_clarity, &[Stretch, Cancel, Apply(false)]),
+        "starnet" => ("Remove Stars (StarNet)", [406.0, 212.0], false, starnet, &[Stretch, Close, Apply(false)]),
+        "rar" => ("Aberration Remover", [406.0, 336.0], false, rar, &[Stretch, Close, Apply(false)]),
         "cbe" => (
             "Catalog Background Extraction",
             [420.0, 200.0],
             false,
             cbe,
-            &[Btn::Exec("Clear Cache", "hips_clear_cache"), Stretch, Cancel, Close, Apply(false)],
+            &[Btn::Exec("Clear Cache", "hips_clear_cache"), Stretch, Cancel, Apply(false)],
         ),
         _ => return None,
     };
@@ -966,9 +941,7 @@ fn clip_line(ui: &mut Ui, clip: Option<(f64, f64)>) {
 fn arcsinh(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 10.0;
     f.label_spin(ui, "Stretch factor:", "beta");
-    f.slider(ui, "beta");
     f.label_spin(ui, "Black Point:", "offset");
-    f.slider(ui, "offset");
     clip_line(ui, ctx.clip);
     f.check(ui, "Human-weighted luminance", "human_luminance");
     f.preview_check(ui);
@@ -1161,10 +1134,10 @@ fn denoise(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let da3d = f.b("da3d");
     let sos = f.f("sos");
     qt::group(ui, crate::l10n::t("NL-Bayes"), |ui| {
-        f.label_slider_spin(ui, "Modulation:", "modulation");
+        f.label_spin(ui, "Modulation:", "modulation");
         ui.add_enabled_ui(!vst, |ui| {
             f.label_spin(ui, "SOS iterations:", "sos");
-            f.label_slider_spin(ui, "Rho:", "rho");
+            f.label_spin(ui, "Rho:", "rho");
         });
     });
     qt::group(ui, crate::l10n::t("Options"), |ui| {
@@ -1224,12 +1197,10 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let lw = Form::form_width(ui, &["Regularization (alpha):", "Split Bregman iterations:", "PSF Source:"]);
     if tab == 0 {
         qt::group(ui, crate::l10n::t("Convolution"), |ui| {
-            ui.columns(2, |c| {
-                raw_spin(f, &mut c[0], lw, "Radius:", "cv_radius", (0.1, 200.0), 1, 0.1, 5.0);
-                raw_spin(f, &mut c[1], lw, "Kurtosis (σ):", "cv_kurtosis", (0.1, 10.0), 1, 0.1, 2.0);
-                raw_spin(f, &mut c[0], lw, "Aspect Ratio:", "cv_aspect", (0.1, 10.0), 1, 0.1, 1.0);
-                raw_spin(f, &mut c[1], lw, "Rotation:", "cv_rotation", (0.0, 360.0), 0, 1.0, 0.0);
-            });
+            raw_spin(f, ui, lw, "Radius:", "cv_radius", (0.1, 200.0), 1, 0.1, 5.0);
+            raw_spin(f, ui, lw, "Kurtosis (σ):", "cv_kurtosis", (0.1, 10.0), 1, 0.1, 2.0);
+            raw_spin(f, ui, lw, "Aspect Ratio:", "cv_aspect", (0.1, 10.0), 1, 0.1, 1.0);
+            raw_spin(f, ui, lw, "Rotation:", "cv_rotation", (0.0, 360.0), 0, 1.0, 0.0);
         });
         strength_row(f, ui, lw);
         return;
@@ -1285,10 +1256,8 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         f.set(k, json!(0));
                     }
                 }
-                ui.columns(2, |c| {
-                    raw_spin(f, &mut c[0], lw, "Center X:", "ls_cx", (0.0, w as f64), 1, 1.0, w as f64 / 2.0);
-                    raw_spin(f, &mut c[1], lw, "Center Y:", "ls_cy", (0.0, h as f64), 1, 1.0, h as f64 / 2.0);
-                });
+                raw_spin(f, ui, lw, "Center X:", "ls_cx", (0.0, w as f64), 1, 1.0, w as f64 / 2.0);
+                raw_spin(f, ui, lw, "Center Y:", "ls_cy", (0.0, h as f64), 1, 1.0, h as f64 / 2.0);
                 ui.label(
                     egui::RichText::new(crate::l10n::t("Shift + click on the image, or draw a rectangle, to set the centre."))
                         .color(egui::Color32::GRAY),
@@ -1300,10 +1269,8 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             _ => {
                 f.form_combo(ui, lw, "Regularization:", "reg");
                 f.form_pair(ui, lw, ("Iterations:", "iters"), ("Regularization (alpha):", "alpha"));
-                ui.columns(2, |c| {
-                    f.form_spin(&mut c[0], lw, "Gradient step:", "gdstep");
-                    qt::row(&mut c[1], |ui| f.check(ui, "Multiplicative form", "mul"));
-                });
+                f.form_spin(ui, lw, "Gradient step:", "gdstep");
+                f.check(ui, "Multiplicative form", "mul");
             }
         }
     });
@@ -1312,10 +1279,7 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 
 /// The Strength of the window, shared by its tabs.
 fn strength_row(f: &mut Form, ui: &mut Ui, lw: f32) {
-    f.form_row(ui, lw, "Strength:", |f, ui| {
-        f.spin(ui, "strength", 70.0);
-        f.slider(ui, "strength");
-    });
+    f.form_spin(ui, lw, "Strength:", "strength");
 }
 
 /// A slider and its number, for a value that lives in the window under its own name.
@@ -1331,16 +1295,7 @@ fn raw_slider(f: &mut Form, ui: &mut Ui, lw: f32, label: &str, key: &'static str
 fn value_slider(f: &mut Form, ui: &mut Ui, lw: f32, label: &str, v: &mut f64, (min, max): (f64, f64), decimals: usize) -> bool {
     let step = 10f64.powi(-(decimals as i32));
     let mut changed = false;
-    f.form_row(ui, lw, label, |_, ui| {
-        qt::right(ui, |ui| {
-            changed |= qt::spin(ui, v, min, max, decimals, step, 70.0).changed();
-            let mut moved = *v;
-            if qt::slider(ui, &mut moved, min, max).changed() {
-                *v = ((moved / step).round() * step).clamp(min, max);
-                changed = true;
-            }
-        });
-    });
+    f.form_row(ui, lw, label, |_, ui| changed = qt::value_slider(ui, v, (min, max, decimals, step), ""));
     changed
 }
 
@@ -1365,7 +1320,7 @@ fn raw_spin(
 ) {
     f.form_row(ui, lw, label, |f, ui| {
         let mut v = f.values.get(key).and_then(Value::as_f64).unwrap_or(default);
-        if qt::spin(ui, &mut v, range.0, range.1, decimals, step, 90.0).changed() {
+        if qt::value_slider(ui, &mut v, (range.0, range.1, decimals, step), "") {
             f.set(key, if decimals == 0 { json!(v.round() as i64) } else { json!(v) });
         }
     });
@@ -1526,7 +1481,6 @@ fn pcc_distribution(f: &mut Form, _: &mut Ui, _: &DialogCtx) {
 /// (0.1 degree steps), the "Aspect Ratio:" combo; the rectangle is drawn on the image.
 fn crop_rotate(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     f.label_spin(ui, "Rotation (deg):", "angle");
-    f.slider(ui, "angle");
     f.label_combo(ui, "Aspect Ratio:", "aspect", None, false);
     // The box is drawn on the image (`ImageViewer` crop mode): its numbers are not rows of
     // the dialog, which holds only the rotation and the ratio.
@@ -1538,14 +1492,14 @@ fn crop_rotate(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 /// `SCNRDialog` (350x160): "Protection Method:" combo, "Amount:" slider and spin box.
 fn scnr(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     f.label_combo(ui, "Protection Method:", "method", None, false);
-    f.label_slider_spin(ui, "Amount:", "amount");
+    f.label_spin(ui, "Amount:", "amount");
 }
 
 /// `MagentaCorrectionDialog` (380x180): "Amount (Mod B):" and "Luma Threshold:" sliders
 /// with their spin boxes.
 fn magenta(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    f.label_slider_spin(ui, "Amount (Mod B):", "amount");
-    f.label_slider_spin(ui, "Luma Threshold:", "threshold");
+    f.label_spin(ui, "Amount (Mod B):", "amount");
+    f.label_spin(ui, "Luma Threshold:", "threshold");
     f.check(ui, "Restrict to Stars (Star Mask)", "starmask");
 }
 
@@ -1587,21 +1541,19 @@ fn upscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// `StarStretchDialog` (450x200): the "Stretch Amount: 5.00" and "Color Boost: 1.00"
 /// labels each above its slider, then the SCNR box and Preview at the two ends of a row.
 fn star_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    f.value_label(ui, "Stretch Amount:", "amount", 2);
-    f.slider(ui, "amount");
-    f.value_label(ui, "Color Boost:", "boost", 2);
-    f.slider(ui, "boost");
+    let w = Form::form_width(ui, &["Stretch Amount:", "Color Boost:"]);
+    f.form_spin(ui, w, "Stretch Amount:", "amount");
+    f.form_spin(ui, w, "Color Boost:", "boost");
     f.check(ui, "Remove Green via SCNR (Optional)", "scnr");
     f.preview_check(ui);
 }
 
 impl Form<'_> {
-    /// `QHBoxLayout { QLabel, spin }` with the spin box taking the rest of the row.
+    /// `QHBoxLayout { QLabel, spin }` with the box on the right edge.
     pub fn label_spin_expand(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
         qt::row(ui, |ui| {
             qt::label(ui, label);
-            let w = ui.available_width();
-            self.spin(ui, key, w);
+            qt::right(ui, |ui| self.spin(ui, key, 90.0));
         });
     }
 }
@@ -1626,11 +1578,8 @@ fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         });
         qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
             ui.spacing_mut().item_spacing.y = qt::SPACING;
-            let w = Form::form_width(ui, &["Curve Strength:"]);
-            ui.columns(2, |cols| {
-                qt::row(&mut cols[0], |ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
-                f.form_spin(&mut cols[1], w, "Curve Strength:", "curves_boost");
-            });
+            f.check(ui, "Apply S-Curve Boost", "apply_curves");
+            f.label_spin(ui, "Curve Strength:", "curves_boost");
             ui.separator();
             f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
                 let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
@@ -1665,10 +1614,8 @@ fn saturation(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         return;
     }
     let w = Form::form_width(ui, &["Amount:", "BG Factor:", "Hue Presets:", "Hue Center:", "Hue Width:", "Hue Smooth:"]) + 4.0;
-    let two = |v: f64| format!("{v:.2}");
-    let deg = |v: f64| format!("{v:.0} deg");
-    f.grid_slider(ui, w, "Amount:", "amount", two);
-    f.grid_slider(ui, w, "BG Factor:", "bgfactor", two);
+    f.form_spin(ui, w, "Amount:", "amount");
+    f.form_spin(ui, w, "BG Factor:", "bgfactor");
     if mode == "Pipeline" {
         // The range of the hues: one of six bands, or the whole wheel.
         f.form_row(ui, model_w, "Hue range:", |f, ui| {
@@ -1707,9 +1654,9 @@ fn saturation(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             }
         }
     });
-    f.grid_slider(ui, w, "Hue Center:", "huecenter", deg);
-    f.grid_slider(ui, w, "Hue Width:", "huewidth", deg);
-    f.grid_slider(ui, w, "Hue Smooth:", "huesmooth", deg);
+    f.form_row(ui, w, "Hue Center:", |f, ui| f.value_field(ui, "huecenter", " deg"));
+    f.form_row(ui, w, "Hue Width:", |f, ui| f.value_field(ui, "huewidth", " deg"));
+    f.form_row(ui, w, "Hue Smooth:", |f, ui| f.value_field(ui, "huesmooth", " deg"));
 }
 
 /// The "by hue curve" model of Color Saturation: how much the saturation of each of the six colours
@@ -1800,9 +1747,7 @@ fn wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         f.form_row(ui, w, "Type:", |f, ui| {
             f.combo(ui, "type", None, 160.0);
         });
-        f.form_row(ui, w, "Nb of layers:", |f, ui| {
-            f.spin(ui, "layers", 70.0);
-        });
+        f.form_spin(ui, w, "Nb of layers:", "layers");
     });
     qt::group(ui, "Adjust", |ui| {
         let labels = ["Layer 1", "Layer 2", "Layer 3", "Layer 4", "Layer 5", "Layer 6"];
@@ -1814,12 +1759,14 @@ fn wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 continue;
             }
             f.form_row(ui, w, label, |f, ui| {
-                f.spin(ui, key, 80.0);
-                // The slider covers the useful gains, the spin box the whole range.
-                let mut v = f.f(key).min(10.0);
-                if qt::slider(ui, &mut v, 0.0, 10.0).changed() {
-                    f.set(key, json!((v * 100.0).round() / 100.0));
-                }
+                qt::right(ui, |ui| {
+                    f.spin(ui, key, 90.0);
+                    // The slider covers the useful gains, the spin box the whole range.
+                    let mut v = f.f(key).min(10.0);
+                    if qt::slider(ui, &mut v, 0.0, 10.0).changed() {
+                        f.set(key, json!((v * 100.0).round() / 100.0));
+                    }
+                });
             });
         }
     });
@@ -1831,28 +1778,8 @@ fn wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 fn temperature_tint(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 10.0;
     let w = Form::form_width(ui, &["Temperature:", "Tint:"]);
-    let fixed = |ui: &mut Ui, text: &str, width: f32| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(width, qt::ROW_H), egui::Sense::hover());
-        ui.painter().text(
-            r.left_center(),
-            egui::Align2::LEFT_CENTER,
-            crate::l10n::t(text),
-            egui::FontId::proportional(13.0),
-            egui::Color32::WHITE,
-        );
-    };
-    for (label, key) in [("Temperature:", "temperature"), ("Tint:", "tint")] {
-        qt::row(ui, |ui| {
-            fixed(ui, label, w);
-            fixed(ui, "-100", 30.0);
-            let value = format!("{:.0}", f.f(key));
-            qt::right(ui, |ui| {
-                fixed(ui, &value, 40.0);
-                fixed(ui, "100", 30.0);
-                f.slider(ui, key);
-            });
-        });
-    }
+    f.form_spin(ui, w, "Temperature:", "temperature");
+    f.form_spin(ui, w, "Tint:", "tint");
     f.check(ui, "Protect Shadows/Highlights", "protect");
 }
 
@@ -1906,11 +1833,14 @@ impl Form<'_> {
         self.mark(key);
         let options: Vec<(String, String)> = crate::parx::map_collect(views, |(id, t)| (id.to_string(), t.clone()));
         let mut current = self.values.get(key).and_then(Value::as_u64).map(|v| v.to_string()).unwrap_or_default();
-        if current.is_empty()
-            && let Some((first, _)) = options.first()
-        {
-            current = first.clone();
-            self.set(key, json!(first.parse::<u64>().unwrap_or(0)));
+        // nothing chosen yet, or an image the list does not offer: one closed meanwhile, or the one
+        // the tool works on where a second is asked for
+        if !options.iter().any(|(id, _)| *id == current) {
+            let first = options.first().map(|(id, _)| id.clone()).unwrap_or_default();
+            if first != current {
+                self.set(key, first.parse::<u64>().map_or(Value::Null, |id| json!(id)));
+            }
+            current = first;
         }
         let (selected, response) = qt::combo_fixed(ui, ("tstar.view", self.id, key), &mut current, &options, width);
         self.with_tooltip(response, key);
@@ -1974,11 +1904,7 @@ fn recombine_luminance(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     qt::row(ui, |ui| {
         qt::label(ui, "Blend:");
-        let pct = format!("{:.0}%", f.f("blend") * 100.0);
-        qt::right(ui, |ui| {
-            qt::label(ui, &pct);
-            f.slider(ui, "blend");
-        });
+        f.value_field(ui, "blend", "");
     });
 }
 
@@ -2021,20 +1947,23 @@ fn cbe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     if f.s("survey").is_empty() {
         f.file_field(ui, "reference");
     }
-    f.form_row(ui, w, "Smoothing Scale:", |f, ui| f.spin(ui, "smoothing", 90.0));
+    f.form_spin(ui, w, "Smoothing Scale:", "smoothing");
     f.check(ui, "Protect Stars", "protect_stars");
     f.check(ui, "Output Background Map", "gradient");
 }
 
 impl Form<'_> {
     /// A `QLineEdit` bound to the text `key`, the rest of the row wide.
+    /// An empty `hint` leaves the example of the row (`examples`).
     pub fn line_edit(&mut self, ui: &mut Ui, key: &'static str, width: f32, hint: &str) {
         self.mark(key);
+        let hint = match hint {
+            "" => crate::examples::of(&self.command, key).map(crate::examples::shown).unwrap_or_default(),
+            _ => crate::l10n::t(hint).to_string(),
+        };
         let mut text = self.s(key);
-        let r = ui.add_sized(
-            [width, qt::ROW_H],
-            egui::TextEdit::singleline(&mut text).hint_text(crate::l10n::t(hint)).margin(egui::Margin::symmetric(4, 3)),
-        );
+        let r =
+            ui.add_sized([width, qt::ROW_H], egui::TextEdit::singleline(&mut text).hint_text(hint).margin(egui::Margin::symmetric(4, 3)));
         let r = self.with_tooltip(r, key);
         if r.changed() {
             self.set(key, json!(text));
@@ -2061,12 +1990,6 @@ impl Form<'_> {
             self.set(key, json!(on));
         }
     }
-
-    /// A slider with its value in the label above it ("Stellar Amount: 0.50").
-    pub fn labelled_slider(&mut self, ui: &mut Ui, text: &str, key: &'static str, decimals: usize) {
-        self.value_label(ui, text, key, decimals);
-        self.slider(ui, key);
-    }
 }
 
 /// `GraXpertDialog` (350x250): the "Operation" group (Background Extraction or Denoise),
@@ -2082,7 +2005,7 @@ fn graxpert(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let key = if denoise { "strength" } else { "smoothing" };
     f.mark("smoothing");
     f.mark("strength");
-    f.form_row(ui, w, "Smoothing/Strength:", |f, ui| f.spin(ui, key, 90.0));
+    f.form_spin(ui, w, "Smoothing/Strength:", key);
     ui.add_enabled_ui(denoise, |ui| f.form_combo(ui, w, "AI Model:", "ai_version"));
     f.check(ui, "Use GPU Acceleration", "gpu");
 }
@@ -2108,13 +2031,13 @@ fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 ui.add_space(12.0);
                 f.check(ui, "Auto Detect PSF", "autopsf");
             });
-            f.labelled_slider(ui, "Non-Stellar PSF:", "psf", 1);
-            f.labelled_slider(ui, "Stellar Amount:", "stellar", 2);
-            f.labelled_slider(ui, "Non-Stellar Amount:", "nonstellar", 2);
+            f.label_spin(ui, "Non-Stellar PSF:", "psf");
+            f.label_spin(ui, "Stellar Amount:", "stellar");
+            f.label_spin(ui, "Non-Stellar Amount:", "nonstellar");
         }
         if denoise {
-            f.labelled_slider(ui, "Luminance Denoise:", "luma", 2);
-            f.labelled_slider(ui, "Color Denoise:", "color", 2);
+            f.label_spin(ui, "Luminance Denoise:", "luma");
+            f.label_spin(ui, "Color Denoise:", "color");
             f.form_combo(ui, w, "Denoise Mode:", "denoisemode");
             f.form_row(ui, w, "", |f, ui| f.check(ui, "Process RGB Separately", "separate_denoise"));
         }
@@ -2124,7 +2047,7 @@ fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         if satellite {
             f.form_combo(ui, w, "Satellite Mode:", "satmode");
             f.form_row(ui, w, "", |f, ui| f.check(ui, "Clip Satellite Trail to 0.000", "sat_clip"));
-            f.labelled_slider(ui, "Clipping Sensitivity (lower = more aggressive):", "sat_sensitivity", 2);
+            f.label_spin(ui, "Clipping Sensitivity (lower = more aggressive):", "sat_sensitivity");
         }
         if darkstar {
             f.form_combo(ui, w, "Star Removal Mode:", "starmode");
@@ -2172,11 +2095,7 @@ fn starnet(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         f.check(ui, "Linear Data (Pre-stretch)", "linear");
         f.check(ui, "Generate Star Mask", "mask");
-        qt::row(ui, |ui| {
-            qt::label(ui, "Stride:");
-            let w = ui.available_width();
-            f.spin(ui, "stride", w);
-        });
+        f.label_spin(ui, "Stride:", "stride");
     });
 }
 
@@ -2192,14 +2111,8 @@ fn rar(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     });
     qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         let w = Form::form_width(ui, &["Patch Size:", "Overlap:", "Provider:"]);
-        f.form_row(ui, w, "Patch Size:", |f, ui| {
-            let fw = ui.available_width();
-            f.spin(ui, "patch", fw);
-        });
-        f.form_row(ui, w, "Overlap:", |f, ui| {
-            let fw = ui.available_width();
-            f.spin(ui, "overlap", fw);
-        });
+        f.form_spin(ui, w, "Patch Size:", "patch");
+        f.form_spin(ui, w, "Overlap:", "overlap");
         let labels: &[(&str, &str)] =
             &[("Auto", "Auto"), ("CPU", "CPU"), ("CUDA", "CUDA"), ("DirectML", "DirectML"), ("CoreML", "CoreML"), ("WebGPU", "WebGPU")];
         f.form_row(ui, w, "Provider:", |f, ui| {
@@ -2978,7 +2891,7 @@ fn draw_histogram_layers(ui: &Ui, rect: egui::Rect, l: HistLayers) {
 }
 
 /// `PCCDialog` ("Photometric Color Calibration", 400 x 150): the status line, "Background
-/// Neutralization" (checked), then Cancel and the expanding "Run PCC". The catalogue query and the
+/// Neutralization" (checked), then Close and Apply. The catalogue query and the
 /// photometry are the engine's (the engine); its other options follow in the extras group.
 fn pcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let status = match (ctx.target, ctx.wcs_center) {
@@ -3438,6 +3351,7 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.notes.push(("simbad", r.rect));
             // `onSearchSimbad`: nothing without a name.
             if r.clicked() && !name.trim().is_empty() {
+                name = astrot_core::names::object(&name);
                 f.log.push("Searching Simbad...".into());
                 f.action = Some("simbad");
                 f.arg = Some(name.trim().to_string());
@@ -3466,9 +3380,7 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     qt::row(ui, |ui| {
         qt::label(ui, "Search Radius (deg):");
-        let w = ui.available_width();
-        // `QLineEdit("3.0")`: a whole number keeps its decimal.
-        number_field(f, ui, "radius", "", w, |v| if v.fract() == 0.0 { format!("{v:.1}") } else { qnum(v) });
+        f.value_field(ui, "radius", "");
     });
     qt::group(ui, crate::l10n::t("Optical Settings"), |ui| {
         let lw = Form::form_width(ui, &["Focal Length (mm):", "Pixel Size (um):", "Pixel Scale (arcsec/px):"]);
@@ -3548,19 +3460,12 @@ fn abe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     // A patch has an odd side.
     f.ranges.push(("patch", 5.0, 151.0, 2.0));
     let lw = Form::form_width(ui, &["Degree:", "Samples:", "Downsample:", "Patch Size:", "RBF Smooth:"]);
-    // The fields reach the right edge of the window and the buttons share the bottom row.
-    let wide = |f: &mut Form, ui: &mut Ui, label: &str, key: &'static str| {
-        f.form_row(ui, lw, label, |f, ui| {
-            let w = ui.available_width();
-            f.spin(ui, key, w);
-        });
-    };
-    wide(f, ui, "Degree:", "degree");
-    wide(f, ui, "Samples:", "samples");
-    wide(f, ui, "Downsample:", "down");
-    wide(f, ui, "Patch Size:", "patch");
+    f.form_spin(ui, lw, "Degree:", "degree");
+    f.form_spin(ui, lw, "Samples:", "samples");
+    f.form_spin(ui, lw, "Downsample:", "down");
+    f.form_spin(ui, lw, "Patch Size:", "patch");
     f.check(ui, "Enable RBF", "rbf");
-    wide(f, ui, "RBF Smooth:", "smooth");
+    f.form_spin(ui, lw, "RBF Smooth:", "smooth");
     qt::row(ui, |ui| {
         let r = ui.scope(|ui| f.check(ui, "Normalize Background (Undo Color Calib)", "normalize")).response;
         r.on_hover_text(crate::l10n::t(
@@ -3606,13 +3511,7 @@ fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     wavescale_window(f, ui, ctx, ("HDR Controls", &rows), "luminance_mask", |f, ui| {
         qt::group(ui, crate::l10n::t("Opacity:"), |ui| {
             qt::row(ui, |ui| {
-                let pct = format!("{}%", (f.f("opacity") * 100.0).round() as i64);
-                let w = ui.available_width() - 36.0 - qt::SPACING;
-                ui.scope(|ui| {
-                    ui.set_width(w);
-                    f.slider(ui, "opacity");
-                });
-                qt::label(ui, &pct);
+                f.value_field(ui, "opacity", "");
             });
         });
     });
@@ -3661,7 +3560,7 @@ fn wavescale_window(
                 |ui| {
                     qt::group(ui, crate::l10n::t(title), |ui| {
                         for (label, key) in controls {
-                            f.label_slider_spin(ui, label, key);
+                            f.label_spin(ui, label, key);
                         }
                     });
                     qt::group(ui, crate::l10n::t("Mask Preview"), |ui| {
@@ -3835,23 +3734,14 @@ fn solar_steps(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     // --- normalisation ---
     f.group_check(ui, "Normalize brightness levels", "normalize", |f, ui| {
         let lw = Form::form_width(ui, &["Min:", "Max:"]);
-        f.form_row(ui, lw, "Min:", |f, ui| f.spin(ui, "norm_min", 90.0));
-        f.form_row(ui, lw, "Max:", |f, ui| f.spin(ui, "norm_max", 90.0));
+        f.form_spin(ui, lw, "Min:", "norm_min");
+        f.form_spin(ui, lw, "Max:", "norm_max");
     });
     // --- deconvolution ---
     qt::group(ui, crate::l10n::t("Lucy-Richardson Deconvolution"), |ui| {
         let lw = Form::form_width(ui, &["Sigma:", "Iterations:"]);
-        f.form_row(ui, lw, "Sigma:", |f, ui| {
-            f.spin(ui, "lr_sigma", 80.0);
-            ui.scope(|ui| {
-                ui.set_width(ui.available_width() - 8.0);
-                f.slider(ui, "lr_sigma");
-            });
-        });
-        f.form_row(ui, lw, "Iterations:", |f, ui| {
-            f.spin(ui, "lr_iters", 80.0);
-            qt::label(ui, if f.f("lr_iters") < 0.5 { "(off)" } else { "" });
-        });
+        f.form_spin(ui, lw, "Sigma:", "lr_sigma");
+        f.form_spin(ui, lw, "Iterations:", "lr_iters");
         f.check(ui, "Prevent ringing around overexposed areas", "deringing");
     });
     // --- unsharp masks ---
@@ -3904,7 +3794,7 @@ fn solar_steps(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         let lw = Form::form_width(ui, &labels);
         for &(label, k, min, max, decimals, step) in rows {
             f.form_row(ui, lw, label, |_, ui| {
-                if qt::spin(ui, &mut m[k], min, max, decimals, step, 90.0).changed() {
+                if qt::value_slider(ui, &mut m[k], (min, max, decimals, step), "") {
                     changed = true;
                 }
             });
@@ -4134,7 +4024,7 @@ fn solar_curve_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.check(ui, "Smooth", "smooth");
         ui.add_space(12.0);
         f.check(ui, "Gamma:", "gamma_mode");
-        ui.add_enabled_ui(f.b("gamma_mode"), |ui| f.spin(ui, "gamma", 80.0));
+        ui.add_enabled_ui(f.b("gamma_mode"), |ui| f.value_field(ui, "gamma", ""));
     });
     if f.b("gamma_mode") && pts.len() > 2 {
         qt::label(ui, "The gamma curve uses the first and the last point");
@@ -4167,55 +4057,11 @@ pub fn previews_inside(command: &str) -> bool {
     )
 }
 
-/// The buttons of a preview: "-", "+" and "Fit". The wheel, a drag and a double click do the same
-/// on the picture, as their tooltip says.
-fn zoom_buttons(f: &mut Form, ui: &mut Ui) {
-    let [out, inn, fit] = canvas_zoom_buttons(ui, f.id);
-    f.notes.extend([("zoom_out", out), ("zoom_in", inn), ("zoom_fit", fit)]);
-}
-
-/// The buttons of a canvas drawn with [`crate::viewzoom::canvas_view`], and their places.
-pub(crate) fn canvas_zoom_buttons(ui: &mut Ui, id: u64) -> [egui::Rect; 3] {
-    let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-    let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
-    let small = |ui: &mut Ui, text: &str, w: f32| {
-        ui.add(egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(w, qt::ROW_H)))
-            .on_hover_text(crate::l10n::t(ZOOM_HINT))
-    };
-    let (out, inn, fit) = (small(ui, "-", 30.0), small(ui, "+", 30.0), small(ui, "Fit", 40.0));
-    if out.clicked() {
-        ui.data_mut(|d| d.insert_temp(zoom_key, now * 0.8));
-    }
-    if inn.clicked() {
-        ui.data_mut(|d| d.insert_temp(zoom_key, now * 1.25));
-    }
-    if fit.clicked() {
-        ui.data_mut(|d| {
-            d.remove::<f32>(zoom_key);
-            d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-        });
-    }
-    [out.rect, inn.rect, fit.rect]
-}
-
-/// What the mouse does on a preview.
-const ZOOM_HINT: &str = "Zoom with the wheel, drag to pan, double-click to fit.";
-
-/// The zoom row under the preview of a dialog: the buttons and the zoom as `1.00x`.
+/// The zoom bar of a dialog, centred under its preview. The wheel, a drag and a double click do the
+/// same on the picture.
 fn zoom_row(f: &mut Form, ui: &mut Ui) {
-    qt::row(ui, |ui| {
-        qt::label(ui, "Zoom:");
-        zoom_buttons(f, ui);
-        let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", f.id)))).unwrap_or(1.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(60.0, qt::ROW_H), egui::Sense::hover());
-        ui.painter().text(
-            r.left_center(),
-            egui::Align2::LEFT_CENTER,
-            format!("{now:.2}x"),
-            egui::FontId::proportional(13.0),
-            egui::Color32::WHITE,
-        );
-    });
+    let [out, inn, fit, one] = crate::viewzoom::canvas_bar(ui, f.id);
+    f.notes.extend([("zoom_out", out), ("zoom_in", inn), ("zoom_fit", fit), ("zoom_1", one)]);
 }
 
 /// "Apply to:" of the dialogs that can write a new view (`m_applyTargetCombo`).
@@ -4299,14 +4145,25 @@ fn narrowband_extraction(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.spin(ui, "sigma", 70.0);
         });
         let w = ui.available_width();
-        let button = |ui: &mut Ui, text: &str, on: bool| {
+        let button = |ui: &mut Ui, text: &str, tip: &str, on: bool| {
             let b = egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE));
-            ui.add_enabled_ui(on, |ui| ui.add_sized([w, qt::ROW_H], b)).inner
+            ui.add_enabled_ui(on, |ui| ui.add_sized([w, qt::ROW_H], b)).inner.on_hover_text(crate::l10n::t(tip))
         };
-        if button(ui, "Step 1: Gaia Spectra of the Field...", true).clicked() {
-            f.action = Some("nb_library");
+        let ready = ctx.target.is_some() && !ctx.running;
+        // the stars are found by their coordinates: without a solution that is the first step
+        if ready && ctx.wcs_center.is_none() {
+            let tip = "The image has no astrometric solution: solve it with ASTAP, which works offline, or with the Gaia stars";
+            if button(ui, "Step 1: Plate Solve the Image...", tip, true).clicked() {
+                f.action = Some("nb_solve");
+            }
+        } else {
+            let tip = "Asks the online service for the Gaia spectra of the stars of the field and keeps them on this computer; Step 2 does it by itself when they are missing";
+            if button(ui, "Step 1: Download the Gaia Spectra of the Field", tip, ready).clicked() {
+                f.action = Some("nb_spectra");
+            }
         }
-        if button(ui, "Step 2: Calibrate Mixing Matrix", ctx.target.is_some()).clicked() {
+        let tip = "Compares the stars of the image with their Gaia spectra to find how much of each line every channel sees";
+        if button(ui, "Step 2: Calibrate Mixing Matrix", tip, ready).clicked() {
             f.action = Some("nb_calibrate");
         }
         let text = ui
@@ -4509,13 +4366,7 @@ fn morphology(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.combo(ui, "op", Some(ops), w);
         });
         for (label, key) in [("Kernel size:", "size"), ("Iterations:", "iterations")] {
-            f.form_row(ui, lw, label, |f, ui| {
-                ui.scope(|ui| {
-                    ui.set_width(ui.available_width() - 70.0 - qt::SPACING);
-                    f.slider(ui, key);
-                });
-                f.spin(ui, key, 70.0);
-            });
+            f.form_spin(ui, lw, label, key);
         }
         // `m_spinKernel`: an even size moves to the next odd one.
         let k = f.f("size").round() as i64;
@@ -4537,31 +4388,9 @@ fn morphology(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 fn clahe(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         let lw = Form::form_width(ui, &["Clip Limit:", "Grid Size:", "Opacity:"]);
-        let rows: [(&str, &'static str); 3] = [("Clip Limit:", "clip"), ("Grid Size:", "size"), ("Opacity:", "opacity")];
-        for (label, key) in rows {
-            let shown = match key {
-                "clip" => format!("{:.2}", f.f(key)),
-                "size" => {
-                    let n = f.f(key).round() as i64;
-                    format!("{n}x{n}")
-                }
-                _ => format!("{}%", f.f(key).round() as i64),
-            };
-            f.form_row(ui, lw, label, |f, ui| {
-                ui.scope(|ui| {
-                    ui.set_width(ui.available_width() - 40.0 - qt::SPACING);
-                    f.slider(ui, key);
-                });
-                let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, qt::ROW_H), egui::Sense::hover());
-                ui.painter().text(
-                    r.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    shown,
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
-                );
-            });
-        }
+        f.form_spin(ui, lw, "Clip Limit:", "clip");
+        f.form_spin(ui, lw, "Grid Size:", "size");
+        f.form_row(ui, lw, "Opacity:", |f, ui| f.value_field(ui, "opacity", "%"));
     });
     dialog_view(f, ui, ctx);
     zoom_row(f, ui);
@@ -4601,7 +4430,6 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 |ui| {
                     qt::group(ui, crate::l10n::t("Hue Selection"), |ui| {
                         let lw = Form::form_width(ui, &["Preset:", "Hue Start (deg):", "Smoothness (deg):", "Intensity:"]);
-                        let lw2 = Form::form_width(ui, &["Hue End (deg):", "Min Chroma:"]);
                         f.form_row(ui, lw, "Preset:", |f, ui| {
                             let w = ui.available_width() - 8.0;
                             let options: Vec<(String, String)> = HUE_PRESETS.iter().map(|(n, ..)| (n.to_string(), n.to_string())).collect();
@@ -4617,31 +4445,18 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 f.set("hueend", json!(b));
                             }
                         });
-                        let pair = |f: &mut Form, ui: &mut Ui, a: (&str, &'static str), b: (&str, &'static str)| {
-                            f.form_row(ui, lw, a.0, |f, ui| {
-                                let w = (ui.available_width() - lw2 - qt::SPACING) / 2.0;
-                                f.spin(ui, a.1, w.max(72.0));
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(lw2, qt::ROW_H), egui::Sense::hover());
-                                ui.painter().text(
-                                    r.left_center(),
-                                    egui::Align2::LEFT_CENTER,
-                                    crate::l10n::t(b.0),
-                                    egui::FontId::proportional(13.0),
-                                    egui::Color32::WHITE,
-                                );
-                                let w = ui.available_width() - 8.0;
-                                f.spin(ui, b.1, w.max(72.0));
-                            });
-                        };
-                        pair(f, ui, ("Hue Start (deg):", "huestart"), ("Hue End (deg):", "hueend"));
-                        pair(f, ui, ("Smoothness (deg):", "smoothness"), ("Min Chroma:", "minchroma"));
-                        f.form_row(ui, lw, "Intensity:", |f, ui| {
-                            let w = (ui.available_width() - lw2 - qt::SPACING) / 2.0;
-                            f.spin(ui, "intensity", w.max(72.0));
-                            ui.scope(|ui| {
-                                ui.set_width(lw2);
-                                f.check(ui, "Invert", "invert");
-                            });
+                        for (label, key) in [
+                            ("Hue Start (deg):", "huestart"),
+                            ("Hue End (deg):", "hueend"),
+                            ("Smoothness (deg):", "smoothness"),
+                            ("Min Chroma:", "minchroma"),
+                            ("Intensity:", "intensity"),
+                        ] {
+                            f.form_spin(ui, lw, label, key);
+                        }
+                        qt::row(ui, |ui| {
+                            f.check(ui, "Invert", "invert");
+                            ui.add_space(12.0);
                             f.check(ui, "Show Mask", "show_mask");
                         });
                     });
@@ -4649,7 +4464,7 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         qt::group(ui, title, |ui| {
                             let lw = Form::form_width(ui, &rows.map(|r| r.0));
                             for (label, key) in rows {
-                                f.form_row(ui, lw, label, |f, ui| f.slider(ui, key));
+                                f.form_spin(ui, lw, label, key);
                             }
                         });
                     };
@@ -4663,7 +4478,7 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     );
                 },
             );
-            let room = ui.available_height() - qt::ROW_H - qt::SPACING;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
@@ -4742,7 +4557,7 @@ fn rows_and_preview(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 }
             });
-            let room = ui.available_height() - qt::ROW_H - qt::SPACING;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
@@ -4895,37 +4710,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.set_width(left_w);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(left_w, h - qt::ROW_H - qt::SPACING), egui::Sense::hover());
             f.notes.push(("embedded_preview", rect));
-            let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-            let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
-            qt::row(ui, |ui| {
-                let buttons_w = 30.0 + 30.0 + 40.0 + 40.0 + 10.0 + 3.0 * qt::SPACING;
-                ui.add_space(((left_w - buttons_w) / 2.0).max(0.0));
-                let btn = |ui: &mut Ui, text: &str, w: f32| {
-                    ui.add(
-                        egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE))
-                            .min_size(egui::vec2(w, qt::ROW_H)),
-                    )
-                };
-                let (out, inn) = (btn(ui, "-", 30.0), btn(ui, "+", 30.0));
-                ui.add_space(10.0);
-                let (fit, one) = (btn(ui, "Fit", 40.0), btn(ui, "1:1", 40.0));
-                f.notes.extend([("zoom_out", out.rect), ("zoom_in", inn.rect), ("zoom_fit", fit.rect), ("zoom_1", one.rect)]);
-                if out.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now * 0.8));
-                }
-                if inn.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now * 1.25));
-                }
-                if fit.clicked() {
-                    ui.data_mut(|d| {
-                        d.remove::<f32>(zoom_key);
-                        d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-                    });
-                }
-                if one.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, 1.0_f32));
-                }
-            });
+            zoom_row(f, ui);
         });
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
@@ -4938,8 +4723,8 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 |ui| {
                     qt::group(ui, crate::l10n::t("Global"), |ui| {
                         let lw = Form::form_width(ui, &["Layers:", "Base sigma:", "Mode:", "Layer preview:"]);
-                        f.form_row(ui, lw, "Layers:", |f, ui| f.spin(ui, "layers", 90.0));
-                        f.form_row(ui, lw, "Base sigma:", |f, ui| f.spin(ui, "sigma", 90.0));
+                        f.form_spin(ui, lw, "Layers:", "layers");
+                        f.form_spin(ui, lw, "Base sigma:", "sigma");
                         let linked_key = egui::Id::unique(("tstar.ms.linked", id));
                         let mut linked = ui.data(|d| d.get_temp::<bool>(linked_key)).unwrap_or(true);
                         if qt::check(ui, &mut linked, "Linked RGB").changed() {
@@ -5100,7 +4885,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                 },
             );
-            let room = ui.available_height() - qt::ROW_H - qt::SPACING;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
@@ -5114,7 +4899,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 }
 
 /// `CorrectionBrushDialog` ("Correction Brush", 900 x 650): the brush canvas on the working
-/// copy, the zoom row (Zoom Out, Zoom In, Fit), "Controls" (Radius, Feather, Opacity, Method,
+/// copy, the zoom row, "Controls" (Radius, Feather, Opacity, Method,
 /// "Auto-stretch preview", "Target Median:", "Linked channels"), then Undo, Redo, Close and
 /// "Apply to Document". The engine's channel choice follows in the Controls.
 fn correction_brush(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
@@ -5127,40 +4912,11 @@ fn correction_brush(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let h = (ui.available_height() - controls_h - qt::SPACING - ctx.reserve).max(110.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
     f.notes.push(("brush_canvas", rect));
-    let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-    let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
-    qt::row(ui, |ui| {
-        let font = egui::FontId::proportional(13.0);
-        let w = |t: &str| {
-            ui.painter().layout_no_wrap(crate::l10n::t(t).to_string(), font.clone(), egui::Color32::WHITE).size().x
-                + 2.0 * ui.spacing().button_padding.x
-        };
-        let total = w("Zoom Out").max(75.0) + w("Zoom In").max(75.0) + 75.0 + 2.0 * qt::SPACING;
-        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-        let btn = |ui: &mut Ui, t: &str| {
-            ui.add(
-                egui::Button::new(egui::RichText::new(crate::l10n::t(t)).color(egui::Color32::WHITE)).min_size(egui::vec2(75.0, qt::ROW_H)),
-            )
-        };
-        let (out, inn, fit) = (btn(ui, "Zoom Out"), btn(ui, "Zoom In"), btn(ui, "Fit"));
-        f.notes.extend([("zoom_out", out.rect), ("zoom_in", inn.rect), ("zoom_fit", fit.rect)]);
-        if out.clicked() {
-            ui.data_mut(|d| d.insert_temp(zoom_key, (now / 1.25).clamp(0.05, 8.0)));
-        }
-        if inn.clicked() {
-            ui.data_mut(|d| d.insert_temp(zoom_key, (now * 1.25).clamp(0.05, 8.0)));
-        }
-        if fit.clicked() {
-            ui.data_mut(|d| {
-                d.remove::<f32>(zoom_key);
-                d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-            });
-        }
-    });
+    zoom_row(f, ui);
     qt::group(ui, crate::l10n::t("Controls"), |ui| {
         let lw = Form::form_width(ui, &["Radius:", "Feather:", "Opacity:", "Method:", "Target Median:"]);
         for (label, key) in [("Radius:", "radius"), ("Feather:", "feather"), ("Opacity:", "opacity")] {
-            f.form_row(ui, lw, label, |f, ui| f.slider(ui, key));
+            f.form_spin(ui, lw, label, key);
         }
         f.form_row(ui, lw, "Method:", |f, ui| {
             let w = ui.available_width() - 8.0;
@@ -5173,7 +4929,7 @@ fn correction_brush(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         }
         f.form_row(ui, lw, "Target Median:", |f, ui| {
             let mut v = f.values.get("target_median").and_then(Value::as_f64).unwrap_or(0.25);
-            if qt::spin(ui, &mut v, 0.01, 0.9, 2, 0.01, 90.0).changed() {
+            if qt::value_slider(ui, &mut v, (0.01, 0.9, 2, 0.01), "") {
                 f.set("target_median", json!(v));
             }
         });
@@ -5210,7 +4966,7 @@ fn correction_brush(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     let below_top = rect.bottom();
     let below = ui.cursor().min.y - below_top;
-    ui.data_mut(|d| d.insert_temp(below_key, below.max(0.0)));
+    qt::remember_size(ui, below_key, below.max(0.0));
 }
 
 /// The colours of the annotation tool (`m_colorCombo`).
@@ -5374,6 +5130,32 @@ pub fn blink_index(ui: &Ui, id: u64, values: &Value, time: f64) -> usize {
 
 /// The view a Blink Comparator combo shows: the stored document, or the first open view
 /// (`updateViewLists` leaves both combos on the first entry).
+/// The two images a tool opens on, as (key, image): the active one and the one used before it. The
+/// recomposition reads the names, so a starless image goes with the stars taken from it.
+pub fn opening_pair(command: &str, views: &[(u64, String)]) -> Vec<(&'static str, u64)> {
+    let keys = match command {
+        "blend" => ("base", "file"),
+        "star_recomposition" => ("starless", "file"),
+        "blink_comparator" => ("view1", "view2"),
+        _ => return Vec::new(),
+    };
+    let [(active, _), (other, _), ..] = views else { return Vec::new() };
+    if command == "star_recomposition" {
+        let starless = |t: &str| t.to_lowercase().contains("starless");
+        let stars = |t: &str| t.to_lowercase().contains("star") && !starless(t);
+        let find = |is: &dyn Fn(&str) -> bool, but: Option<u64>| views.iter().find(|(d, t)| Some(*d) != but && is(t)).map(|v| v.0);
+        let first = find(&starless, None).or_else(|| views.iter().find(|v| !stars(&v.1)).map(|v| v.0)).unwrap_or(*active);
+        let second = find(&stars, Some(first)).or_else(|| find(&|_| true, Some(first))).unwrap_or(*other);
+        return vec![(keys.0, first), (keys.1, second)];
+    }
+    let mut pair = vec![(keys.0, *active), (keys.1, *other)];
+    if command == "blink_comparator" {
+        // the image of the difference, in the same window
+        pair.push(("file", *other));
+    }
+    pair
+}
+
 pub fn blink_doc(values: &Value, key: &str, views: &[(u64, String)]) -> Option<u64> {
     let stored = values.get(key).and_then(Value::as_u64).filter(|d| views.iter().any(|v| v.0 == *d));
     stored.or_else(|| views.first().map(|v| v.0))
@@ -5381,8 +5163,8 @@ pub fn blink_doc(values: &Value, key: &str, views: &[(u64, String)]) -> Option<u
 
 /// `BlinkComparatorDialog` ("Blink Comparator", 900 x 600): on the left (260 px) "View 1:" and
 /// "View 2:", "Refresh Views", "Blink Rate (ms):", Play / Pause, "Manual blink", AutoStretch and the
-/// zoom buttons; on the right the name of the shown view over the canvas. The difference image of
-/// the engine (second image, mode, gain) follows in the left panel with its Apply.
+/// difference image of the engine (second image, mode, gain), then Close and Apply; on the right the
+/// name of the shown view over the canvas, and the zoom under it.
 fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     f.ranges.push(("rate", 50.0, 5000.0, 50.0));
@@ -5402,14 +5184,13 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.vertical(|ui| {
             ui.set_width(260.0 + qt::column_extra(ui));
             ui.set_min_height(h);
-            // The film has only the zoom under its column.
-            let rows = if frames { 1.0 } else { 2.0 };
-            let bar = rows * qt::ROW_H + (rows + 1.0) * qt::SPACING;
+            let bar = qt::ROW_H + qt::SPACING;
             egui::ScrollArea::vertical().max_height((ui.available_height() - bar).max(60.0)).auto_shrink([false, true]).quiet(
                 ui,
                 ("tstar.column", id),
                 |ui| {
-                    ui.set_width(246.0 + qt::column_extra(ui));
+                    let column = 246.0 + qt::column_extra(ui);
+                    ui.set_width(column);
                     if crate::film::mode_ui(f, ui) {
                         crate::film::column(f, ui, ctx.time, ctx.active);
                         for key in ["file", "mode", "gain"] {
@@ -5422,7 +5203,7 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     for (label, key, cur) in [("View 1:", "view1", v1), ("View 2:", "view2", v2)] {
                         qt::row(ui, |ui| qt::label(ui, label));
                         let mut s = cur.map(|d| d.to_string()).unwrap_or_default();
-                        if qt::combo(ui, ("tstar.blink", id, key), &mut s, &options, 238.0)
+                        if qt::combo(ui, ("tstar.blink", id, key), &mut s, &options, column)
                             && let Ok(d) = s.parse::<u64>()
                         {
                             f.set(key, json!(d));
@@ -5430,7 +5211,7 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                     let wide = |ui: &mut Ui, text: &str| {
                         ui.add_sized(
-                            [246.0, qt::ROW_H],
+                            [column, qt::ROW_H],
                             egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)),
                         )
                     };
@@ -5441,16 +5222,21 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     qt::row(ui, |ui| qt::label(ui, "Blink Rate (ms):"));
                     f.mark("rate");
                     let mut rate = f.values.get("rate").and_then(Value::as_f64).unwrap_or(500.0);
-                    if qt::spin(ui, &mut rate, 50.0, 5000.0, 0, 50.0, 246.0).changed() {
-                        f.set("rate", json!(rate.round()));
-                    }
+                    let r = ui.scope(|ui| {
+                        qt::row(ui, |ui| {
+                            if qt::value_slider(ui, &mut rate, (50.0, 5000.0, 0, 50.0), "") {
+                                f.set("rate", json!(rate.round()));
+                            }
+                        })
+                    });
+                    r.response.on_hover_text(crate::l10n::t("How long each image stays on screen, in thousandths of a second"));
                     let mut play = egui::Button::new(
                         egui::RichText::new(crate::l10n::t(if playing { "Pause" } else { "Play" })).color(egui::Color32::WHITE),
                     );
                     if playing {
                         play = play.fill(qt::HIGHLIGHT);
                     }
-                    let r = ui.add_sized([246.0, qt::ROW_H], play);
+                    let r = ui.add_sized([column, qt::ROW_H], play);
                     f.notes.push(("blink_play", r.rect));
                     if r.clicked() {
                         playing = !playing;
@@ -5476,16 +5262,17 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     if auto {
                         b = b.fill(qt::HIGHLIGHT);
                     }
-                    let r = ui.add(b);
+                    let r = ui.add_sized([column, qt::ROW_H], b);
                     f.notes.push(("blink_auto", r.rect));
                     if r.clicked() {
                         auto = !auto;
                         f.set("autostretch", json!(auto));
                     }
-                    // The difference image of the engine.
-                    qt::group(ui, "", |ui| {
+                    ui.add_space(12.0);
+                    // The difference image, which Apply writes.
+                    qt::group(ui, crate::l10n::t("Difference"), |ui| {
                         qt::row(ui, |ui| qt::label(ui, "Second Image:"));
-                        f.view_combo(ui, "file", &ctx.views, 224.0);
+                        f.view_combo(ui, "file", &ctx.views, column - 22.0);
                         qt::row(ui, |ui| {
                             qt::label(ui, "Mode:");
                             let w = ui.available_width() - 8.0;
@@ -5495,38 +5282,15 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 },
             );
-            let room = ui.available_height() - bar;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
-            if frames {
-                f.inner_clicked = Some(Default::default());
-            } else {
-                f.inner_clicked = Some(f.buttons(ui, &[Stretch, Apply(false)], ctx.target.is_some()));
-            }
-            qt::row(ui, |ui| {
-                let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-                let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
-                let small = |ui: &mut Ui, t: &str| {
-                    ui.add(
-                        egui::Button::new(egui::RichText::new(crate::l10n::t(t)).color(egui::Color32::WHITE))
-                            .min_size(egui::vec2(28.0, qt::ROW_H)),
-                    )
-                };
-                let (out, fit, inn) = (small(ui, "-"), small(ui, "Fit"), small(ui, "+"));
-                f.notes.extend([("zoom_out", out.rect), ("zoom_fit", fit.rect), ("zoom_in", inn.rect)]);
-                if out.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now / 1.2));
-                }
-                if inn.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now * 1.2));
-                }
-                if fit.clicked() {
-                    ui.data_mut(|d| {
-                        d.remove::<f32>(zoom_key);
-                        d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-                    });
-                }
+            // The film has nothing to apply.
+            let row: &[Btn] = if frames { &[Stretch, Close] } else { &[Stretch, Close, Apply(false)] };
+            ui.scope(|ui| {
+                ui.set_max_width(246.0 + qt::column_extra(ui));
+                f.inner_clicked = Some(f.buttons(ui, row, ctx.target.is_some()));
             });
         });
         ui.vertical(|ui| {
@@ -5549,8 +5313,12 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let at = bar.center() - galley.size() / 2.0;
             p.galley(at, galley.clone(), egui::Color32::from_rgb(0xee, 0xee, 0xee));
             p.galley(at + egui::vec2(0.6, 0.0), galley, egui::Color32::from_rgb(0xee, 0xee, 0xee));
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, (h - 28.0).max(100.0)), egui::Sense::hover());
+            // The zoom is under the picture, as in the other viewers, on the line of the buttons.
+            let zoom = qt::ROW_H + 2.0 * qt::SPACING;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, (h - 28.0 - zoom).max(100.0)), egui::Sense::hover());
             f.notes.push(("blink_canvas", rect));
+            ui.add_space(2.0 * qt::SPACING);
+            zoom_row(f, ui);
         });
     });
 }
@@ -5637,7 +5405,7 @@ fn wcs_mosaic(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         });
         f.form_row(ui, lw, "Feathering distance:", |f, ui| {
             let mut v = f.values.get("feather").and_then(Value::as_f64).unwrap_or(100.0);
-            if qt::spin_suffix(ui, &mut v, (0.0, 5000.0, 0, 1.0), 110.0, " px").changed() {
+            if qt::value_slider(ui, &mut v, (0.0, 5000.0, 0, 1.0), " px") {
                 f.set("feather", json!(v.round() as i64));
             }
         });
@@ -5722,8 +5490,8 @@ const RAW_ZONES: [(&str, [&str; 3]); 3] = [
 ];
 
 /// `RawEditorDialog` ("RawEditor (Light and Color)", 1200 x 750): on the left the toolbar
-/// ("+", "-", "Fit", then Compare (Show Original) held down, Undo, Redo, Reset to Defaults) over the
-/// canvas on #1e1e1e; on the right the scrolling panel of eleven sections (370 px); under both
+/// (Compare (Show Original) held down, Undo, Redo, Reset to Defaults) over the canvas on #1e1e1e and
+/// its zoom row; on the right the scrolling panel of eleven sections (370 px); under both
 /// Cancel and the green Apply. The canvas follows the sliders when they are released.
 fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
@@ -5742,8 +5510,6 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - right_w - 2.0 * qt::SPACING).max(400.0));
-            let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-            let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
             let tool = |ui: &mut Ui, text: &str, enabled: bool| {
                 ui.add_enabled(
                     enabled,
@@ -5752,22 +5518,6 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 )
             };
             ui.horizontal(|ui| {
-                let inn = tool(ui, "+", true);
-                let out = tool(ui, "-", true);
-                let fit = tool(ui, "Fit", true);
-                f.notes.extend([("zoom_in", inn.rect), ("zoom_out", out.rect), ("zoom_fit", fit.rect)]);
-                if inn.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, (now * 1.25).clamp(0.05, 20.0)));
-                }
-                if out.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, (now * 0.8).clamp(0.05, 20.0)));
-                }
-                if fit.clicked() {
-                    ui.data_mut(|d| {
-                        d.remove::<f32>(zoom_key);
-                        d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-                    });
-                }
                 qt::right(ui, |ui| {
                     let r = tool(ui, "Reset to Defaults", true);
                     f.notes.push(("raw_reset", r.rect));
@@ -5785,9 +5535,10 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.compare", id)), held));
                 });
             });
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), (h - 28.0 - 2.0 * qt::SPACING).max(120.0)), egui::Sense::hover());
+            let room = h - 28.0 - qt::ROW_H - 3.0 * qt::SPACING;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), room.max(120.0)), egui::Sense::hover());
             f.notes.push(("embedded_preview", rect));
+            zoom_row(f, ui);
         });
         ui.vertical(|ui| {
             ui.set_width(right_w);
@@ -5995,7 +5746,13 @@ fn spike_slider(f: &mut Form, ui: &mut Ui, (label, key, min, max, step, unit): S
     ui.add_space(5.0 - qt::SPACING.min(5.0));
     qt::row(ui, |ui| {
         qt::label(ui, label);
-        qt::right(ui, |ui| qt::label(ui, &format!("{:.1}{unit}", f.f(key))));
+        let unit = if unit == "deg" { " deg" } else { unit };
+        let mut v = f.f(key);
+        let width = 90.0 + unit.len() as f32 * 8.0;
+        let r = qt::right(ui, |ui| qt::spin_suffix(ui, &mut v, (min, max, 1.max(if step < 0.1 { 2 } else { 1 }), step), width, unit));
+        if f.with_tooltip(r, key).changed() {
+            f.set(key, json!(v));
+        }
     });
     let before = f.f(key);
     f.slider(ui, key);
@@ -6012,19 +5769,14 @@ fn spike_brush(f: &mut Form, ui: &mut Ui, key: &'static str, default: f64, (min,
     if qt::toolbar_slider(ui, &mut v, min, max, 80.0).changed() {
         f.set(key, json!(v.round()));
     }
-    let (r, _) = ui.allocate_exact_size(egui::vec2(25.0, qt::ROW_H), egui::Sense::hover());
-    ui.painter().text(
-        r.left_center(),
-        egui::Align2::LEFT_CENTER,
-        format!("{}", v.round() as i64),
-        egui::FontId::proportional(13.0),
-        egui::Color32::WHITE,
-    );
+    if qt::spin(ui, &mut v, min, max, 0, 1.0, 64.0).changed() {
+        f.set(key, json!(v.round()));
+    }
 }
 
 /// `AstroSpikeDialog` ("AstroSpike", 1300 x 700): the top bar on #252526 (Undo, Redo, Add Star,
-/// Eraser, the two brush sliders, the status, then "+", "-", "Fit", Reset and Apply), the canvas
-/// over a 300 px scrolling panel of the seven groups, each slider a name and its value over the
+/// Eraser, the two brush sliders, the status, then Reset and Apply), the canvas with its zoom row
+/// beside a 300 px scrolling panel of the seven groups, each slider a name and its value over the
 /// slider. The canvas pans until a tool is picked; a click then places a star or erases the ones
 /// inside the eraser.
 fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
@@ -6089,52 +5841,14 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 _ => crate::l10n::t("Detecting all stars...").to_string(),
             };
             ui.label(egui::RichText::new(status).color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa)));
-            let zoom_key = egui::Id::unique(("tstar.view.zoom", id));
-            let now: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id)))).unwrap_or(1.0);
             qt::right(ui, |ui| {
                 // Right to left: Apply last on the bar, after Reset.
                 let r = button(ui, "Apply", ctx.target.is_some());
-                apply = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
+                apply = Some(Clicked::apply_only(&r));
                 ui.add_space(10.0);
                 let r = button(ui, "Reset", true);
                 f.notes.push(("spike_reset", r.rect));
                 reset = r.clicked();
-                ui.add_space(10.0);
-                // As tall as the other buttons of the bar, so they share one line.
-                let small = |ui: &mut Ui, text: &str, w: f32| {
-                    ui.add(
-                        egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE))
-                            .min_size(egui::vec2(w, qt::ROW_H)),
-                    )
-                };
-                // "+" and "-" drawn as strokes in the middle of the button: the glyphs of the face
-                // sit off its centre.
-                let sign = |ui: &mut Ui, plus: bool| {
-                    let r = ui.add(egui::Button::new("").min_size(egui::vec2(28.0, qt::ROW_H)));
-                    let c = r.rect.center();
-                    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
-                    ui.painter().line_segment([c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)], stroke);
-                    if plus {
-                        ui.painter().line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], stroke);
-                    }
-                    r
-                };
-                let fit = small(ui, "Fit", 40.0);
-                let out = sign(ui, false);
-                let inn = sign(ui, true);
-                f.notes.extend([("zoom_in", inn.rect), ("zoom_out", out.rect), ("zoom_fit", fit.rect)]);
-                if inn.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now * 1.2));
-                }
-                if out.clicked() {
-                    ui.data_mut(|d| d.insert_temp(zoom_key, now / 1.2));
-                }
-                if fit.clicked() {
-                    ui.data_mut(|d| {
-                        d.remove::<f32>(zoom_key);
-                        d.remove::<egui::Vec2>(egui::Id::unique(("tstar.view.pan", id)));
-                    });
-                }
             });
         });
     });
@@ -6148,8 +5862,15 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let panel_w = 300.0;
     let h = (ui.available_height() - ctx.reserve).max(120.0);
     ui.horizontal_top(|ui| {
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2((ui.available_width() - panel_w - qt::SPACING).max(100.0), h), egui::Sense::click_and_drag());
+        let size = egui::vec2((ui.available_width() - panel_w - qt::SPACING).max(100.0), h - qt::ROW_H - qt::SPACING);
+        let (rect, resp) = ui
+            .vertical(|ui| {
+                ui.set_width(size.x);
+                let canvas = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                zoom_row(f, ui);
+                canvas
+            })
+            .inner;
         f.notes.push(("embedded_preview", rect));
         // `handleTool` on the image point under the pointer.
         if let Some((iw, ih)) = ctx.image_size {
@@ -6260,15 +5981,18 @@ fn load_slot(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx, key: &'static str, butt
     let b = ui.add_sized([w, qt::ROW_H], egui::Button::new(egui::RichText::new(crate::l10n::t(button)).color(egui::Color32::WHITE)));
     f.notes.push((key, b.rect));
     egui::Popup::menu(&b).show(|ui| {
+        let mut texts: Vec<&str> = ctx.views.iter().map(|v| v.1.trim_end_matches('*')).collect();
+        texts.push(crate::l10n::t("From File..."));
+        qt::menu_fit(ui, &texts);
         for (doc, title) in &ctx.views {
-            if ui.button(title.trim_end_matches('*')).clicked() {
+            if qt::menu_item(ui, false, title.trim_end_matches('*')).clicked() {
                 f.set(key, json!(doc));
             }
         }
         if !ctx.views.is_empty() {
             ui.separator();
         }
-        if ui.button(crate::l10n::t("From File...")).clicked() {
+        if qt::menu_item(ui, false, crate::l10n::t("From File...")).clicked() {
             f.pick = Some(key);
         }
     });
@@ -6285,20 +6009,6 @@ fn load_slot(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx, key: &'static str, butt
     };
     qt::row(ui, |ui| {
         ui.label(egui::RichText::new(text).color(color));
-    });
-}
-
-/// The `QSlider` of a row of the channel dialogs: its name, the slider and the value under the
-/// format the dialog gives (`1.00`).
-fn named_slider(f: &mut Form, ui: &mut Ui, label: &str, key: &'static str, decimals: usize) {
-    qt::row(ui, |ui| {
-        qt::label(ui, label);
-        let shown = format!("{:.*}", decimals, f.f(key));
-        qt::right(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, qt::ROW_H), egui::Sense::hover());
-            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, shown, egui::FontId::proportional(13.0), egui::Color32::WHITE);
-            f.slider(ui, key);
-        });
     });
 }
 
@@ -6346,14 +6056,14 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                     ui.add_space(12.0);
                     qt::bold_label(ui, "Intensities", egui::Color32::WHITE);
-                    named_slider(f, ui, "Ha:", "hafactor", 2);
-                    named_slider(f, ui, "OIII:", "oiiifactor", 2);
-                    named_slider(f, ui, "SII:", "siifactor", 2);
+                    f.label_spin(ui, "Ha:", "hafactor");
+                    f.label_spin(ui, "OIII:", "oiiifactor");
+                    f.label_spin(ui, "SII:", "siifactor");
                     ui.add_space(12.0);
                     qt::bold_label(ui, "Stretch Settings", egui::Color32::WHITE);
                     f.check(ui, "Auto Stretch Channels", "stretch");
                     let on = f.b("stretch");
-                    ui.add_enabled_ui(on, |ui| named_slider(f, ui, "Strength:", "target", 2));
+                    ui.add_enabled_ui(on, |ui| f.label_spin(ui, "Strength:", "target"));
                 });
                 let room = ui.available_height() - 40.0 - qt::SPACING;
                 if room > 0.0 {
@@ -6368,7 +6078,7 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     .fill(egui::Color32::from_rgb(0x2c, 0x3e, 0x50));
                 let w = ui.available_width();
                 let r = ui.add_enabled_ui(ready, |ui| ui.add_sized([w, 40.0], b)).inner;
-                f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
+                f.inner_clicked = Some(Clicked::apply_only(&r));
             });
         });
         ui.vertical(|ui| {
@@ -6376,7 +6086,6 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.set_width(col_w);
             egui::ScrollArea::vertical().max_height(h.max(60.0)).auto_shrink([false, true]).quiet(ui, ("tstar.palette.right", id), |ui| {
                 let w = ui.available_width();
-                viewer_tools(f, ui, true);
                 let view_h = (h - grid_h - qt::ROW_H - 2.0 * qt::SPACING).max(140.0);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(w, view_h), egui::Sense::hover());
                 f.notes.push(("channel_preview", rect));
@@ -6384,6 +6093,7 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 if ui.rect_contains_pointer(rect) {
                     ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
                 }
+                zoom_row(f, ui);
                 ui.add_space(9.0);
                 // The palette tiles: a thumbnail over the name, filling the width in equal columns.
                 let current = f.s("palette");
@@ -6477,8 +6187,11 @@ fn nb_slot(
     let b = ui.add_sized([w, qt::ROW_H], egui::Button::new(egui::RichText::new(crate::l10n::t(button)).color(egui::Color32::WHITE)));
     f.notes.push((which, b.rect));
     egui::Popup::menu(&b).show(|ui| {
+        let mut texts: Vec<&str> = ctx.views.iter().map(|v| v.1.trim_end_matches('*')).collect();
+        texts.push(crate::l10n::t("From File..."));
+        qt::menu_fit(ui, &texts);
         for (doc, title) in &ctx.views {
-            if ui.button(title.trim_end_matches('*')).clicked() {
+            if qt::menu_item(ui, false, title.trim_end_matches('*')).clicked() {
                 match (mode, key) {
                     (SlotMode::Plain | SlotMode::Titled, Some(k)) => {
                         f.set(k, json!(doc));
@@ -6502,7 +6215,7 @@ fn nb_slot(
             if !ctx.views.is_empty() {
                 ui.separator();
             }
-            if ui.button(crate::l10n::t("From File...")).clicked() {
+            if qt::menu_item(ui, false, crate::l10n::t("From File...")).clicked() {
                 f.pick = Some(k);
                 ui.data_mut(|d| d.remove::<String>(slot_label_id(id, which)));
             }
@@ -6539,17 +6252,6 @@ fn nb_slot(
     if mode == SlotMode::Titled {
         ui.add_space(2.0);
     }
-}
-
-/// The zoom toolbar over the viewer of a channel dialog.
-fn viewer_tools(f: &mut Form, ui: &mut Ui, centered: bool) {
-    ui.horizontal(|ui| {
-        if centered {
-            let used = 30.0 + 30.0 + 40.0 + 2.0 * qt::SPACING;
-            ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
-        }
-        zoom_buttons(f, ui);
-    });
 }
 
 /// The text of the status label under a viewer.
@@ -6748,7 +6450,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
                 qt::row(ui, |ui| {
                     let r = btn(ui, "Apply to Current View", half, ready && ctx.target.is_some());
-                    f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
+                    f.inner_clicked = Some(Clicked::apply_only(&r));
                     let r = btn(ui, "Push as New View", half, ready);
                     f.notes.push(("push", r.rect));
                     if r.clicked() {
@@ -6759,11 +6461,11 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             });
             ui.vertical(|ui| {
                 let w = ui.available_width();
-                viewer_tools(f, ui, true);
                 let status_h = 18.0;
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(w, (h - qt::ROW_H - status_h - 2.0 * qt::SPACING).max(100.0)), egui::Sense::hover());
                 f.notes.push(("channel_preview", rect));
+                zoom_row(f, ui);
                 let text = nb_status(ui, id, missing.clone(), "Done.");
                 ui.label(egui::RichText::new(crate::l10n::t_dyn(&text)).color(SLOT_GRAY));
             });
@@ -6774,7 +6476,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// `NBtoRGBStarsDialog` ("NB -> RGB Stars", 900 x 520): on the left, 320 px wide, the
 /// title and its two lines, four Load buttons with their labels, the ratio, star stretch and
 /// saturation sliders under their texts, Preview Combine and Push Final to New View, Clear
-/// Inputs; on the right the zoom toolbar ("+", "-", "Fit"), the viewer and the status.
+/// Inputs; on the right the viewer, its zoom row and the status.
 fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     let has = |f: &Form, k: &str| f.values.get(k).is_some_and(|v| !v.is_null());
@@ -6805,13 +6507,10 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         ] {
                             nb_slot(f, ui, ctx, which, Some(key), button, none, SlotMode::Plain);
                         }
-                        qt::label(ui, &format!("Ha:OIII ratio = {:.2}", f.f("ratio")));
-                        f.slider(ui, "ratio");
+                        f.label_spin(ui, "Ha:OIII ratio:", "ratio");
                         f.check(ui, "Enable star stretch", "stretch");
-                        qt::label(ui, &format!("Stretch factor = {:.2}", f.f("factor")));
-                        f.slider(ui, "factor");
-                        qt::label(ui, &format!("Saturation = {:.2}x", f.f("saturation")));
-                        f.slider(ui, "saturation");
+                        f.label_spin(ui, "Stretch factor:", "factor");
+                        f.label_spin(ui, "Saturation:", "saturation");
                     },
                 );
                 let room = ui.available_height() - bar;
@@ -6854,10 +6553,10 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             });
             ui.vertical(|ui| {
                 let w = ui.available_width();
-                viewer_tools(f, ui, false);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(w, (h - qt::ROW_H - 18.0 - 2.0 * qt::SPACING).max(100.0)), egui::Sense::hover());
                 f.notes.push(("channel_preview", rect));
+                zoom_row(f, ui);
                 let text = nb_status(ui, id, None, "");
                 ui.label(egui::RichText::new(crate::l10n::t_dyn(&text)).color(egui::Color32::WHITE));
             });
@@ -6869,7 +6568,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// `StarRecompositionDialog` ("Star Recomposition", 900 x 500): on the left the Starless and
 /// Stars-Only view combos, "Stars Stretch Parameters" (Stretch Mode, Color Method, Color Blending
 /// and the sliders of D, B and SP with their three-decimal spin boxes), then Cancel and Apply; on
-/// the right "Preview:" with Fit over the viewer.
+/// the right the viewer with its zoom row.
 fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let h = ui.available_height();
     let total = ui.available_width();
@@ -6963,7 +6662,7 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 },
             );
-            let room = ui.available_height() - qt::ROW_H - qt::SPACING;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
@@ -6971,13 +6670,10 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         });
         ui.vertical(|ui| {
             let w = ui.available_width();
-            ui.horizontal(|ui| {
-                qt::label(ui, "Preview:");
-                zoom_buttons(f, ui);
-            });
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(w.max(160.0), (h - qt::ROW_H - qt::SPACING).max(120.0)), egui::Sense::hover());
             f.notes.push(("channel_preview", rect));
+            zoom_row(f, ui);
         });
     });
 }
@@ -6994,25 +6690,6 @@ const BLEND_MODES_TSTAR: [(&str, &str); 9] = [
     ("softlight", "Soft Light"),
     ("hardlight", "Hard Light"),
 ];
-
-/// A slider of a grid row with the text of its value after it (`QLabel("100%")`).
-fn blend_slider(f: &mut Form, ui: &mut Ui, lw: f32, label: &str, key: &'static str, shown: String) {
-    qt::row(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
-        ui.painter().text(
-            r.left_center(),
-            egui::Align2::LEFT_CENTER,
-            crate::l10n::t(label),
-            egui::FontId::proportional(13.0),
-            egui::Color32::WHITE,
-        );
-        qt::right(ui, |ui| {
-            let (v, _) = ui.allocate_exact_size(egui::vec2(36.0, qt::ROW_H), egui::Sense::hover());
-            ui.painter().text(v.left_center(), egui::Align2::LEFT_CENTER, shown, egui::FontId::proportional(13.0), egui::Color32::WHITE);
-            f.slider(ui, key);
-        });
-    });
-}
 
 /// `ImageBlendingDialog` ("Image Blending", 1000 x 600): on the left the Selection group
 /// (Base Image, Top Image, and "Channel (Mono Top):" when the top image is mono), Blending (Mode,
@@ -7094,13 +6771,13 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                             let w = ui.available_width() - 8.0;
                             f.combo(ui, "mode", Some(&BLEND_MODES_TSTAR), w);
                         });
-                        blend_slider(f, ui, lw, "Opacity:", "opacity", format!("{}%", (f.f("opacity") * 100.0).round() as i64));
+                        f.form_spin(ui, lw, "Opacity:", "opacity");
                     });
                     qt::group(ui, crate::l10n::t("Range Mask"), |ui| {
                         let lw = Form::form_width(ui, &["Low Range:", "High Range:", "Feathering:"]);
-                        blend_slider(f, ui, lw, "Low Range:", "low", format!("{:.2}", f.f("low")));
-                        blend_slider(f, ui, lw, "High Range:", "high", format!("{:.2}", f.f("high")));
-                        blend_slider(f, ui, lw, "Feathering:", "feather", format!("{:.2}", f.f("feather")));
+                        f.form_spin(ui, lw, "Low Range:", "low");
+                        f.form_spin(ui, lw, "High Range:", "high");
+                        f.form_spin(ui, lw, "Feathering:", "feather");
                     });
                     qt::group(ui, crate::l10n::t("Preview Options"), |ui| {
                         for (text, key) in [("Show Preview", "show_preview"), ("High Res (2048px)", "high_res")] {
@@ -7112,17 +6789,17 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 },
             );
-            let room = ui.available_height() - qt::ROW_H - qt::SPACING;
+            let room = ui.available_height() - qt::ROW_H;
             if room > 0.0 {
                 ui.add_space(room);
             }
             f.inner_clicked = Some(f.buttons(ui, &[Cancel, Apply(false)], ctx.target.is_some()));
         });
         ui.vertical(|ui| {
-            viewer_tools(f, ui, true);
             let size = egui::vec2((total - left_w - qt::SPACING).max(200.0), (h - qt::ROW_H - qt::SPACING).max(120.0));
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             f.notes.push(("channel_preview", rect));
+            zoom_row(f, ui);
         });
     });
 }
@@ -7188,14 +6865,10 @@ fn astrometric_distortion_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             qt::label(ui, "Grid warp:");
             // The button is as wide as its label in the language of the interface, at least 160.
             let unwarp = crate::l10n::t("Unwarp This Image\u{2026}");
-            let (value_w, unwarp_w) = (44.0, (qt::button_width(ui, unwarp) - ui.spacing().item_spacing.x).max(160.0));
+            let (value_w, unwarp_w) = (90.0, (qt::button_width(ui, unwarp) - ui.spacing().item_spacing.x).max(160.0));
             let slider_w = (ui.available_width() - value_w - unwarp_w - 16.0 - 3.0 * qt::SPACING).max(160.0);
             ui.allocate_ui(egui::vec2(slider_w, qt::ROW_H), |ui| f.slider(ui, "amplify"));
-            let amp = f.f("amplify").round() as i64;
-            ui.add_sized(
-                egui::vec2(value_w, qt::ROW_H),
-                egui::Label::new(egui::RichText::new(format!("\u{d7}{amp}")).color(egui::Color32::WHITE)),
-            );
+            f.spin(ui, "amplify", value_w);
             ui.add_space(16.0);
             let r = ui.add_enabled(
                 ctx.target.is_some(),
@@ -7274,14 +6947,10 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         // Q-Factor: the slider 10..200 and the spin box 0.10..2.00 in 0.05 steps.
                         qt::row(ui, |ui| {
                             qt::label(ui, "Q-Factor:");
-                            qt::right(ui, |ui| {
-                                let mut q = cont_f(f, "q", 0.8);
-                                let spin = qt::spin(ui, &mut q, 0.10, 2.00, 2, 0.05, 64.0).changed();
-                                let slide = qt::slider(ui, &mut q, 0.10, 2.00).changed();
-                                if spin || slide {
-                                    f.set("q", json!((q * 100.0).round() / 100.0));
-                                }
-                            });
+                            let mut q = cont_f(f, "q", 0.8);
+                            if qt::value_slider(ui, &mut q, (0.10, 2.00, 2, 0.05), "") {
+                                f.set("q", json!((q * 100.0).round() / 100.0));
+                            }
                         });
                         let mut linear = f.values.get("linear").and_then(Value::as_bool).unwrap_or(true);
                         if qt::check(ui, &mut linear, "Output Linear Image Only").changed() {
@@ -7299,7 +6968,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 qt::label(ui, "WB Star Threshold:");
                                 ui.add_space(lw - Form::form_width(ui, &["WB Star Threshold:"]));
                                 let mut t = cont_f(f, "threshold", 5.0);
-                                if qt::spin(ui, &mut t, 0.5, 50.0, 1, 0.1, 64.0).changed() {
+                                if qt::value_slider(ui, &mut t, (0.5, 50.0, 1, 0.1), "") {
                                     f.set("threshold", json!(t));
                                 }
                             });
@@ -7307,7 +6976,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 qt::label(ui, "Curves Boost:");
                                 ui.add_space(lw - Form::form_width(ui, &["Curves Boost:"]));
                                 let mut c = cont_f(f, "curves", 0.5);
-                                if qt::spin(ui, &mut c, 0.0, 1.0, 2, 0.05, 64.0).changed() {
+                                if qt::value_slider(ui, &mut c, (0.0, 1.0, 2, 0.05), "") {
                                     f.set("curves", json!(c));
                                 }
                             });
@@ -7342,6 +7011,22 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// engine's `rgbalign` (one command): the channels are matched on their stars and aligned on the
 /// reference channel, which stays in place.
 fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    let id = f.id;
+    if crate::aligncorners::shows("align_views", f.values) {
+        ui.horizontal_top(|ui| {
+            const LEFT: f32 = 430.0;
+            ui.allocate_ui_with_layout(egui::vec2(LEFT, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(LEFT);
+                align_channels_rows(f, ui, ctx);
+            });
+            crate::aligncorners::canvas(ui, id);
+        });
+    } else {
+        align_channels_rows(f, ui, ctx);
+    }
+}
+
+fn align_channels_rows(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     ui.scope(|ui| {
         let mode = f.values.get("align_mode").and_then(Value::as_str).unwrap_or("views").to_string();
@@ -7379,7 +7064,27 @@ fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                 });
             });
-            qt::label(ui, "The channels are matched on their stars (global star registration).");
+            let mut method = f.values.get("rgb_method").and_then(Value::as_str).unwrap_or("global").to_string();
+            qt::group(ui, crate::l10n::t("Method"), |ui| {
+                let list = [
+                    ("global", "Shift and rotation (global star registration)", "For channels taken at different times or with a different framing"),
+                    (
+                        "radial",
+                        "Lateral color of the optics (red and blue edges in the corners)",
+                        "Measures on the stars how red and blue grow or shrink towards the corners and brings them back on the reference channel. Best before cropping",
+                    ),
+                ];
+                for (key, label, tip) in list {
+                    let r = ui.radio(method == key, egui::RichText::new(crate::l10n::t(label)).color(egui::Color32::WHITE));
+                    if r.on_hover_text(crate::l10n::t(tip)).clicked() {
+                        method = key.to_string();
+                        f.set("rgb_method", json!(key));
+                    }
+                }
+            });
+            if let Some(moves) = crate::aligncorners::sliders(ui, f.values) {
+                f.set("adjust", moves);
+            }
             let status = ui.data(|d| d.get_temp::<String>(egui::Id::unique(("tstar.slot.status", id)))).unwrap_or_default();
             ui.label(egui::RichText::new(crate::l10n::t_dyn(&status)).color(egui::Color32::WHITE));
             return;
@@ -7435,7 +7140,7 @@ fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             qt::row(ui, |ui| {
                 qt::label(ui, "Detection Threshold:");
                 let mut s = f.values.get("sigma").and_then(Value::as_f64).unwrap_or(4.0);
-                if qt::spin(ui, &mut s, 2.0, 20.0, 1, 0.5, 64.0).changed() {
+                if qt::value_slider(ui, &mut s, (2.0, 20.0, 1, 0.5), "") {
                     f.set("sigma", json!(s));
                 }
             });
@@ -7583,7 +7288,10 @@ pub fn layout_signature(command: &str, values: &Value) -> u64 {
         // The reference file row of CBE is there only for "Reference image on disk".
         "cbe" => u64::from(values.get("survey").and_then(Value::as_str).unwrap_or_default().is_empty()),
         // Align Channels: the separate images, or the channels of one colour image.
-        "align_views" => u64::from(values.get("align_mode").and_then(Value::as_str) == Some("channels")),
+        "align_views" => {
+            u64::from(values.get("align_mode").and_then(Value::as_str) == Some("channels"))
+                + 2 * u64::from(crate::aligncorners::shows(command, values))
+        }
         _ => 0,
     }
 }
@@ -7690,5 +7398,32 @@ mod astrospike_point_tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
         let point = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, true, egui::pos2(50.0, 25.0)).unwrap();
         assert_eq!(point, [50, 25]);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_its_buttons_in_the_same_order() {
+        assert_eq!(
+            arranged(&[Close, Stretch, Reset, Btn::Idle("Cancel"), Btn::RunBold("Apply")]),
+            [Reset, Stretch, Btn::Idle("Cancel"), Close, Btn::RunBold("Apply")]
+        );
+        assert_eq!(
+            arranged(&[Btn::Action("Undo", "u"), Stretch, Close, Btn::Action("Go", "g")]),
+            [Btn::Action("Undo", "u"), Stretch, Close, Btn::Action("Go", "g")]
+        );
+        assert_eq!(arranged(&[Stretch, Close]), [Stretch, Close]);
+    }
+
+    #[test]
+    fn a_tool_of_two_images_opens_on_two() {
+        let views = |names: &[&str]| -> Vec<(u64, String)> { (1..).zip(names).map(|(i, n)| (i, n.to_string())).collect() };
+        assert_eq!(opening_pair("blend", &views(&["a", "b", "c"])), [("base", 1), ("file", 2)]);
+        assert_eq!(opening_pair("blink_comparator", &views(&["a"])), []);
+        assert_eq!(opening_pair("star_recomposition", &views(&["m42_stars", "x", "m42_starless"])), [("starless", 3), ("file", 1)]);
+        assert_eq!(opening_pair("star_recomposition", &views(&["a", "b"])), [("starless", 1), ("file", 2)]);
     }
 }

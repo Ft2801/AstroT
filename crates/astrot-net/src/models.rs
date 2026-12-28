@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it. The model bundles it knows about come from the
-// third-party projects named in the manifest, each under its own license.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The downloadable model bundles of the AI tools: the manifest, the store on disk, the

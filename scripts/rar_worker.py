@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-#!/usr/bin/env python3
 # -----------------------------------------------------------------------------
 # This file is part of AstroT, a Professional Astrophotography Processing Suite.
 # Copyright (C) 2026 Fabio Tempera (Ft2801)

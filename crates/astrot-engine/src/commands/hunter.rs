@@ -221,7 +221,7 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if path.extension().is_none() {
                 path.set_extension(&e.fits_ext);
             }
-            astrot_io::save(path, &d, &astrot_io::SaveOptions::default())?;
+            astrot_io::save_as_shown(path, &d, &astrot_io::SaveOptions::default())?;
         }
         let mut dets = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &params);
         if bottom_up {
@@ -252,7 +252,7 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let csv = p.get("csv").and_then(Value::as_str).unwrap_or_default();
     if !csv.is_empty() {
         let path = e.resolve(csv);
-        std::fs::write(&path, csv_of(&rows)).map_err(|err| Error::Io { path, source: err })?;
+        astrot_core::atomic::save(&path, csv_of(&rows)).map_err(|err| Error::Io { path, source: err })?;
     }
     lines.push(format!("Supernova and Asteroid Hunter: {total} detection(s) over {} search frame(s)", rows.len()));
     Ok(Outcome { messages: lines, data: None })

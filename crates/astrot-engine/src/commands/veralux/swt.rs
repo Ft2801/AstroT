@@ -390,12 +390,13 @@ fn roll(p: &Plane<f64>, axis: usize) -> Plane<f64> {
 }
 
 /// `pywt.iswt2` of the coarsest approximation (single precision) and the thresholded details
-/// (double precision, the coarsest level first): the reconstruction runs in double precision.
-pub(crate) fn iswt2(approx: &Plane<f32>, details: &[[Plane<f64>; 3]]) -> Plane<f64> {
+/// (double precision, the coarsest level first): the reconstruction runs in double precision. Each
+/// level of the details is asked for when its turn comes, so only one is in memory.
+pub(crate) fn iswt2(approx: &Plane<f32>, details: impl ExactSizeIterator<Item = [Plane<f64>; 3]>) -> Plane<f64> {
     use rayon::prelude::*;
     let mut output = Plane { w: approx.w, h: approx.h, v: crate::parx::map_collect(&approx.v, |v| f64::from(*v)) };
     let n = details.len();
-    for (j, det) in details.iter().enumerate() {
+    for (j, det) in details.enumerate() {
         let step = 1usize << (n - j - 1);
         let (sh0, sh1) = (det[0].h, det[0].w);
         // Each (f0, f1) pair reads and writes strictly disjoint residue classes (r % step == f0,

@@ -21,6 +21,7 @@
 # Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 # under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 # -----------------------------------------------------------------------------
+
 """Build and validate the relocatable Python used by AstroT's AI bridges.
 
 CPython 3.12.16 comes from python-build-standalone on all six native targets; each
@@ -57,6 +58,9 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from netretry import Damaged, with_retries  # noqa: E402
+
 DEST = ROOT / "deps" / "python"
 CACHE = ROOT / "deps" / "cache"
 REQUIREMENTS = Path(__file__).resolve().parent / "requirements.txt"
@@ -71,6 +75,8 @@ COSMIC_SELF_TEST = (
     "setiastro.saspro.model_manager, setiastro.saspro.model_workers, setiastro.saspro.cli; "
     "print('Cosmic Clarity package OK')"
 )
+# The attempts and the patience of pip with a slow or busy index.
+PIP_NETWORK = ("--retries", "10", "--timeout", "60")
 SMOKE = Path(__file__).resolve().parent / "smoke_bridges.py"
 MACOS_RUNTIME_CHECK = Path(__file__).resolve().parent / "check_macos_runtime.py"
 LINUX_ARM64_SITE = Path(__file__).resolve().parent / "linux_arm64_sitecustomize.py"
@@ -180,6 +186,11 @@ def sha256(path: Path) -> str:
 
 
 def fetch(url: str, expected: str) -> Path:
+    """Download what the cache does not hold, again while the network fails."""
+    return with_retries(url.rsplit("/", 1)[-1], lambda: fetch_once(url, expected))
+
+
+def fetch_once(url: str, expected: str) -> Path:
     """Download once, but always verify the bytes, including restored caches."""
     if not url.startswith("https://"):
         raise ValueError("downloads require HTTPS")
@@ -195,7 +206,7 @@ def fetch(url: str, expected: str) -> Path:
                 shutil.copyfileobj(response, out)
             got = sha256(partial)
             if got != expected:
-                raise ValueError(f"{url} has SHA-256 {got}, expected {expected}")
+                raise Damaged(f"{url} has SHA-256 {got}, expected {expected}")
             partial.replace(target)
         finally:
             partial.unlink(missing_ok=True)
@@ -406,6 +417,7 @@ def pip_install(python: Path, requirements: Path) -> None:
             "install",
             "--disable-pip-version-check",
             "--no-cache-dir",
+            *PIP_NETWORK,
             "--no-deps",
             "--force-reinstall",
             "--only-binary=:all:",
@@ -422,6 +434,7 @@ def pip_install(python: Path, requirements: Path) -> None:
         "install",
         "--disable-pip-version-check",
         "--no-cache-dir",
+        *PIP_NETWORK,
         "--no-warn-script-location",
         "--only-binary=:all:",
         "--require-hashes",
@@ -441,6 +454,7 @@ def install_no_deps(python: Path, requirements: Path) -> None:
         "install",
         "--disable-pip-version-check",
         "--no-cache-dir",
+        *PIP_NETWORK,
         "--no-warn-script-location",
         "--no-deps",
         "--only-binary=:all:",

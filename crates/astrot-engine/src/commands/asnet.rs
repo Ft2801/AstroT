@@ -68,6 +68,11 @@ fn asnet_dir(e: &Engine) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A path as one word of a bash script: nothing in a name is run or replaced by the shell.
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
 /// `get_asnet_shell` (Windows): the cygwin installation, `%LOCALAPPDATA%\cygwin_ansvr` by
 /// default.
 fn asnet_shell(e: &Engine) -> PathBuf {
@@ -79,7 +84,33 @@ fn asnet_shell(e: &Engine) -> PathBuf {
 
 /// `get_asnet_bin` (other systems): `solve-field` in the configured folder or in the path.
 fn asnet_bin(e: &Engine) -> PathBuf {
-    asnet_dir(e).map_or_else(|| PathBuf::from("solve-field"), |d| d.join("solve-field"))
+    if let Some(dir) = asnet_dir(e) {
+        return dir.join("solve-field");
+    }
+    let named = PathBuf::from("solve-field");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if std::env::split_paths(&path).any(|d| d.join(&named).is_file()) {
+        return named;
+    }
+    usual_bins().map(|d| d.join(&named)).find(|p| p.is_file()).unwrap_or(named)
+}
+
+/// Where the package managers and the sources of astrometry.net put the programs: an application
+/// started from the desktop of macOS has none of them on its path.
+fn usual_bins() -> impl Iterator<Item = PathBuf> {
+    ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/local/astrometry/bin"].into_iter().map(PathBuf::from)
+}
+
+/// The path of the programs `solve-field` starts in turn.
+fn with_usual_bins(command: &mut Command) -> &mut Command {
+    if cfg!(windows) {
+        return command;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match std::env::join_paths(std::env::split_paths(&path).chain(usual_bins())) {
+        Ok(all) => command.env("PATH", all),
+        Err(_) => command,
+    }
 }
 
 /// `get_asnet_version`: the version `solve-field` reports, `<0.88` for the old builds that know
@@ -92,7 +123,7 @@ pub(crate) fn version(e: &Engine) -> Option<String> {
             "solve-field --version",
         ]))
     } else {
-        astrot_core::children::output(super::proc::no_window(&mut Command::new(asnet_bin(e))).arg("--version"))
+        astrot_core::children::output(with_usual_bins(&mut Command::new(asnet_bin(e))).arg("--version"))
     }
     .ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -226,7 +257,7 @@ pub(crate) fn solve(
         args.push("\"$p\"".into());
         let shell = asnet_shell(e);
         let script = shell.join("tmp").join("asnet.sh");
-        let body = format!("p=\"{}\"\nc=\"{}\"\n{}\n", table.display(), stop.display(), args.join(" "));
+        let body = format!("p={}\nc={}\n{}\n", quoted(&table), quoted(&stop), args.join(" "));
         std::fs::write(&script, body).map_err(|err| Error::io(&script, err))?;
         let mut c = Command::new(shell.join("bin").join("bash"));
         c.args(["-l", "-c", "/tmp/asnet.sh"]);
@@ -237,7 +268,7 @@ pub(crate) fn solve(
         c.args(&args[1..]);
         c
     };
-    let out = astrot_core::children::output(super::proc::no_window(&mut command).current_dir(&e.cwd))
+    let out = astrot_core::children::output(with_usual_bins(super::proc::no_window(&mut command)).current_dir(&e.cwd))
         .map_err(|err| Error::param("platesolve", format!("Spawning solve-field failed: {err}")))?;
     let keep_xyls = e.prefs.get("astrometry.keep_xyls_files").is_some_and(|v| v == "true" || v == "1");
     if !keep_xyls {
@@ -288,6 +319,12 @@ pub(crate) fn solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_in_the_script_is_never_a_command() {
+        assert_eq!(quoted(Path::new("C:/M 42/$(rm x)`y`.xyls")), "'C:/M 42/$(rm x)`y`.xyls'");
+        assert_eq!(quoted(Path::new("l'orsa")), r"'l'\''orsa'");
+    }
 
     #[test]
     fn the_star_table_is_a_fits_binary_table_of_four_floats() {

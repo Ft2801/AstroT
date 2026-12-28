@@ -405,7 +405,7 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
     for c in 0..channels {
         let ch: Vec<f32> = crate::parx::collect_range(dw * dh, |i| small[i * channels + c]);
         let mut samples_z: Vec<(f32, f32, f32)> =
-            crate::parx::map_collect(&points[..], |p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch)));
+            crate::parx::tasks(&points[..], |p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch)));
         // A singular system is degraded one degree at a time rather than replaced by a constant:
         // a constant background subtracts to nothing and would silently leave the gradient in.
         let coeffs = (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples_z, d, dw, dh)).unwrap_or_default();

@@ -146,13 +146,6 @@ fn check(p: &FreqSepParams) -> Result<()> {
     if !matches!(p.output.as_str(), "combined" | "lf" | "hf") {
         return Err(Error::param("output", "the output is combined, lf or hf"));
     }
-    // `cv2.medianBlur` of float samples takes kernels of 1, 3 and 5 only; the reference fails there.
-    if p.method == "median" && median_ksize(p.radius) > 5 {
-        return Err(Error::unsupported(
-            "freqsep",
-            format!("the median of float samples takes a radius under 6 (kernels of 1, 3 and 5), not {:.1}", p.radius),
-        ));
-    }
     Ok(())
 }
 
@@ -180,7 +173,12 @@ fn low_frequencies(src: &[Vec<f32>], w: usize, h: usize, p: &FreqSepParams) -> V
     }
     for (c, (plane, out)) in src.iter().zip(low.iter_mut()).enumerate() {
         if p.method == "median" {
-            astrot_cv::smooth::median_blur_32f(plane, out, w, h, median_ksize(p.radius));
+            let k = median_ksize(p.radius);
+            if k > 5 {
+                astrot_cv::smooth::median_blur_32f_wide(plane, out, w, h, k);
+            } else {
+                astrot_cv::smooth::median_blur_32f(plane, out, w, h, k);
+            }
         } else {
             // OpenCV blurs the interleaved rows: a plane meets the unfused scalar tail of the
             // vector loops at its own place in the row.
@@ -395,11 +393,11 @@ mod tests {
     #[test]
     fn the_values_out_of_range_are_refused() {
         let mut e = engine(1);
-        for line in
-            ["freqsep -method=box", "freqsep -radius=0", "freqsep -method=median -radius=7", "freqsep -tolerance=101", "freqsep -output=x"]
-        {
+        for line in ["freqsep -method=box", "freqsep -radius=0", "freqsep -tolerance=101", "freqsep -output=x"] {
             assert!(e.exec_line(line).is_err(), "{line}");
         }
         e.exec_line("freqsep -method=bilateral -radius=5 -tolerance=0").unwrap();
+        // the radius of the window goes with every method
+        e.exec_line("freqsep -method=median").unwrap();
     }
 }

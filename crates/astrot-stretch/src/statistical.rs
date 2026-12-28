@@ -346,7 +346,7 @@ pub fn apply(img: &mut Image, p: &StatStretchParams) -> Result<()> {
         let stats: Vec<ChannelStats> = if p.linked {
             vec![compute_stats(&data, stride, 0, 1, p.blackpoint_sigma, p.no_black_clip)]
         } else {
-            crate::parx::collect_range(ch, |c| compute_stats(&data, stride, c, ch, p.blackpoint_sigma, p.no_black_clip))
+            crate::parx::task_range(ch, |c| compute_stats(&data, stride, c, ch, p.blackpoint_sigma, p.no_black_clip))
         };
         let med_rescaled: Vec<f32> =
             crate::parx::map_collect(&stats[..], |s| ((s.median - s.blackpoint) / s.denominator).clamp(1e-6, 1.0 - 1e-6));
@@ -402,28 +402,26 @@ fn luma_only(data: &mut [f32], pixels: usize, p: &StatStretchParams) {
     let stride = pixels / 100_000 + 1;
     let st = compute_stats(&lum, stride, 0, 1, p.blackpoint_sigma, p.no_black_clip);
     let mr = (st.median - st.blackpoint) / st.denominator;
-    let mut stretched: Vec<f32> = lum
-        .iter()
-        .map(|&v| stretch_formula(((v - st.blackpoint) / st.denominator).max(0.0), mr, p.target_median).clamp(0.0, 1.0))
-        .collect();
+    let mut stretched: Vec<f32> = crate::parx::map_collect(&lum[..], |&v| {
+        stretch_formula(((v - st.blackpoint) / st.denominator).max(0.0), mr, p.target_median).clamp(0.0, 1.0)
+    });
     if p.apply_curves && p.curves_boost > 0.0 {
         apply_curves(&mut stretched, p.target_median, p.curves_boost);
     }
     if p.hdr_compress && p.hdr_amount > 0.0 {
         hdr_compress_highlights(&mut stretched, p.hdr_amount, p.hdr_knee);
     }
-    for i in 0..pixels {
+    crate::parx::chunks_exact_mut_enum(&mut data[..pixels * 3], 3, |i, px| {
         let (old, new) = (lum[i], stretched[i]);
-        let px = &mut data[i * 3..i * 3 + 3];
         if old > 1e-10 {
             let s = new / old;
-            crate::parx::each_mut(&mut (px)[..], |v| {
+            for v in px {
                 *v = (*v * s).clamp(0.0, 1.0);
-            });
+            }
         } else {
             px.fill(new);
         }
-    }
+    });
     if p.high_range {
         high_range_rescale(
             data,

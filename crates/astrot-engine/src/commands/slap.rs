@@ -303,7 +303,6 @@ const TIPS: [(&str, [(&str, &str); 6]); 5] = [
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SlapParams {
-    list: bool,
     palettes: bool,
     workflow: String,
     tips: String,
@@ -311,14 +310,15 @@ struct SlapParams {
 }
 
 fn parse(args: &[String]) -> Result<Value> {
-    let mut p = SlapParams { list: false, palettes: false, workflow: String::new(), tips: String::new(), palette: String::new() };
+    let mut p = SlapParams { palettes: false, workflow: String::new(), tips: String::new(), palette: String::new() };
     for a in args {
         if !a.starts_with('-') {
             return Err(Error::param("slap", format!("Unknown argument {a}, aborting.")));
         }
         let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
         match key {
-            "list" => p.list = true,
+            // the plain list is what the command shows without options
+            "list" => {}
             "palettes" => p.palettes = true,
             "workflow" => p.workflow = words::opt(args, "workflow").unwrap_or("").to_string(),
             "guidance" | "tips" => p.tips = words::opt(args, key).unwrap_or("").to_string(),

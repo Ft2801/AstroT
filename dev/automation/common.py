@@ -15,9 +15,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Shared, fail-closed orchestration for native CI and release builds."""
 
 from __future__ import annotations

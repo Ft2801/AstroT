@@ -681,6 +681,16 @@ thread_local! {
     static DETACHED_NEXT: std::cell::Cell<i64> = const { std::cell::Cell::new(DETACHED_BASE) };
 }
 
+/// The image of a `Pixels` reply, with the header and the profile of its document.
+fn image_of_reply(w: u32, h: u32, c: u32, data: Vec<f32>, meta: &str) -> JsResult<astrot_core::Image> {
+    let mut img = astrot_core::Image::from_planar(w as usize, h as usize, c as usize, data).map_err(|e| native_err(&e.to_string()))?;
+    let header = serde_json::from_str::<serde_json::Value>(meta).ok().and_then(|mut m| m.get_mut("header").map(serde_json::Value::take));
+    if let Some(header) = header.and_then(|h| serde_json::from_value(h).ok()) {
+        img.meta = header;
+    }
+    Ok(img)
+}
+
 fn detached_insert(image: astrot_core::Image, path: Option<String>, valid: bool) -> i64 {
     let id = DETACHED_NEXT.with(|n| {
         let cur = n.get();
@@ -1047,8 +1057,7 @@ fn img_clone(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsVal
             HostReply::Pixels(w, h, c, data, meta) => {
                 let path_meta: serde_json::Value = serde_json::from_str(&meta).unwrap_or(serde_json::Value::Null);
                 let path = path_meta.get("filePath").and_then(serde_json::Value::as_str).map(String::from);
-                let img =
-                    astrot_core::Image::from_planar(w as usize, h as usize, c as usize, data).map_err(|e| native_err(&e.to_string()))?;
+                let img = image_of_reply(w, h, c, data, &meta)?;
                 let id = detached_insert(img, path, true);
                 Ok(make_image(cx, ImageBinding::Detached(id))?.into())
             }
@@ -1110,7 +1119,7 @@ fn img_save(this: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue
             };
             let img = detached_read(id, |d| d.image.clone())?;
             let opts = astrot_io::SaveOptions { sample, ..astrot_io::SaveOptions::default() };
-            astrot_core::catch_panic("save", || astrot_io::save(std::path::Path::new(&path), &img, &opts))
+            astrot_core::catch_panic("save", || astrot_io::save_as_shown(std::path::Path::new(&path), &img, &opts))
                 .map_err(|e| native_err(&e.to_string()))?;
             js_undefined()
         }
@@ -2501,7 +2510,7 @@ fn draw_widget_inner(
                 let mut picked = cur_i;
                 egui::ComboBox::from_id_salt(format!("jscombo:{wid}")).selected_text(label).show_ui(ui, |ui| {
                     for (i, it) in items.iter().enumerate() {
-                        if ui.selectable_label(picked == i, it).clicked() {
+                        if crate::qt::menu_item(ui, picked == i, it).clicked() {
                             picked = i;
                         }
                     }
@@ -2830,7 +2839,7 @@ fn proc_execute_on(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResu
     if line.starts_with("rgbcomp ") {
         // The composition is written to a temporary file that opens as a new window.
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         std::fs::create_dir_all(&dir).map_err(|e| native_err(&e.to_string()))?;
         let out = dir.join(format!("RGB_Combination_{}.fit", N.fetch_add(1, Ordering::SeqCst)));
         line.push_str(&format!(" \"-out={}\"", out.to_string_lossy()));
@@ -3001,14 +3010,12 @@ fn image_arg_to_file(v: &JsValue, text: &str, cx: &mut Context) -> JsResult<Stri
             return Ok(text.to_string());
         }
         match with_host(|h| h.host.call(HostCall::Pixels { id }))? {
-            HostReply::Pixels(w, h, c, data, _) => {
-                astrot_core::Image::from_planar(w as usize, h as usize, c as usize, data).map_err(|e| native_err(&e.to_string()))?
-            }
+            HostReply::Pixels(w, h, c, data, meta) => image_of_reply(w, h, c, data, &meta)?,
             HostReply::Error(e) => return Err(native_err(&e)),
             _ => return Err(native_err(&format!("no open image with id {id}"))),
         }
     };
-    let dir = std::env::temp_dir().join("astrot-views");
+    let dir = astrot_core::scratch::views();
     std::fs::create_dir_all(&dir).map_err(|e| native_err(&e.to_string()))?;
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = dir.join(format!("js-{}-{id}-{}.fit", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
@@ -4032,6 +4039,82 @@ Console.log('ok children');"#,
         );
         assert!(out.iter().any(|(_, t)| t == "/img/m104.fit|function|function|function"), "{:?}", out);
         assert!(out.iter().any(|(_, t)| t == "M104 Gal|3|true"), "{:?}", out);
+    }
+
+    /// The API Reference and the guide list what the scripts really have: every member of every
+    /// object, and none that does not exist.
+    #[test]
+    fn the_reference_lists_the_members_the_scripts_have() {
+        let view =
+            JsViewInfo { id: 7, title: "a".into(), width: 4, height: 3, channels: 3, file_path: "a.fit".into(), object_name: "a".into() };
+        let objects = [
+            ("Console", "Console"),
+            ("App", "App"),
+            ("View", "App.activeWindow()"),
+            ("Image", "App.activeWindow().image"),
+            ("Tool / Tools", "Tools"),
+            ("Dialog", "new Dialog()"),
+            ("VerticalSizer / HorizontalSizer", "new VerticalSizer()"),
+            ("Label", "new Label('a')"),
+            ("PushButton", "new PushButton('a')"),
+            ("Slider", "new Slider()"),
+            ("SpinBox", "new SpinBox()"),
+            ("CheckBox", "new CheckBox('a')"),
+            ("ComboBox", "new ComboBox()"),
+            ("ScriptHistogram", "new ScriptHistogram()"),
+        ];
+        let words = |t: &str| -> Vec<String> {
+            t.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string).collect()
+        };
+        let common = crate::jsconsole_data::API_ENTRIES.iter().find(|e| e.name.starts_with("Widgets")).unwrap();
+        let shared: Vec<String> = common.props.iter().chain(common.methods).flat_map(|p| words(p.0)).collect();
+        let guide = words(include_str!("../../../docs/scripting.md"));
+        let mut wrong = Vec::new();
+        for (name, made) in objects {
+            let code = format!(
+                "var o = {made}; var n = {{}}; for (var p = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) \
+                 Object.getOwnPropertyNames(p).forEach(function (k) {{ if (k !== 'constructor') n[k] = 1; }}); \
+                 Console.log('members ' + Object.keys(n).join(' '));"
+            );
+            let (_st, out) = run_code_views(&code, vec![view.clone()], 7);
+            let line = out.iter().find_map(|(_, t)| t.strip_prefix("members ")).unwrap_or_else(|| panic!("{name}: {out:?}"));
+            let has: Vec<&str> = line.split(' ').filter(|k| !k.starts_with('_')).collect();
+            let e = crate::jsconsole_data::API_ENTRIES.iter().find(|e| e.name == name).unwrap();
+            let methods: Vec<&str> = e.methods.iter().map(|m| m.0).filter(|m| !m.starts_with("tool.") && !m.starts_with("new ")).collect();
+            let told: Vec<String> = e
+                .props
+                .iter()
+                .map(|p| p.0.to_string())
+                .chain(methods.iter().map(|m| m.split('(').next().unwrap_or_default().trim_start_matches("Tools.").to_string()))
+                .collect();
+            for k in &has {
+                // the controls take their values with setX too, which the guide says once for all
+                let setter = k.strip_prefix("set").is_some_and(|r| r.starts_with(char::is_uppercase) && !told.iter().any(|t| t == k));
+                let widget = name != "App" && name != "View" && name != "Image";
+                if !told.iter().any(|t| t == k) && !shared.iter().any(|t| t == k) && !(setter && widget) {
+                    wrong.push(format!("{name}.{k} is not in the reference"));
+                }
+                if !widget && !guide.iter().any(|w| w == k) {
+                    wrong.push(format!("{name}.{k} is not in docs/scripting.md"));
+                }
+            }
+            let kinds: Vec<String> = e.props.iter().map(|p| format!("typeof o.{} === 'function' ? '{}' : ''", p.0, p.0)).collect();
+            let (_st, out) = run_code_views(
+                &format!("var o = {made}; Console.log('functions ' + [{}].join(' ').trim());", kinds.join(", ")),
+                vec![view.clone()],
+                7,
+            );
+            let functions = out.iter().find_map(|(_, t)| t.strip_prefix("functions")).unwrap_or_default().trim();
+            if !functions.is_empty() {
+                wrong.push(format!("{name}: {functions} is a function, not a property"));
+            }
+            wrong.extend(told.iter().filter(|t| !has.contains(&t.as_str())).map(|t| format!("{name}.{t} does not exist")));
+        }
+        let classes = crate::jsconsole_data::PROCESSES.len();
+        if !include_str!("../../../docs/scripting.md").contains(&format!("a set of {classes} classes")) {
+            wrong.push(format!("docs/scripting.md does not say {classes} classes"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

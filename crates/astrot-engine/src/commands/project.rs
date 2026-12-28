@@ -145,7 +145,8 @@ pub(crate) fn exec_new_project(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let doc = json!({ "version": 1, "name": name, "created": current_isodate(), "masters": masters });
     let file = root.join(PROJECT_FILE);
-    std::fs::write(&file, serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string())).map_err(|e| Error::io(&file, e))?;
+    astrot_core::atomic::save(&file, serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string()))
+        .map_err(|e| Error::io(&file, e))?;
     e.cwd = root.clone();
     let messages = vec![format!("Project created and activated: {}", root.display())];
     Ok(Outcome { messages, data: Some(json!({ "root": root.to_string_lossy(), "name": name })) })

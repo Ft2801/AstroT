@@ -67,7 +67,7 @@ fn parse(args: &[String]) -> Result<Value> {
     ser(&MosaicParams { files, out, reference, feather })
 }
 
-fn is_wcs_card(key: &str) -> bool {
+pub(super) fn is_wcs_card(key: &str) -> bool {
     let k = key.trim().to_ascii_uppercase();
     matches!(
         k.as_str(),
@@ -175,7 +175,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "wcs_mosaic_builder",
         // the mosaic tools of the suites are this one
-        aliases: &["mosaic", "build_mosaic", "mosaicmaster", "surfacemosaic"],
+        aliases: &["mosaic", "build_mosaic", "mosaicmaster"],
         usage: "wcs_mosaic_builder file1.fit file2.fit [...] [-out=mosaic.fit] [-reference=0] [-feather=100]",
         summary: "Combine plate-solved images into one sky-correct mosaic FITS",
         origins: &[Origin::Engine, Origin::Application],

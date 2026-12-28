@@ -15,9 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
+
 //! The external programs the tools start (the Python bridges, the AI executables): they run
 //! without a window of their own, and every line they print reaches the console while they run.
 

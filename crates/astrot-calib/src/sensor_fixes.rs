@@ -54,8 +54,7 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
     }
     let phases_y = cfa_phases_y(channels, cfa_code);
     for c in 0..channels {
-        let mut targets = [0.0_f32; 6];
-        crate::parx::each_mut_enum(&mut targets[..phases_y.min(6)], |p, targets_at| {
+        let targets = crate::parx::task_range(phases_y.min(6), |p| {
             // 1st quartile of the phase samples; subsample very large images with step 10.
             let step = if width * height > 2_000_000 { 10 } else { 1 };
             let mut samples: Vec<f32> = Vec::new();
@@ -64,11 +63,12 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
                     samples.push(data[(y * width + x) * channels + c]);
                 }
             }
-            if !samples.is_empty() {
-                let q1 = samples.len() / 4;
-                samples.select_nth_unstable_by(q1, |a, b| crate::parx::cmp_nan_last(a, b));
-                (*targets_at) = samples[q1];
+            if samples.is_empty() {
+                return 0.0;
             }
+            let q1 = samples.len() / 4;
+            samples.select_nth_unstable_by(q1, |a, b| crate::parx::cmp_nan_last(a, b));
+            samples[q1]
         });
         // Per-row 1st quartile; the correction brings the row background to the phase target.
         crate::parx::chunks_exact_mut_enum(&mut data[..height * width * channels], width * channels, |y, row_data| {

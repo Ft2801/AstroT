@@ -48,6 +48,10 @@ pub enum Answer {
     ContinueAnyway,
     Recover,
     Later,
+    /// The steps after a changed one: made again, in a copy of the image, or removed.
+    RepeatSteps,
+    NewImage,
+    RemoveSteps,
 }
 
 impl Answer {
@@ -65,6 +69,9 @@ impl Answer {
             Answer::ContinueAnyway => "Continue Anyway",
             Answer::Recover => "Recover",
             Answer::Later => "Later",
+            Answer::RepeatSteps => "Repeat Them",
+            Answer::NewImage => "On a New Image",
+            Answer::RemoveSteps => "Remove Them",
         }
     }
 }
@@ -100,6 +107,8 @@ pub enum Topic {
     RunLine(String),
     /// The plate solution of `doc` does not fit its stars, found by the calibration of `window`.
     WrongSolution { window: u64, doc: u64 },
+    /// What happens to the steps after one that has been changed in the history.
+    LaterSteps,
     /// The unsaved images of a session that crashed.
     Recovery,
     /// The download of the AI runtime and of the models of Cosmic Clarity.
@@ -282,6 +291,7 @@ impl AstroTApp {
             // Staying in AstroT also leaves the update for later.
             (Topic::Exit | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
             (Topic::CosmicDownload, answer) => self.cosmic_download_answered(answer),
+            (Topic::LaterSteps, answer) => self.later_steps_answered(answer),
             (Topic::Recovery, answer) => self.recovery_answered(answer),
             (Topic::ProfileMismatch(doc), Answer::Yes) => self.convert_to_workspace(doc),
             _ => {}
@@ -362,15 +372,9 @@ impl AstroTApp {
         }
     }
 
-    /// `markWorkspaceProjectDirty`: while a workspace project is open, a change of an image,
-    /// of its history or of the layout of the windows marks the project as modified; the save,
-    /// the open and the new project of the engine mark it clean again.
-    pub(crate) fn track_project_changes(&mut self) {
+    /// The images, their histories and the windows of the workspace as one number.
+    pub(crate) fn project_layout(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        if self.project_pref("active") != "1" {
-            self.project_baseline = None;
-            return;
-        }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for d in &self.session.docs {
             (d.id, d.revision, d.history.len()).hash(&mut h);
@@ -382,7 +386,21 @@ impl AstroTApp {
             }
             (w.shaded, w.maximized).hash(&mut h);
         }
-        let sig = h.finish();
+        h.finish()
+    }
+
+    /// `markWorkspaceProjectDirty`: while a workspace project is open, a change of an image,
+    /// of its history or of the layout of the windows marks the project as modified; the save,
+    /// the open and the new project of the engine mark it clean again.
+    pub(crate) fn track_project_changes(&mut self) {
+        if self.project_pref("active") != "1" {
+            self.project_baseline = None;
+            return;
+        }
+        if self.project_job.is_some() {
+            return;
+        }
+        let sig = self.project_layout();
         let clean = self.project_pref("dirty") != "1";
         match self.project_baseline {
             None => self.project_baseline = Some((sig, false)),
@@ -408,7 +426,9 @@ impl AstroTApp {
             ui.add_space(8.0);
             ui.label(RichText::new(crate::l10n::t("Enter a name to save this mask:")).color(Color32::WHITE));
             ui.add_space(4.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width() - 8.0));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut name).hint_text(crate::examples::shown("stars")).desired_width(ui.available_width() - 8.0),
+            );
             self.note_rect("maskname.name", r.rect);
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
@@ -458,7 +478,7 @@ impl AstroTApp {
                 let shown = crate::qt::elide(ui, &shown, ui.available_width() - 40.0);
                 egui::ComboBox::from_id_salt("astrot.project_pick").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
                     for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut self.project_pick, i, n);
+                        crate::qt::menu_pick(ui, &mut self.project_pick, i, n);
                     }
                 });
             }

@@ -531,7 +531,7 @@ fn deconv_window_request(e: &mut Engine, p: &Value) -> Result<Value> {
             num("psf_aspect", 1.0),
             num("psf_rotation", 0.0),
         )?;
-        let path = std::env::temp_dir().join(format!("astrot-psf-window-{}.fit", std::process::id()));
+        let path = window_psf_file();
         astrot_io::save(&path, &kernel, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
         psf = Some(path.to_string_lossy().to_string());
     }
@@ -577,7 +577,20 @@ fn exec_deconv_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(out)
 }
 
+/// Where the kernel built from the rows of the window waits for the method that reads it.
+fn window_psf_file() -> std::path::PathBuf {
+    astrot_core::scratch::folder().join(format!("astrot-psf-window-{}.fit", std::process::id()))
+}
+
 fn exec_deconv_method(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let out = run_deconv_method(e, p);
+    if p.get("psf_source").and_then(Value::as_str) == Some("parametric") {
+        let _ = std::fs::remove_file(window_psf_file());
+    }
+    out
+}
+
+fn run_deconv_method(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let built;
     let p = if p.get("psf_source").is_some() {
         built = deconv_window_request(e, p)?;
@@ -973,7 +986,7 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, auto_sigma: bool, matr
         return Err(Error::param("whitebalance", "No sources detected for Star-Based White Balance."));
     }
     // The stars whose half-flux radius (out to two semi-major axes) lies in (0, 10] pixels.
-    let radii: Vec<f64> = crate::parx::map_collect(&stars[..], |s| {
+    let radii: Vec<f64> = crate::parx::tasks(&stars[..], |s| {
         sep::flux_radius(&gray, w, h, s.x, s.y, f64::from(2.0f32 * s.a), 0.2, Some(f64::from(s.flux)), 5).0
     });
     let stellar: Vec<sep::Source> = stars.into_iter().zip(&radii).filter(|(_, r)| **r > 0.0 && **r <= 10.0).map(|(s, _)| s).collect();

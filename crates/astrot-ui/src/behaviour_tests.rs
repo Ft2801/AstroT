@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The behaviour of the interface the user relies on, frame by frame as the app runs it: the
@@ -25,7 +24,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::app::AstroTApp;
+use crate::app::{AstroTApp, Pending};
 use crate::snapshot::Headless;
 use crate::state::{LeftTab, WindowKind};
 
@@ -764,11 +763,125 @@ fn the_edge_of_a_tool_window_moves_with_the_pointer() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The tools of two images open on the active one and on the one used before it, and stay so.
+#[test]
+fn a_tool_of_two_images_shows_two() {
+    for (tool, keys) in [("blend", ["base", "file"]), ("star_recomposition", ["starless", "file"]), ("blink_comparator", ["view1", "file"])]
+    {
+        let mut app = app();
+        let mut host = Headless::new(1200.0, 800.0, 1.0);
+        for k in 0..3 {
+            let doc = app.session.add_image(format!("n{k}"), astrot_core::Image::filled(64, 48, 3, 0.3).unwrap(), None);
+            app.show_doc(doc);
+        }
+        let docs: Vec<u64> = app.session.docs.iter().map(|d| d.id).collect();
+        let id = app.open_tool(tool).unwrap();
+        frames(&mut host, &mut app, 1.0);
+        let Some(WindowKind::Tool { values, .. }) = app.state.window(id).map(|w| &w.kind) else { panic!("{tool}") };
+        assert_eq!(keys.map(|k| values[k].as_u64()), [Some(docs[2]), Some(docs[1])], "{tool}: {values}");
+    }
+}
+
+/// Enter presses the main button of the active tool, Esc closes it, and neither is taken while a
+/// field is being written.
+#[test]
+fn enter_applies_a_tool_and_escape_closes_it() {
+    let mut app = app();
+    app.state.left_tab = None;
+    let mut host = Headless::new(1200.0, 800.0, 1.0);
+    let doc = app.session.add_image("n", astrot_core::Image::filled(64, 48, 1, 0.3).unwrap(), None);
+    app.show_doc(doc);
+    // egui takes a second press without a release for a key held down
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let width = |app: &AstroTApp| app.session.doc(doc).map(|d| d.image.width());
+    let tool = app.open_tool("binning").unwrap();
+    frames(&mut host, &mut app, 1.0);
+    host.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a field")));
+    host.queue(vec![key(egui::Key::Enter, true)]);
+    frames(&mut host, &mut app, 0.3);
+    assert_eq!(width(&app), Some(64), "the key was for the field");
+    host.ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("a field")));
+    frames(&mut host, &mut app, 0.1);
+    host.queue(vec![key(egui::Key::Enter, true)]);
+    frames(&mut host, &mut app, 0.3);
+    assert_eq!(width(&app), Some(64), "a key held down is not a press");
+    host.queue(vec![key(egui::Key::Enter, false)]);
+    host.frame(&mut app);
+    host.queue(vec![key(egui::Key::Enter, true)]);
+    let start = std::time::Instant::now();
+    while width(&app) != Some(32) || app.job.is_some() {
+        assert!(start.elapsed().as_secs() < 20, "Enter did not apply");
+        host.frame(&mut app);
+    }
+    let tool = if app.state.window(tool).is_some() { tool } else { app.open_tool("binning").unwrap() };
+    app.state.activate(tool);
+    frames(&mut host, &mut app, 1.0);
+    host.queue(vec![key(egui::Key::Escape, true)]);
+    frames(&mut host, &mut app, 1.0);
+    assert!(app.state.window(tool).is_none(), "Esc did not close");
+    assert!(app.session.doc(doc).is_some(), "the image stays");
+}
+
+/// A tool with a Preview box opens with it checked, and its first preview has no error.
+#[test]
+fn a_tool_opens_with_its_preview() {
+    let mut app = app();
+    let mut host = Headless::new(1200.0, 800.0, 1.0);
+    let data = (0..3 * 96 * 64).map(|i| 0.1 + 0.3 * ((i * 7919) % 101) as f32 / 101.0).collect();
+    let doc = app.session.add_image("n", astrot_core::Image::from_planar(96, 64, 3, data).unwrap(), None);
+    app.show_doc(doc);
+    let names: Vec<&str> = app.session.engine.commands().iter().map(|s| s.name).collect();
+    let mut wrong = Vec::new();
+    let mut opened = 0;
+    for name in names.into_iter().filter(|n| crate::tstar_dialogs::layout_for(n).map_or_else(|| crate::mdi::previewable(n), |l| l.preview))
+    {
+        let from = app.session.log.len();
+        let Ok(id) = app.open_tool(name) else { continue };
+        let on = matches!(app.state.window(id).map(|w| &w.kind), Some(WindowKind::Tool { preview: true, .. }));
+        frames(&mut host, &mut app, 0.5);
+        let start = std::time::Instant::now();
+        while !app.preview_jobs.is_empty() && start.elapsed().as_secs() < 20 {
+            host.frame(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        opened += 1;
+        let errors: Vec<_> =
+            app.session.log[from.min(app.session.log.len())..].iter().filter(|l| l.level == crate::session::LogLevel::Error).collect();
+        if !on || !errors.is_empty() {
+            wrong.push(format!("{name}: on {on}, {errors:?}"));
+        }
+        app.close_window(id);
+        app.show_doc(doc);
+    }
+    assert!(opened > 15, "{opened}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The files picked with Browse are added to the list of the tool, each the way its command reads it.
+#[test]
+fn browse_adds_the_files_to_a_list() {
+    for (command, key, wanted) in [("hdr", "files", "a.fit\nb.fit"), ("supernova_scan", "search", "a.fit,b.fit")] {
+        let mut app = app();
+        let mut host = Headless::new(1200.0, 800.0, 1.0);
+        ramp_doc(&mut app);
+        let id = app.open_tool(command).unwrap();
+        for path in ["a.fit", "b.fit"] {
+            app.pending.push(Pending::ToolFilePicked { browser: 0, window: id, key: format!("list:{key}"), path: path.into() });
+        }
+        frames(&mut host, &mut app, 0.2);
+        let Some(WindowKind::Tool { values, .. }) = app.state.window(id).map(|w| &w.kind) else { panic!("{command}") };
+        assert_eq!(values[key].as_str(), Some(wanted), "{command}");
+    }
+}
+
 /// The box drawn for a crop leaves the image once the crop is done, with Apply and with Batch Crop.
 #[test]
 fn the_crop_box_goes_once_the_crop_is_done() {
     for (button, others) in [("apply", 1), ("batch_crop", 2)] {
         let mut app = app();
+        // the console would lie over the window
+        app.settings.console_auto_open = false;
+        app.state.left_tab = None;
         let mut host = Headless::new(1200.0, 800.0, 1.0);
         let docs: Vec<u64> =
             (0..2).map(|k| app.session.add_image(format!("n{k}"), astrot_core::Image::filled(400, 300, 1, 0.3).unwrap(), None)).collect();

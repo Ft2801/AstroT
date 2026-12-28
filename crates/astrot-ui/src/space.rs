@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The disk space a run needs, reckoned from its frames before it starts.
 
@@ -60,7 +62,7 @@ impl Frame {
 }
 
 fn is_fits(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fit", "fits", "fts"].contains(&e.to_ascii_lowercase().as_str()))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fit", "fits", "fts", "fz"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// The bytes of the sequence made from the images of a folder: links take none.

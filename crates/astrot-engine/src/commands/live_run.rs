@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code: no code of another suite is incorporated
-// in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The polling loop of `start_ls -watch_files`, shared by every frontend.

@@ -25,6 +25,7 @@
 use astrot_core::{Error, Result};
 use astrot_cv::Interpolation;
 use astrot_cv::linalg::gemm33;
+use astrot_ops::lateral;
 use astrot_register::PsfStar;
 use astrot_register::atpmatch::{MatchOutcome, Transformation, star_match_and_checks};
 use astrot_register::shiftmethods::{kombat_find_template, register_shift_dft, to_u8_view};
@@ -58,6 +59,8 @@ enum Method {
     Psf,
     Dft,
     Kombat,
+    /// The lateral colour of a lens: a shift that grows from the centre to the corners.
+    Radial,
 }
 
 impl Method {
@@ -67,6 +70,7 @@ impl Method {
             "psf" => Some(Method::Psf),
             "dft" => Some(Method::Dft),
             "kombat" => Some(Method::Kombat),
+            "radial" => Some(Method::Radial),
             _ => None,
         }
     }
@@ -78,6 +82,7 @@ impl Method {
             Method::Dft => "image pattern",
             Method::Kombat => "KOMBAT",
             Method::Global => "global star",
+            Method::Radial => "lateral colour",
         }
     }
 
@@ -88,6 +93,7 @@ impl Method {
             Method::Psf => "psf",
             Method::Dft => "dft",
             Method::Kombat => "kombat",
+            Method::Radial => "radial",
         }
     }
 }
@@ -100,6 +106,33 @@ struct RgbAlignParams {
     /// rule: the red channel is the reference and the canvas follows the mean centre.
     #[serde(default)]
     reference: Option<usize>,
+    /// `-red=`, `-green=`, `-blue=`: what each channel is moved by after the measure.
+    #[serde(default, skip_serializing_if = "still")]
+    adjust: ChannelMoves,
+}
+
+/// How each channel (red, green, blue) is moved by hand, in pixels: outwards at the corners (0 in
+/// the centre), to the right, upwards.
+pub type ChannelMoves = [[f64; 3]; 3];
+
+/// The farthest a channel is moved by hand, in pixels.
+pub const MOVE_REACH: f64 = 20.0;
+
+fn still(m: &ChannelMoves) -> bool {
+    m.iter().flatten().all(|v| *v == 0.0)
+}
+
+/// `corners[,right[,up]]` of `-red=`, `-green=` and `-blue=`.
+fn move_of(v: &str) -> Option<[f64; 3]> {
+    let mut out = [0.0; 3];
+    let given: Vec<&str> = v.split(',').collect();
+    if given.len() > 3 {
+        return None;
+    }
+    for (o, t) in out.iter_mut().zip(given) {
+        *o = t.trim().parse().ok().filter(|x: &f64| x.abs() <= MOVE_REACH)?;
+    }
+    Some(out)
 }
 
 /// A channel named by its index or its colour.
@@ -116,10 +149,19 @@ fn parse_rgbalign(args: &[String]) -> Result<Value> {
     let mut method = Method::Global;
     let mut given = false;
     let mut reference = None;
+    let mut adjust = ChannelMoves::default();
     for a in args {
         // The last `-ref=` wins: `align_channels` puts the green channel first, as the reference does.
         if let Some(v) = a.strip_prefix("-ref=") {
             reference = Some(channel_of(v).ok_or_else(|| Error::param("ref", format!("{v} is not 0, 1 or 2 (r, g or b), aborting.")))?);
+            continue;
+        }
+        let moved =
+            CHANNEL_NAMES.iter().position(|n| a.strip_prefix('-').and_then(|a| a.strip_prefix(n)).is_some_and(|a| a.starts_with('=')));
+        if let Some((c, (_, v))) = moved.zip(a.split_once('=')) {
+            adjust[c] = move_of(v).ok_or_else(|| {
+                Error::param(CHANNEL_NAMES[c], format!("{v} is not corners,right,up in pixels (up to {MOVE_REACH}), aborting."))
+            })?;
             continue;
         }
         let Some(m) = a.strip_prefix('-').and_then(Method::parse) else {
@@ -131,7 +173,7 @@ fn parse_rgbalign(args: &[String]) -> Result<Value> {
         method = m;
         given = true;
     }
-    ser(&RgbAlignParams { method: method.key().to_string(), reference })
+    ser(&RgbAlignParams { method: method.key().to_string(), reference, adjust })
 }
 
 /// A translation, in the engine's frame.
@@ -195,8 +237,195 @@ fn crop(plane: &[f32], width: usize, height: usize, sel: crate::Selection, side:
     out
 }
 
+/// The planes written back into the image, in the samples it holds.
+fn put_planes(e: &mut Engine, planes: &[Vec<f32>]) -> Result<()> {
+    let ushort = matches!(cfa::plan_plane(e.image()?, 0), Samples::Words(_));
+    let img = e.image_mut()?;
+    for (c, plane) in planes.iter().enumerate() {
+        let out = if ushort { Samples::Words(astrot_filters::wavelets::reget_rawdata(plane)) } else { Samples::Floats(plane.clone()) };
+        cfa::set_plan_plane(img, c, &out);
+    }
+    Ok(())
+}
+
+/// How far two channels of a lens may be from each other, in pixels.
+const LATERAL_REACH: f64 = 8.0;
+
+/// Where the light of each channel is, against the reference one: the model of the optics, when
+/// one was measured, over planes that already hold the result of the other methods.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelFit {
+    pub width: usize,
+    pub height: usize,
+    planes: Vec<Vec<f32>>,
+    /// The planes before the alignment, when it has already changed `planes`.
+    first: Option<Vec<Vec<f32>>>,
+    models: [Option<lateral::RadialShift>; 3],
+    pub messages: Vec<String>,
+}
+
+impl ChannelFit {
+    /// The area `[x, y, w, h]` of the channel `c` aligned and then moved by `by`. The rows go from
+    /// the bottom of the picture up.
+    pub fn area(&self, c: usize, [x0, y0, w, h]: [usize; 4], by: &ChannelMoves) -> Vec<f32> {
+        let [corner, right, up] = by[c];
+        let (cx, cy) = (self.width as f64 * 0.5, self.height as f64 * 0.5);
+        let radius = cx.hypot(cy).max(1.0);
+        // the place in the plane the pixel of the result comes from
+        let from = |x: usize, y: usize| {
+            let (px, py) = ((x0 + x) as f64 + 0.5, (y0 + y) as f64 + 0.5);
+            let qx = px - right - (px - cx) / radius * corner;
+            let qy = py - up - (py - cy) / radius * corner;
+            let (sx, sy) = self.models[c].map_or((0.0, 0.0), |m| m.at(qx, qy));
+            (qx + sx - 0.5, qy + sy - 0.5)
+        };
+        let (mut mx, mut my, mut out) = (vec![0.0f32; w * h], vec![0.0f32; w * h], vec![0.0f32; w * h]);
+        crate::parx::chunks_mut_enum(&mut mx, w, |y, row| row.iter_mut().enumerate().for_each(|(x, v)| *v = from(x, y).0 as f32));
+        crate::parx::chunks_mut_enum(&mut my, w, |y, row| row.iter_mut().enumerate().for_each(|(x, v)| *v = from(x, y).1 as f32));
+        let src = &self.planes[c];
+        astrot_cv::warp::remap_lanczos4_lanes_f32(src, self.width, self.height, 1, &mut out, w, h, &mx, &my);
+        hold_within(src, self.width, self.height, &mut out, w, &mx, &my);
+        out
+    }
+
+    /// The same area before the alignment.
+    pub fn area_before(&self, c: usize, [x0, y0, w, h]: [usize; 4]) -> Vec<f32> {
+        let plane = &self.first.as_ref().unwrap_or(&self.planes)[c];
+        (y0..y0 + h).flat_map(|y| plane[y * self.width + x0..][..w].iter().copied()).collect()
+    }
+
+    /// The whole planes, moved by `by`.
+    fn finish(mut self, by: &ChannelMoves) -> Vec<Vec<f32>> {
+        for c in 0..3 {
+            if self.models[c].is_some() || by[c] != [0.0; 3] {
+                self.planes[c] = self.area(c, [0, 0, self.width, self.height], by);
+            }
+        }
+        self.planes
+    }
+}
+
+/// The alignment of the channels of `img` by a method that needs no selection, measured but not
+/// written: what the preview of the corners shows. When the measure fails the channels stay as
+/// they are and the messages say why.
+pub fn channel_fit(img: &astrot_core::Image, method: &str, reference: usize, finder: &astrot_register::FinderParams) -> Result<ChannelFit> {
+    if img.channels() != 3 || reference > 2 {
+        return Err(Error::param("rgbalign", "RGB alignment requires a loaded colour image."));
+    }
+    let (width, height) = (img.width(), img.height());
+    let mut e = Engine::new();
+    e.starfinder = *finder;
+    e.image = Some(img.clone());
+    let planes = plan_planes(&e)?;
+    if method == Method::Radial.key() {
+        let mut messages = Vec::new();
+        let models = match lateral_colour(&e, &planes, reference, width, height, &mut messages) {
+            Ok((m, _)) => m,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                messages.push(e.to_string());
+                [None; 3]
+            }
+        };
+        return Ok(ChannelFit { width, height, planes, first: None, models, messages });
+    }
+    let p = RgbAlignParams { method: method.to_string(), reference: Some(reference), adjust: ChannelMoves::default() };
+    let (now, messages) = match align(&mut e, &p) {
+        Ok(out) => (plan_planes(&e)?, out.messages),
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(e) => (planes.clone(), vec![e.to_string()]),
+    };
+    Ok(ChannelFit { width, height, planes: now, first: Some(planes), models: [None; 3], messages })
+}
+
+/// The model of the shift of each channel from the channel `r`, and the figures of each. A
+/// channel already in place, or without enough stars, has none.
+fn lateral_colour(
+    e: &Engine,
+    planes: &[Vec<f32>],
+    r: usize,
+    width: usize,
+    height: usize,
+    messages: &mut Vec<String>,
+) -> Result<([Option<lateral::RadialShift>; 3], Vec<Value>)> {
+    // The rows of a star count from the other edge of the plane, its first pixel from 0.5.
+    let stars: Vec<Vec<(f64, f64)>> = crate::parx::task_range(3, |c| {
+        channel_stars(e, &planes[c], width, height).iter().map(|s| (s.xpos, height as f64 - s.ypos)).collect()
+    });
+    if stars[r].len() < lateral::MIN_STARS {
+        return Err(Error::param("rgbalign", format!("Not enough stars in the reference channel ({} found), aborting.", stars[r].len())));
+    }
+    let (mut models, mut data) = ([None; 3], Vec::new());
+    for c in (0..3).filter(|c| *c != r) {
+        let name = CHANNEL_NAMES[c];
+        let Some(f) = lateral::fit(&lateral::pairs(&stars[r], &stars[c], LATERAL_REACH), width, height) else {
+            messages.push(format!("Not enough stars in common: the {name} channel is left unchanged."));
+            continue;
+        };
+        data.push(json!({ "channel": c, "stars": f.stars, "before": f.before, "after": f.after }));
+        if f.after > 0.9 * f.before || f.before < 0.03 {
+            messages.push(format!("The {name} channel is already in place ({:.2} px on {} stars).", f.before, f.stars));
+            continue;
+        }
+        models[c] = Some(f.model);
+        messages
+            .push(format!("The {name} channel: {:.2} px of shift on {} stars, {:.2} px after the correction", f.before, f.stars, f.after));
+    }
+    Ok((models, data))
+}
+
+/// Keeps every sample within the pixels it was read between: a sharp star gets no dark ring.
+fn hold_within(src: &[f32], sw: usize, sh: usize, out: &mut [f32], w: usize, mx: &[f32], my: &[f32]) {
+    crate::parx::chunks_mut_enum(out, w, |y, row| {
+        for (x, v) in row.iter_mut().enumerate() {
+            let (px, py) = (mx[y * w + x].floor() as i64, my[y * w + x].floor() as i64);
+            let (mut low, mut high) = (f32::MAX, f32::MIN);
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let at = (py + dy).clamp(0, sh as i64 - 1) as usize * sw + (px + dx).clamp(0, sw as i64 - 1) as usize;
+                    low = low.min(src[at]);
+                    high = high.max(src[at]);
+                }
+            }
+            let room = high - low;
+            *v = v.clamp(low - 0.1 * room, high + 0.1 * room);
+        }
+    });
+}
+
 fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: RgbAlignParams = de(v)?;
+    if still(&p.adjust) {
+        return align(e, &p);
+    }
+    let radial = p.method == Method::Radial.key();
+    // Without `-ref=` the other methods align on red.
+    let r = p.reference.unwrap_or(usize::from(radial));
+    if p.adjust.get(r).is_some_and(|m| *m != [0.0; 3]) {
+        return Err(Error::param("rgbalign", format!("The {} channel is the reference: it cannot be moved.", CHANNEL_NAMES[r])));
+    }
+    let needs_selection = !matches!(Method::parse(&p.method), Some(Method::Global | Method::Radial));
+    let mut fit = if needs_selection {
+        let first = Some(plan_planes(e)?);
+        let out = align(e, &p)?;
+        let img = e.image()?;
+        let (width, height) = (img.width(), img.height());
+        ChannelFit { width, height, planes: plan_planes(e)?, first, models: [None; 3], messages: out.messages }
+    } else {
+        // Channels the stars cannot align can still be moved by hand.
+        channel_fit(e.image()?, &p.method, r, &e.starfinder)?
+    };
+    let mut messages = std::mem::take(&mut fit.messages);
+    for (c, m) in p.adjust.iter().enumerate().filter(|(_, m)| **m != [0.0; 3]) {
+        let name = CHANNEL_NAMES[c];
+        messages.push(format!("The {name} channel moved by hand: {:.2} px at the corners, {:.2} px right, {:.2} px up", m[0], m[1], m[2]));
+    }
+    let planes = fit.finish(&p.adjust);
+    put_planes(e, &planes)?;
+    Ok(Outcome { messages, data: Some(json!({ "method": p.method, "adjust": p.adjust })) })
+}
+
+fn align(e: &mut Engine, p: &RgbAlignParams) -> Result<Outcome> {
     let method = Method::parse(&p.method).ok_or_else(|| Error::param("method", format!("Invalid argument {}, aborting.", p.method)))?;
     let (width, height, channels) = {
         let img = e.image()?;
@@ -207,7 +436,7 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("rgbalign", "RGB alignment requires a loaded colour image."));
     }
     let selection = e.selection.filter(|s| s.fits(width, height));
-    if method != Method::Global && selection.is_none() {
+    if !matches!(method, Method::Global | Method::Radial) && selection.is_none() {
         return Err(Error::param(
             "rgbalign",
             format!("The {} alignment method requires a selection. Make one in the image or use the boxselect command.", method.name()),
@@ -223,15 +452,23 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
         ));
     }
 
-    let r = p.reference.unwrap_or(0);
+    // The lateral colour is measured from green, the channel in the middle of the spectrum.
+    let r = p.reference.unwrap_or(usize::from(method == Method::Radial));
     if r > 2 {
         return Err(Error::param("ref", format!("channel {r} does not exist: the image has 3 channels (0 to 2)")));
     }
     let others: Vec<usize> = (0..3).filter(|c| *c != r).collect();
     let mut messages = Vec::new();
     let planes = plan_planes(e)?;
+    if method == Method::Radial {
+        let (models, data) = lateral_colour(e, &planes, r, width, height, &mut messages)?;
+        let fit = ChannelFit { width, height, planes, models, ..Default::default() };
+        put_planes(e, &fit.finish(&ChannelMoves::default()))?;
+        return Ok(Outcome { messages, data: Some(json!({ "method": method.key(), "channels": data })) });
+    }
     let mut hs = [EYE; 3];
     match method {
+        Method::Radial => {}
         Method::Global => {
             let ref_stars = channel_stars(e, &planes[r], width, height);
             if ref_stars.len() < 4 {
@@ -256,7 +493,7 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         Method::Psf => {
             let sel = selection.ok_or_else(|| Error::param("rgbalign", "no selection"))?;
-            let all: Vec<Vec<PsfStar>> = crate::parx::collect_range(3, |c| channel_stars(e, &planes[c], width, height));
+            let all: Vec<Vec<PsfStar>> = crate::parx::task_range(3, |c| channel_stars(e, &planes[c], width, height));
             let reference = star_in_selection(&all[r], sel).ok_or_else(|| {
                 Error::param("rgbalign", format!("No star was found in the selection of the {} channel.", CHANNEL_NAMES[r]))
             })?;
@@ -357,12 +594,7 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
         warped.push(out.pop().unwrap_or_else(|| planes[c].clone()));
     }
 
-    let ushort = matches!(cfa::plan_plane(e.image()?, 0), Samples::Words(_));
-    let img = e.image_mut()?;
-    for (c, plane) in warped.iter().enumerate() {
-        let out = if ushort { Samples::Words(astrot_filters::wavelets::reget_rawdata(plane)) } else { Samples::Floats(plane.clone()) };
-        cfa::set_plan_plane(img, c, &out);
-    }
+    put_planes(e, &warped)?;
     messages.push(format!("Aligned RGB channels using the {} method", method.name()));
     Ok(Outcome { messages, data: Some(json!({ "method": method.key(), "framing": [x0, y0] })) })
 }
@@ -373,9 +605,10 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         // `AlignChannels` (the JS process) is this command with the green channel as the
         // reference (see the implied words of `align_channels`).
         aliases: &["align_channels"],
-        usage: "rgbalign [-global] [-psf] [-dft] [-kombat] [-ref=0|1|2]",
+        usage: "rgbalign [-global] [-psf] [-dft] [-kombat] [-radial] [-ref=0|1|2] [-red=corners,right,up] [-green=corners,right,up] [-blue=corners,right,up]",
         summary: "Align the three channels of the colour image with the star match, \
-                  the PSF of one star, the phase correlation or the KOMBAT template match",
+                  the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral colour of the optics; \
+                  a channel can then be moved by hand, in pixels at the corners, to the right and up",
         origins: &[Origin::Engine],
         needs_image: true,
         records_history: true,
@@ -466,6 +699,59 @@ mod tests {
         assert!(mean_abs_diff(&ri, &bi) < 0.02, "blue not aligned: {}", mean_abs_diff(&ri, &bi));
     }
 
+    /// The corners of the preview are the ones of the image the command writes, for both methods
+    /// and in both orders of the rows; a channel without stars moves by hand.
+    #[test]
+    fn channels_move_by_hand_as_the_preview_shows() {
+        let (w, h) = (320usize, 200usize);
+        let mut data = vec![0.05f32; w * h * 3];
+        // one spot near the top right corner of the picture, the same in the three channels
+        for (i, v) in data.iter_mut().enumerate() {
+            let (x, y) = ((i % w) as f32, (i / w % h) as f32);
+            *v += 0.8 * (-((x - 280.0).powi(2) + (y - 20.0).powi(2)) / 9.0).exp();
+        }
+        for method in ["radial", "global"] {
+            for top_down in [false, true] {
+                let mut img = Image::from_planar(w, h, 3, data.clone()).expect("the image");
+                img.meta.display_top_down = top_down;
+                let mut e = Engine::new();
+                e.image = Some(img.clone());
+                let line = format!("rgbalign -{method} -ref=1 -red=4 -blue=0,2,3");
+                let out = e.exec_line(&line).expect("moved by hand");
+                assert!(out.messages.iter().any(|m| m.contains("red channel moved by hand: 4.00 px")), "{:?}", out.messages);
+                let after = e.image.as_ref().expect("the image");
+                let middle = |c: usize| {
+                    let p = after.plane(c).expect("plane");
+                    let (mut sx, mut sy, mut t) = (0.0f64, 0.0, 0.0);
+                    for (i, v) in p.iter().enumerate() {
+                        let v = f64::from(*v - 0.06).max(0.0);
+                        (sx, sy, t) = (sx + v * (i % w) as f64, sy + v * (i / w) as f64, t + v);
+                    }
+                    (sx / t, sy / t)
+                };
+                let up = if top_down { -1.0 } else { 1.0 };
+                let (red, green, blue) = (middle(0), middle(1), middle(2));
+                let k = 4.0 / 160.0f64.hypot(100.0);
+                assert!((red.0 - 280.0 - 120.0 * k).abs() < 0.15 && (red.1 - 20.0 + 80.0 * k).abs() < 0.15, "{red:?}");
+                assert!((green.0 - 280.0).abs() < 0.02 && (green.1 - 20.0).abs() < 0.02, "{green:?}");
+                assert!((blue.0 - 282.0).abs() < 0.1 && (blue.1 - 20.0 - 3.0 * up).abs() < 0.1, "{blue:?}");
+                let fit = channel_fit(&img, method, 1, &e.starfinder).expect("the measure");
+                let by = [[4.0, 0.0, 0.0], [0.0; 3], [0.0, 2.0, 3.0]];
+                let all = plan_planes(&e).expect("planes");
+                for c in 0..3 {
+                    let area = fit.area(c, [250, 0, 60, 200], &by);
+                    let same = (0..200).all(|y| (0..60).all(|x| (area[y * 60 + x] - all[c][y * w + 250 + x]).abs() < 1e-4));
+                    assert!(same, "channel {c}, {method}");
+                }
+            }
+        }
+        let words = |t: &str| vec![t.to_string()];
+        assert!(parse_rgbalign(&words("-red=30")).is_err() && parse_rgbalign(&words("-red=1,2,3,4")).is_err());
+        let mut e = Engine::new();
+        e.image = Some(Image::from_planar(w, h, 3, data).expect("the image"));
+        assert!(e.exec_line("rgbalign -radial -green=1").is_err(), "the reference stays where it is");
+    }
+
     /// A mono image is refused, and the methods that need a selection say so.
     #[test]
     fn the_prerequisites_follow_the_reference() {
@@ -484,5 +770,67 @@ mod tests {
         e.selection = Some(crate::Selection { x: 0, y: 0, w: 400, h: 400 });
         let err = e.exec_line("rgbalign -psf").expect_err("too large").to_string();
         assert!(err.contains("too large"), "{err}");
+    }
+
+    /// Red larger and blue smaller than green, as a refractor draws them: the stars of the
+    /// corners come back together, in both orders of the rows.
+    #[test]
+    fn the_lateral_colour_of_a_lens_is_removed() {
+        let (w, h) = (900usize, 600usize);
+        let stars: Vec<(f64, f64, f64)> = (0..150u32)
+            .map(|i| (f64::from(i * 7919 % 860) + 20.3, f64::from(i * 104_729 % 560) + 20.6, 0.2 + 0.6 * f64::from(i % 7) / 7.0))
+            .collect();
+        for top_down in [false, true] {
+            let mut data = vec![0.0f32; w * h * 3];
+            for (c, k) in [(0usize, 0.004f64), (1, 0.0), (2, -0.003)] {
+                for (i, v) in data[c * w * h..(c + 1) * w * h].iter_mut().enumerate() {
+                    *v = 0.05 + 0.002 * ((i * 7919 + c) % 101) as f32 / 101.0;
+                }
+                for &(x, y, a) in &stars {
+                    let q = ((x - 450.0).powi(2) + (y - 300.0).powi(2)) / (450.0f64.powi(2) + 300.0f64.powi(2));
+                    let (sx, sy) = (x + (x - 450.0) * k * (1.0 + 0.5 * q), y + (y - 300.0) * k * (1.0 + 0.5 * q) + 0.4 * k.signum());
+                    for py in (sy as usize).saturating_sub(8)..(sy as usize + 9).min(h) {
+                        for px in (sx as usize).saturating_sub(8)..(sx as usize + 9).min(w) {
+                            let d = (px as f64 + 0.5 - sx).powi(2) + (py as f64 + 0.5 - sy).powi(2);
+                            data[c * w * h + py * w + px] += (a * (-d / 4.5).exp()) as f32;
+                        }
+                    }
+                }
+            }
+            let mut e = Engine::new();
+            let mut img = Image::from_planar(w, h, 3, data).expect("the image");
+            img.meta.display_top_down = top_down;
+            let green = img.data()[w * h..2 * w * h].to_vec();
+            e.image = Some(img);
+            let out = e.exec_line("rgbalign -radial").expect("the command");
+            let channels = out.data.expect("the figures")["channels"].as_array().expect("two channels").clone();
+            assert_eq!(channels.len(), 2);
+            for c in channels {
+                assert!(c["before"].as_f64() > Some(0.6) && c["after"].as_f64() < Some(0.15), "{c}");
+            }
+            let img = e.image.as_ref().expect("the image");
+            assert_eq!(&img.data()[w * h..2 * w * h], &green[..], "green stays as it was");
+            // the light of every star falls on the same place in the three channels
+            let middle = |c: usize, x: f64, y: f64| {
+                let (mut sx, mut sy, mut t) = (0.0, 0.0, 0.0);
+                for py in y as usize - 6..y as usize + 7 {
+                    for px in x as usize - 6..x as usize + 7 {
+                        let v = f64::from(img.data()[c * w * h + py * w + px] - 0.052).max(0.0);
+                        (sx, sy, t) = (sx + v * px as f64, sy + v * py as f64, t + v);
+                    }
+                }
+                (sx / t, sy / t)
+            };
+            let alone = |s: &&(f64, f64, f64)| stars.iter().filter(|o| (o.0 - s.0).hypot(o.1 - s.1) < 24.0).count() == 1;
+            let mut worst = 0.0f64;
+            for s in stars.iter().filter(alone) {
+                let g = middle(1, s.0, s.1);
+                for c in [0, 2] {
+                    let o = middle(c, s.0, s.1);
+                    worst = worst.max((o.0 - g.0).hypot(o.1 - g.1));
+                }
+            }
+            assert!(worst < 0.25, "{worst} px, top_down {top_down}");
+        }
     }
 }

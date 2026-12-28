@@ -43,6 +43,29 @@ pub fn normal_size(monitor: Option<egui::Vec2>) -> egui::Vec2 {
     let Some(m) = monitor.filter(|m| m.x > 0.0 && m.y > 0.0) else { return egui::vec2(1100.0, 700.0) };
     (m * 0.75).max(egui::vec2(900.0, 600.0)).min(m * 0.9)
 }
+
+/// What makes the main window of the splash window, in order, once the splash has faded out.
+///
+/// On Linux a window that cannot be resized has its size as the least and the greatest one, and the
+/// greatest stays when it can be resized again. It has to go first: Wayland ends a program that asks
+/// for a least size above the greatest, and X11 never maximizes a window that has one. The borders
+/// come before the maximized state there, since some window managers ignore them after it; elsewhere
+/// they come after it, which leaves out the zoom of the borders.
+pub fn main_window(monitor: Option<egui::Vec2>, splash: Option<egui::Rect>, linux: bool) -> Vec<egui::ViewportCommand> {
+    use egui::ViewportCommand as Cmd;
+    let mut commands = vec![Cmd::WindowLevel(egui::WindowLevel::Normal)];
+    if linux {
+        commands.extend([Cmd::MaxInnerSize(egui::Vec2::INFINITY), Cmd::Resizable(true), Cmd::Decorations(true)]);
+    }
+    // The size it had before is the one the system gives back to a window that leaves the
+    // maximized state: the normal one, not the one of the splash.
+    let size = normal_size(monitor);
+    commands.extend([Cmd::MinInnerSize(MIN_SIZE.into()), Cmd::InnerSize(size)]);
+    commands.extend(splash.map(|r| Cmd::OuterPosition(r.center() - size / 2.0)));
+    commands.push(Cmd::Maximized(true));
+    commands
+}
+
 const FADE_IN: f64 = 0.8;
 const SPLASH_FADE_OUT: f64 = 0.4;
 /// `MainWindow::startFadeIn`.
@@ -357,6 +380,21 @@ impl Splash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_linux_the_limits_of_the_splash_go_before_the_new_ones() {
+        use egui::ViewportCommand as Cmd;
+        let commands = main_window(Some(egui::vec2(1920.0, 1080.0)), None, true);
+        let at = |f: &dyn Fn(&Cmd) -> bool| commands.iter().position(f).unwrap();
+        let free = at(&|c| matches!(c, Cmd::MaxInnerSize(s) if !s.is_finite()));
+        let resizable = at(&|c| matches!(c, Cmd::Resizable(true)));
+        let least = at(&|c| matches!(c, Cmd::MinInnerSize(_)));
+        let borders = at(&|c| matches!(c, Cmd::Decorations(true)));
+        let maximized = at(&|c| matches!(c, Cmd::Maximized(true)));
+        assert!(free < resizable && resizable < least && least < maximized && borders < maximized);
+        let others = main_window(None, None, false);
+        assert!(!others.iter().any(|c| matches!(c, Cmd::Resizable(_) | Cmd::Decorations(_) | Cmd::MaxInnerSize(_))));
+    }
 
     #[test]
     fn main_fade_in_matches_the_reverse_close_curve() {

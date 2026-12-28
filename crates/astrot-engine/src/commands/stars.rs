@@ -55,12 +55,6 @@ struct FindstarParams {
     layer: Option<usize>,
     #[serde(default)]
     maxstars: usize,
-    /// `-layer=` given on a mono image (the engine notes it and ignores it).
-    #[serde(default)]
-    layer_ignored: bool,
-    /// Invalid `-layer=` value (the engine keeps the default layer).
-    #[serde(default)]
-    layer_invalid: Option<String>,
 }
 
 /// `g_ascii_strtoull(s, &end, 10)` into an int: `None` when no digit is read.
@@ -111,7 +105,7 @@ pub(super) fn measure_image_fwhm_stars(e: &Engine, img: &Image, layer: usize) ->
 }
 
 fn parse_findstar(args: &[String]) -> Result<Value> {
-    let mut p = FindstarParams { out: None, layer: None, maxstars: 0, layer_ignored: false, layer_invalid: None };
+    let mut p = FindstarParams { out: None, layer: None, maxstars: 0 };
     for a in args {
         if let Some(v) = a.strip_prefix("-out=") {
             if v.is_empty() {
@@ -121,7 +115,7 @@ fn parse_findstar(args: &[String]) -> Result<Value> {
         } else if let Some(v) = a.strip_prefix("-layer=") {
             match strtoull_prefix(v) {
                 Some(l) if (0..=2).contains(&l) => p.layer = Some(l as usize),
-                _ => p.layer_invalid = Some(v.to_string()),
+                _ => return Err(Error::param("-layer", format!("Unknown layer number {v}, must be between 0 and 2"))),
             }
         } else if let Some(v) = a.strip_prefix("-maxstars=") {
             if v.is_empty() {
@@ -556,7 +550,7 @@ pub(crate) fn read_star_list(
     max_stars: usize,
     layer: usize,
 ) -> Option<Vec<astrot_register::PsfStar>> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = astrot_core::textfile::read(path).ok()?;
     let mut params_ok = false;
     let mut nb_stars: i64 = -1;
     let mut stars = Vec::new();
@@ -660,12 +654,10 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let img = e.image()?;
     let mut messages = Vec::new();
     let mut layer = if img.channels() > 1 { 1 } else { 0 };
-    if p.layer.is_some() || p.layer_invalid.is_some() {
+    if let Some(l) = p.layer {
         if img.channels() == 1 {
             messages.push("This sequence is mono, ignoring layer number.".into());
-        } else if let Some(bad) = &p.layer_invalid {
-            messages.push(format!("Unknown layer number {bad}, must be between 0 and 2, will use green layer."));
-        } else if let Some(l) = p.layer {
+        } else {
             layer = l;
         }
     }
@@ -1248,7 +1240,7 @@ struct PsfParams {
 fn parse_psf(args: &[String]) -> Result<Value> {
     let mut p = PsfParams { channel: None, channel_invalid: false };
     for a in args {
-        match strtoull_prefix(a) {
+        match strtoull_prefix(a.strip_prefix("-channel=").unwrap_or(a)) {
             Some(c) => p.channel = Some(c as usize),
             None => p.channel_invalid = true,
         }

@@ -16,8 +16,7 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 
 """Generate `crates/astrot-ui/src/l10n_tables.rs` from the translation files of the catalogues.

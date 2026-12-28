@@ -108,18 +108,6 @@ impl Mask {
         Some(Self { width, height, data })
     }
 
-    /// `mask_create_zeroes_like`.
-    pub fn zeroes(width: usize, height: usize, bitpix: u8) -> Option<Self> {
-        let n = width * height;
-        let data = match bitpix {
-            8 => MaskData::U8(vec![0; n]),
-            16 => MaskData::U16(vec![0; n]),
-            32 => MaskData::F32(vec![0.0; n]),
-            _ => return None,
-        };
-        Some(Self { width, height, data })
-    }
-
     /// Weights as physical values (`0..=max_value`), whatever the storage depth.
     pub fn values(&self) -> Vec<f32> {
         match &self.data {
@@ -550,23 +538,6 @@ impl Mask {
     }
 }
 
-/// `blend_fits_with_mask`: keep `original` where the mask is zero and `processed`
-/// where it is one, with the mask weight as the interpolation factor.
-///
-/// `mask` holds weights normalized to `[0, 1]`; `channels` are the processed planes
-/// and `original` the planes before the operation, both planar and equally sized.
-pub fn blend_with_mask(channels: &mut [Vec<f32>], original: &[Vec<f32>], mask: &[f32]) {
-    crate::parx::each_mut_zip(&mut (channels)[..], original, |c, o| {
-        for i in 0..c.len().min(o.len()).min(mask.len()) {
-            let alpha = mask[i];
-            if alpha == 1.0 {
-                continue;
-            }
-            c[i] = o[i] + alpha * (c[i] - o[i]);
-        }
-    });
-}
-
 /// `cv::Sobel(src, gx, CV_32F, 1, 0, 3)` and `cv::Sobel(src, gy, CV_32F, 0, 1, 3)` of one float
 /// plane with the AVX2 build of OpenCV: the separable filters of three taps, eight lanes a row with
 /// a fused multiply-add on the `[1, 2, 1]` taps (`fma(x, 2, left + right)`, and
@@ -725,7 +696,7 @@ mod tests {
     fn feather_and_blur_behave_like_the_reference() {
         // A filled 8x8 square in the middle of a 16x16 frame, feathered outwards.
         let (w, h) = (16, 16);
-        let mut m = Mask::zeroes(w, h, 32).unwrap();
+        let mut m = Mask { width: w, height: h, data: MaskData::F32(vec![0.0; w * h]) };
         if let MaskData::F32(d) = &mut m.data {
             for y in 4..12 {
                 for x in 4..12 {
@@ -808,16 +779,6 @@ mod tests {
         let mut flat = Mask::from_normalized(w, h, 8, &vec![0.5f32; w * h]).unwrap();
         assert_eq!(flat.from_gradient().unwrap(), 0.0);
         assert!(flat.values().iter().all(|x| *x == 0.0));
-    }
-
-    #[test]
-    fn blend_keeps_the_original_where_the_mask_is_zero() {
-        let mut processed = vec![vec![1.0f32; 4], vec![1.0f32; 4]];
-        let original = vec![vec![0.0f32; 4], vec![0.0f32; 4]];
-        let mask = vec![0.0, 0.5, 1.0, 0.25];
-        blend_with_mask(&mut processed, &original, &mask);
-        assert_eq!(processed[0], vec![0.0, 0.5, 1.0, 0.25]);
-        assert_eq!(processed[1], vec![0.0, 0.5, 1.0, 0.25]);
     }
 
     #[test]

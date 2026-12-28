@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! Keeps the computer awake while AstroT works: the sleep of the system would stop a long
 //! stacking half way. The screen may still turn off.
@@ -69,7 +71,9 @@ impl Awake {
             c
         } else {
             let mut c = Command::new("systemd-inhibit");
-            c.args(["--what=sleep:idle", "--who=AstroT", "--why=Processing images", "--mode=block", "sleep", "infinity"]);
+            c.args(["--what=sleep:idle", "--who=AstroT", "--why=Processing images", "--mode=block"]);
+            // it ends with AstroT also when AstroT is killed
+            c.args(["sh", "-c", &format!("while kill -0 {} 2>/dev/null; do sleep 5; done", std::process::id())]);
             c
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

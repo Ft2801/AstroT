@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code: no code of another suite is incorporated
-// in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Ctrl+C on the headless front end: the first signal stops the polling loop of

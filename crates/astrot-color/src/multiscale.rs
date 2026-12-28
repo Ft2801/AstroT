@@ -223,24 +223,6 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
     gain(layer);
 }
 
-/// `MultiscaleDecompDialog::onApplyToImage` on 3-channel interleaved data (mono images are
-/// replicated by the dialog): decomposition, per-layer noise by `robustSigma`, layer
-/// operations, reconstruction with or without the residual, then clamping (`0.5 + 4 x` when
-/// the residual is off).
-#[allow(clippy::too_many_arguments)]
-pub fn dialog_apply(
-    img3: &[f32],
-    w: usize,
-    h: usize,
-    layers: usize,
-    base_sigma: f32,
-    cfgs: &[LayerCfg],
-    mode: i32,
-    residual_enabled: bool,
-) -> Vec<f32> {
-    dialog_view(img3, w, h, layers, base_sigma, cfgs, mode, residual_enabled, LayerView::Final)
-}
-
 /// What the viewer of the dialog shows (`m_comboPreview`): the reconstruction, the residual, or one
 /// tuned detail layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

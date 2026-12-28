@@ -85,7 +85,7 @@ impl Grid {
         kernel.iter_mut().for_each(|k| *k /= sum);
         let pass = |src: &[f64], w: usize, h: usize| -> Vec<f64> {
             // Written transposed, so that two passes give the plane back in its own order.
-            let columns = crate::parx::collect_range(w, |x| {
+            let columns = crate::parx::task_range(w, |x| {
                 (0..h)
                     .map(|y| {
                         kernel
@@ -145,7 +145,7 @@ fn cells(
         let from = from.min(p - 1);
         from..to.clamp(from + 1, p)
     };
-    let rows = crate::parx::collect_range(gh, |cy| {
+    let rows = crate::parx::task_range(gh, |cy| {
         let ys = span(cy, h, ph);
         (0..gw)
             .map(|cx| {
@@ -420,7 +420,7 @@ pub fn align_reference_to_target(
     }
     let (step_x, step_y) = (tw as f64 / w as f64, th as f64 / h as f64);
     let (rw, rh, rc) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::collect_range(rc, |c| channel(reference, c));
+    let planes: Vec<Vec<f32>> = crate::parx::task_range(rc, |c| channel(reference, c));
     let mut data = vec![0.0f32; w * h * rc];
     crate::parx::simd(|| {
         for y in 0..h {
@@ -474,7 +474,7 @@ pub fn align_reference_to_target(
 /// crops nothing, and the preview of a padded cutout passes 2.0.
 pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg: f64, padding: f64) -> Result<Image> {
     let (w, h, c) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::collect_range(c, |ch| channel(reference, ch));
+    let planes: Vec<Vec<f32>> = crate::parx::task_range(c, |ch| channel(reference, ch));
     let mut flipped = vec![0.0f32; w * h * c];
     for (ch, plane) in planes.iter().enumerate() {
         crate::parx::chunks_exact_mut_enum(&mut flipped[ch * w * h..(ch + 1) * w * h], w, |y, row| {

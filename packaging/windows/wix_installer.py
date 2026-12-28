@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Stage the Windows installation and generate its native MSI authoring.
 
 The Windows installer of AstroT is a native Windows Installer package (`.msi`), built with the

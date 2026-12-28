@@ -134,8 +134,8 @@ pub struct BlendParams {
 pub fn image_blend(base: &[&[f32]], top: &[&[f32]], n: usize, p: &BlendParams) -> Vec<Vec<f32>> {
     let (bc, tc) = (base.len(), top.len());
     let out_c = bc.max(tc);
-    let mut out = vec![vec![0.0f32; n]; out_c];
-    for i in 0..n {
+    // the weight of the top layer at every pixel, the same for all the channels
+    let alpha: Vec<f32> = crate::parx::collect_range(n, |i| {
         let top_i = if tc == 3 { (top[0][i] + top[1][i] + top[2][i]) / 3.0 } else { top[0][i] };
         let mut mask = 1.0f32;
         if p.feather > 1e-6 {
@@ -145,18 +145,19 @@ pub fn image_blend(base: &[&[f32]], top: &[&[f32]], n: usize, p: &BlendParams) -
         } else if top_i < p.low || top_i > p.high {
             mask = 0.0;
         }
-        let alpha = mask * p.opacity;
-        crate::parx::each_mut_enum(&mut (out)[..], |ch, o| {
-            let b_val = if bc == 3 { base[ch][i] } else { base[0][i] };
-            let t_val = if tc == 3 { top[ch][i] } else { top[0][i] };
-            let apply = !(bc == 3 && tc == 1 && p.target_channel != 3 && p.target_channel != ch as i32);
-            o[i] = if apply {
-                let blended = blend_pixel(b_val, t_val, p.mode);
-                clamp01(b_val * (1.0 - alpha) + blended * alpha)
-            } else {
-                b_val
-            };
-        });
-    }
-    out
+        mask * p.opacity
+    });
+    (0..out_c)
+        .map(|ch| {
+            let b = if bc == 3 { base[ch] } else { base[0] };
+            let t = if tc == 3 { top[ch] } else { top[0] };
+            if bc == 3 && tc == 1 && p.target_channel != 3 && p.target_channel != ch as i32 {
+                return b[..n].to_vec();
+            }
+            crate::parx::collect_range(n, |i| {
+                let blended = blend_pixel(b[i], t[i], p.mode);
+                clamp01(b[i] * (1.0 - alpha[i]) + blended * alpha[i])
+            })
+        })
+        .collect()
 }

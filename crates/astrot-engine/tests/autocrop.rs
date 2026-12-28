@@ -14,6 +14,10 @@
 // You should have received a copy of the GNU General Public License along with
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
+
 //! Frames at the edge of what a tool can be given (black, constant, a few pixels wide) come out
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

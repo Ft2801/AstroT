@@ -53,15 +53,21 @@ thread_local! {
     /// `rand()` state of the C runtime: SEP calls `rand_r(&randseed)`, which `sepcore.h` maps to
     /// `rand()` under MSVC, a per-thread generator seeded with 1 that no call resets.
     static RAND_STATE: Cell<u32> = const { Cell::new(1) };
+    /// The numbers taken from the sequence, for [`separate`].
+    static RAND_TAKEN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The state of MSVC `rand()` after one more call.
+const fn next_rand(state: u32) -> u32 {
+    state.wrapping_mul(214_013).wrapping_add(2_531_011)
 }
 
 /// MSVC `rand()`: `state = state * 214013 + 2531011`, the bits 16..30 of the state.
 fn msvc_rand() -> i32 {
-    RAND_STATE.with(|s| {
-        let v = s.get().wrapping_mul(214_013).wrapping_add(2_531_011);
-        s.set(v);
-        ((v >> 16) & 0x7fff) as i32
-    })
+    let v = next_rand(RAND_STATE.get());
+    RAND_STATE.set(v);
+    RAND_TAKEN.set(RAND_TAKEN.get().wrapping_add(1));
+    ((v >> 16) & 0x7fff) as i32
 }
 
 /// Resets the per-thread `rand()` state, as a new thread of the reference would start.
@@ -150,7 +156,6 @@ pub struct Source {
 pub enum ExtractError {
     PixstackFull(usize),
     DeblendOverflow,
-    LineNotInBuf,
 }
 
 impl std::fmt::Display for ExtractError {
@@ -161,7 +166,6 @@ impl std::fmt::Display for ExtractError {
                 "The limit of {n} active object pixels over the detection threshold was reached. Check that the image is background subtracted and the detection threshold is not too low."
             ),
             Self::DeblendOverflow => write!(f, "limit of sub-objects reached while deblending"),
-            Self::LineNotInBuf => write!(f, "line not in buffer"),
         }
     }
 }
@@ -794,6 +798,17 @@ struct DeblendCtx {
     lutz: LutzBuffers,
 }
 
+impl DeblendCtx {
+    fn new((w, h): (i64, i64), opt: &ExtractOptions) -> Self {
+        Self {
+            son: vec![0; (opt.deblend_nthresh * NSONMAX * NBRANCH) as usize],
+            ok: vec![0; (opt.deblend_nthresh * NSONMAX) as usize],
+            nbm: NBRANCH,
+            lutz: LutzBuffers::new(w, h),
+        }
+    }
+}
+
 /// `deblend`: the object split over `nthresh` exponentially spaced thresholds.
 fn deblend(
     inl: &ObjList,
@@ -915,75 +930,32 @@ fn deblend(
 
 // --------------------------------------------------------------------------------- filtering
 
-/// The lines of an image around the current one (`arraybuffer`).
-struct LineBuffer<'a> {
-    data: &'a [f32],
-    dw: i64,
-    dh: i64,
-    buf: Vec<f32>,
-    bw: i64,
-    bh: i64,
-    yoff: i64,
-}
-
-impl<'a> LineBuffer<'a> {
-    fn new(data: &'a [f32], w: i64, h: i64, bufw: i64, bufh: i64) -> Self {
-        let mut b = Self { data, dw: w, dh: h, buf: vec![0.0; (bufw * bufh) as usize], bw: bufw, bh: bufh, yoff: -bufh };
-        for _ in 0..(bufh - bufh / 2 - 1) {
-            b.readline();
-        }
-        b
-    }
-
-    fn readline(&mut self) {
-        let bw = self.bw as usize;
-        let last = (self.bh as usize - 1) * bw;
-        self.buf.copy_within(bw.., 0);
-        self.yoff += 1;
-        let y = self.yoff + self.bh - 1;
-        if y < self.dh {
-            let s = (y * self.dw) as usize;
-            self.buf[last..last + self.dw as usize].copy_from_slice(&self.data[s..s + self.dw as usize]);
-        }
-    }
-
-    fn midline(&self) -> &[f32] {
-        let s = (self.bw * (self.bh / 2)) as usize;
-        &self.buf[s..s + self.bw as usize]
-    }
-}
-
-/// `convolve`: one line of the image filtered with the normalised kernel.
-fn convolve(buf: &LineBuffer, y: i64, conv: &[f32], convw: i64, convh0: i64, out: &mut [f32]) -> Result<(), ExtractError> {
-    let dw = buf.dw;
+/// `convolve`: line `y` of the image filtered with the normalised kernel.
+fn convolve(data: &[f32], (dw, dh): (i64, i64), y: i64, conv: &[f32], (convw, convh0): (i64, i64), out: &mut [f32]) {
     let convw2 = convw / 2;
     let mut y0 = y - convh0 / 2;
     let mut convh = convh0;
     let mut coff = 0usize;
-    if y0 + convh > buf.dh {
-        convh = buf.dh - y0;
+    if y0 + convh > dh {
+        convh = dh - y0;
     }
     if y0 < 0 {
         convh += y0;
         coff = (convw * (-y0)) as usize;
         y0 = 0;
     }
-    if y0 < buf.yoff || y0 + convh > buf.yoff + buf.bh {
-        return Err(ExtractError::LineNotInBuf);
-    }
-    out[..dw as usize].iter_mut().for_each(|v| *v = 0.0);
+    out.fill(0.0);
     for i in 0..convw * convh {
         let (cx, cy) = (i % convw, i / convw);
-        let line = (buf.bw * (y0 - buf.yoff + cy)) as usize;
+        let line = (dw * (y0 + cy)) as usize;
         let dcx = cx - convw2;
         let c = conv[coff + i as usize];
         let (src, dst, dstend) =
             if dcx >= 0 { (line + dcx as usize, 0usize, (dw - dcx) as usize) } else { (line, (-dcx) as usize, dw as usize) };
-        for (n, d) in (dst..dstend).enumerate() {
-            out[d] += c * buf.buf[src + n];
+        for (o, v) in out[dst..dstend].iter_mut().zip(&data[src..]) {
+            *o += c * v;
         }
     }
-    Ok(())
 }
 
 // ------------------------------------------------------------------------------------- clean
@@ -1065,15 +1037,8 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
     let mut psstack = vec![Status::Complete; stacksize as usize];
     let mut start = vec![0i64; stacksize as usize];
     let mut end = vec![0i64; stacksize as usize];
-    let mut ctx = DeblendCtx {
-        son: vec![0; (opt.deblend_nthresh * NSONMAX * NBRANCH) as usize],
-        ok: vec![0; (opt.deblend_nthresh * NSONMAX) as usize],
-        nbm: NBRANCH,
-        lutz: LutzBuffers::new(w, h),
-    };
+    let (mut pending, mut waiting) = (Vec::new(), 0usize);
     let conv = opt.kernel.as_ref();
-    let bufh = conv.map_or(1, |c| c.2 as i64);
-    let mut dbuf = LineBuffer::new(data, w, h, stacksize, bufh);
     let mempix = opt.pixstack;
     // The pixel stack of the reference is one chain 0 -> 1 -> ... -> mempix - 1 whose released
     // objects are put back at its head. Its cells are made when the chain first reaches them
@@ -1093,26 +1058,32 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
         }
         None => Vec::new(),
     };
-    let mut cdscan = vec![0.0f32; stacksize as usize];
+    // the filtered lines, a block of them at a time
+    let block = (4 * astrot_core::host::cores()).max(64) as i64;
+    let mut filtered = vec![0.0f32; if conv.is_some() { (w * block.min(h)) as usize } else { 0 }];
+    let columns = w as usize;
     let (mut co, mut pstop) = (0usize, 0usize);
     let mut cur = Info { pixnb: 1, firstpix: 0, lastpix: 0, flag: 0 };
     for yl in 0..=h {
         let mut ps = Status::Complete;
         let mut cs = Status::NonObject;
         let last_line = yl == h;
-        if !last_line {
-            dbuf.readline();
-            if let Some((_, cw, ch)) = conv {
-                convolve(&dbuf, yl, &convnorm, *cw as i64, *ch as i64, &mut cdscan)?;
-            }
+        if let Some((_, cw, ch)) = conv
+            && !last_line
+            && yl % block == 0
+        {
+            let lines = columns * (h - yl).min(block) as usize;
+            crate::parx::chunks_exact_mut_enum(&mut filtered[..lines], columns, |i, out| {
+                convolve(data, (w, h), yl + i as i64, &convnorm, (*cw as i64, *ch as i64), out);
+            });
         }
-        let scan: Vec<f32> = dbuf.midline().to_vec();
+        let scan = &data[(yl.min(h - 1) * w) as usize..][..columns];
         let cd: &[f32] = if last_line {
             &dummyscan
         } else if conv.is_some() {
-            &cdscan
+            &filtered[(yl % block * w) as usize..][..columns]
         } else {
-            &scan
+            scan
         };
         let trunflag = if yl == 0 || yl == h - 1 { OBJ_TRUNC } else { 0 };
         for xl in 0..=w {
@@ -1135,6 +1106,8 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
                 cur.lastpix = cn;
                 pixel[cn as usize] = Pix { next: -1, x: xl, y: yl, value: scan[xl as usize], cdvalue: cdnew, var: pixvar, thresh };
                 if free_first == free_last {
+                    // an object already found that cannot be separated is the failure to report
+                    separate(&mut pending, (w, h), opt, &mut finalobj, fields)?;
                     return Err(ExtractError::PixstackFull(mempix));
                 }
                 if cs != Status::Object {
@@ -1206,7 +1179,12 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
                                     } else {
                                         thresh
                                     };
-                                    sortit(&info[co], &pixel, objlist_thresh, opt, &mut finalobj, &mut ctx, fields)?;
+                                    waiting += info[co].pixnb as usize;
+                                    pending.push(Detection::new(&info[co], &pixel, objlist_thresh));
+                                    if waiting >= PENDING_PIXELS {
+                                        separate(&mut pending, (w, h), opt, &mut finalobj, fields)?;
+                                        waiting = 0;
+                                    }
                                 }
                                 let lp = info[co].lastpix;
                                 pixel[lp as usize].next = free_first;
@@ -1240,6 +1218,7 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
             }
         }
     }
+    separate(&mut pending, (w, h), opt, &mut finalobj, fields)?;
     let survives = if opt.clean {
         for i in 0..finalobj.obj.len() {
             analysemthresh(i, &mut finalobj, opt.minarea, thresh, fields);
@@ -1290,29 +1269,104 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
     Ok(out)
 }
 
-/// `sortit`: one isophotal detection preanalysed, deblended, and its parts analysed into the
-/// final list.
-fn sortit(
-    info: &Info,
-    pixel: &[Pix],
+/// One isophotal detection of the scan, with its own copy of its pixels.
+struct Detection {
+    flag: i16,
+    pixnb: i64,
     thresh: f32,
+    plist: Vec<Pix>,
+}
+
+impl Detection {
+    /// The object list of the C source points at the whole pixel buffer; only the object's chain
+    /// is read from it, so the chain is copied out in its order (the sums follow that order, not
+    /// where the records sit).
+    fn new(info: &Info, pixel: &[Pix], thresh: f32) -> Self {
+        let mut plist: Vec<Pix> = Vec::with_capacity(info.pixnb.max(0) as usize);
+        plist.extend(chain(pixel, info.firstpix).copied());
+        let n = plist.len() as i64;
+        for (i, p) in plist.iter_mut().enumerate() {
+            p.next = if i as i64 + 1 < n { i as i64 + 1 } else { -1 };
+        }
+        Self { flag: info.flag, pixnb: info.pixnb, thresh, plist }
+    }
+}
+
+/// The pixels the detections of the scan may hold before they are separated.
+const PENDING_PIXELS: usize = 1 << 21;
+
+/// Separates and analyses the detections of the scan on every core and adds their parts to the
+/// final list in the order of the scan.
+///
+/// The faint pixels of a blend are shared out with the `rand()` of the thread, one sequence for
+/// all the objects. How many numbers an object takes depends on its pixels alone, never on their
+/// values, so the blends are run again from the number their turn starts at.
+fn separate(
+    pending: &mut Vec<Detection>,
+    size: (i64, i64),
     opt: &ExtractOptions,
     finalobj: &mut ObjList,
-    ctx: &mut DeblendCtx,
     fields: Fields,
 ) -> Result<(), ExtractError> {
-    // The object list of the C source points at the whole pixel buffer; only the object's chain
-    // is read from it, so the chain is copied out in its order (the sums follow that order, not
-    // where the records sit).
-    let mut plist: Vec<Pix> = chain(pixel, info.firstpix).copied().collect();
-    let n = plist.len() as i64;
-    for (i, p) in plist.iter_mut().enumerate() {
-        p.next = if i as i64 + 1 < n { i as i64 + 1 } else { -1 };
+    let jobs = std::mem::take(pending);
+    let per = jobs.len().div_ceil(4 * astrot_core::host::cores()).max(1);
+    let run = |jobs: &[(usize, u32)], all: &[Detection]| -> Vec<(Result<ObjList, ExtractError>, u32)> {
+        let groups: Vec<&[(usize, u32)]> = jobs.chunks(per).collect();
+        let done = crate::parx::tasks(&groups, |group| {
+            let mut ctx = DeblendCtx::new(size, opt);
+            // the task may run on the thread of a caller, whose own sequence is put back
+            let (state, taken) = (RAND_STATE.get(), RAND_TAKEN.get());
+            let parts: Vec<_> = group
+                .iter()
+                .map(|&(i, start)| {
+                    RAND_STATE.set(start);
+                    RAND_TAKEN.set(0);
+                    let parts = sortit(&all[i], opt, &mut ctx, fields);
+                    (parts, RAND_TAKEN.get())
+                })
+                .collect();
+            RAND_STATE.set(state);
+            RAND_TAKEN.set(taken);
+            parts
+        });
+        done.into_iter().flatten().collect()
+    };
+    let first: Vec<(usize, u32)> = (0..jobs.len()).map(|i| (i, 1)).collect();
+    let mut parts = run(&first, &jobs);
+    let mut state = RAND_STATE.get();
+    let mut blends = Vec::new();
+    for (i, (part, taken)) in parts.iter().enumerate() {
+        if part.is_err() {
+            break;
+        }
+        if *taken > 0 {
+            blends.push((i, state));
+            for _ in 0..*taken {
+                state = next_rand(state);
+            }
+        }
     }
+    RAND_STATE.set(state);
+    for (&(i, _), again) in blends.iter().zip(run(&blends, &jobs)) {
+        parts[i] = again;
+    }
+    for (part, _) in parts {
+        let part = part?;
+        for i in 0..part.obj.len() {
+            addobjdeep(i, &part, finalobj);
+        }
+    }
+    Ok(())
+}
+
+/// `sortit`: one isophotal detection preanalysed, deblended, and its parts analysed.
+fn sortit(found: &Detection, opt: &ExtractOptions, ctx: &mut DeblendCtx, fields: Fields) -> Result<ObjList, ExtractError> {
+    let n = found.plist.len() as i64;
+    let thresh = found.thresh;
     let mut objlist = ObjList {
-        obj: vec![Obj { firstpix: if n > 0 { 0 } else { -1 }, lastpix: n - 1, flag: info.flag, thresh, ..Obj::default() }],
-        npix: info.pixnb,
-        plist,
+        obj: vec![Obj { firstpix: if n > 0 { 0 } else { -1 }, lastpix: n - 1, flag: found.flag, thresh, ..Obj::default() }],
+        npix: found.pixnb,
+        plist: found.plist.clone(),
         thresh,
     };
     preanalyse(0, &mut objlist);
@@ -1320,7 +1374,49 @@ fn sortit(
     deblend(&objlist, &mut out, opt.deblend_nthresh, opt.deblend_cont, opt.minarea, ctx, fields)?;
     for i in 0..out.obj.len() {
         analyse(i, &mut out, true, opt.gain, fields);
-        addobjdeep(i, &out, finalobj);
     }
-    Ok(())
+    Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Crowded stars: many blends, which share their faint pixels with the sequence of `rand()`.
+    fn crowd(w: usize, h: usize) -> Vec<f32> {
+        let mut state = 7u32;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % n
+        };
+        let mut data = vec![0.0f32; w * h];
+        for _ in 0..w * h / 90 {
+            let (cx, cy, peak) = (next(w) as i64, next(h) as i64, 5.0 + next(100) as f32);
+            for y in (cy - 7).max(0)..(cy + 8).min(h as i64) {
+                for x in (cx - 7).max(0)..(cx + 8).min(w as i64) {
+                    data[y as usize * w + x as usize] += peak * (-((x - cx).pow(2) + (y - cy).pow(2)) as f32 / 6.0).exp();
+                }
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn the_blends_are_the_same_on_one_core_and_on_all() {
+        let (w, h) = (240, 200);
+        let data = crowd(w, h);
+        let run = || {
+            reset_rand();
+            let found = extract(&data, w, h, 1.5, Noise::None, &ExtractOptions::default()).unwrap();
+            (found, RAND_STATE.get())
+        };
+        let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
+        let (one, one_state) = pool(1).install(run);
+        let (all, all_state) = pool(8).install(run);
+        assert!(one.iter().any(|s| s.flag & OBJ_MERGED != 0), "no blend in the frame");
+        assert_ne!(one_state, 1, "no blend took a number of the sequence");
+        assert_eq!(one_state, all_state);
+        assert_eq!(format!("{one:?}"), format!("{all:?}"));
+    }
 }

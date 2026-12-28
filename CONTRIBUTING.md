@@ -32,7 +32,7 @@ Before submitting, run and pass:
 
 ```bash
 cargo xtask ci        # fmt, style, layers, assets, headers, translations, clippy, tests, build
-cargo xtask pretty    # prettier --check (CI-pinned prettier@3.10.2)
+cargo xtask pretty    # prettier --check (CI-pinned prettier@3.10.3)
 ```
 
 `cargo xtask ci` runs, in order: `cargo fmt` check, the text style gate, the crate layering check,
@@ -42,7 +42,7 @@ the translations of every interface string (`dev/scripts/check_l10n.py`), `clipp
 `$ASTROT_PY`, else `python` on Windows and `python3` elsewhere.
 
 `cargo xtask pretty` fails when a Markdown, YAML, HTML, CSS or JavaScript file is not formatted.
-Install the CI-pinned formatter with `npm install --global --ignore-scripts prettier@3.10.2` (CI uses
+Install the CI-pinned formatter with `npm install --global --ignore-scripts prettier@3.10.3` (CI uses
 Node 24), and apply it with `prettier --write`; Rust formatting is applied by `cargo fmt --all`.
 
 CI runs the same checks through `dev/automation/ci.py`: the `checks` matrix runs on Linux, Windows
@@ -66,8 +66,8 @@ python3 dev/scripts/check_fits_external.py --cli target/debug/astrot-cli
 ## Copyright headers
 
 Every file of the repository opens with the same licence block, followed by the attribution of the
-projects whose code the file really carries (or one sentence saying that it carries none). A new
-file is written with the same block as the files of its directory, and the block is identical in
+projects whose code the file really carries, or the line "This file is an original work of AstroT." A rule
+closes the block and an empty line follows it: `cargo xtask headers` checks the shape. A new file is written with the same block as the files of its directory, and the block is identical in
 every language of the repository.
 
 A copyright notice states a fact: if a new file ports code of another project, its attribution

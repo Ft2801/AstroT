@@ -39,16 +39,19 @@ pub mod checksum;
 use astrot_par as parx;
 mod reader;
 mod siril_header;
+mod source;
 pub use siril_header::known_comment;
 pub mod tilecomp;
 
-pub use reader::{FitsImageReader, image_header_records, image_sizes};
+pub use reader::{FitsImageReader, image_header_records, image_header_records_at, image_sizes};
 
 pub use card::{format_card, parse_card, record_value_string};
-pub use tilecomp::{CompressPlan, CompressType, DitherMethod, read_zimage, write_zimage};
+pub use tilecomp::{CompressPlan, CompressType, DitherMethod, write_zimage};
 
 use std::io::Write;
 use std::path::Path;
+
+use source::{Opened, Source};
 
 use astrot_core::{Card, CardValue, Error, Image, MAX_CHANNELS, Metadata, Result, RowOrder, SampleFormat};
 
@@ -113,7 +116,9 @@ pub(crate) fn is_sequence_image_hdu(cards: &[Card], naxes: &[usize]) -> bool {
         return false;
     }
     let extname = cards.iter().find(|card| card.key == "EXTNAME").and_then(|card| card.value.as_str()).unwrap_or("").trim();
-    !["ICCProfile", "Thumbnail", "HDRLET", "WCS", "D2IM"].iter().any(|prefix| extname.starts_with(prefix))
+    !["ICCProfile", "Thumbnail", "HDRLET", "WCS", "D2IM"]
+        .iter()
+        .any(|prefix| extname.get(..prefix.len()).is_some_and(|n| n.eq_ignore_ascii_case(prefix)))
 }
 
 fn bytes_per_sample(bitpix: i64) -> Result<usize> {
@@ -127,15 +132,19 @@ fn bytes_per_sample(bitpix: i64) -> Result<usize> {
 }
 
 /// Parse every HDU header in a FITS byte stream.
-pub fn parse_hdus(bytes: &[u8]) -> Result<Vec<Hdu>> {
+pub fn parse_hdus(mut bytes: &[u8]) -> Result<Vec<Hdu>> {
+    hdus_of(&mut bytes)
+}
+
+fn hdus_of(src: &mut dyn Source) -> Result<Vec<Hdu>> {
     let mut hdus = Vec::new();
     let mut pos = 0usize;
-    while pos + BLOCK <= bytes.len() {
+    while pos + BLOCK <= src.size() {
         let mut cards = Vec::new();
         let mut ended = false;
         let mut hpos = pos;
         while !ended {
-            let block = bytes.get(hpos..hpos + BLOCK).ok_or_else(|| Error::format("FITS", "truncated header (no END card)"))?;
+            let block = src.get(hpos, hpos + BLOCK, "truncated header (no END card)")?;
             for raw in block.as_chunks::<CARD>().0 {
                 let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
                 if text.starts_with("END") && text[3..].trim().is_empty() {
@@ -192,11 +201,30 @@ pub fn parse_hdus(bytes: &[u8]) -> Result<Vec<Hdu>> {
     Ok(hdus)
 }
 
-/// Read the header cards of the first HDU, stopping at its `END` card: only the header blocks
+/// Read the header cards of the first HDU, or of the image of a compressed file, stopping at the
+/// `END` card: only the header blocks
 /// of the file are read, never the pixel data.
 pub fn read_header_cards(path: impl AsRef<Path>) -> Result<Vec<Card>> {
-    use std::io::Read;
     let mut file = std::fs::File::open(path.as_ref())?;
+    let bytes = first_header(&mut file)?;
+    if !header_ends(&bytes) {
+        return Err(Error::format("FITS", "truncated header (no END card)"));
+    }
+    let hdus = parse_hdus(&bytes)?;
+    let cards = hdus.first().map(|hdu| hdu.cards.clone()).ok_or_else(|| Error::format("FITS", "no header"))?;
+    Ok(compressed_header(&mut file, &cards).unwrap_or(cards))
+}
+
+/// [`header_keyvals`] of a file, of which only the first header is read.
+pub fn read_header_keyvals(path: impl AsRef<Path>) -> Result<Vec<(String, String)>> {
+    let path = path.as_ref();
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    Ok(header_keyvals(&first_header(&mut file).map_err(|e| Error::io(path, e))?))
+}
+
+/// The blocks of the first header of a file, up to the one that ends it.
+fn first_header(file: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
     let mut bytes = Vec::new();
     let mut block = [0u8; BLOCK];
     loop {
@@ -212,11 +240,34 @@ pub fn read_header_cards(path: impl AsRef<Path>) -> Result<Vec<Card>> {
             break;
         }
     }
-    if !header_ends(&bytes) {
-        return Err(Error::format("FITS", "truncated header (no END card)"));
+    Ok(bytes)
+}
+
+/// The header of a tile-compressed image: the file starts with an empty HDU, and the cards of the
+/// image are in the extension that follows it. `file` stands after the first header, whose cards
+/// are `first`; `None` when the file is not such an image.
+fn compressed_header(file: &mut std::fs::File, first: &[Card]) -> Option<Vec<Card>> {
+    let axes = first.iter().find(|c| c.key == "NAXIS")?.value.as_i64()?;
+    if axes != 0 {
+        return None;
     }
-    let hdus = parse_hdus(&bytes)?;
-    hdus.first().map(|hdu| hdu.cards.clone()).ok_or_else(|| Error::format("FITS", "no header"))
+    let mut cards = Vec::new();
+    let mut block = [0u8; BLOCK];
+    while std::io::Read::read_exact(file, &mut block).is_ok() {
+        for raw in block.as_chunks::<CARD>().0 {
+            let line = std::str::from_utf8(raw).unwrap_or("").trim_end();
+            if line == "END" {
+                let compressed = cards.iter().any(|c: &Card| c.key == "ZIMAGE" && c.value.as_bool() == Some(true));
+                return compressed.then(|| original_cards(&cards));
+            }
+            cards.extend(parse_card(line));
+        }
+        // not an extension: a header does not start with anything else
+        if cards.first().is_none_or(|c| c.key != "XTENSION") {
+            return None;
+        }
+    }
+    None
 }
 
 /// True when the header text in `bytes` already carries the `END` card of its first HDU.
@@ -227,46 +278,74 @@ fn header_ends(bytes: &[u8]) -> bool {
     })
 }
 
+/// The header of the image a compressed extension holds: its own size and depth in place of the
+/// ones of the table.
+fn original_cards(cards: &[Card]) -> Vec<Card> {
+    let table = |k: &str| k == "BITPIX" || k.starts_with("NAXIS");
+    let own = |k: &str| k == "ZBITPIX" || k.starts_with("ZNAXIS");
+    let mut out: Vec<Card> = cards.iter().filter(|c| own(&c.key)).map(|c| Card { key: c.key[1..].to_string(), ..c.clone() }).collect();
+    out.extend(zimage_cards(cards).into_iter().filter(|c| !table(&c.key)));
+    out
+}
+
+/// The bytes copied at a time from a file to the one that replaces it.
+const COPY_STEP: usize = 4 << 20;
+
 /// Rewrite the header cards of every HDU of a FITS file, leaving every data unit byte for byte.
 ///
-/// `edit` receives the index of the HDU and its cards (structural cards included, without the
+/// `edit` receives the index of the HDU (the first image is 0 in a compressed file too, whose
+/// empty first HDU is left as it is) and its cards (structural cards included, without the
 /// `END` card) and returns whether it changed them. The file is rebuilt block by block, each
 /// header padded to a 2880-byte boundary followed by the original data unit; the replacement is
 /// written to a temporary file in the same folder and renamed over the original, so a failure
 /// leaves the source untouched. Returns the number of HDUs the edit changed.
 pub fn rewrite_header_file(path: impl AsRef<Path>, mut edit: impl FnMut(usize, &mut Vec<Card>) -> Result<bool>) -> Result<usize> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path)?;
-    let hdus = parse_hdus(&bytes)?;
-    let mut out = Vec::with_capacity(bytes.len() + BLOCK);
+    let mut file = std::fs::File::open(path)?;
+    let mut src = Opened::new(&mut file, path)?;
+    let hdus = hdus_of(&mut src)?;
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    let mut to = std::io::BufWriter::new(staged.create()?);
     let mut changed = 0usize;
+    // the empty HDU a compressed file starts with is not one of its images
+    let skip = hdus.first().is_some_and(|h| h.naxes.is_empty())
+        && hdus.get(1).is_some_and(|h| h.value("ZIMAGE").and_then(CardValue::as_bool) == Some(true));
     for (index, hdu) in hdus.iter().enumerate() {
         let mut cards = hdu.cards.clone();
-        if edit(index, &mut cards)? {
+        if !(skip && index == 0) && edit(index - usize::from(skip), &mut cards)? {
             changed += 1;
         }
+        let mut out: Vec<u8> = Vec::new();
         for card in &cards {
             for line in format_card(card) {
                 let mut line = line;
                 line.truncate(CARD);
                 out.extend_from_slice(line.as_bytes());
-                while out.len() % CARD != 0 {
+                while !out.len().is_multiple_of(CARD) {
                     out.push(b' ');
                 }
             }
         }
         out.extend_from_slice(format!("{:<80}", "END").as_bytes());
-        while out.len() % BLOCK != 0 {
+        while !out.len().is_multiple_of(BLOCK) {
             out.push(b' ');
         }
         let end = hdu.data_offset.checked_add(hdu.data_len).ok_or_else(|| Error::format("FITS", "offset overflow"))?;
-        let data = bytes.get(hdu.data_offset..end).ok_or_else(|| Error::format("FITS", "truncated data unit"))?;
-        out.extend_from_slice(data);
+        to.write_all(&out).map_err(|e| Error::io(path, e))?;
+        if end > src.size() {
+            return Err(Error::format("FITS", "truncated data unit"));
+        }
+        for start in (hdu.data_offset..end).step_by(COPY_STEP) {
+            let part = src.get(start, (start + COPY_STEP).min(end), "truncated data unit")?;
+            to.write_all(&part).map_err(|e| Error::io(path, e))?;
+        }
+        // every data unit ends on a block, or the next header would not be found
+        to.write_all(&vec![0; hdu.data_len.next_multiple_of(BLOCK) - hdu.data_len]).map_err(|e| Error::io(path, e))?;
     }
-    while out.len() % BLOCK != 0 {
-        out.push(0);
-    }
-    astrot_core::atomic::write_atomic(path, &out)?;
+    to.into_inner().map_err(|e| Error::io(path, e.into_error()))?;
+    // closed before the new file takes its name
+    drop(file);
+    staged.publish()?;
     Ok(changed)
 }
 
@@ -381,8 +460,10 @@ const SEQUENCE_MIN_FRAMES: usize = 8;
 /// The image HDUs of a FITS file: `(index, EXTNAME)`, and whether they are the frames of a
 /// FITS sequence (a FITSEQ holds many frames of one geometry, one per HDU; a multi-extension
 /// file holds a few images, of any geometry).
-pub fn image_hdus(bytes: &[u8]) -> Result<(Vec<NamedHdu>, bool)> {
-    let hdus = parse_hdus(bytes)?;
+pub fn image_hdus(path: impl AsRef<Path>) -> Result<(Vec<NamedHdu>, bool)> {
+    let path = path.as_ref();
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let hdus = hdus_of(&mut Opened::new(&mut file, path)?)?;
     let images: Vec<&Hdu> = hdus.iter().filter(|h| h.is_image() && h.is_sequence_image()).collect();
     let sequence = images.len() > SEQUENCE_MIN_FRAMES && images.iter().all(|h| h.naxes == images[0].naxes);
     let list = hdus
@@ -395,8 +476,15 @@ pub fn image_hdus(bytes: &[u8]) -> Result<(Vec<NamedHdu>, bool)> {
 }
 
 /// Read an image from FITS bytes.
-pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
-    let hdus = parse_hdus(bytes)?;
+pub fn read_image_bytes(mut bytes: &[u8], opts: ReadOptions) -> Result<Image> {
+    read_image_of(&mut bytes, opts)
+}
+
+/// The samples decoded at a time.
+const DECODE_STEP: usize = 4 << 20;
+
+fn read_image_of(src: &mut dyn Source, opts: ReadOptions) -> Result<Image> {
+    let hdus = hdus_of(src)?;
     let hdu = match opts.hdu {
         Some(i) => hdus.get(i).ok_or_else(|| Error::param("hdu", format!("file has {} HDUs", hdus.len())))?,
         None => hdus.iter().find(|h| h.is_image()).ok_or_else(|| Error::format("FITS", "no image HDU found"))?,
@@ -405,7 +493,7 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
     let (w, h, channels, mut data, effective_bitpix, cards_src) = if is_zimage {
         // Tile-compressed image (RICE_1/GZIP_1/GZIP_2, cfitsio format):
         // decode tiles first, then join the normal scaling/metadata path.
-        let dec = tilecomp::read_zimage(bytes, hdu)?;
+        let dec = tilecomp::read_zimage(src, hdu)?;
         (dec.width, dec.height, dec.channels, dec.data, dec.zbitpix, zimage_cards(&hdu.cards))
     } else {
         if !hdu.is_image() {
@@ -421,10 +509,18 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
         }
         let n = w.checked_mul(h).and_then(|v| v.checked_mul(channels)).ok_or_else(|| Error::format("FITS", "pixel count overflow"))?;
         let bps = bytes_per_sample(hdu.bitpix)?;
-        let raw = bytes.get(hdu.data_offset..hdu.data_offset + n * bps).ok_or_else(|| Error::format("FITS", "truncated data unit"))?;
+        let end = n.checked_mul(bps).and_then(|b| b.checked_add(hdu.data_offset)).filter(|&end| end <= src.size());
+        if end.is_none() {
+            return Err(Error::format("FITS", "truncated data unit"));
+        }
         let bzero = hdu.value("BZERO").and_then(CardValue::as_f64).unwrap_or(0.0);
         let bscale = hdu.value("BSCALE").and_then(CardValue::as_f64).unwrap_or(1.0);
-        let data = decode_samples(raw, hdu.bitpix, bscale, bzero)?;
+        let mut data = vec![0.0f32; n];
+        for (k, part) in data.chunks_mut(DECODE_STEP).enumerate() {
+            let start = hdu.data_offset + k * DECODE_STEP * bps;
+            let raw = src.get(start, start + part.len() * bps, "truncated data unit")?;
+            decode_samples(&raw, part, hdu.bitpix, bscale, bzero)?;
+        }
         // `fits_uses_physical_scaling`: integers that are a scaled representation of floating
         // point values are read as 32-bit float
         let physical = matches!(hdu.bitpix, 8 | 16 | 32) && !(bscale == 1.0 && bzero == bzero.floor());
@@ -462,7 +558,7 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
         _ => RowOrder::Unspecified,
     };
     if !opts.raw_values && !physical {
-        let gmax = data.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+        let gmax = finite_max(&data);
         if let Some(div) = normalisation_divisor(effective_bitpix, gmax) {
             let inv = 1.0 / div;
             crate::parx::each_mut(&mut data[..], |v| {
@@ -473,9 +569,17 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
     let mut img = Image::from_planar(w, h, channels, data)?;
     // The profile lives in its own HDU, after the image; the engine reads it back when the file is
     // loaded so that the colours it describes are kept.
-    meta.icc_profile = read_icc_profile_bytes(bytes);
+    meta.icc_profile = icc_profile_of(src, &hdus);
     img.meta = meta;
     Ok(img)
+}
+
+/// The largest finite sample.
+fn finite_max(data: &[f32]) -> f32 {
+    use rayon::prelude::*;
+    data.par_chunks(1 << 16)
+        .map(|c| c.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max))
+        .reduce(|| f32::NEG_INFINITY, f32::max)
 }
 
 /// The `DATA*` keywords that are no pixel values (counts and flags of the SOLARNET and SDO/JSOC
@@ -549,31 +653,32 @@ fn source_format(bitpix: i64, bzero: f64) -> SampleFormat {
     }
 }
 
-fn decode_samples(raw: &[u8], bitpix: i64, bscale: f64, bzero: f64) -> Result<Vec<f32>> {
+/// Decodes the samples of a data unit into `out`, on every core.
+fn decode_samples(raw: &[u8], out: &mut [f32], bitpix: i64, bscale: f64, bzero: f64) -> Result<()> {
+    fn each<const N: usize>(raw: &[u8], out: &mut [f32], value: impl Fn([u8; N]) -> f32 + Sync) {
+        use rayon::prelude::*;
+        const STEP: usize = 1 << 16;
+        let raw = raw.as_chunks::<N>().0;
+        let write = |(out, raw): (&mut [f32], &[[u8; N]])| out.iter_mut().zip(raw).for_each(|(o, b)| *o = value(*b));
+        if out.len() <= STEP {
+            write((out, raw));
+        } else {
+            out.par_chunks_mut(STEP).zip(raw.par_chunks(STEP)).for_each(write);
+        }
+    }
     let phys = |v: f64| (v * bscale + bzero) as f32;
     let identity = bscale == 1.0 && bzero == 0.0;
-    Ok(match bitpix {
-        8 => crate::parx::map_collect(raw, |&b| phys(f64::from(b))),
-        16 => raw.as_chunks::<2>().0.iter().map(|c| phys(f64::from(i16::from_be_bytes([c[0], c[1]])))).collect(),
-        32 => raw.as_chunks::<4>().0.iter().map(|c| phys(f64::from(i32::from_be_bytes([c[0], c[1], c[2], c[3]])))).collect(),
-        -32 => raw
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| {
-                let v = f32::from_be_bytes([c[0], c[1], c[2], c[3]]);
-                if identity { v } else { phys(f64::from(v)) }
-            })
-            .collect(),
-        -64 => raw.as_chunks::<8>().0.iter().map(|c| phys(f64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))).collect(),
-        64 => raw
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|c| phys(i64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f64))
-            .collect(),
+    match bitpix {
+        8 => each(raw, out, |b: [u8; 1]| phys(f64::from(b[0]))),
+        16 => each(raw, out, |b| phys(f64::from(i16::from_be_bytes(b)))),
+        32 => each(raw, out, |b| phys(f64::from(i32::from_be_bytes(b)))),
+        -32 if identity => each(raw, out, f32::from_be_bytes),
+        -32 => each(raw, out, |b| phys(f64::from(f32::from_be_bytes(b)))),
+        -64 => each(raw, out, |b| phys(f64::from_be_bytes(b))),
+        64 => each(raw, out, |b| phys(i64::from_be_bytes(b) as f64)),
         other => return Err(Error::format("FITS", format!("unsupported BITPIX {other}"))),
-    })
+    }
+    Ok(())
 }
 
 /// Drop `Z*` compression and binary-table cards from a compressed extension header so the
@@ -596,21 +701,25 @@ pub(crate) fn zimage_cards(cards: &[Card]) -> Vec<Card> {
 }
 
 /// The ICC profile an `ICCProfile` extension of the file carries, as the engine writes it: an
-/// `IMAGE` HDU of `BITPIX = 8` whose name begins with `ICCProfile`.
-pub fn read_icc_profile_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+/// `IMAGE` HDU of `BITPIX = 8` whose name begins with `ICCProfile`, in capitals or not.
+pub fn read_icc_profile_bytes(mut bytes: &[u8]) -> Option<Vec<u8>> {
     let hdus = parse_hdus(bytes).ok()?;
+    icc_profile_of(&mut bytes, &hdus)
+}
+
+fn icc_profile_of(src: &mut dyn Source, hdus: &[Hdu]) -> Option<Vec<u8>> {
     let hdu = hdus.iter().skip(1).find(|hdu| {
         hdu.cards
             .iter()
             .find(|c| c.key == "EXTNAME")
             .and_then(|c| c.value.as_str())
-            .is_some_and(|name| name.trim_start().starts_with("ICCProfile"))
+            .is_some_and(|name| name.trim_start().get(..10).is_some_and(|n| n.eq_ignore_ascii_case("ICCProfile")))
     })?;
     if hdu.bitpix != 8 {
         return None;
     }
-    let len = hdu.data_len.min(bytes.len().saturating_sub(hdu.data_offset));
-    bytes.get(hdu.data_offset..hdu.data_offset + len).filter(|p| !p.is_empty()).map(<[u8]>::to_vec)
+    let len = hdu.data_len.min(src.size().saturating_sub(hdu.data_offset));
+    src.get(hdu.data_offset, hdu.data_offset + len, "").ok().filter(|p| !p.is_empty()).map(std::borrow::Cow::into_owned)
 }
 
 /// The ICC profile as the extension the engine appends to a FITS file: an `IMAGE` HDU of unsigned
@@ -667,10 +776,10 @@ pub fn read_image_index(path: impl AsRef<Path>, image_index: usize, raw_values: 
         data.extend(reader.read_channel(channel)?);
     }
     if !raw_values {
-        let global_max = data.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+        let global_max = finite_max(&data);
         if let Some(divisor) = normalisation_divisor(reader.bitpix(), global_max) {
             let scale = 1.0 / divisor;
-            data.iter_mut().for_each(|value| *value *= scale);
+            crate::parx::each_mut(&mut data[..], |value| *value *= scale);
         }
     }
     let mut image = Image::from_planar(width, height, channels, data)?;
@@ -678,11 +787,11 @@ pub fn read_image_index(path: impl AsRef<Path>, image_index: usize, raw_values: 
     Ok(image)
 }
 
-/// Read the selected physical HDU from a FITS file.
+/// Read the selected physical HDU from a FITS file, of which only that image is read.
 pub fn read_image(path: impl AsRef<Path>, opts: ReadOptions) -> Result<Image> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    read_image_bytes(&bytes, opts)
+    let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    read_image_of(&mut Opened::new(&mut file, path)?, opts)
 }
 
 /// Serialise an image to FITS bytes with the requested sample format.
@@ -851,11 +960,11 @@ pub fn write_wcs_metadata(path: impl AsRef<Path>, meta: &Metadata, width: usize,
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
-    std::fs::write(path, &out).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::save(path, &out).map_err(|e| Error::io(path, e))
 }
 
 /// `read_fits_metadata_from_path_first_HDU`: only the header of the first HDU, image sizes from
-/// `IMAGEW`/`IMAGEH` (or `NAXIS*` when present). Loads one 2880-byte block at a time.
+/// `IMAGEW`/`IMAGEH` (or `NAXIS*` when present). A compressed image gives the header of its image. Loads one 2880-byte block at a time.
 pub fn read_metadata(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)> {
     let path = path.as_ref();
     let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
@@ -880,6 +989,7 @@ pub fn read_metadata(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)>
     if !found_end {
         return Err(Error::format("FITS", format!("{}: no END card in the first HDU", path.display())));
     }
+    let cards = compressed_header(&mut f, &cards).unwrap_or(cards);
     let meta = Metadata { cards, ..Metadata::default() };
     let w = meta.get_i64("IMAGEW").or_else(|| meta.get_i64("NAXIS1")).unwrap_or(0).max(0) as usize;
     let h = meta.get_i64("IMAGEH").or_else(|| meta.get_i64("NAXIS2")).unwrap_or(0).max(0) as usize;
@@ -891,14 +1001,13 @@ pub fn read_metadata(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)>
 #[derive(Debug)]
 pub struct FitsSequenceWriter {
     path: std::path::PathBuf,
-    temp: std::path::PathBuf,
     file: Option<std::fs::File>,
+    staged: astrot_core::atomic::StagedFile,
     format: SampleFormat,
     width: usize,
     height: usize,
     channels: usize,
     count: usize,
-    committed: bool,
     profile: Option<Vec<u8>>,
 }
 
@@ -909,31 +1018,21 @@ impl FitsSequenceWriter {
     /// (`fitseq_create_file` + `fitseq_write_image_for_writer`).
     pub fn create_compressed(path: impl AsRef<Path>, first: &Image, format: SampleFormat, plan: &CompressPlan) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let temp = path.with_extension("astrot-tmp");
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&path, e))?;
-        if let Err(err) = file.write_all(&compressed_primary_bytes()) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(Error::io(&path, err));
-        }
+        let staged = astrot_core::atomic::StagedFile::new(&path)?;
+        let mut file = staged.create()?;
+        file.write_all(&compressed_primary_bytes()).map_err(|e| Error::io(&path, e))?;
         let mut w = Self {
             path,
-            temp,
+            staged,
             file: Some(file),
             format,
             width: first.width(),
             height: first.height(),
             channels: first.channels(),
             count: 0,
-            committed: false,
             profile: first.meta.icc_profile.clone(),
         };
-        if let Err(err) = w.append_compressed(first, plan) {
-            let _ = std::fs::remove_file(&w.temp);
-            return Err(err);
-        }
+        w.append_compressed(first, plan)?;
         Ok(w)
     }
 
@@ -983,7 +1082,7 @@ impl FitsSequenceWriter {
             (self.count as u64) + 1,
         )?;
         let file = self.file.as_mut().ok_or_else(|| Error::param("FITS sequence", "writer is already finished"))?;
-        file.write_all(&bytes).map_err(|e| Error::io(&self.temp, e))?;
+        file.write_all(&bytes).map_err(|e| Error::io(&self.path, e))?;
         self.count += 1;
         Ok(())
     }
@@ -991,26 +1090,19 @@ impl FitsSequenceWriter {
     /// Create a new sequence file and write its first frame as the primary HDU.
     pub fn create(path: impl AsRef<Path>, first: &Image, format: SampleFormat) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let temp = path.with_extension("astrot-tmp");
         let bytes = write_image_bytes(first, format)?;
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&path, e))?;
-        if let Err(err) = file.write_all(&bytes) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(Error::io(&path, err));
-        }
+        let staged = astrot_core::atomic::StagedFile::new(&path)?;
+        let mut file = staged.create()?;
+        file.write_all(&bytes).map_err(|e| Error::io(&path, e))?;
         Ok(Self {
             path,
-            temp,
+            staged,
             file: Some(file),
             format,
             width: first.width(),
             height: first.height(),
             channels: first.channels(),
             count: 1,
-            committed: false,
             profile: first.meta.icc_profile.clone(),
         })
     }
@@ -1022,7 +1114,7 @@ impl FitsSequenceWriter {
         }
         let bytes = write_image_extension_bytes(image, self.format)?;
         let file = self.file.as_mut().ok_or_else(|| Error::param("FITS sequence", "writer is already finished"))?;
-        file.write_all(&bytes).map_err(|e| Error::io(&self.temp, e))?;
+        file.write_all(&bytes).map_err(|e| Error::io(&self.path, e))?;
         self.count += 1;
         Ok(())
     }
@@ -1037,30 +1129,13 @@ impl FitsSequenceWriter {
         let mut file = self.file.take().ok_or_else(|| Error::param("FITS sequence", "writer is already finished"))?;
         if let Some(profile) = &self.profile {
             // The profile of the sequence goes after its last frame, as the reference writes it.
-            file.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(&self.temp, e))?;
+            file.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(&self.path, e))?;
         }
         // The file is handed to the system as cfitsio does (no forced flush to the disk): the
         // rename still publishes it whole.
-        file.flush().map_err(|e| Error::io(&self.temp, e))?;
+        file.flush().map_err(|e| Error::io(&self.path, e))?;
         drop(file);
-        match std::fs::rename(&self.temp, &self.path) {
-            Ok(()) => {}
-            Err(_) if self.path.exists() => {
-                std::fs::remove_file(&self.path).map_err(|e| Error::io(&self.path, e))?;
-                std::fs::rename(&self.temp, &self.path).map_err(|e| Error::io(&self.path, e))?;
-            }
-            Err(e) => return Err(Error::io(&self.path, e)),
-        }
-        self.committed = true;
-        Ok(())
-    }
-}
-
-impl Drop for FitsSequenceWriter {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.temp);
-        }
+        self.staged.publish_quick()
     }
 }
 
@@ -1221,6 +1296,11 @@ mod tests {
         assert_eq!(hdus[1].bitpix, 8);
         let back = read_image(&path, ReadOptions::default()).unwrap();
         assert_eq!(back.meta.icc_profile.as_deref(), Some(profile.as_slice()));
+        // other writers put the name in capitals
+        let mut capitals = std::fs::read(&path).unwrap();
+        let at = capitals.windows(10).position(|b| b == b"ICCProfile").unwrap();
+        capitals[at..at + 10].copy_from_slice(b"ICCPROFILE");
+        assert_eq!(read_icc_profile_bytes(&capitals).as_deref(), Some(profile.as_slice()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1431,5 +1511,39 @@ mod wcs_metadata_tests {
         let (meta, w, h) = read_metadata(&path).unwrap();
         assert_eq!((w, h), (16, 8));
         assert_eq!(meta.get_f64("EXPTIME"), Some(120.0));
+    }
+
+    #[test]
+    fn the_header_of_a_compressed_image_is_the_one_of_the_image() {
+        let dir = std::env::temp_dir().join(format!("astrot_fz_header_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut img = Image::new(70, 30, 3).unwrap();
+        // more cards than a block holds
+        for i in 0..60 {
+            img.meta.set(&format!("KEY{i}"), CardValue::Int(i), "");
+        }
+        img.meta.set("CCD-TEMP", CardValue::Real(-10.0), "");
+        let path = dir.join("a.fit.fz");
+        tilecomp::write_zimage_image(&path, &img, SampleFormat::U16, &CompressPlan::default()).unwrap();
+        let (meta, w, h) = read_metadata(&path).unwrap();
+        assert_eq!((w, h, meta.get_i64("NAXIS3")), (70, 30, Some(3)));
+        assert_eq!((meta.get_f64("CCD-TEMP"), meta.get_i64("KEY59")), (Some(-10.0), Some(59)));
+        let cards = read_header_cards(&path).unwrap();
+        let int = |k: &str| cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_i64());
+        assert_eq!((int("NAXIS1"), int("NAXIS2"), int("BITPIX"), int("KEY59")), (Some(70), Some(30), Some(16), Some(59)));
+        assert!(cards.iter().all(|c| !c.key.starts_with("TFORM") && c.key != "ZIMAGE"));
+        // what is written goes to the header of the image, and the pixels stay
+        let before = read_image(&path, ReadOptions::default()).unwrap();
+        let changed = rewrite_header_file(&path, |index, cards| {
+            if index == 0 {
+                cards.push(Card::new("CRVAL1", CardValue::Real(83.8), ""));
+            }
+            Ok(index == 0)
+        });
+        assert_eq!(changed.unwrap(), 1);
+        let after = read_image(&path, ReadOptions::default()).unwrap();
+        assert_eq!((after.meta.get_f64("CRVAL1"), after.data()), (Some(83.8), before.data()));
+        assert_eq!(read_metadata(&path).unwrap().0.get_f64("CRVAL1"), Some(83.8));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

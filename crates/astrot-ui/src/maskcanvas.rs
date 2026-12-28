@@ -178,10 +178,6 @@ impl CanvasEntry {
         )
     }
 
-    pub fn has_shapes(&self) -> bool {
-        !self.shapes.is_empty()
-    }
-
     /// `selectEntireImage`: clear the shapes and add the polygon of the whole canvas rect.
     pub fn select_entire_image(&mut self, pw: f32, ph: f32) {
         self.shapes.clear();
@@ -274,10 +270,10 @@ impl crate::app::AstroTApp {
     }
 
     /// The mask data of a list row (saved registry entry or open view) for preview and apply.
-    pub(crate) fn apply_mask_data(&self, key: &str, is_view: bool, exclude: Option<u64>) -> Option<(Vec<f32>, usize, usize)> {
+    pub(crate) fn apply_mask_data(&self, key: &str, is_view: bool, exclude: Option<u64>) -> Option<(astrot_core::Samples, usize, usize)> {
         if is_view {
             let doc = self.session.docs.iter().find(|d| Some(d.id) != exclude && d.title == key)?.id;
-            self.view_luminance(doc)
+            self.view_luminance(doc).map(|(data, w, h)| (data.into(), w, h))
         } else {
             self.session.engine.masks.get(key).cloned()
         }
@@ -289,6 +285,7 @@ impl crate::app::AstroTApp {
         let mut changed = false;
         let sel = values.get("sel").and_then(Value::as_str).unwrap_or_default().to_string();
         let rows = self.apply_mask_entries(target);
+        let top_down = target.and_then(|t| self.session.doc(t)).is_some_and(|d| d.image.meta.display_top_down);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 // Fixed-width left column: an unconstrained ScrollArea would soak up the whole
@@ -303,7 +300,7 @@ impl crate::app::AstroTApp {
                     .show(ui, |ui| {
                         ui.set_min_width(230.0);
                         for (display, _key, _is_view) in &rows {
-                            let r = ui.selectable_label(sel == *display, crate::l10n::t(display));
+                            let r = crate::qt::list_row(ui, sel == *display, crate::l10n::t(display));
                             self.note_rect(&format!("window.{id}.applymask.row.{display}"), r.rect);
                             if r.clicked() {
                                 values["sel"] = Value::String(display.clone());
@@ -362,7 +359,8 @@ impl crate::app::AstroTApp {
                             painter.image(
                                 tex_id,
                                 imgrect,
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                // the rows of the mask are those of the image it goes on
+                                crate::theme::image_uv(top_down),
                                 Color32::WHITE,
                             );
                         }
@@ -402,8 +400,7 @@ impl crate::app::AstroTApp {
         let tex = self.mask_canvas_bg(ui, id, doc_id, undo_len, pw, ph, values);
         let entry = self.mask_canvases.inner.entry(id).or_default();
 
-        // Toolbar: the four mode buttons + the zoom buttons of the reference.
-        let mut zoom_button: Option<f32> = None;
+        // Toolbar: the four mode buttons and the number of shapes.
         ui.horizontal(|ui| {
             // The reference labels: Freehand / Ellipse / Select Entire Image / Move/Select.
             for (label, m) in [
@@ -421,16 +418,6 @@ impl crate::app::AstroTApp {
                 }
             }
             ui.separator();
-            if ui.button(crate::l10n::t("Zoom Out")).clicked() {
-                zoom_button = Some(1.0 / 1.25);
-            }
-            if ui.button(crate::l10n::t("Zoom In")).clicked() {
-                zoom_button = Some(1.25);
-            }
-            if ui.button(crate::l10n::t("Fit")).clicked() {
-                zoom_button = Some(0.0);
-            }
-            ui.separator();
             ui.label(RichText::new(crate::l10n::t_dyn(&format!("{} shape(s)", entry.shapes.len()))).small());
         });
 
@@ -443,7 +430,8 @@ impl crate::app::AstroTApp {
             "range" => 300.0,
             "binary" | "lightness" | "chrominance" | "star" => 160.0,
             _ => 205.0,
-        };
+        } + crate::qt::ROW_H
+            + crate::qt::SPACING;
         let height = (ui.available_height() - under).clamp(120.0, CANVAS_HEIGHT);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, height), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -452,12 +440,8 @@ impl crate::app::AstroTApp {
         // The view of the image windows: fitted until the user zooms, the wheel zooms by 1.25 a
         // notch about the cursor, Ctrl or the middle or right button drags the view.
         let size = Vec2::new(pw, ph);
-        match zoom_button {
-            Some(f) if f > 0.0 => entry.view.step(rect, size, f),
-            Some(_) => entry.view = crate::viewzoom::ViewZoom::default(),
-            None => {}
-        }
-        let panning = ui.input(|i| i.modifiers.ctrl)
+        entry.view.bar(ui, rect, size, pw / w as f32);
+        let panning = ui.input(|i| i.modifiers.command || i.modifiers.ctrl)
             || resp.dragged_by(egui::PointerButton::Middle)
             || resp.dragged_by(egui::PointerButton::Secondary);
         entry.view.interact(ui, &resp, rect, size, panning);
@@ -772,8 +756,8 @@ impl crate::app::AstroTApp {
     /// through the display stretch selected in the dialog. The mask is recomputed live whenever
     /// any control of the parent Create Mask window changes (hash of params/shapes/size/stretch/
     /// document), like the `updateLivePreview` slot of the reference; an all-black result keeps
-    /// the last valid picture (`updateMask` early return). Buttons "+", "-" and "Fit" zoom the
-    /// mask (wheel 1.15 steps, 0.05..16, drag pans) like the QGraphicsView of the reference.
+    /// the last valid picture (`updateMask` early return). The zoom bar is
+    /// under the picture, the wheel zooms and a drag pans.
     pub(crate) fn mask_preview_ui(&mut self, ui: &mut egui::Ui, id: u64, source: u64, target: u64) {
         // Live connection to the parent dialog: the params come from its current values.
         let Some(crate::state::WindowKind::Tool { values, .. }) = self.state.window(source).map(|w| w.kind.clone()) else {
@@ -820,28 +804,11 @@ impl crate::app::AstroTApp {
             return;
         };
 
-        // Zoom buttons row of the reference (+, -, Fit), the zoom of the image windows.
         let mut view = self.mask_canvases.preview_view.get(&id).copied().unwrap_or_default();
-        let mut button: Option<f32> = None;
-        ui.horizontal(|ui| {
-            if ui.add(egui::Button::new("+").min_size(Vec2::new(28.0, 0.0))).clicked() {
-                button = Some(1.25);
-            }
-            if ui.add(egui::Button::new("-").min_size(Vec2::new(28.0, 0.0))).clicked() {
-                button = Some(1.0 / 1.25);
-            }
-            if ui.button(crate::l10n::t("Fit")).clicked() {
-                button = Some(0.0);
-            }
-        });
-        let avail = ui.available_size();
+        let avail = (ui.available_size() - Vec2::new(0.0, crate::qt::ROW_H + crate::qt::SPACING)).max(Vec2::splat(60.0));
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::drag());
         let size = Vec2::new(sw as f32, sh as f32);
-        match button {
-            Some(f) if f > 0.0 => view.step(rect, size, f),
-            Some(_) => view = crate::viewzoom::ViewZoom::default(),
-            None => {}
-        }
+        view.bar(ui, rect, size, sw as f32 / w as f32);
         // Drag pan (ScrollHandDrag of the QGraphicsView) and the wheel.
         view.interact(ui, &resp, rect, size, true);
         let img_rect = view.image_rect(rect, size);

@@ -10,9 +10,10 @@ worker thread, so the interface stays responsive and a long run can be stopped a
 Open it with View > Script Console. The panel has two tabs, Console and API Reference, and a
 toolbar:
 
-- **Scripts**: the `.js` files of the scripts directory, ready to load. The directory is the
-  extra scripts directory set in Settings, or a `JS-Scripts` folder next to the application or
-  in the working directory. Refresh rescans it.
+- **Scripts**: the example scripts built into the application and the `.js` files of the scripts
+  directory, ready to load; a file on disk replaces the built-in script of the same name. The
+  directory is the extra scripts directory set in Settings, or a `JS-Scripts` folder next to the
+  application or in the working directory. Refresh rescans it.
 - **Templates**: ready-made example scripts (basic processing, curves, GHS stretch, PixelMath,
   star work and more) copied into the editor.
 - **Open / Save**: load a `.js` file into the editor, or save the editor to one.
@@ -51,17 +52,26 @@ view.image.save("m42.tif");
 The command lines are the ones of [docs/commands.md](commands.md), the same the console and the
 CLI accept.
 
+`App.run` reaches the commands that have no window or class of their own, with the same options:
+
+```javascript
+// removes the lateral color of the optics, then moves blue 0.4 px outwards at the corners
+App.run("rgbalign -radial -blue=0.4", view);
+// a picture for the web, with brighter stars on HDR screens
+App.run("export_web m42.jpg -side=2048 -hdr=2", view);
+```
+
 ## Views
 
 A view is one open image window. Its `id`, `title`, `width`, `height` and `filePath` are
 read-only properties, and `image` is its [Image](#image) facade.
 
-| Method                        | Description                                                    |
-| ----------------------------- | -------------------------------------------------------------- |
-| `view.refresh()`              | repaints the window after a change                             |
-| `view.pushUndo(label)`        | records one undo step                                          |
-| `view.setPreviewLUT(r, g, b)` | sets a display-only lookup table per channel (256 values each) |
-| `view.clearPreviewLUT()`      | removes the preview lookup table                               |
+| Method                     | Description                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view.refresh()`           | repaints the window after a change                                                                                                                                                                                        |
+| `view.pushUndo(label)`     | records one undo step                                                                                                                                                                                                     |
+| `view.setPreviewLUT(luts)` | sets a display-only transfer curve: `luts` is `[r, g, b]`, each a table of values from 0 to 1 over the data levels (65536 entries for full precision); three tables of 256 values, `setPreviewLUT(r, g, b)`, work as well |
+| `view.clearPreviewLUT()`   | removes the preview lookup table                                                                                                                                                                                          |
 
 ## Image
 
@@ -184,24 +194,29 @@ file. `.ssf` files open and run as well, since they hold the same command lines.
 only when a workflow needs decisions, a dialog or a preview. JSON presets store the parameters of
 one command and run with `astrot-cli preset`. All of them use the same command registry.
 
+Every word of a line has to be one the command knows. An option written wrong, a value it does not
+take, a switch given a value or a word too many stops the script with an error that names the word;
+nothing is ignored. `astrot-cli parse "<line>"` checks a line without running it.
+
 ## Headless use
 
 `astrot-cli` exposes the whole command registry without a window:
 
-| Subcommand           | Purpose                                                |
-| -------------------- | ------------------------------------------------------ |
-| `commands [--json]`  | every command, human-readable or as JSON               |
-| `help <command>`     | usage and options of one command                       |
-| `exec "line" ...`    | runs engine command lines in order                     |
-| `script <file>`      | runs an `.atsf` command script                         |
-| `preset <file>`      | applies a JSON preset                                  |
-| `parse <line>`       | parses a command line without running it               |
-| `info <image>`       | prints the metadata of an image                        |
-| `convert <in> <out>` | converts between formats and bit depths                |
-| `live`               | live stacking from the command line                    |
-| `render`             | renders an image to a display file                     |
-| `snapshot`           | drives the headless UI renderer with a JSON Lines tour |
-| `data`               | checks the runtime data                                |
+| Subcommand           | Purpose                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `commands [--json]`  | every command, human-readable or as JSON                                                                          |
+| `help <command>`     | usage and options of one command                                                                                  |
+| `exec "line" ...`    | runs engine command lines in order                                                                                |
+| `shell`              | the interactive command line, also opened without arguments; it reads the lines of a pipe or of a redirected file |
+| `script <file>`      | runs an `.atsf` command script                                                                                    |
+| `preset <file>`      | applies a JSON preset                                                                                             |
+| `parse <line>`       | parses a command line without running it                                                                          |
+| `info <image>`       | prints the metadata of an image                                                                                   |
+| `convert <in> <out>` | converts between formats and bit depths                                                                           |
+| `live`               | live stacking from the command line                                                                               |
+| `render`             | renders an image to a display file                                                                                |
+| `snapshot`           | drives the headless UI renderer with a JSON Lines tour                                                            |
+| `data`               | checks the runtime data                                                                                           |
 
 For driving the running desktop application (documents, tools, UI state, pointer and key events,
 screenshots), see [docs/control-protocol.md](control-protocol.md).

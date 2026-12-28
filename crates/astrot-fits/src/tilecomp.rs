@@ -26,6 +26,7 @@ use astrot_core::{Card, CardValue, Error, Result};
 
 use crate::Hdu;
 use crate::card::format_card;
+use crate::source::Source;
 
 const BLOCK: usize = 2880;
 
@@ -942,6 +943,7 @@ fn parse_tform(tform: &str) -> Option<ColKind> {
 }
 
 /// Layout of one `ZIMAGE` table HDU.
+#[derive(Debug)]
 struct TiledLayout {
     /// `(width, height, channels)` of the uncompressed image.
     dims: (usize, usize, usize),
@@ -1173,100 +1175,188 @@ fn gzip_tile(input: &[u8], expected: usize) -> Result<Vec<u8>> {
     Err(Error::format("FITS", "gzip tile has an invalid decoded size or stream"))
 }
 
-/// Decode a tile-compressed image from the table bytes of `hdu`.
-pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
-    let lay = TiledLayout::parse(hdu)?;
-    let (w, h, c) = lay.dims;
-    let (tw, th, tc) = lay.ztile;
-    if c > astrot_core::MAX_CHANNELS || tc != 1 {
-        return Err(Error::unsupported("read FITS", "compressed cubes require at most MAX_CHANNELS and ZTILE3=1"));
+/// The table of a tile-compressed image: where the bytes of each tile are.
+#[derive(Debug)]
+pub(crate) struct Tiles {
+    lay: TiledLayout,
+    counts: (usize, usize, usize),
+    table: Vec<u8>,
+    /// The heap in the file.
+    heap: std::ops::Range<usize>,
+    legacy_gzip: bool,
+    quantized: bool,
+}
+
+/// A decoded tile: its corner, its size and its samples.
+struct Tile {
+    x: usize,
+    y: usize,
+    z: usize,
+    w: usize,
+    h: usize,
+    samples: Vec<f32>,
+}
+
+impl Tiles {
+    pub fn open(src: &mut dyn Source, hdu: &Hdu) -> Result<Self> {
+        let lay = TiledLayout::parse(hdu)?;
+        let (w, h, c) = lay.dims;
+        let tc = lay.ztile.2;
+        if c > astrot_core::MAX_CHANNELS || tc != 1 {
+            return Err(Error::unsupported("read FITS", "compressed cubes require at most MAX_CHANNELS and ZTILE3=1"));
+        }
+        if !matches!(lay.zbitpix, 8 | 16 | 32 | 64 | -32 | -64) {
+            return Err(Error::format("FITS", format!("unsupported ZBITPIX {}", lay.zbitpix)));
+        }
+        if w.checked_mul(h).and_then(|n| n.checked_mul(c)).is_none_or(|n| n > 1 << 30) {
+            return Err(Error::format("FITS", "compressed image dimensions are too large"));
+        }
+        let (nx, ny, nz) = lay.tile_counts();
+        let ntiles = nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).ok_or_else(|| Error::format("FITS", "tile count overflow"))?;
+        if card_i64(hdu, "NAXIS2") != i64::try_from(ntiles).ok() {
+            return Err(Error::format("FITS", "tile count does not match table rows"));
+        }
+        let table_bytes = lay.rowlen.checked_mul(ntiles).ok_or_else(|| Error::format("FITS", "table size overflow"))?;
+        let data_start = hdu.data_offset;
+        let data_end = data_start
+            .checked_add(hdu.data_len)
+            .filter(|&n| n <= src.size())
+            .ok_or_else(|| Error::format("FITS", "truncated table data"))?;
+        let heap_offset = card_i64(hdu, "THEAP")
+            .map(|n| usize::try_from(n).ok())
+            .unwrap_or(Some(table_bytes))
+            .ok_or_else(|| Error::format("FITS", "invalid THEAP"))?;
+        if heap_offset < table_bytes {
+            return Err(Error::format("FITS", "THEAP overlaps the table"));
+        }
+        let heap_start = data_start
+            .checked_add(heap_offset)
+            .filter(|&n| n <= data_end)
+            .ok_or_else(|| Error::format("FITS", "heap lies outside the table"))?;
+        let primary = lay.column("COMPRESSED_DATA");
+        // Old AstroT files used GZIP_COMPRESSED_DATA as their main column. Continue
+        // to read them, but write only the standard COMPRESSED_DATA primary column.
+        let legacy_gzip_primary = primary.is_none() && matches!(lay.ctype, CompressType::GZip1 | CompressType::GZip2);
+        if primary.is_none() && !(legacy_gzip_primary && lay.column("GZIP_COMPRESSED_DATA").is_some()) {
+            return Err(Error::format("FITS", "no COMPRESSED_DATA column"));
+        }
+        let scale = lay.column("ZSCALE");
+        let zero = lay.column("ZZERO");
+        if scale.is_some() != zero.is_some() {
+            return Err(Error::format("FITS", "quantized tiles require both ZSCALE and ZZERO"));
+        }
+        let quantized = lay.zbitpix < 0 && scale.is_some();
+        let table = src.get(data_start, data_start + table_bytes, "truncated table row")?.into_owned();
+        Ok(Self { counts: (nx, ny, nz), table, heap: heap_start..data_end, legacy_gzip: legacy_gzip_primary, quantized, lay })
     }
-    if !matches!(lay.zbitpix, 8 | 16 | 32 | 64 | -32 | -64) {
-        return Err(Error::format("FITS", format!("unsupported ZBITPIX {}", lay.zbitpix)));
+
+    pub fn dims(&self) -> (usize, usize, usize) {
+        self.lay.dims
     }
-    let pixels = w
-        .checked_mul(h)
-        .and_then(|n| n.checked_mul(c))
-        .filter(|&n| n <= (1usize << 30))
-        .ok_or_else(|| Error::format("FITS", "compressed image dimensions are too large"))?;
-    let (nx, ny, nz) = lay.tile_counts();
-    let ntiles = nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).ok_or_else(|| Error::format("FITS", "tile count overflow"))?;
-    if card_i64(hdu, "NAXIS2") != i64::try_from(ntiles).ok() {
-        return Err(Error::format("FITS", "tile count does not match table rows"));
+
+    /// The height of a row of tiles.
+    pub fn band(&self) -> usize {
+        self.lay.ztile.1
     }
-    let table_bytes = lay.rowlen.checked_mul(ntiles).ok_or_else(|| Error::format("FITS", "table size overflow"))?;
-    let data_start = hdu.data_offset;
-    let data_end =
-        data_start.checked_add(hdu.data_len).filter(|&n| n <= bytes.len()).ok_or_else(|| Error::format("FITS", "truncated table data"))?;
-    let heap_offset = card_i64(hdu, "THEAP")
-        .map(|n| usize::try_from(n).ok())
-        .unwrap_or(Some(table_bytes))
-        .ok_or_else(|| Error::format("FITS", "invalid THEAP"))?;
-    if heap_offset < table_bytes {
-        return Err(Error::format("FITS", "THEAP overlaps the table"));
+
+    /// The column with the bytes of the tiles.
+    fn primary(&self) -> Result<&(Column, usize)> {
+        let name = if self.legacy_gzip { "GZIP_COMPRESSED_DATA" } else { "COMPRESSED_DATA" };
+        self.lay.column(name).ok_or_else(|| Error::format("FITS", "no COMPRESSED_DATA column"))
     }
-    let heap_start = data_start
-        .checked_add(heap_offset)
-        .filter(|&n| n <= data_end)
-        .ok_or_else(|| Error::format("FITS", "heap lies outside the table"))?;
-    let read_desc = |row_off: usize, col: &(Column, usize)| -> Result<&[u8]> {
-        let start = data_start
-            .checked_add(row_off)
-            .and_then(|n| n.checked_add(col.1))
-            .ok_or_else(|| Error::format("FITS", "table offset overflow"))?;
-        match col.0.kind {
-            ColKind::Fixed { bytes: n } => {
-                let end = start.checked_add(n).filter(|&n| n <= heap_start).ok_or_else(|| Error::format("FITS", "truncated table row"))?;
-                bytes.get(start..end).ok_or_else(|| Error::format("FITS", "truncated table row"))
+
+    /// The bytes of the file a descriptor stands for.
+    fn place(&self, tile: usize, col: &(Column, usize)) -> Result<std::ops::Range<usize>> {
+        let ColKind::Descriptor { wide, elem_size } = col.0.kind else { return Ok(self.heap.start..self.heap.start) };
+        let start = tile * self.lay.rowlen + col.1;
+        let d = self.table.get(start..start + if wide { 16 } else { 8 }).ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
+        let word = |at: usize, n: usize| d[at..at + n].iter().fold(0u64, |v, &b| v << 8 | u64::from(b));
+        let (count, off) = if wide { (word(0, 8), word(8, 8)) } else { (word(0, 4), word(4, 4)) };
+        let count = usize::try_from(count).map_err(|_| Error::format("FITS", "descriptor length overflow"))?;
+        let off = usize::try_from(off).map_err(|_| Error::format("FITS", "descriptor offset overflow"))?;
+        let size = count.checked_mul(elem_size).ok_or_else(|| Error::format("FITS", "descriptor length overflow"))?;
+        let start = self.heap.start.checked_add(off).ok_or_else(|| Error::format("FITS", "descriptor offset overflow"))?;
+        let end = start.checked_add(size).filter(|&n| n <= self.heap.end).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))?;
+        Ok(start..end)
+    }
+
+    /// The bytes of a tile in a column; `heap` holds the ones of the file from `from` on.
+    fn part<'a>(&'a self, heap: &'a [u8], from: usize, tile: usize, col: &(Column, usize)) -> Result<&'a [u8]> {
+        if let ColKind::Fixed { bytes: n } = col.0.kind {
+            let start = tile * self.lay.rowlen + col.1;
+            return self.table.get(start..start + n).ok_or_else(|| Error::format("FITS", "truncated table row"));
+        }
+        let at = self.place(tile, col)?;
+        if at.is_empty() {
+            return Ok(&[]);
+        }
+        at.start.checked_sub(from).and_then(|a| heap.get(a..a + at.len())).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))
+    }
+
+    /// The part of the file that holds the bytes of some tiles.
+    fn span(&self, tiles: &[usize]) -> Result<std::ops::Range<usize>> {
+        let mut all: Option<std::ops::Range<usize>> = None;
+        let primary = self.primary()?;
+        for &tile in tiles {
+            let mut at = self.place(tile, primary)?;
+            for name in ["GZIP_COMPRESSED_DATA", "UNCOMPRESSED_DATA"] {
+                if at.is_empty()
+                    && let Some(col) = self.lay.column(name)
+                {
+                    at = self.place(tile, col)?;
+                }
             }
-            ColKind::Descriptor { wide, elem_size } => {
-                let end = start
-                    .checked_add(if wide { 16 } else { 8 })
-                    .filter(|&n| n <= heap_start)
-                    .ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
-                let d = bytes.get(start..end).ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
-                let (count, off) = if wide {
-                    (
-                        u64::from_be_bytes(d[0..8].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?),
-                        u64::from_be_bytes(d[8..16].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?),
-                    )
-                } else {
-                    (
-                        u64::from(u32::from_be_bytes(d[0..4].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?)),
-                        u64::from(u32::from_be_bytes(d[4..8].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?)),
-                    )
-                };
-                let count = usize::try_from(count).map_err(|_| Error::format("FITS", "descriptor length overflow"))?;
-                let off = usize::try_from(off).map_err(|_| Error::format("FITS", "descriptor offset overflow"))?;
-                let size = count.checked_mul(elem_size).ok_or_else(|| Error::format("FITS", "descriptor length overflow"))?;
-                let start = heap_start.checked_add(off).ok_or_else(|| Error::format("FITS", "descriptor offset overflow"))?;
-                let end =
-                    start.checked_add(size).filter(|&n| n <= data_end).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))?;
-                bytes.get(start..end).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))
+            if !at.is_empty() {
+                all = Some(all.map_or(at.clone(), |a| a.start.min(at.start)..a.end.max(at.end)));
             }
         }
-    };
-    let primary = lay.column("COMPRESSED_DATA");
-    let gzip_fallback = lay.column("GZIP_COMPRESSED_DATA");
-    let raw_fallback = lay.column("UNCOMPRESSED_DATA");
-    // Old AstroT files used GZIP_COMPRESSED_DATA as their main column. Continue
-    // to read them, but write only the standard COMPRESSED_DATA primary column.
-    let legacy_gzip_primary = primary.is_none() && matches!(lay.ctype, CompressType::GZip1 | CompressType::GZip2);
-    let primary = primary
-        .or(if legacy_gzip_primary { gzip_fallback } else { None })
-        .ok_or_else(|| Error::format("FITS", "no COMPRESSED_DATA column"))?;
-    let scale = lay.column("ZSCALE");
-    let zero = lay.column("ZZERO");
-    if scale.is_some() != zero.is_some() {
-        return Err(Error::format("FITS", "quantized tiles require both ZSCALE and ZZERO"));
+        Ok(all.unwrap_or(self.heap.start..self.heap.start))
     }
-    let quantized = lay.zbitpix < 0 && scale.is_some();
-    let bpp = (lay.zbitpix.unsigned_abs() / 8) as usize;
-    let npix_plane = w * h;
-    let mut data = vec![f32::NAN; pixels];
 
-    let decode_tile = |tile: usize| -> Result<(usize, usize, usize, usize, usize, Vec<f32>)> {
-        let row_off = tile * lay.rowlen;
+    /// Decodes some tiles, on every core, and gives each one to `take`.
+    fn decode(&self, src: &mut dyn Source, tiles: &[usize], mut take: impl FnMut(Tile)) -> Result<()> {
+        use rayon::prelude::*;
+        // the decoded tiles wait for their turn: only as many as the cores work on well
+        let (tw, th, _) = self.lay.ztile;
+        let at_once = ((1usize << 20) / tw.saturating_mul(th).max(1)).max(astrot_core::host::cores());
+        for tiles in tiles.chunks(at_once) {
+            let at = self.span(tiles)?;
+            let heap = src.get(at.start, at.end, "descriptor out of heap")?;
+            let done: Vec<Tile> = match tiles {
+                [one] => vec![self.tile(&heap, at.start, *one)?],
+                _ => tiles.par_iter().map(|&tile| self.tile(&heap, at.start, tile)).collect::<Result<_>>()?,
+            };
+            done.into_iter().for_each(&mut take);
+        }
+        Ok(())
+    }
+
+    /// The rows of tiles `bands` of a channel: whole rows of the image, one row of tiles after the other.
+    pub fn rows(&self, src: &mut dyn Source, channel: usize, bands: std::ops::Range<usize>) -> Result<Vec<f32>> {
+        let (w, h, _) = self.lay.dims;
+        let ((nx, ny, _), th) = (self.counts, self.band());
+        let first = bands.start * th;
+        let mut out = vec![f32::NAN; w * ((bands.end * th).min(h) - first)];
+        let tiles: Vec<usize> = bands.flat_map(|ty| (0..nx).map(move |tx| (channel * ny + ty) * nx + tx)).collect();
+        self.decode(src, &tiles, |t| {
+            for (r, row) in t.samples.chunks_exact(t.w).enumerate().take(t.h) {
+                let at = (t.y - first + r) * w + t.x;
+                out[at..at + t.w].copy_from_slice(row);
+            }
+        })?;
+        Ok(out)
+    }
+
+    fn tile(&self, heap: &[u8], from: usize, tile: usize) -> Result<Tile> {
+        let lay = &self.lay;
+        let ((w, h, _), (tw, th, _), (nx, ny, _)) = (lay.dims, lay.ztile, self.counts);
+        let bpp = (lay.zbitpix.unsigned_abs() / 8) as usize;
+        let read_desc = |col: &(Column, usize)| self.part(heap, from, tile, col);
+        let primary = self.primary()?;
+        let gzip_fallback = lay.column("GZIP_COMPRESSED_DATA");
+        let raw_fallback = lay.column("UNCOMPRESSED_DATA");
+        let (scale, zero) = (lay.column("ZSCALE"), lay.column("ZZERO"));
+        let quantized = self.quantized;
         let tx = tile % nx;
         let ty = (tile / nx) % ny;
         let tz = tile / (nx * ny);
@@ -1274,7 +1364,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
         let (sx, sy) = (tw.min(w - px), th.min(h - py));
         let tile_n = sx.checked_mul(sy).ok_or_else(|| Error::format("FITS", "tile size overflow"))?;
         let expected = tile_n.checked_mul(bpp).ok_or_else(|| Error::format("FITS", "tile size overflow"))?;
-        let comp = read_desc(row_off, primary)?;
+        let comp = read_desc(primary)?;
         let mut ints: Option<Vec<u32>> = None;
         let tile_bytes = if !comp.is_empty() {
             match lay.ctype {
@@ -1306,14 +1396,14 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
                     }
                 }
             }
-        } else if !legacy_gzip_primary && gzip_fallback.is_some() {
-            let raw = read_desc(row_off, gzip_fallback.ok_or_else(|| Error::format("FITS", "missing fallback column"))?)?;
+        } else if !self.legacy_gzip && gzip_fallback.is_some() {
+            let raw = read_desc(gzip_fallback.ok_or_else(|| Error::format("FITS", "missing fallback column"))?)?;
             if raw.is_empty() {
                 return Err(Error::format("FITS", "empty compressed and GZIP fallback tile"));
             }
             gzip_tile(raw, expected)?
         } else if let Some(col) = raw_fallback {
-            let raw = read_desc(row_off, col)?;
+            let raw = read_desc(col)?;
             if raw.len() != expected {
                 return Err(Error::format("FITS", "uncompressed tile has an invalid size"));
             }
@@ -1327,12 +1417,12 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
             }
             if quantized {
                 let zscale = f64::from_be_bytes(
-                    read_desc(row_off, scale.ok_or_else(|| Error::format("FITS", "missing ZSCALE"))?)?
+                    read_desc(scale.ok_or_else(|| Error::format("FITS", "missing ZSCALE"))?)?
                         .try_into()
                         .map_err(|_| Error::format("FITS", "invalid ZSCALE"))?,
                 );
                 let zzero = f64::from_be_bytes(
-                    read_desc(row_off, zero.ok_or_else(|| Error::format("FITS", "missing ZZERO"))?)?
+                    read_desc(zero.ok_or_else(|| Error::format("FITS", "missing ZZERO"))?)?
                         .try_into()
                         .map_err(|_| Error::format("FITS", "invalid ZZERO"))?,
                 );
@@ -1374,21 +1464,24 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
                 _ => return Err(Error::format("FITS", "unsupported ZBITPIX")),
             }
         };
-        Ok((px, py, pz, sx, sy, samples))
-    };
-    let decoded_tiles: Vec<_> = if ntiles <= 1 {
-        (0..ntiles).map(decode_tile).collect::<Result<Vec<_>>>()?
-    } else {
-        use rayon::prelude::*;
-        (0..ntiles).into_par_iter().map(decode_tile).collect::<Result<Vec<_>>>()?
-    };
-    for (px, py, pz, sx, sy, samples) in decoded_tiles {
-        for yy in 0..sy {
-            let dst = pz * npix_plane + (py + yy) * w + px;
-            data[dst..dst + sx].copy_from_slice(&samples[yy * sx..yy * sx + sx]);
-        }
+        Ok(Tile { x: px, y: py, z: pz, w: sx, h: sy, samples })
     }
-    Ok(DecodedImage { data, width: w, height: h, channels: c, zbitpix: lay.zbitpix })
+}
+
+/// Decode a tile-compressed image from the table bytes of `hdu`.
+pub(crate) fn read_zimage(src: &mut dyn Source, hdu: &Hdu) -> Result<DecodedImage> {
+    let tiles = Tiles::open(src, hdu)?;
+    let (w, h, c) = tiles.dims();
+    let (nx, ny, nz) = tiles.counts;
+    let mut data = vec![f32::NAN; w * h * c];
+    let all: Vec<usize> = (0..nx * ny * nz).collect();
+    tiles.decode(src, &all, |t| {
+        for (r, row) in t.samples.chunks_exact(t.w).enumerate().take(t.h) {
+            let at = t.z * w * h + (t.y + r) * w + t.x;
+            data[at..at + t.w].copy_from_slice(row);
+        }
+    })?;
+    Ok(DecodedImage { data, width: w, height: h, channels: c, zbitpix: tiles.lay.zbitpix })
 }
 
 /// Builder for the compressed writer: everything needed to emit a `.fz` file.

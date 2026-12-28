@@ -179,7 +179,6 @@ impl crate::app::AstroTApp {
                 entry.active = 0;
                 changed = true;
             }
-            crate::tstar_dialogs::canvas_zoom_buttons(ui, id);
         });
 
         let height = if command == "dynpsf" { 400.0 } else { 340.0 };
@@ -278,6 +277,8 @@ impl crate::app::AstroTApp {
             }
             entry.seen = Some(points_of(slots, values));
         }
+        crate::viewzoom::set_canvas_unit(ui, id, pw / w as f32);
+        crate::viewzoom::canvas_bar(ui, id);
         let missing: Vec<&str> = slots
             .iter()
             .enumerate()

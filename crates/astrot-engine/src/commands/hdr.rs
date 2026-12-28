@@ -127,7 +127,7 @@ fn sampled_median(x: &[f32]) -> f64 {
 /// `channel_stats`: the background, the maximum and the summed signal of every channel.
 fn channel_stats(im: &mut HdrImage, nch: usize, npix: usize) {
     im.signal = 0.0;
-    for ch in 0..nch {
+    let found = crate::parx::task_range(nch, |ch| {
         let x = &im.planes[ch];
         let mut sum = 0.0f64;
         let mut mx = f32::NEG_INFINITY;
@@ -137,7 +137,10 @@ fn channel_stats(im: &mut HdrImage, nch: usize, npix: usize) {
                 mx = v;
             }
         }
-        im.bg[ch] = sampled_median(&x[..npix]);
+        (sampled_median(&x[..npix]), mx, sum)
+    });
+    for (ch, (bg, mx, sum)) in found.into_iter().enumerate() {
+        im.bg[ch] = bg;
         im.max[ch] = f64::from(mx);
         im.signal += sum / npix as f64 - im.bg[ch];
     }
@@ -212,15 +215,15 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
     if nb < 16 {
         return;
     }
-    let mut blocks: Vec<(f32, f32)> = Vec::with_capacity(nb); // (mu, var), var < 0 = invalid
-    for b in 0..nb {
+    let x = &im.planes[ch];
+    // (mu, var), var < 0 = invalid
+    let of_block = |b: usize| -> (f32, f32) {
         let x0 = 1 + (b % bw) * NOISE_BLOCK;
         let y0 = 1 + (b / bw) * NOISE_BLOCK;
         let mut d = [0.0f32; NOISE_BLOCK * NOISE_BLOCK];
         let mut n = 0usize;
         let mut sum = 0.0f64;
         let mut valid = true;
-        let x = &im.planes[ch];
         'outer: for yy in y0..y0 + NOISE_BLOCK {
             for xx in x0..x0 + NOISE_BLOCK {
                 let c = x[yy * rx + xx];
@@ -243,17 +246,15 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
             }
         }
         if !valid || n == 0 {
-            blocks.push((0.0, -1.0));
-            continue;
+            return (0.0, -1.0);
         }
         let med = quickmedian_f32(&mut d[..n]) as f32;
-        crate::parx::each_mut(&mut (d[..n])[..], |v| {
-            *v = (*v - med).abs();
-        });
+        d[..n].iter_mut().for_each(|v| *v = (*v - med).abs());
         // the 3x3 high-pass keeps 8/9 of the variance of white noise
         let mad = 1.4826 * quickmedian_f32(&mut d[..n]);
-        blocks.push(((sum / n as f64) as f32, (mad * mad * 9.0 / 8.0) as f32));
-    }
+        ((sum / n as f64) as f32, (mad * mad * 9.0 / 8.0) as f32)
+    };
+    let blocks: Vec<(f32, f32)> = crate::parx::task_range(bh, |j| (j * bw..(j + 1) * bw).map(of_block).collect::<Vec<_>>()).concat();
 
     let valid: Vec<(f32, f32)> = blocks.iter().copied().filter(|b| b.1 >= 0.0).collect();
     if valid.len() < 16 {
@@ -303,23 +304,20 @@ fn dilate_mask(mask: &mut [u8], rx: usize, ry: usize, r: usize) {
         return;
     }
     let mut tmp = mask.to_vec();
-    let mut out = vec![0u8; rx.max(ry)];
-    for y in 0..ry {
+    crate::parx::chunks_mut_enum(&mut tmp, rx, |y, out| {
         let row = &mask[y * rx..(y + 1) * rx];
-        let get = |i: usize| row[i];
-        dilate_line(&get, &mut out, rx, r);
-        tmp[y * rx..(y + 1) * rx].copy_from_slice(&out[..rx]);
-    }
-    for x in 0..rx {
-        let get = |i: usize| tmp[i * rx + x];
-        dilate_line(&get, &mut out, ry, r);
-        crate::parx::chunks_mut_enum(&mut (mask)[..], rx, |y, row_out| {
-            if y >= ry {
-                return;
-            }
-            row_out[x] = out[y];
-        });
-    }
+        dilate_line(&|i: usize| row[i], out, rx, r);
+    });
+    let columns = crate::parx::task_range(rx, |x| {
+        let mut out = vec![0u8; ry];
+        dilate_line(&|i: usize| tmp[i * rx + x], &mut out, ry, r);
+        out
+    });
+    crate::parx::chunks_mut_enum(&mut mask[..rx * ry], rx, |y, row| {
+        for (v, column) in row.iter_mut().zip(&columns) {
+            *v = column[y];
+        }
+    });
 }
 
 /// `box_blur`: a separable box blur of radius `r`, in place.
@@ -615,7 +613,7 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if exposure <= 0.0 {
             known = false;
         }
-        let planes: Vec<Vec<f32>> = crate::parx::collect_range(nch, |c| img.plane(c).unwrap_or(&[]).to_vec());
+        let planes: Vec<Vec<f32>> = crate::parx::task_range(nch, |c| img.plane(c).unwrap_or(&[]).to_vec());
         let mut im = HdrImage {
             name: Path::new(&p.files[i]).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             planes,
@@ -775,10 +773,11 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
 
     // merging: two passes, the weights of the second one come from the estimated radiance
     let mut out = vec![0.0f32; npix * nch];
-    let mut maxv = 0.0f32;
-    crate::parx::simd(|| {
-        for px in 0..npix {
-            for ch in 0..nch {
+    crate::parx::chunks_mut_enum(&mut out, rx, |line, row| {
+        let (ch, y) = (line / ry, line % ry);
+        {
+            for (x, slot) in row.iter_mut().enumerate() {
+                let px = y * rx + x;
                 let mut num = 0.0f64;
                 let mut den = 0.0f64;
                 for im in &ims {
@@ -809,13 +808,12 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
                     den += hw / v;
                 }
                 let yf = if den > 0.0 { (num / den) as f32 } else { y0 as f32 };
-                out[px + ch * npix] = yf;
-                if yf > maxv {
-                    maxv = yf;
-                }
+                *slot = yf;
             }
         }
     });
+    let highest = |line: usize| out[line * rx..(line + 1) * rx].iter().fold(0.0f32, |m, v| if *v > m { *v } else { m });
+    let maxv = crate::parx::task_range(ry * nch, highest).into_iter().fold(0.0f32, f32::max);
     if maxv <= 0.0 {
         return Err(Error::param("hdr", "HDR composition: empty result"));
     }
@@ -825,6 +823,11 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     });
 
     let mut composed = Image::from_planar(rx, ry, nch, out)?;
+    // the header of the first image: its solution, its optics, its profile
+    composed.meta = images[0].meta.clone();
+    composed.meta.source_format = None;
+    composed.meta.remove("DATAMAX");
+    composed.meta.remove("DATAMIN");
     let mut tags = Vec::new();
     for im in &ims {
         if im.exposure > 0.0 {

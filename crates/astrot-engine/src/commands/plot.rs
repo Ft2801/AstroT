@@ -208,7 +208,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (xs, curves, title, xlabel) = if let Some(path) = p.dat.as_deref() {
         let file = e.resolve(path);
         let text =
-            std::fs::read_to_string(&file).map_err(|err| Error::param("plot", format!("could not read {}: {err}", file.display())))?;
+            astrot_core::textfile::read(&file).map_err(|err| Error::param("plot", format!("could not read {}: {err}", file.display())))?;
         let (xs, curves, xlabel) = read_dat_with_x(&text, p.x.as_deref())?;
         let title =
             p.title.clone().unwrap_or_else(|| file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Plot".into()));
@@ -243,7 +243,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let svg = svg_of(&xs, &curves, &title, &xlabel, p.width, p.height);
     let target = e.resolve(&p.out);
-    std::fs::write(&target, svg).map_err(|err| Error::param("plot", format!("could not write {}: {err}", target.display())))?;
+    astrot_core::atomic::save(&target, svg).map_err(|err| Error::param("plot", format!("could not write {}: {err}", target.display())))?;
     Ok(Outcome::msg(format!("plot: {} series, {} samples written to {}", curves.len(), xs.len(), target.display())))
 }
 

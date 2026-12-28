@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The element loops of the AstroT crates over whole buffers, run on every core. Each element is
@@ -377,6 +375,34 @@ pub fn map_collect<T: Sync, U: Send>(s: &[T], f: impl Fn(&T) -> U + Sync + Send)
     if s.len() < MIN_LEN { s.iter().map(f).collect() } else { s.par_iter().with_min_len(BLOCK).map(f).collect() }
 }
 
+/// [`collect_range`] for a few long pieces of work (a plane, a frame, a line): each one goes to a
+/// core, however short the list is. A stop is seen between one piece and the next.
+pub fn task_range<U: Send>(n: usize, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+    let token = stop::token();
+    token.point();
+    let one = |i: usize| {
+        token.point();
+        f(i)
+    };
+    if n < 2 { (0..n).map(one).collect() } else { (0..n).into_par_iter().map(one).collect() }
+}
+
+/// [`map_collect`] for a few long pieces of work.
+pub fn tasks<T: Sync, U: Send>(s: &[T], f: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
+    task_range(s.len(), |i| f(&s[i]))
+}
+
+/// [`each_mut`] for a few long pieces of work.
+pub fn each_task<T: Send>(s: &mut [T], f: impl Fn(&mut T) + Sync + Send) {
+    let token = stop::token();
+    token.point();
+    let one = |v: &mut T| {
+        token.point();
+        f(v);
+    };
+    if s.len() < 2 { s.iter_mut().for_each(one) } else { s.par_iter_mut().for_each(one) }
+}
+
 /// `for i in 0..n { a[i] = ...; b[i] = ...; }` with the two slices written at `i` only.
 pub fn each_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], f: impl Fn(usize, &mut A, &mut B) + Sync + Send) {
     stop::point();
@@ -566,5 +592,35 @@ mod tests {
                 "chunks_exact {len} {w}"
             );
         }
+    }
+
+    #[test]
+    fn few_long_pieces_keep_their_order() {
+        for n in [0usize, 1, 2, 7, 300] {
+            let want: Vec<usize> = (0..n).map(|i| i * i).collect();
+            assert_eq!(task_range(n, |i| i * i), want);
+            let mut items: Vec<usize> = (0..n).collect();
+            assert_eq!(tasks(&items, |i| i * i), want);
+            each_task(&mut items, |v| *v *= *v);
+            assert_eq!(items, want);
+        }
+    }
+
+    #[test]
+    fn two_long_pieces_run_together() {
+        // each one waits for the other: one after the other they would never end
+        if rayon::current_num_threads() < 2 {
+            return;
+        }
+        let here = std::sync::atomic::AtomicUsize::new(0);
+        let met = task_range(2, |_| {
+            here.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let start = std::time::Instant::now();
+            while here.load(std::sync::atomic::Ordering::SeqCst) < 2 && start.elapsed().as_secs() < 20 {
+                std::thread::yield_now();
+            }
+            here.load(std::sync::atomic::Ordering::SeqCst) == 2
+        });
+        assert_eq!(met, [true, true]);
     }
 }

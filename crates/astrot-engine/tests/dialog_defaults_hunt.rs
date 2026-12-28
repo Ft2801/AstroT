@@ -15,13 +15,11 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Every command run with the defaults of its window on images of working sizes (colour, mono,
-//! with NaN samples, smaller than the kernels): no command may stop on an internal error, the
+//! with NaN samples, smaller than the kernels, of two and four channels): no command may stop on an internal error, the
 //! error the engine reports when it recovered from a panic.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -44,7 +42,17 @@ fn image(w: usize, h: usize, c: usize, nan: bool) -> astrot_core::Image {
 #[test]
 fn no_command_fails_internally_with_its_window_defaults() {
     let names: Vec<&'static str> = astrot_engine::Engine::new().commands().iter().map(|c| c.name).collect();
-    let images = [image(257, 191, 3, false), image(200, 150, 1, false), image(129, 97, 3, true), image(8, 8, 3, false)];
+    let images = [
+        image(257, 191, 3, false),
+        image(200, 150, 1, false),
+        image(129, 97, 3, true),
+        image(8, 8, 3, false),
+        // two planes, a colour image with its alpha, a single row and a single pixel
+        image(90, 70, 2, false),
+        image(90, 70, 4, false),
+        image(64, 1, 1, false),
+        image(1, 1, 3, false),
+    ];
     let dir = std::env::temp_dir().join(format!("astrot-defaults-hunt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut failures = Vec::new();

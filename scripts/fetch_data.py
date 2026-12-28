@@ -42,6 +42,9 @@ from __future__ import annotations
 import argparse, hashlib, io, math, os, posixpath, shutil, subprocess, sys, tempfile, tarfile, urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from netretry import with_retries  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "data.lock"
 UPSTREAM = Path.home() / ".cache" / "upstream"
@@ -77,8 +80,12 @@ def network_timeout() -> float:
 
 def http_get(url: str, timeout: float | None = None) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "astrot-fetch-data/1"})
-    with urllib.request.urlopen(req, timeout=network_timeout() if timeout is None else timeout) as r:
-        return r.read()
+
+    def get() -> bytes:
+        with urllib.request.urlopen(req, timeout=network_timeout() if timeout is None else timeout) as r:
+            return r.read()
+
+    return with_retries(url.rsplit("/", 1)[-1], get)
 
 
 def read_lock():
@@ -194,12 +201,8 @@ def fetch_gittree(row, dest: Path):
         subprocess.run(["git", "-C", str(t), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(t), "remote", "add", "origin", row["source"]], check=True)
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-        subprocess.run(
-            ["git", "-C", str(t), "fetch", "-q", "--depth", "1", "origin", row["rev"]],
-            check=True,
-            timeout=network_timeout(),
-            env=env,
-        )
+        fetch = ["git", "-C", str(t), "fetch", "-q", "--depth", "1", "origin", row["rev"]]
+        with_retries(row["source"], lambda: subprocess.run(fetch, check=True, timeout=network_timeout(), env=env))
         # Read the pinned Git blobs, not the line endings or the case-insensitive names of the
         # host checkout: `git archive` streams every path, including ones a checkout would merge.
         archive = subprocess.run(

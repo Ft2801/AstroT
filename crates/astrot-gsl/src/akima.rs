@@ -141,13 +141,6 @@ impl AkimaSpline {
         self.y[index] + delx * (self.b[index] + delx * (self.c[index] + self.d[index] * delx))
     }
 
-    /// `gsl_interp_eval_deriv`.
-    pub fn eval_deriv(&self, x: f64) -> f64 {
-        let index = bsearch(&self.x, x, 0, self.x.len() - 1);
-        let delx = x - self.x[index];
-        self.b[index] + delx * (2.0 * self.c[index] + 3.0 * self.d[index] * delx)
-    }
-
     /// `gsl_interp_eval_integ`: `None` when `a > b` or `[a, b]` leaves the sample range
     /// (`GSL_EDOM`); `0.0` for `a == b`.
     pub fn integ(&self, a: f64, b: f64) -> Option<f64> {
@@ -212,7 +205,6 @@ mod tests {
             let at = i as f64 * 0.25;
             let want = 2.0 * at * at - 3.0 * at + 1.0;
             assert!((spline.eval(at) - want).abs() < 1e-11, "eval at {at}");
-            assert!((spline.eval_deriv(at) - (4.0 * at - 3.0)).abs() < 1e-10, "deriv at {at}");
         }
         // Integral of the exact quadratic over [0.5, 6.25].
         let want = 2.0 / 3.0 * (6.25f64.powi(3) - 0.5f64.powi(3)) - 1.5 * (6.25f64.powi(2) - 0.5f64.powi(2)) + 5.75;

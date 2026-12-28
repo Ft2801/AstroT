@@ -14,6 +14,10 @@
 // You should have received a copy of the GNU General Public License along with
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
+
 //! Frames at the edge of what a tool can be given (black, constant, a few pixels wide) come out
 //! finite, and the rows of every window start inside their own limits.
 

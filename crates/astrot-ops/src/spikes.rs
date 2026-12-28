@@ -165,7 +165,7 @@ impl Field {
         });
         // The sky: the median light of each block (every third pixel).
         let (bw, bh) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
-        let blocks: Vec<f32> = crate::parx::collect_range(bw * bh, |b| {
+        let blocks: Vec<f32> = crate::parx::task_range(bw * bh, |b| {
             let (x0, y0) = ((b % bw) * BLOCK, (b / bw) * BLOCK);
             let mut v: Vec<f32> = (y0..(y0 + BLOCK).min(h))
                 .step_by(3)
@@ -495,7 +495,7 @@ pub fn colour_stars(img: &Image, stars: &mut [SpikeStar]) {
     let data = img.data();
     let plane = w * h;
     let px = |c: usize, i: usize| data[c.min(ch - 1) * plane + i].clamp(0.0, 1.0) * 255.0;
-    crate::parx::each_mut(stars, |s| {
+    crate::parx::each_task(stars, |s| {
         let r = s.radius.max(2.0);
         let reach = (r * 6.0).ceil() as isize;
         let step = ((reach / 24).max(1)) as usize;

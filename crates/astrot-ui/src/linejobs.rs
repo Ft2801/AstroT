@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Command lines on a worker thread: scripts, the command line and the sequence windows run one
@@ -149,12 +148,16 @@ impl AstroTApp {
 
     /// A tool or a job of lines holds the engine.
     pub(crate) fn engine_busy(&self) -> bool {
-        self.job.is_some() || self.line_job.is_some() || self.continuum_job.is_some()
+        self.job.is_some() || self.line_job.is_some() || self.continuum_job.is_some() || self.project_job.is_some()
     }
 
     /// Asks what runs on the worker thread to stop, and leaves out the lines still to run.
     pub(crate) fn stop_work(&mut self) {
         if !self.engine_busy() {
+            return;
+        }
+        if let Some(job) = self.project_job.as_mut() {
+            job.stop = true;
             return;
         }
         if let Some(job) = self.line_job.as_mut() {
@@ -170,7 +173,7 @@ impl AstroTApp {
 
     /// The Stop button of the running operation; it waits, disabled, for the work to end.
     pub(crate) fn stop_button(&mut self, ui: &mut egui::Ui, name: &str) {
-        let asked = stop::requested();
+        let asked = stop::requested() || self.project_job.as_ref().is_some_and(|j| j.stop);
         let label = crate::l10n::t(if asked { "Stopping..." } else { "Stop" });
         let r = ui
             .add_enabled(!asked, egui::Button::new(label))
@@ -249,6 +252,8 @@ impl AstroTApp {
             WindowKind::Preprocessing(f) => f.log.push(line.to_string()),
             WindowKind::PlanetStacking(f) => f.log.push(line.to_string()),
             WindowKind::Registration(f) => f.log.push(line.to_string()),
+            WindowKind::Batch(f) => f.log.push(line.to_string()),
+            WindowKind::Nights(f) => f.log.push(line.to_string()),
             _ => {}
         }
     }

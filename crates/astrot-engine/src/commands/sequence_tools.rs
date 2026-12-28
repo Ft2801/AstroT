@@ -162,14 +162,16 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 .map_err(|err| Error::param("catsearch", format!("IMCCE query failed: {err}")))?;
             (sso.name, sso.ra, sso.dec, sso.mag, Some(sso.kind), "IMCCE Miriade".to_string())
         }
-    } else if let Some(existing) = e.annotations.iter().find(|a| a.name.eq_ignore_ascii_case(query)) {
+    } else if let Some(existing) = e.annotations.iter().find(|a| astrot_core::names::same(&a.name, query)) {
         (existing.name.clone(), existing.ra, existing.dec, existing.mag, existing.kind.clone(), "annotations".to_string())
     } else {
+        let written = astrot_core::names::object(query);
         let mut local_hit: Option<(String, astrot_ops::catalog::Entry)> = None;
         if let Some(dir) = super::catalogue_folder(None) {
             for name in astrot_ops::catalog::NAMES.iter().copied() {
                 if let Ok(entries) = astrot_ops::catalog::load(name, &dir)
-                    && let Some(entry) = astrot_ops::catalog::find(&entries, query)
+                    && let Some(entry) =
+                        astrot_ops::catalog::find(&entries, query).or_else(|| astrot_ops::catalog::find(&entries, &written))
                 {
                     local_hit = Some((name.to_string(), entry.clone()));
                     break;
@@ -185,7 +187,7 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 Some(entry.kind.as_str().to_string()),
                 format!("{cat_name} catalogue"),
             )
-        } else if let Some(entry) = CATALOG.iter().find(|c| c.name.eq_ignore_ascii_case(query)) {
+        } else if let Some(entry) = CATALOG.iter().find(|c| astrot_core::names::same(c.name, query)) {
             (
                 entry.name.to_string(),
                 entry.ra,
@@ -328,8 +330,8 @@ fn parse_conesearch(args: &[String]) -> Result<Value> {
                 _ => return Err(Error::param("-log", format!("Invalid argument {a}, aborting."))),
             }
         } else if let Some(v) = a.strip_prefix("-trix=") {
-            let t: usize = v.parse().map_err(|_| Error::param("-trix", format!("Invalid trixel {v}, aborting.")))?;
-            p.trix = Some(t);
+            let known = v.parse::<usize>().ok().filter(|t| *t < TRIXELS);
+            p.trix = Some(known.ok_or_else(|| Error::param("-trix", format!("Invalid trixel {v}, aborting.")))?);
         } else if let Some(v) = a.strip_prefix("-out=") {
             if v.trim().is_empty() {
                 return Err(Error::param("-out", format!("Missing argument to {a}, aborting.")));
@@ -550,7 +552,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         });
     }
     if let Some(trix_target) = params.trix {
-        items.retain(|it| htm_index(it.ra, it.dec, 3) as usize == trix_target);
+        items.retain(|it| trixel_at(it.ra, it.dec) == trix_target);
     }
 
     let years = super::catalogue::proper_motion_years(&img.meta, cat_epoch);
@@ -614,7 +616,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 angular_sep(ra_c, dec_c, it.ra, it.dec)
             ));
         }
-        std::fs::write(&full, txt).map_err(|e2| Error::param("io", format!("{}: {}", full.display(), e2)))?;
+        astrot_core::atomic::save(&full, txt).map_err(|e2| Error::param("io", format!("{}: {}", full.display(), e2)))?;
         out.messages.push(format!("conesearch: written {}", full.display()));
     }
     out.data = Some(json!({
@@ -639,88 +641,123 @@ fn parse_trixel(args: &[String]) -> Result<Value> {
     ser(&RawParams { args: args.to_vec() })
 }
 
-// HTM level 3: 8*4^3 = 512 trixels. Minimal implementation for AstroT.
-fn htm_index(ra: f64, dec: f64, level: u32) -> u32 {
-    // to unit vector
-    let to_rad = std::f64::consts::PI / 180.0;
-    let (r, d) = (ra * to_rad, dec * to_rad);
-    let (mut x, mut y, z) = (d.cos() * r.cos(), d.cos() * r.sin(), d.sin());
-    // base octahedron: north pole (0,0,1) + equatorial square, south similarly
-    // choose base by octant
-    let base = match (x >= 0.0, y >= 0.0, z >= 0.0) {
-        (true, true, true) => 0,
-        (false, true, true) => 1,
-        (false, false, true) => 2,
-        (true, false, true) => 3,
-        (true, true, false) => 4,
-        (false, true, false) => 5,
-        (false, false, false) => 6,
-        (true, false, false) => 7,
+/// The level of the trixels: 8 * 4^3 = 512 of them cover the sky.
+const TRIXEL_LEVEL: u32 = 3;
+const TRIXELS: usize = 512;
+
+type Corner = [f64; 3];
+
+/// The six corners of the octahedron the mesh starts from.
+const OCTAHEDRON: [Corner; 6] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+/// Its faces, the southern ones first, in the order of the hierarchical triangular mesh.
+const FACES: [[usize; 3]; 8] = [[1, 5, 2], [2, 5, 3], [3, 5, 4], [4, 5, 1], [1, 0, 4], [4, 0, 3], [3, 0, 2], [2, 0, 1]];
+
+fn sky_vector(ra: f64, dec: f64) -> Corner {
+    let (r, d) = (ra.to_radians(), dec.to_radians());
+    [d.cos() * r.cos(), d.cos() * r.sin(), d.sin()]
+}
+
+fn sky_position(v: Corner) -> [f64; 2] {
+    [v[1].atan2(v[0]).to_degrees().rem_euclid(360.0), v[2].atan2(v[0].hypot(v[1])).to_degrees()]
+}
+
+/// How far inside the triangle the direction is: negative outside, zero on a side.
+fn depth_in(t: &[Corner; 3], v: Corner) -> f64 {
+    let side =
+        |a: Corner, b: Corner| (a[1] * b[2] - a[2] * b[1]) * v[0] + (a[2] * b[0] - a[0] * b[2]) * v[1] + (a[0] * b[1] - a[1] * b[0]) * v[2];
+    side(t[0], t[1]).min(side(t[1], t[2])).min(side(t[2], t[0]))
+}
+
+/// The four triangles a triangle is divided into, by the middle points of its sides.
+fn trixel_children([a, b, c]: [Corner; 3]) -> [[Corner; 3]; 4] {
+    let middle = |p: Corner, q: Corner| {
+        let m = [p[0] + q[0], p[1] + q[1], p[2] + q[2]];
+        let n = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+        m.map(|x| x / n)
     };
-    let mut idx = base as u32;
-    // subdivide by hashing the position inside the base triangle (approx via quantised ra/dec)
-    // For AstroT we use a deterministic hash that is stable and covers the level range.
-    for l in 0..level {
-        // child 0..3 via simple quadrant of local coordinates
-        let scale = 1u32 << (l + 1);
-        let hx = ((x + 1.0) * 0.5 * scale as f64).floor() as u32 % 2;
-        let hy = ((y + 1.0) * 0.5 * scale as f64).floor() as u32 % 2;
-        let child = (hx * 2 + hy) % 4;
-        idx = idx * 4 + child;
-        // perturb x,y for next level (fold)
-        x = (x * 2.0).fract();
-        y = (y * 2.0).fract();
+    let (w0, w1, w2) = (middle(b, c), middle(a, c), middle(a, b));
+    [[a, w2, w1], [b, w0, w2], [c, w1, w0], [w0, w1, w2]]
+}
+
+fn trixel_face(face: usize) -> [Corner; 3] {
+    FACES[face].map(|i| OCTAHEDRON[i])
+}
+
+/// The number, from 0 to 511, of the trixel that holds a position of the sky.
+fn trixel_at(ra: f64, dec: f64) -> usize {
+    let v = sky_vector(ra, dec);
+    // a position on a side belongs to the first of its triangles
+    let holder = |list: &[[Corner; 3]]| list.iter().position(|t| depth_in(t, v) >= -1e-15).unwrap_or(0);
+    let faces: [[Corner; 3]; 8] = std::array::from_fn(trixel_face);
+    let mut index = holder(&faces);
+    let mut triangle = faces[index];
+    for _ in 0..TRIXEL_LEVEL {
+        let children = trixel_children(triangle);
+        let child = holder(&children);
+        index = index * 4 + child;
+        triangle = children[child];
     }
-    idx
+    index
 }
-fn htm_vertices(idx: u32, level: u32) -> [(f64, f64); 3] {
-    // approximate vertices for display: centre + offsets
-    let n = 8 * 4u32.pow(level);
-    let base = (idx as f64 / n as f64) * 360.0;
-    [(base, 0.0), (base + 5.0, 10.0), (base + 10.0, 0.0)]
+
+/// The three corners of a trixel, as right ascension and declination in degrees.
+fn trixel_corners(index: usize) -> [[f64; 2]; 3] {
+    let mut triangle = trixel_face((index >> (2 * TRIXEL_LEVEL)) & 7);
+    for level in (0..TRIXEL_LEVEL).rev() {
+        triangle = trixel_children(triangle)[(index >> (2 * level)) & 3];
+    }
+    triangle.map(sky_position)
 }
+
+/// The trixels that the image shows, in order of number.
+fn visible_trixels(wcs: &astrot_core::wcs::Wcs, w: usize, h: usize) -> Vec<usize> {
+    const STEPS: usize = 64;
+    let (fw, fh) = (w as f64, h as f64);
+    let mut seen = [false; TRIXELS];
+    for i in 0..=STEPS {
+        for j in 0..=STEPS {
+            let at = [fw * i as f64 / STEPS as f64, fh * j as f64 / STEPS as f64];
+            if let Some([ra, dec]) = wcs.pixel_to_world(at) {
+                seen[trixel_at(ra, dec)] = true;
+            }
+        }
+    }
+    // a corner inside the image shows the thin tips that fall between two samples
+    for (index, seen) in seen.iter_mut().enumerate() {
+        *seen = *seen || trixel_corners(index).iter().any(|c| annotation_inside_image(wcs, w, h, c[0], c[1]).is_some());
+    }
+    seen.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i).collect()
+}
+
 fn exec_trixel(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    let want_p = args.args.iter().any(|a| a == "-p");
+    let corners = args.args.iter().any(|a| a == "-p");
     let img = e.image.as_ref().ok_or(Error::NoImage)?;
     let (w, h) = (img.width(), img.height());
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
         .ok_or_else(|| Error::unsupported("trixel", "an astrometric WCS is required; no approximate coordinates are substituted."))?;
-    // Compute world coordinates of the centre and all four corners.
-    let centre = wcs
+    let [ra, dec] = wcs
         .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
         .ok_or_else(|| Error::unsupported("trixel", "the image centre cannot be transformed through its WCS."))?;
-    let corners: Vec<[f64; 2]> =
-        [[0.0, 0.0], [w as f64, 0.0], [0.0, h as f64], [w as f64, h as f64]].iter().filter_map(|c| wcs.pixel_to_world(*c)).collect();
-    // Find the minimal HTM level where the centre and all corners share the same trixel.
-    // Start from level 0 (8 base triangles) and go up until they all match, or cap at level 6.
-    let mut level = 0u32;
-    let mut idx = htm_index(centre[0], centre[1], 0);
-    for lev in 0..=6u32 {
-        let centre_idx = htm_index(centre[0], centre[1], lev);
-        let all_same = corners.iter().all(|c| htm_index(c[0], c[1], lev) == centre_idx);
-        if all_same {
-            level = lev;
-            idx = centre_idx;
-            break;
-        }
-        level = lev;
-        idx = centre_idx;
-    }
+    let centre = trixel_at(ra, dec);
+    let visible = visible_trixels(&wcs, w, h);
     let mut out = Outcome::default();
-    out.messages.push(format!("trixel: RA {:.4} Dec {:.4} level {} -> trixel {}", centre[0], centre[1], level, idx));
-    if want_p {
-        let verts = htm_vertices(idx, level);
-        out.messages.push(format!(
-            "trixel -p: vertices {:.2},{:.2}  {:.2},{:.2}  {:.2},{:.2}",
-            verts[0].0, verts[0].1, verts[1].0, verts[1].1, verts[2].0, verts[2].1
-        ));
+    out.messages.push(format!("trixel: RA {ra:.4} Dec {dec:.4} level {TRIXEL_LEVEL} -> trixel {centre}"));
+    let list: Vec<String> = visible.iter().map(usize::to_string).collect();
+    out.messages.push(format!("Trixels visible in the image: {}", list.join(", ")));
+    if corners {
+        for &index in &visible {
+            let [a, b, c] = trixel_corners(index);
+            out.messages.push(format!(
+                "Trixel {index}: RA {:.4} Dec {:.4}, RA {:.4} Dec {:.4}, RA {:.4} Dec {:.4}",
+                a[0], a[1], b[0], b[1], c[0], c[1]
+            ));
+        }
     }
-    // Store annotation for WCS overlay.
     e.annotations.push(crate::Annotation {
-        name: format!("trixel {idx}"),
-        ra: centre[0],
-        dec: centre[1],
+        name: format!("trixel {centre}"),
+        ra,
+        dec,
         mag: None,
         kind: Some("trixel".into()),
         diameter_arcmin: None,
@@ -728,6 +765,7 @@ fn exec_trixel(e: &mut Engine, p: &Value) -> Result<Outcome> {
         end_position: None,
         position: None,
     });
+    out.data = Some(json!({ "trixel": centre, "visible": visible }));
     Ok(out)
 }
 
@@ -2525,7 +2563,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_conesearch,
             true,
         ),
-        s("trixel", "trixel [-p]", "HTM trixel", parse_trixel, exec_trixel, true),
+        s("trixel", "trixel [-p]", "List the trixels of the sky that the image shows", parse_trixel, exec_trixel, true),
         s(
             "denoise",
             "denoise [-nocosmetic] [-mod=m] [ -vst | -da3d | -sos=n [-rho=r] ] [-indep]",
@@ -2561,7 +2599,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqplatesolve",
             "seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=] [-order=] [-disto=] [-catalog=] [-nocache] [-noflip] [-downscale] [-nocrop] [-blindpos] [-blindres] [-localasnet]",
-            "Solve every frame of a sequence with the ASTAP solver and write its WCS",
+            "Solve every frame of a sequence and write its WCS",
             parse_seqplatesolve,
             exec_seqplatesolve,
             false,
@@ -2674,7 +2712,7 @@ fn parse_histogram(args: &[String]) -> Result<Value> {
         if let Some(v) = a.strip_prefix("-out=") {
             out = v.to_string();
         } else if let Some(v) = a.strip_prefix("-bins=") {
-            bins = v.parse::<usize>().unwrap_or(256).clamp(16, 4096);
+            bins = (words::uint(v, "bins")? as usize).clamp(16, 4096);
         } else if a.starts_with('-') {
             return Err(Error::param("histogram", format!("Unknown parameter {a}")));
         } else {
@@ -3056,7 +3094,7 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     for ch in 0..c {
         let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "imgstats".into(), message: format!("channel {ch} missing") })?;
         let mut sorted = plane.to_vec();
-        sorted.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
+        crate::parx::sort_stable(&mut sorted, |a, b| crate::parx::cmp_nan_last(a, b));
         let n = sorted.len();
         if n == 0 {
             continue;
@@ -3066,8 +3104,8 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         let std = var.sqrt();
         // An even count takes the mean of the two middle samples, as the reference does.
         let median = if n % 2 == 1 { f64::from(sorted[n / 2]) } else { (f64::from(sorted[n / 2 - 1]) + f64::from(sorted[n / 2])) / 2.0 };
-        let mut dev: Vec<f32> = plane.iter().map(|v| (f64::from(*v) - median).abs() as f32).collect();
-        dev.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
+        let mut dev: Vec<f32> = crate::parx::map_collect(plane, |v| (f64::from(*v) - median).abs() as f32);
+        crate::parx::sort_stable(&mut dev, |a, b| crate::parx::cmp_nan_last(a, b));
         let mad = f64::from(dev[n / 2]);
         let min = f64::from(sorted[0]);
         let max = f64::from(sorted[n - 1]);
@@ -3258,6 +3296,34 @@ mod tests {
         assert_eq!(e.image.as_ref().unwrap().width(), 38);
     }
 
+    /// The 512 trixels cover the sky once: the middle of each one belongs to it, their areas add
+    /// up to the sphere, and the numbers of the first and last faces are those of the mesh.
+    #[test]
+    fn the_trixels_divide_the_sky() {
+        let mut sky = 0.0;
+        for index in 0..TRIXELS {
+            let [a, b, c] = trixel_corners(index).map(|p| sky_vector(p[0], p[1]));
+            let [ra, dec] = sky_position([a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]]);
+            assert_eq!(trixel_at(ra, dec), index);
+            let dot = |p: Corner, q: Corner| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+            let volume = depth_in(&[a, b, c], a)
+                .abs()
+                .max((a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])).abs());
+            sky += 2.0 * volume.atan2(1.0 + dot(a, b) + dot(b, c) + dot(c, a));
+        }
+        assert!((sky - 4.0 * std::f64::consts::PI).abs() < 1e-9, "{sky}");
+        // south faces 0 to 3 and north faces 4 to 7, a quarter of the sky in right ascension each
+        for (ra, dec, face) in [(45.0, -40.0, 0), (135.0, -40.0, 1), (225.0, -40.0, 2), (315.0, -40.0, 3)] {
+            assert_eq!(trixel_at(ra, dec) / 64, face);
+        }
+        for (ra, dec, face) in [(315.0, 40.0, 4), (225.0, 40.0, 5), (135.0, 40.0, 6), (45.0, 40.0, 7)] {
+            assert_eq!(trixel_at(ra, dec) / 64, face);
+        }
+        for (ra, dec) in [(0.0, 90.0), (0.0, -90.0), (0.0, 0.0), (90.0, 0.0), (359.999_999, 0.0)] {
+            assert!(trixel_at(ra, dec) < TRIXELS);
+        }
+    }
+
     #[test]
     fn trixel_reports_a_trixel_level_with_vertices_and_requires_a_wcs() {
         let mut e = crate::Engine::new();
@@ -3265,14 +3331,24 @@ mod tests {
         let out = e.exec_line("trixel").expect("the trixel is computed");
         let head = out.messages.iter().find(|m| m.starts_with("trixel: RA")).cloned().expect("the summary line");
         assert!(head.contains("RA 279.23"), "{head}");
-        assert!(head.contains("level "), "{head}");
+        let vega = trixel_at(279.2347, 38.7837);
+        assert!(head.ends_with(&format!("level 3 -> trixel {vega}")), "{head}");
+        assert!(out.messages.contains(&format!("Trixels visible in the image: {vega}")), "{:?}", out.messages);
         assert!(
             e.annotations.iter().any(|a| a.kind.as_deref() == Some("trixel")),
             "an overlay annotation is recorded: {:?}",
             e.annotations
         );
         let out = e.exec_line("trixel -p").expect("the vertices print too");
-        assert!(out.messages.iter().any(|m| m.starts_with("trixel -p: vertices")), "{:?}", out.messages);
+        assert!(out.messages.iter().any(|m| m.starts_with(&format!("Trixel {vega}: RA "))), "{:?}", out.messages);
+        // Vega is listed by its own trixel, and by no other
+        e.online = false;
+        let count = |e: &mut crate::Engine, t: usize| {
+            let line = format!("conesearch -cat=offline -trix={t}");
+            e.exec_line(&line).expect("the list").data.expect("data")["count"].as_u64().unwrap_or(0)
+        };
+        assert!(count(&mut e, vega) > 0);
+        assert_eq!(count(&mut e, (vega + 1) % TRIXELS), 0);
         // A bad argument is refused, and an unsolved image cannot produce a trixel.
         assert!(e.exec_line("trixel -angles").is_err(), "unknown flags abort");
         e.image = Some(Image::new(8, 8, 1).expect("an unsolved frame"));
@@ -3315,6 +3391,7 @@ mod tests {
         assert!(e.exec_line("conesearch -tag=maybe").is_err());
         assert!(e.exec_line("conesearch -log=maybe").is_err());
         assert!(e.exec_line("conesearch -trix=notnum").is_err());
+        assert!(e.exec_line("conesearch -trix=512").is_err(), "they go from 0 to 511");
         assert!(e.exec_line("conesearch -cat=nonsense").is_err());
 
         let out = e.exec_line("conesearch -cat=offline -tag=off -log=off -out=cone.csv").expect("offline conesearch");

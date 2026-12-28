@@ -110,7 +110,7 @@ fn write_sources(all: &BTreeMap<u64, Source>) -> Result<()> {
         text.push('\n');
     }
     let path = dir.join("sources.csv");
-    std::fs::write(&path, text).map_err(|e| Error::io(&path, e))
+    astrot_core::atomic::save(&path, text).map_err(|e| Error::io(&path, e))
 }
 
 /// The angular distance between two positions, in degrees.
@@ -168,9 +168,8 @@ fn csv_fields(line: &str) -> Vec<String> {
     out
 }
 
-/// The answer of the Gaia archive for the source table: `source_id,ra,dec,mag,bmag,pmra,pmdec,
-/// teff,has_xp`.
-pub(crate) fn parse_sources_answer(text: &str) -> Vec<(Source, bool)> {
+/// The answer of the Gaia archive for the source table: `source_id,ra,dec,mag,bmag,pmra,pmdec,teff`.
+fn parse_sources_answer(text: &str) -> Vec<Source> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
     let Some(header) = lines.next() else { return Vec::new() };
     let cols: Vec<String> = csv_fields(header).iter().map(|c| c.trim().trim_matches('"').to_ascii_lowercase()).collect();
@@ -180,7 +179,7 @@ pub(crate) fn parse_sources_answer(text: &str) -> Vec<(Source, bool)> {
         .filter_map(|line| {
             let f = csv_fields(line);
             let num = |i: Option<usize>| i.and_then(|i| f.get(i)).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-            let source = Source {
+            Some(Source {
                 id: f.get(id)?.trim().parse().ok()?,
                 row: astrot_net::Row {
                     name: format!("Gaia DR3 {}", f.get(id)?.trim()),
@@ -193,27 +192,58 @@ pub(crate) fn parse_sources_answer(text: &str) -> Vec<(Source, bool)> {
                     pmdec: num(at("pmdec")),
                     teff: num(at("teff")),
                 },
-            };
-            let xp =
-                at("has_xp").and_then(|i| f.get(i)).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "t" | "1"));
-            Some((source, xp))
+            })
         })
         .collect()
 }
 
-/// The answer of the archive for `xp_sampled_mean_spectrum`: `source_id` and the `flux` array
-/// of 343 values, as `(id, fluxes)`.
-pub(crate) fn parse_xp_answer(text: &str) -> Vec<(u64, Vec<f64>)> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
-    let Some(header) = lines.next() else { return Vec::new() };
-    let cols: Vec<String> = csv_fields(header).iter().map(|c| c.trim().trim_matches('"').to_ascii_lowercase()).collect();
-    let (Some(id), Some(flux)) = (cols.iter().position(|c| c == "source_id"), cols.iter().position(|c| c == "flux")) else {
-        return Vec::new();
+/// The wavelengths of the spectra the service gives: from 400 to 800 nm, one every 10.
+const XP_FROM: f64 = 400.0;
+const XP_STEP: f64 = 10.0;
+const XP_SAMPLES: usize = 41;
+
+/// The spectrum on the grid of the calibrations (336 to 1020 nm, one value every 2). Beyond the
+/// range of the service it goes on as a black body of the colour of the star.
+fn on_the_grid(flux: &[f64], bp_rp: Option<f64>) -> Vec<f64> {
+    let teff = bp_rp.map_or(6500.0, |c| astrot_ops::pcc::bv_to_temp(astrot_ops::pcc::gaia_bp_rp_to_bv(c)));
+    let body = astrot_ops::spcc_gaia::blackbody_spectrum(teff).y;
+    let grid = astrot_ops::spcc::wavelengths();
+    let last = XP_FROM + XP_STEP * (XP_SAMPLES - 1) as f64;
+    // the black body meets the spectrum at its two ends
+    let scale = |nm: f64, value: f64| {
+        let k = grid.iter().position(|w| *w >= nm).unwrap_or(0);
+        if body[k] > 0.0 { value / body[k] } else { 0.0 }
     };
+    let (low, high) = (scale(XP_FROM, flux[0]), scale(last, flux[XP_SAMPLES - 1]));
+    grid.iter()
+        .zip(&body)
+        .map(|(w, b)| {
+            if *w < XP_FROM {
+                b * low
+            } else if *w >= last {
+                b * high
+            } else {
+                let at = (w - XP_FROM) / XP_STEP;
+                let (i, t) = (at.floor() as usize, at.fract());
+                flux[i] * (1.0 - t) + flux[i + 1] * t
+            }
+        })
+        .collect()
+}
+
+/// The answer of the service of the spectra: `source_id,ra,dec,mag,bmag,rpmag` and the `flux`
+/// array, as stars with their spectrum on the grid of the calibrations.
+pub(crate) fn parse_xp_answer(text: &str) -> Vec<astrot_ops::spcc_gaia::XpStar> {
+    // the comment of the service runs over several lines: the table begins at its header
+    let mut lines = text.lines().skip_while(|l| !l.to_ascii_lowercase().starts_with("source_id")).filter(|l| !l.trim().is_empty());
+    let Some(header) = lines.next() else { return Vec::new() };
+    let cols: Vec<String> = csv_fields(header).iter().map(|c| c.trim().to_ascii_lowercase()).collect();
+    let at = |name: &str| cols.iter().position(|c| c == name);
+    let (Some(ra), Some(dec), Some(flux)) = (at("ra"), at("dec"), at("flux")) else { return Vec::new() };
     lines
         .filter_map(|line| {
             let f = csv_fields(line);
-            let sid = f.get(id)?.trim().parse::<u64>().ok()?;
+            let num = |i: Option<usize>| i.and_then(|i| f.get(i)).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
             let values: Vec<f64> = f
                 .get(flux)?
                 .trim()
@@ -222,22 +252,88 @@ pub(crate) fn parse_xp_answer(text: &str) -> Vec<(u64, Vec<f64>)> {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.parse::<f64>().unwrap_or(f64::NAN))
                 .collect();
-            (values.len() == astrot_ops::spcc::XP_LEN && values.iter().all(|v| v.is_finite())).then_some((sid, values))
+            if values.len() != XP_SAMPLES || !values.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let bp_rp = num(at("bmag")).zip(num(at("rpmag"))).map(|(b, r)| b - r);
+            Some(astrot_ops::spcc_gaia::XpStar {
+                ra: num(Some(ra))?,
+                dec: num(Some(dec))?,
+                mag: num(at("mag")).unwrap_or(0.0),
+                xp: on_the_grid(&values, bp_rp),
+            })
         })
         .collect()
 }
 
-fn gaia_query(adql: &str) -> std::result::Result<String, String> {
-    let query: String = adql.split_whitespace().collect::<Vec<_>>().join("+");
-    let url = |server: &str| format!("{server}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}");
-    // The sampled XP spectra of DR3 are served by the ESA archive alone.
-    astrot_net::patiently(|| astrot_net::fetch(&url(astrot_net::server::GAIA), Duration::from_secs(120)))
+/// Downloads the XP spectra of the stars of a cone, the brightest first, into the library: how
+/// many there are and the file that keeps them.
+fn download_spectra(ra: f64, dec: f64, radius: f64, mag: f64, max: usize) -> Result<(usize, PathBuf)> {
+    let adql = format!(
+        "SELECT TOP {max} source_id, ra, dec, phot_g_mean_mag AS mag, phot_bp_mean_mag AS bmag, phot_rp_mean_mag AS rpmag, flux \
+         FROM gdr3spec.withpos WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.6},{dec:.6},{radius:.6})) AND phot_g_mean_mag <= {mag:.2} \
+         ORDER BY phot_g_mean_mag"
+    );
+    astrot_core::live::log("Downloading the Gaia spectra of the field...");
+    let answer = tap_query(astrot_net::server::GAIA_SPECTRA, &adql)
+        .map_err(|err| Error::param("gaia_library", format!("the XP spectra query failed: {err}")))?;
+    let stars = parse_xp_answer(&answer);
+    let dir = library_xp_dir();
+    std::fs::create_dir_all(&dir).map_err(|err| Error::io(&dir, err))?;
+    let file = dir.join(format!("region_{ra:08.4}_{dec:+08.4}.csv"));
+    let mut text = String::new();
+    for s in &stars {
+        text += &format!("{},{},{}", s.ra, s.dec, s.mag);
+        for v in &s.xp {
+            text += &format!(",{v:e}");
+        }
+        text.push('\n');
+    }
+    astrot_core::atomic::save(&file, text).map_err(|err| Error::io(&file, err))?;
+    Ok((stars.len(), file))
+}
+
+/// Centre and radius in degrees of the field of a plate-solved image.
+fn field_of(img: &astrot_core::Image) -> Option<(f64, f64, f64)> {
+    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)?;
+    let c = wcs.pixel_to_world([img.width() as f64 * 0.5, img.height() as f64 * 0.5])?;
+    let fov = wcs.field_of_view(img.width(), img.height());
+    Some((c[0], c[1], (fov[0].powi(2) + fov[1].powi(2)).sqrt() / 2.0))
+}
+
+/// The spectra a calibration on the stars of an image asks for by itself.
+const FIELD_MAG: f64 = 17.0;
+const FIELD_STARS: usize = 1000;
+
+/// Downloads the spectra of the field of `img`: how many there are.
+pub(crate) fn download_field_spectra(e: &Engine, img: &astrot_core::Image) -> Result<usize> {
+    let (ra, dec, radius) = field_of(img).ok_or_else(|| Error::param("gaia_library", "plate solve the image first"))?;
+    e.require_online("gaia_library")?;
+    download_spectra(ra, dec, radius.min(10.0), FIELD_MAG, FIELD_STARS).map(|(n, _)| n)
+}
+
+fn tap_query(server: &str, adql: &str) -> std::result::Result<String, String> {
+    let query: String = adql.split_whitespace().collect::<Vec<_>>().join("+").replace('<', "%3C");
+    let url = format!("{server}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}");
+    astrot_net::patiently(|| astrot_net::fetch(&url, Duration::from_secs(120)))
+}
+
+fn download_stars(ra: f64, dec: f64, radius: f64, mag: f64, max: usize) -> std::result::Result<Vec<Source>, String> {
+    let adql = format!(
+        "SELECT TOP {max} source_id, ra, dec, phot_g_mean_mag AS mag, phot_bp_mean_mag AS bmag, pmra, pmdec, teff_gspphot AS teff \
+         FROM gaiadr3.gaia_source WHERE CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.6},{dec:.6},{radius:.6}))=1 AND phot_g_mean_mag <= {mag:.2} \
+         ORDER BY phot_g_mean_mag"
+    );
+    let answer = tap_query(astrot_net::server::GAIA, &adql).map_err(|err| format!("the Gaia query failed: {err}"))?;
+    Ok(parse_sources_answer(&answer))
 }
 
 fn parse_gaia_library(args: &[String]) -> Result<Value> {
     let action = words::positionals(args).first().map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "status".into());
     if !matches!(action.as_str(), "download" | "status" | "clear") {
-        return Err(words::usage_err("gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]"));
+        return Err(words::usage_err(
+            "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-nostars] [-max=20000]",
+        ));
     }
     let num =
         |k: &str| words::opt(args, k).map(|v| v.parse::<f64>().map_err(|_| Error::param(k, format!("{v} is not a number")))).transpose();
@@ -248,6 +344,7 @@ fn parse_gaia_library(args: &[String]) -> Result<Value> {
         "radius": num("radius")?.unwrap_or(1.0),
         "mag": num("mag")?.unwrap_or(15.5),
         "xp": !words::flag(args, "noxp"),
+        "stars": !words::flag(args, "nostars"),
         "max": num("max")?.unwrap_or(20000.0),
     }))
 }
@@ -285,14 +382,10 @@ fn exec_gaia_library(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 (Some(ra), Some(dec)) => (ra, dec, num("radius").unwrap_or(1.0)),
                 _ => {
                     let img = e.image().map_err(|_| Error::param("gaia_library", "give -ra= and -dec=, or load a plate-solved image"))?;
-                    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
-                        .ok_or_else(|| Error::param("gaia_library", "give -ra= and -dec=, or plate solve the image first"))?;
-                    let c = wcs
-                        .pixel_to_world([img.width() as f64 * 0.5, img.height() as f64 * 0.5])
-                        .ok_or_else(|| Error::param("gaia_library", "the centre of the image does not project through its WCS"))?;
-                    let fov = wcs.field_of_view(img.width(), img.height());
-                    messages.push(format!("Region of the image: RA {:.4} Dec {:+.4}", c[0], c[1]));
-                    (c[0], c[1], (fov[0].powi(2) + fov[1].powi(2)).sqrt() / 2.0)
+                    let field =
+                        field_of(img).ok_or_else(|| Error::param("gaia_library", "give -ra= and -dec=, or plate solve the image first"))?;
+                    messages.push(format!("Region of the image: RA {:.4} Dec {:+.4}", field.0, field.1));
+                    field
                 }
             };
             if !(0.0..=10.0).contains(&radius) || radius == 0.0 {
@@ -301,53 +394,34 @@ fn exec_gaia_library(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let mag = num("mag").unwrap_or(15.5);
             let max = num("max").unwrap_or(20000.0).clamp(100.0, 500_000.0) as usize;
             e.require_online("gaia_library")?;
-            let adql = format!(
-                "SELECT TOP {max} source_id, ra, dec, phot_g_mean_mag AS mag, phot_bp_mean_mag AS bmag, pmra, pmdec, teff_gspphot AS teff, has_xp_sampled AS has_xp \
-                 FROM gaiadr3.gaia_source WHERE CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.6},{dec:.6},{radius:.6}))=1 AND phot_g_mean_mag <= {mag:.2} \
-                 ORDER BY phot_g_mean_mag"
-            );
-            let answer = gaia_query(&adql).map_err(|err| Error::param("gaia_library", format!("the Gaia query failed: {err}")))?;
-            let found = parse_sources_answer(&answer);
+            let on = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(true);
             let mut all = read_sources();
-            let before = all.len();
-            for (s, _) in &found {
-                all.insert(s.id, s.clone());
-            }
-            write_sources(&all)?;
-            messages.push(format!(
-                "{} Gaia DR3 stars in RA {ra:.4} Dec {dec:+.4} r={radius:.3} deg (G <= {mag:.1}), {} new; {} in the library",
-                found.len(),
-                all.len() - before,
-                all.len()
-            ));
-            let mut spectra = 0usize;
-            if p.get("xp").and_then(Value::as_bool).unwrap_or(true) {
-                let ids: Vec<u64> = found.iter().filter(|(_, xp)| *xp).map(|(s, _)| s.id).collect();
-                let xp_dir = library_xp_dir();
-                std::fs::create_dir_all(&xp_dir).map_err(|err| Error::io(&xp_dir, err))?;
-                let file = xp_dir.join(format!("region_{:08.4}_{:+08.4}.csv", ra, dec));
-                let mut text = String::new();
-                // The archive takes the spectra by source id, a batch at a time.
-                for batch in ids.chunks(200) {
-                    let list = batch.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-                    let answer =
-                        gaia_query(&format!("SELECT source_id, flux FROM gaiadr3.xp_sampled_mean_spectrum WHERE source_id IN ({list})"))
-                            .map_err(|err| Error::param("gaia_library", format!("the XP spectra query failed: {err}")))?;
-                    for (sid, flux) in parse_xp_answer(&answer) {
-                        if let Some(s) = all.get(&sid) {
-                            text += &format!("{},{},{}", s.row.ra, s.row.dec, s.row.mag.unwrap_or(0.0));
-                            for v in &flux {
-                                text += &format!(",{v:e}");
-                            }
-                            text.push('\n');
-                            spectra += 1;
-                        }
+            let mut found = 0;
+            if on("stars") {
+                match download_stars(ra, dec, radius, mag, max) {
+                    Ok(stars) => {
+                        let before = all.len();
+                        found = stars.len();
+                        all.extend(stars.into_iter().map(|s| (s.id, s)));
+                        write_sources(&all)?;
+                        messages.push(format!(
+                            "{found} Gaia DR3 stars in RA {ra:.4} Dec {dec:+.4} r={radius:.3} deg (G <= {mag:.1}), {} new; {} in the library",
+                            all.len() - before,
+                            all.len()
+                        ));
                     }
+                    // The spectra come from another service, which may well answer.
+                    Err(err) if on("xp") => messages.push(format!("The stars were not downloaded: {err}")),
+                    Err(err) => return Err(Error::param("gaia_library", err)),
                 }
-                std::fs::write(&file, text).map_err(|err| Error::io(&file, err))?;
-                messages.push(format!("{spectra} XP spectra of {} stars with spectra written to {}", ids.len(), file.display()));
             }
-            Ok(Outcome { messages, data: Some(json!({ "stars": found.len(), "total": all.len(), "spectra": spectra })) })
+            let mut spectra = 0usize;
+            if on("xp") {
+                let (n, file) = download_spectra(ra, dec, radius, mag, max.min(20_000))?;
+                spectra = n;
+                messages.push(format!("{spectra} XP spectra written to {}", file.display()));
+            }
+            Ok(Outcome { messages, data: Some(json!({ "stars": found, "total": all.len(), "spectra": spectra })) })
         }
     }
 }
@@ -356,7 +430,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "gaia_library",
         aliases: &["gaia_local_library"],
-        usage: "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]",
+        usage: "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-nostars] [-max=20000]",
         summary: "Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations",
         origins: &[Origin::Toolkit],
         needs_image: false,
@@ -374,20 +448,24 @@ mod tests {
 
     #[test]
     fn the_archive_answers_are_read_with_their_quoted_arrays() {
-        let sources =
-            "source_id,ra,dec,mag,bmag,pmra,pmdec,teff,has_xp\n42,10.5,-20.25,11.2,11.6,,1.5,5800,true\n43,10.6,-20.3,14.0,,,,,false\n";
+        let sources = "source_id,ra,dec,mag,bmag,pmra,pmdec,teff\n42,10.5,-20.25,11.2,11.6,,1.5,5800\n43,10.6,-20.3,14.0,,,,\n";
         let s = parse_sources_answer(sources);
         assert_eq!(s.len(), 2);
-        assert_eq!(s[0].0.id, 42);
-        assert!(s[0].1 && !s[1].1);
-        assert_eq!(s[0].0.row.teff, Some(5800.0));
-        assert_eq!(s[0].0.row.pmra, None);
-        let fluxes = (0..astrot_ops::spcc::XP_LEN).map(|i| format!("{}e-17", i + 1)).collect::<Vec<_>>().join(",");
-        let xp = format!("source_id,flux\n42,\"({fluxes})\"\n43,\"(1,2,3)\"\n");
+        assert_eq!((s[0].id, s[0].row.teff, s[0].row.pmra), (42, Some(5800.0), None));
+        // the comment of the service, with the wavelengths on several lines
+        let fluxes = (0..XP_SAMPLES).map(|i| format!("{}e-17", i + 1)).collect::<Vec<_>>().join(", ");
+        let xp = format!(
+            "# spectral = 400.0 410.0\n\t480.0 490.0 // Spectral points\nsource_id,ra,dec,mag,bmag,rpmag,flux\n\
+             42,10.5,-20.25,11.2,11.6,10.7,\"[{fluxes}]\"\n43,1,2,3,,,\"[1,2,3]\"\n"
+        );
         let x = parse_xp_answer(&xp);
-        assert_eq!(x.len(), 1, "a spectrum without the 343 samples is left out");
-        assert_eq!(x[0].0, 42);
-        assert!((x[0].1[1] - 2e-17).abs() < 1e-30);
+        assert_eq!(x.len(), 1, "a spectrum without all its samples is left out");
+        assert_eq!((x[0].ra, x[0].mag, x[0].xp.len()), (10.5, 11.2, astrot_ops::spcc::XP_LEN));
+        let at = |nm: f64| x[0].xp[((nm - 336.0) / 2.0) as usize];
+        // 400 nm is the first sample, 500 the eleventh, 505 is not on the grid, 656 lies between two
+        assert!((at(400.0) - 1e-17).abs() < 1e-30 && (at(500.0) - 11e-17).abs() < 1e-29);
+        assert!((at(656.0) - 26.6e-17).abs() < 1e-29);
+        assert!((at(800.0) - 41e-17).abs() < 1e-28 && at(1000.0) > 0.0 && at(340.0) > 0.0);
     }
 
     #[test]

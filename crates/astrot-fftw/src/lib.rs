@@ -15,10 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// calls FFTW 3 (Copyright (c) 2003, 2007-14 Matteo Frigo, Copyright (c) 2003,
-// 2007-14 Massachusetts Institute of Technology), licensed under
-// GPL-2.0-or-later, loaded at run time.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! FFTW 3 in single precision, loaded at run time. The reference engine computes its Fourier

@@ -39,7 +39,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-rust-version.workspace = true
 
 [[bin]]
 name = "astrot"
@@ -55,7 +54,11 @@ base64.workspace = true
 getrandom.workspace = true
 rfd.workspace = true
 raw-window-handle = "0.6"
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard", "accesskit"] }
+
+# The title bar of the window on the Wayland desktops that leave it to the programs (GNOME).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -42,6 +42,16 @@ fn duration(seconds: f64) -> String {
     }
 }
 
+/// `1h 30m`, without the parts that are zero.
+fn short(seconds: f64) -> String {
+    let m = (seconds / 60.0).round() as u64;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 /// The text of the summary; `stacked`: the frames and the seconds the stack kept.
 pub(crate) fn summary_text(a: &Acquisition, stacked: Option<(usize, f64)>) -> String {
     let mut out = Vec::new();
@@ -79,6 +89,25 @@ pub(crate) fn summary_text(a: &Acquisition, stacked: Option<(usize, f64)>) -> St
         for (night, n, seconds) in &a.nights {
             out.push(format!("  {night}: {}, {}", frames(*n), duration(*seconds)));
         }
+    }
+    // With one filter the stack says how much of the time it kept.
+    let kept = |f: &astrot_engine::FilterTotal| stacked.filter(|s| a.filters.len() == 1 && s.1 > 0.0).map_or(f.seconds, |s| s.1);
+    let forecasts: Vec<String> = a
+        .filters
+        .iter()
+        .filter_map(|f| {
+            let steps: Vec<String> = astrot_engine::integration_forecast(kept(f))
+                .into_iter()
+                .map(|(more, less)| format!("+{} -{:.0}%", short(more), 100.0 * less))
+                .collect();
+            let name = if f.name.is_empty() { t("No filter") } else { &f.name };
+            (!steps.is_empty()).then(|| format!("  {name}: {}", steps.join("   ")))
+        })
+        .collect();
+    if !forecasts.is_empty() {
+        out.push(String::new());
+        out.push(t("Noise reduction if you go on (same sky and same exposures)").to_string());
+        out.extend(forecasts);
     }
     if a.unread > 0 {
         out.push(String::new());
@@ -163,7 +192,9 @@ mod tests {
         };
         let text = summary_text(&a, Some((2, 600.0)));
         // The labels follow the language in use.
-        for part in ["M 42", "11m 00s", "2 (10m 00s)", "(2 x 300 s + 1 x 60 s)", ": 100, ", " -10 °C", "  2026-01-11: 1 "] {
+        for part in
+            ["M 42", "11m 00s", "2 (10m 00s)", "(2 x 300 s + 1 x 60 s)", ": 100, ", " -10 °C", "  2026-01-11: 1 ", "+2m -9%", "+10m "]
+        {
             assert!(text.contains(part), "{part:?} in\n{text}");
         }
         assert_eq!(duration(20520.0), "5h 42m 00s");

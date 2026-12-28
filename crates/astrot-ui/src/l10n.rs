@@ -177,7 +177,7 @@ pub fn t(origin: &str) -> &str {
     }
     let lang = current_lang();
     if lang.column() == 0 {
-        return origin;
+        return keys(origin);
     }
     let found = tr(lang, origin);
     if !std::ptr::eq(found, origin) {
@@ -196,6 +196,18 @@ pub fn t(origin: &str) -> &str {
         return remember(format!("{lead}{inner}{trail}")).unwrap_or(origin);
     }
     origin
+}
+
+/// A text that names a shortcut, with the key of the system: Command on macOS, Ctrl elsewhere.
+pub(crate) fn keys(text: &str) -> &str {
+    if cfg!(target_os = "macos") { command_key(text) } else { text }
+}
+
+fn command_key(text: &str) -> &str {
+    if !text.contains("Ctrl") && !text.contains("Strg") {
+        return text;
+    }
+    remember(text.replace("Ctrl", "Cmd").replace("Strg", "Cmd")).unwrap_or(text)
 }
 
 /// A translation composed from a row (a colon, dots or spaces added), kept once for the session:
@@ -323,6 +335,13 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
     if col == 0 {
         return std::borrow::Cow::Borrowed(text);
     }
+    // A command may say several lines at once: each one is a message of its own.
+    if text.contains('\n') {
+        let lines: Vec<String> = text.split('\n').map(|l| piece_in(lang, l, depth)).collect();
+        if lines.iter().zip(text.split('\n')).all(|(new, old)| old.trim().is_empty() || new != old) {
+            return std::borrow::Cow::Owned(lines.join("\n"));
+        }
+    }
     let b = text.as_bytes();
     let own = templates().get(&[b[0], b[1], b[2]]).into_iter().flatten();
     let leading = templates().get(&[0, 0, 0]).into_iter().flatten();
@@ -425,6 +444,10 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
 /// strings this suite adds, the guide, the interface strings) through one index built on the first
 /// call: the labels of every frame go through here.
 pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
+    keys(find(lang, origin))
+}
+
+fn find(lang: Lang, origin: &str) -> &str {
     type Row = (&'static str, &'static str, &'static str, &'static str, &'static str);
     struct Index {
         exact: std::collections::HashMap<&'static str, &'static Row>,
@@ -519,6 +542,13 @@ mod tests {
     use crate::l10n_tables::TABLE_LEN;
 
     #[test]
+    fn the_shortcuts_of_macos_name_the_command_key() {
+        assert_eq!(command_key("Ctrl+Z / Ctrl+Shift+Z: undo / redo"), "Cmd+Z / Cmd+Shift+Z: undo / redo");
+        assert_eq!(command_key("Rückgängig (Strg+Z)"), "Rückgängig (Cmd+Z)");
+        assert_eq!(command_key("Control points"), "Control points");
+    }
+
+    #[test]
     fn a_row_that_keeps_its_text_keeps_the_case_of_the_label() {
         // the table has the row "b" -> "b": the channel button "B" stays "B"
         for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
@@ -558,6 +588,17 @@ mod tests {
         assert_eq!(lang_of_locales(list(&["fr_FR.UTF-8"])), Lang::Fr);
         assert_eq!(lang_of_locales(list(&["ja-JP"])), Lang::En);
         assert_eq!(lang_of_locales(Vec::new()), Lang::En);
+    }
+
+    #[test]
+    fn the_lines_of_one_message_are_translated_each_on_its_own() {
+        let text = "field_rotation: altitude 38.95 deg, azimuth 191.70 deg, latitude 45.00 deg: -13.391 arcsec/s (-803.464 arcsec/min of field rotation)\nfield_rotation: no exposure limit at this position";
+        for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
+            let out = t_dyn_in(lang, text);
+            let (new, old): (Vec<&str>, Vec<&str>) = (out.lines().collect(), text.lines().collect());
+            assert_eq!(new.len(), 2, "{out}");
+            assert!(new[0] != old[0] && new[1] != old[1] && new[0].contains("38.95"), "{out}");
+        }
     }
 
     #[test]

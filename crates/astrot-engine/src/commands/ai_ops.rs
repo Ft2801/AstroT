@@ -139,7 +139,7 @@ impl TempDir {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         for _ in 0..32 {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("astrot-{tag}-{}-{}-{id}", std::process::id(), now_millis()));
+            let path = astrot_core::scratch::folder().join(format!("astrot-{tag}-{}-{}-{id}", std::process::id(), now_millis()));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path.canonicalize().unwrap_or(path))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -312,7 +312,7 @@ fn parse_starnet(args: &[String]) -> Result<Value> {
         return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
     }
     if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask]"));
+        return Err(words::usage_err("starnet [-stretch|-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask]"));
     }
     // The files a script reads after this line: `starless_<name>` and `starmask_<name>`.
     let files = if words::flag(args, "nostarmask") { "starless" } else { "both" };
@@ -497,7 +497,8 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         messages.push("Generating Star Mask...".into());
         if out.len() == interleaved.len() {
             let star_mask = ai_tools::star_mask(&interleaved, &out);
-            e.extra_views.push(("_starmask".into(), Image::from_interleaved(ow, oh, oc, &star_mask)?));
+            let star_mask = e.image()?.with_data(ow, oh, oc, Image::from_interleaved(ow, oh, oc, &star_mask)?.into_data())?;
+            e.extra_views.push(("_starmask".into(), star_mask));
         } else {
             messages.push("ERR: Dimension mismatch for mask.".into());
         }
@@ -1270,7 +1271,7 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
     };
     if !words::positionals(args).is_empty() {
         return Err(words::usage_err(
-            "platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
+            "platesolve [ra,dec] [-force] [-noflip] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-catalog=] [-disto=] [-downscale] [-nocrop] [-nocache] [-noreg] [-localasnet [-blindpos] [-blindres]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
         ));
     }
     if !localasnet {
@@ -1631,8 +1632,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         s(
             "platesolve",
-            "platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
-            "Solves the field with ASTAP and writes the solution into the header",
+            "platesolve [ra,dec] [-force] [-noflip] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-catalog=] [-disto=] [-downscale] [-nocrop] [-nocache] [-noreg] [-localasnet [-blindpos] [-blindres]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
+            "Solves the field with the native solver, ASTAP or a local astrometry.net and writes the solution into the header",
             true,
             parse_platesolve,
             exec_platesolve,
@@ -1642,7 +1643,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             needs_image: false,
             ..s(
                 "starnet",
-                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname",
+                "starnet [-method=net|sequence] [-stretch|-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname",
                 "Star removal: the external StarNet++ engine on the image or on a whole sequence",
                 true,
                 parse_starnet_unified,

@@ -187,9 +187,12 @@ pub fn unique_title(base: &str) -> String {
 /// and image extension, plus `suffix`.
 pub fn child_title(parent: &str, suffix: &str) -> String {
     let mut t = parent.strip_suffix('*').unwrap_or(parent);
+    t = t.strip_suffix(".fz").unwrap_or(t);
     if let Some(dot) = t.rfind('.') {
         let ext = t[dot + 1..].to_ascii_lowercase();
-        if ["fits", "fit", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "webp", "bmp", "jxl"].contains(&ext.as_str()) {
+        if ["fits", "fit", "fts", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "webp", "bmp", "jxl", "pnm", "ppm", "pgm"]
+            .contains(&ext.as_str())
+        {
             t = &t[..dot];
         }
     }
@@ -271,6 +274,10 @@ fn min_window_size(kind: &WindowKind) -> [f32; 2] {
         WindowKind::Bundles(_) => [600.0, 420.0],
         WindowKind::Compare(_) => [760.0, 480.0],
         WindowKind::AnimExport(_) => [800.0, 600.0],
+        WindowKind::WebExport(_) => [900.0, 620.0],
+        WindowKind::SurfaceMosaic(_) => [900.0, 560.0],
+        WindowKind::Batch(_) => [820.0, 480.0],
+        WindowKind::Nights(_) => [820.0, 480.0],
         WindowKind::LiveStack(_) => [680.0, 440.0],
         WindowKind::SpectralViewer(_) => [580.0, 400.0],
         WindowKind::IsophoteViewer(_) => [620.0, 420.0],
@@ -464,13 +471,63 @@ pub(crate) fn previewable(command: &str) -> bool {
 /// Runs `f` in the pool of the work the window does not wait for (previews, counts and views
 /// worked out on threads of their own). The counts the window waits for run in the other pool,
 /// so they never queue behind a long job.
+/// A preview on its way: the key of the values it belongs to and where it arrives.
+pub(crate) type PreviewJob = (String, std::sync::mpsc::Receiver<Option<astrot_core::Image>>);
+
+/// How long a preview is worked on before the view says so: the quick ones just change.
+const PREVIEW_SIGN_DELAY: f64 = 0.15;
+
+/// The sign over a picture that is being worked out: a turning arc with `text` under it, on the
+/// dimmed picture or, with `dim` off, on a plate of its own that leaves the picture readable.
+pub(crate) fn working_sign(p: &egui::Painter, area: Rect, c: Pos2, time: f64, text: &str, dim: bool) {
+    let galley = p.layout_no_wrap(crate::l10n::t_dyn(text).into_owned(), FontId::proportional(crate::theme::TEXT), Color32::WHITE);
+    if dim {
+        p.rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(110));
+    } else {
+        let plate = Vec2::new(galley.size().x.max(40.0) + 28.0, 76.0);
+        p.rect_filled(Rect::from_center_size(c - Vec2::new(0.0, 2.0), plate), CornerRadius::same(6), Color32::from_black_alpha(150));
+    }
+    let turn = (time * 4.0) as f32;
+    let pts: Vec<Pos2> = (0..=24)
+        .map(|k| {
+            let a = turn + k as f32 / 24.0 * std::f32::consts::PI * 1.5;
+            c + Vec2::new(a.cos(), a.sin()) * 14.0 - Vec2::new(0.0, 14.0)
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(3.0, PALETTE.sub_border_active)));
+    p.galley(c + Vec2::new(-galley.size().x / 2.0, 16.0 - galley.size().y / 2.0), galley, Color32::WHITE);
+}
+
+/// The middle of the widest part of `area` that `cover`, the window of the tool, leaves in sight
+/// and that holds the sign; the middle of `area` when there is none.
+fn uncovered_middle(area: Rect, cover: Option<Rect>) -> Pos2 {
+    const SIGN: Vec2 = Vec2::new(200.0, 80.0);
+    let Some(cover) = cover.filter(|c| c.intersects(area)) else { return area.center() };
+    [
+        Rect::from_min_max(area.min, Pos2::new(cover.min.x, area.max.y)),
+        Rect::from_min_max(Pos2::new(cover.max.x, area.min.y), area.max),
+        Rect::from_min_max(area.min, Pos2::new(area.max.x, cover.min.y)),
+        Rect::from_min_max(Pos2::new(area.min.x, cover.max.y), area.max),
+    ]
+    .into_iter()
+    .filter(|r| r.width() >= SIGN.x && r.height() >= SIGN.y)
+    .max_by(|a, b| a.area().total_cmp(&b.area()))
+    .map_or(area.center(), |r| r.center())
+}
+
 pub(crate) fn in_background<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        // half the cores: the other half is free for the window, which never waits behind it
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        rayon::ThreadPoolBuilder::new().num_threads((cores / 2).max(1)).thread_name(|i| format!("astrot-bg-{i}")).build().ok()
-    });
+    type Group = Option<std::sync::Arc<rayon::ThreadPool>>;
+    static POOL: std::sync::Mutex<(usize, Group)> = std::sync::Mutex::new((0, None));
+    // half the cores: the other half is free for the window, which never waits behind it
+    let threads = (astrot_core::host::cores() / 2).max(1);
+    let pool = {
+        let mut kept = POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.0 != threads {
+            let made = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("astrot-bg-{i}")).build();
+            *kept = (threads, made.ok().map(std::sync::Arc::new));
+        }
+        kept.1.clone()
+    };
     match pool {
         Some(pool) => pool.install(f),
         None => f(),
@@ -581,6 +638,26 @@ const WINDOW_HELP_MASK_PREVIEW: [&str; 2] = [
     "- **+ / - / Fit:** zoom the mask; the mouse wheel zooms too and a drag moves it.",
 ];
 
+/// The name of a control without its note in brackets, in small letters.
+fn plain_name(label: &str) -> String {
+    label.split('(').next().unwrap_or(label).trim().trim_end_matches(':').trim().to_lowercase()
+}
+
+/// The controls named in bold by the lines of a help text; a line can name several of them, as in
+/// "Red, Green, Blue" or "Loop and Format".
+fn names_told(help: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for bold in help.split("**").skip(1).step_by(2) {
+        names.push(plain_name(bold));
+        let mut list = bold.to_string();
+        for word in [" and ", " e ", " y ", " et ", " und ", " / "] {
+            list = list.replace(word, ",");
+        }
+        names.extend(list.split(',').map(plain_name));
+    }
+    names
+}
+
 impl AstroTApp {
     pub(crate) fn mdi_windows(&mut self, ui: &mut egui::Ui, mdi: Rect) {
         // `hideMinimizedViewsToggled`: with the preference on, shaded sub-windows are
@@ -627,6 +704,11 @@ impl AstroTApp {
             ui.scope(|ui| {
                 ui.set_opacity(alpha);
                 self.draw_window(ui, mdi, id);
+                if top_under_pointer == Some(id)
+                    && let Some(w) = self.state.window(id).filter(|w| !matches!(w.kind, WindowKind::Image { .. }))
+                {
+                    self.control_tip(ui, id, self.outer_rect(mdi, w));
+                }
             });
             if settling {
                 // While it is still hidden the dialog is centred on the workspace at the size it
@@ -702,13 +784,24 @@ impl AstroTApp {
                 fields.push(format!("- **{}**: {text}", self.tr(label)));
             }
         }
-        if !fields.is_empty() {
-            help.push_str("\n### ");
-            help.push_str(self.tr("Parameters"));
-            help.push_str("\n\n");
-            help.push_str(&fields.join("\n"));
+        // the controls the window adds to the parameters of its command
+        for (label, text) in crate::control_tips::rows_of(command) {
+            if !fields.iter().any(|f| f.starts_with(&format!("- **{label}**"))) {
+                fields.push(format!("- **{label}**: {text}"));
+            }
         }
+        self.push_fields(&mut help, "Parameters", &fields);
         Some(help)
+    }
+
+    /// Appends a list of controls under its heading, when there are some.
+    fn push_fields(&self, help: &mut String, heading: &str, fields: &[String]) {
+        // two controls can share their name in a language: they are listed once
+        let mut seen = std::collections::HashSet::new();
+        let fields: Vec<&str> = fields.iter().map(String::as_str).filter(|f| seen.insert(*f)).collect();
+        if !fields.is_empty() {
+            help.push_str(&format!("\n### {}\n\n{}", self.tr(heading), fields.join("\n")));
+        }
     }
 
     /// Appends lines of the guide, in the language of the interface: a paragraph stands apart, the
@@ -741,6 +834,10 @@ impl AstroTApp {
             WindowKind::Bundles(_) => "Bundles and Workflows",
             WindowKind::Compare(_) => "Compare Images",
             WindowKind::AnimExport(_) => "Export Animation",
+            WindowKind::WebExport(_) => "Export for the Web",
+            WindowKind::SurfaceMosaic(_) => "Lunar & Solar Mosaic",
+            WindowKind::Batch(_) => "Batch Processing",
+            WindowKind::Nights(_) => "Multi-Night Stacking",
             WindowKind::PlanetStacking(_) => "Planet Stacking",
             WindowKind::Pdf { .. } => "PDF Viewer",
             WindowKind::Palette { .. } => "Tool Search & Discovery",
@@ -762,6 +859,14 @@ impl AstroTApp {
         };
         let mut help = format!("## {}\n", self.tr(title));
         self.push_lines(&mut help, &lines);
+        // each control of the window, but the ones its section has already described
+        let names = names_told(&help);
+        let told = |label: &str| names.contains(&plain_name(label));
+        let fields: Vec<String> = crate::control_tips::rows_of(crate::control_tips::window_key(kind))
+            .filter(|(label, _)| !told(label))
+            .map(|(label, text)| format!("- **{label}**: {text}"))
+            .collect();
+        self.push_fields(&mut help, "Controls", &fields);
         Some(help)
     }
 
@@ -790,9 +895,10 @@ impl AstroTApp {
         )
     }
 
-    fn window_button(&mut self, ui: &mut egui::Ui, rect: Rect, icon: &str, hover: Color32, name: String) -> bool {
+    fn window_button(&mut self, ui: &mut egui::Ui, rect: Rect, icon: &str, hover: Color32, name: String, spoken: &str) -> bool {
         let resp = ui.interact(rect, egui::Id::unique(&name), Sense::click());
         self.note_rect(&name, rect);
+        crate::qt::named(&resp, spoken);
         if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(2), hover);
         }
@@ -879,6 +985,7 @@ impl AstroTApp {
             }
             let response = ui.interact(rect, wid.with("window-help-button"), Sense::click());
             self.note_rect(&format!("window.{id}.help"), rect);
+            crate::qt::named(&response, "Help");
             if response.hovered() || help_open {
                 p.rect_filled(rect, CornerRadius::same(2), t.btn_hover_window);
             }
@@ -939,6 +1046,7 @@ impl AstroTApp {
             if w.shaded { "win_unshade" } else { "win_shade" },
             t.btn_hover_window,
             format!("window.{id}.shade"),
+            if w.shaded { "Restore" } else { "Minimize" },
         ) {
             self.state.toggle_shade(id);
         }
@@ -949,11 +1057,12 @@ impl AstroTApp {
                 if w.maximized { "win_maximize" } else { "win_restore" },
                 t.btn_hover_window,
                 format!("window.{id}.maximize"),
+                if w.maximized { "Restore" } else { "Maximize" },
             )
         {
             self.state.toggle_maximize(id);
         }
-        if self.window_button(ui, close_r, "win_close", t.btn_hover_close, format!("window.{id}.close")) {
+        if self.window_button(ui, close_r, "win_close", t.btn_hover_close, format!("window.{id}.close"), "Close") {
             self.request_close_window(id);
         }
         if w.shaded {
@@ -1033,7 +1142,7 @@ impl AstroTApp {
             };
             let lack = title_lack.max(used.width() - view.width());
             if self.learn_min_size(id, view, used) | self.fit_to_content(id, view, used, mdi) | self.fit_width(ui.ctx(), id, lack, mdi) {
-                ui.ctx().request_repaint();
+                crate::qt::lay_out_again(ui.ctx());
             }
         }
         // Resize zones (the reference CustomMdiSubWindow::getResizeEdge: an 8 px margin on every
@@ -1297,6 +1406,10 @@ impl AstroTApp {
             WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
             WindowKind::Compare(_) => self.compare_window_ui(ui, id),
             WindowKind::AnimExport(_) => self.anim_window_ui(ui, id),
+            WindowKind::WebExport(_) => self.web_window_ui(ui, id),
+            WindowKind::SurfaceMosaic(_) => self.surface_window_ui(ui, id),
+            WindowKind::Batch(_) => self.batch_window_ui(ui, id),
+            WindowKind::Nights(_) => self.nights_window_ui(ui, id),
             WindowKind::SpectralViewer(_) => self.spectral_viewer_ui(ui, id),
             WindowKind::IsophoteViewer(_) => self.isophote_viewer_ui(ui, id),
             WindowKind::Acquisition { .. } => self.acquisition_ui(ui, id),
@@ -1404,6 +1517,7 @@ impl AstroTApp {
             };
             self.note_rect(&format!("window.{id}.{name}"), r);
             let resp = ui.interact(r, egui::Id::unique(("strip", name, id)), Sense::click_and_drag());
+            crate::qt::named(&resp, name);
             if resp.hovered() && self.strip_drag.is_none() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
@@ -1424,6 +1538,7 @@ impl AstroTApp {
         // flush with the bottom of the strip (`leftLayout->addStretch(); addWidget(m_fitWindowBtn)`).
         let fit = Rect::from_min_size(Pos2::new(strip.min.x, strip.max.y - strip.width()), Vec2::splat(strip.width()));
         let fr = ui.interact(fit, egui::Id::unique(("fitbtn", id)), Sense::click());
+        crate::qt::named(&fr, "Fit to Screen");
         if fr.hovered() {
             p.rect_filled(fit, CornerRadius::same(4), t.tab_hover);
         }
@@ -1609,7 +1724,7 @@ impl AstroTApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(self.tr("New Name:"));
-                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text(crate::examples::shown("M42")).desired_width(260.0));
                 if ui.ctx().memory(|m| m.focused().is_none()) {
                     r.request_focus();
                 }
@@ -1677,6 +1792,44 @@ impl AstroTApp {
 
     /// Preview image for `doc` from an open tool window with Preview checked. The existing
     /// stretch tools preview over the MDI image; CLAHE uses the separate canvas in its dialog.
+    /// The tool window whose preview is drawn over the view of `doc`, with its command.
+    fn previewing_tool(&self, doc: u64) -> Option<(u64, String)> {
+        self.state.windows.iter().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), preview: true, .. } if *t == doc && mdi_previewable(command) => {
+                Some((w.id, command.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The sign over a preview that is being worked out for the tool window `tool`, the one of a
+    /// running Apply. Under a curve drawn live the view is right already, and while a slider moves
+    /// nothing runs: neither has a sign. The full size that follows a preview leaves it readable.
+    /// `cover` is the window that hides a part of `area`, if any.
+    pub(crate) fn preview_sign(&mut self, p: &egui::Painter, area: Rect, cover: Option<Rect>, tool: u64, command: &str, drawing: bool) {
+        let live = self.live_curves.values().any(|l| l.tool == tool);
+        let first = self.preview_jobs.contains_key(&tool);
+        let detecting = command == "astrospike" && !self.preview_cache.contains_key(&tool);
+        let refining = drawing || self.full_previews.contains_key(&tool) || self.sharp_channels.get(&tool).is_some_and(|s| s.job.is_some());
+        if live || self.slider_drag || !(first || refining || detecting) {
+            self.preview_since.remove(&tool);
+            return;
+        }
+        let since = *self.preview_since.entry(tool).or_insert(self.time);
+        p.ctx().request_repaint();
+        if self.time - since >= PREVIEW_SIGN_DELAY {
+            let text = format!("Processing {}...", crate::dialogs::tool_title(command));
+            working_sign(p, area, uncovered_middle(area, cover), self.time, &text, first || detecting);
+        }
+    }
+
+    /// The last preview of a tool window while the next one is worked out, when it still shows the
+    /// image as it is now.
+    fn last_preview(&self, tool: u64, doc: u64, revision: u64) -> Option<(String, std::sync::Arc<astrot_core::Image>)> {
+        let of = format!(":doc={doc}:rev={revision}:");
+        self.preview_cache.get(&tool).filter(|(key, _)| key.contains(&of)).cloned()
+    }
+
     pub(crate) fn preview_for(&mut self, doc: u64) -> Option<(String, std::sync::Arc<astrot_core::Image>)> {
         let tool = self.state.windows.iter().find_map(|w| match &w.kind {
             WindowKind::Tool { command, target: Some(t), values, preview: true } if *t == doc && mdi_previewable(command) => {
@@ -1845,6 +1998,12 @@ impl AstroTApp {
         if source.image.width().max(source.image.height()) <= PREVIEW_SIDE {
             return None;
         }
+        // The copy the tool works on, its result and what it needs meanwhile: when the memory is short the
+        // reduced preview stays on show.
+        let reserve = astrot_core::host::total_memory_bytes().map_or(0, crate::session::memory_reserve);
+        if crate::states::free_memory() < 4 * crate::session::image_bytes(source) + reserve {
+            return None;
+        }
         let mask = source.mask.clone();
         let (blends, limited) = (matches!(command, "clahe" | "ghs"), astrot_engine::limited_by_mask(command, values));
         let frame = self.frame_arc(doc)?;
@@ -1877,8 +2036,8 @@ impl AstroTApp {
         None
     }
 
-    /// A shared copy of the frame of `doc` at its current revision, for the threads that work
-    /// on it; taken once per revision, the samples copied on every core.
+    /// The frame of `doc` at its current revision, for the threads that work on it: it shares the
+    /// pixels of the document.
     pub(crate) fn frame_arc(&mut self, doc: u64) -> Option<std::sync::Arc<astrot_core::Image>> {
         let source = self.session.doc(doc)?;
         let revision = source.revision;
@@ -1888,15 +2047,7 @@ impl AstroTApp {
         {
             return Some(img.clone());
         }
-        let img = &source.image;
-        let mut data = vec![0.0f32; img.data().len()];
-        crate::parx::chunks_mut_enum(&mut data, 1 << 16, |k, block| {
-            let start = k << 16;
-            block.copy_from_slice(&img.data()[start..start + block.len()]);
-        });
-        let mut copy = astrot_core::Image::from_planar(img.width(), img.height(), img.channels(), data).ok()?;
-        copy.meta = img.meta.clone();
-        let copy = std::sync::Arc::new(copy);
+        let copy = std::sync::Arc::new(source.image.clone());
         self.full_frame = Some((doc, revision, copy.clone()));
         Some(copy)
     }
@@ -1986,6 +2137,36 @@ impl AstroTApp {
         if curve {
             self.live_curves.remove(&doc);
         }
+        if self.failed_previews.get(&tool_id).is_some_and(|k| *k == key) {
+            return (None, false);
+        }
+        if let Some((of, rx)) = self.preview_jobs.get(&tool_id) {
+            let of = of.clone();
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return (self.last_preview(tool_id, doc, revision), true),
+                result => {
+                    self.preview_jobs.remove(&tool_id);
+                    if let Some(ctx) = &self.repaint {
+                        ctx.request_repaint();
+                    }
+                    match result.ok().flatten() {
+                        Some(img) => {
+                            let img = std::sync::Arc::new(img);
+                            self.preview_cache.insert(tool_id, (of.clone(), img.clone()));
+                            if of == key {
+                                return (Some((key, img)), false);
+                            }
+                        }
+                        None => {
+                            self.failed_previews.insert(tool_id, of.clone());
+                            if of == key {
+                                return (None, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Only a preview that has to be computed again reads the frame.
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
         let (width, height) = (source_doc.image.width(), source_doc.image.height());
@@ -2019,7 +2200,7 @@ impl AstroTApp {
             let proxy_mask = if command == "ghs" {
                 match &mask {
                     Some(mask) => match proxy_mask(mask, width, height, PREVIEW_SIDE) {
-                        Some(mask) => Some(mask),
+                        Some(mask) => Some(mask.into()),
                         None => return (None, false),
                     },
                     None => None,
@@ -2040,13 +2221,33 @@ impl AstroTApp {
         let mut engine = astrot_engine::Engine::new();
         engine.image = Some(input);
         engine.mask = own_mask;
-        if engine.exec_json(command, &values).is_err() {
+        let name = command.to_string();
+        let mut work = move || {
+            engine.exec_json(&name, &values).ok()?;
+            let mut out = engine.image.take()?;
+            if let Some((mask, before)) = &under {
+                crate::session::blend_result(&mut out, before, mask);
+            }
+            Some(out)
+        };
+        // In the application the window never waits for a preview: the last one stays, under the
+        // sign of the work, until the new one arrives.
+        if self.background_jobs {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = self.repaint.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(in_background(work));
+                if let Some(ctx) = wake {
+                    ctx.request_repaint();
+                }
+            });
+            self.preview_jobs.insert(tool_id, (key, rx));
+            return (self.last_preview(tool_id, doc, revision), true);
+        }
+        let Some(out) = work() else {
+            self.failed_previews.insert(tool_id, key);
             return (None, false);
-        }
-        let Some(mut out) = engine.image.take() else { return (None, false) };
-        if let Some((mask, before)) = &under {
-            crate::session::blend_result(&mut out, before, mask);
-        }
+        };
         let out = std::sync::Arc::new(out);
         self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
         (Some((key, out)), false)
@@ -2334,26 +2535,19 @@ impl AstroTApp {
             ui.ctx().request_repaint();
         }
         if let Some(job) = self.job.as_ref().filter(|j| j.job.doc == doc && self.time - j.started >= 1.0) {
-            p.rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(110));
-            let c = area.center();
-            let turn = (self.time * 4.0) as f32;
-            let pts: Vec<Pos2> = (0..=24)
-                .map(|k| {
-                    let a = turn + k as f32 / 24.0 * std::f32::consts::PI * 1.5;
-                    c + Vec2::new(a.cos(), a.sin()) * 14.0 - Vec2::new(0.0, 14.0)
-                })
-                .collect();
-            p.add(egui::Shape::line(pts, Stroke::new(3.0, t.sub_border_active)));
-            p.text(
-                c + Vec2::new(0.0, 16.0),
-                Align2::CENTER_CENTER,
-                crate::l10n::t_dyn(&format!("Processing {}...", job.title)).into_owned(),
-                FontId::proportional(13.0),
-                Color32::WHITE,
-            );
+            working_sign(&p, area, area.center(), self.time, &format!("Processing {}...", job.title), true);
             if area.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
             }
+        } else if let Some((tool, command)) = self.previewing_tool(doc) {
+            let drawing = self.pending_textures.contains_key(&id);
+            // the windows above are drawn later in the frame: their place is the one of the state
+            let cover = self
+                .widget_rects
+                .get("mdi")
+                .map(|r| Rect::from_min_size(Pos2::new(r[0], r[1]), Vec2::new(r[2], r[3])))
+                .and_then(|mdi| self.state.window(tool).map(|w| self.outer_rect(mdi, w)));
+            self.preview_sign(&p, area, cover, tool, &command, drawing);
         }
         let resp = ui.interact(area, egui::Id::unique(("view", id)), Sense::click_and_drag());
         // The magnifier (`display/hide_magnifier`), while the pointer is on this image and not on
@@ -2754,7 +2948,8 @@ impl AstroTApp {
             ("compare", "Compare Images...", ""),
         ];
         resp.context_menu(|ui| {
-            let texts: Vec<String> = ROWS.iter().map(|(_, text, keys)| format!("{}{keys}", crate::l10n::t(text))).collect();
+            let texts: Vec<String> =
+                ROWS.iter().map(|(_, text, keys)| format!("{}{}", crate::l10n::t(text), crate::l10n::keys(keys))).collect();
             Self::menu_width(ui, &texts.iter().map(String::as_str).collect::<Vec<_>>(), 0.0);
             for ((name, ..), text) in ROWS.iter().zip(&texts) {
                 if matches!(*name, "copy" | "crop") {
@@ -2809,6 +3004,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_sign_of_a_preview_is_beside_the_window_of_the_tool() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
+        assert_eq!(uncovered_middle(area, None), area.center());
+        let left = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(500.0, 400.0));
+        assert_eq!(uncovered_middle(area, Some(left)), Pos2::new(800.0, 300.0));
+        // a window over the whole view leaves no room
+        assert_eq!(uncovered_middle(area, Some(area)), area.center());
+    }
+
+    #[test]
     fn the_magnifier_stays_in_the_program_and_off_the_pointer() {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
         for at in [[10.0, 10.0], [500.0, 300.0], [995.0, 300.0], [500.0, 695.0], [995.0, 695.0]].map(Pos2::from) {
@@ -2842,7 +3047,7 @@ mod tests {
         let image = astrot_core::Image::from_planar(8, 6, 3, (0..144).map(|i| 0.1 + i as f32 / 300.0).collect()).unwrap();
         let doc = app.session.add_image("mask.fit", image.clone(), None);
         app.show_doc(doc);
-        app.session.attach_mask(doc, (0..48).map(|i| if i % 8 < 4 { 0.0 } else { 1.0 }).collect(), "test").unwrap();
+        app.session.attach_mask(doc, (0..48).map(|i| if i % 8 < 4 { 0.0 } else { 1.0 }).collect::<Vec<f32>>(), "test").unwrap();
         for command in ["asinh", "mtf", "scnr", "stat_stretch", "morphology"] {
             let tool = app.open_tool(command).unwrap();
             let Some(WindowKind::Tool { values, .. }) = app.state.window(tool).map(|w| w.kind.clone()) else { panic!("{command}") };
@@ -2904,7 +3109,7 @@ mod tests {
         let mut app = AstroTApp::new().without_splash();
         let image = astrot_core::Image::from_planar(1, 1, 3, vec![0.25, 0.55, 0.82]).unwrap();
         let doc = app.session.add_image("ghs_mask_preview.fit", image.clone(), None);
-        app.session.docs.iter_mut().find(|document| document.id == doc).unwrap().mask = Some(vec![0.35]);
+        app.session.docs.iter_mut().find(|document| document.id == doc).unwrap().mask = Some(vec![0.35].into());
         let image_window = app.show_doc(doc);
         app.state.activate(image_window);
         let tool = app.open_tool("ghs").unwrap();
@@ -2921,7 +3126,7 @@ mod tests {
 
         let mut expected = astrot_engine::Engine::new();
         expected.image = Some(image.clone());
-        expected.mask = Some(vec![0.35]);
+        expected.mask = Some(vec![0.35].into());
         expected.exec_json("ghs", &values).unwrap();
         assert_eq!(preview.data(), expected.image.as_ref().unwrap().data());
         assert_eq!(app.session.doc(doc).unwrap().image.data(), image.data(), "preview leaves the source unchanged");
@@ -3314,5 +3519,17 @@ mod crop_box_tests {
         let mut b = CropBox { cx: 50.0, cy: 50.0, w: 80.0, h: 20.0, angle: 0.0 };
         b.constrain(1.0, 100.0, 100.0);
         assert_eq!((b.w, b.h), (20.0, 20.0));
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    #[test]
+    fn a_control_already_described_is_recognised() {
+        let names = super::names_told("- **Red, Green, Blue:** one\n- **Linear Fit (Match medians):** two\n- **Loop and Format :** three");
+        for name in ["red", "blue", "linear fit", "loop", "format"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert!(!names.contains(&"weight".to_string()));
     }
 }

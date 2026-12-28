@@ -132,9 +132,9 @@ pub struct RawEditorParams {
     pub clarity: f32,
     pub structure: f32,
     pub dehaze: f32,
-    /// Reserved by the reference: accepted and recorded, not applied.
+    /// Noise reduction of the brightness, 0 = off.
     pub luma_nr: f32,
-    /// Reserved by the reference: accepted and recorded, not applied.
+    /// Noise reduction of the colour, 0 = off.
     pub color_nr: f32,
     // Chromatic aberration
     pub ca_red_cyan: f32,
@@ -307,9 +307,6 @@ impl RawEditorParams {
         if self.ca_red_cyan != 0.0 || self.ca_blue_yellow != 0.0 {
             return false;
         }
-        // AstroT deviation from the reference: the reference marked these "reserved" and excluded them from
-        // isIdentity because its dialog had no sliders; AstroT wires the real RapidRAW
-        // algorithm, so a non-zero NR amount is not an identity transform.
         if self.luma_nr != 0.0 || self.color_nr != 0.0 {
             return false;
         }

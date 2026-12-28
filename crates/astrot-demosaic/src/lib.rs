@@ -316,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn rcd_takes_every_width() {
+        // the last tile of some of them is narrower than the border it leaves out
+        for (w, h) in (529..=560).map(|w| (w, 60)).chain((529..=560).map(|h| (60, h))) {
+            let raw = vec![30000.0f32; w * h];
+            let out = demosaic_plan(Method::Rcd, w, h, &raw, "RGGB", 65535.0);
+            assert!(out.is_ok(), "{w}x{h}");
+            let Ok(out) = out else { return };
+            for plane in [&out.red, &out.green, &out.blue] {
+                assert!(plane.iter().all(|v| (v - 30000.0).abs() < 1.0), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
     fn cfa_validation() {
         for p in ["RGGB", "BGGR", "GBRG", "GRBG"] {
             assert!(validate_bayer_cfa(3, &cfarray3(p).unwrap_or_default()));

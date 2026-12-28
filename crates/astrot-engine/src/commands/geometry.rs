@@ -171,9 +171,9 @@ fn exec_autocrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (out, [x, y, w, h]) = crop_image(img, area, false)?;
     let mask = match &e.mask {
         Some(mask) if mask.len() == iw * ih => {
-            let mut frame = Image::from_planar(iw, ih, 1, mask.clone())?;
+            let mut frame = Image::from_samples(iw, ih, 1, mask.clone())?;
             frame.meta = img.meta.clone();
-            Some(crop_image(&frame, area, false)?.0.data().to_vec())
+            Some(crop_image(&frame, area, false)?.0.into_samples())
         }
         _ => None,
     };
@@ -309,10 +309,10 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
         // `ImageBuffer::cropRotated` gives the mask the same transform
         let mask = match mask {
-            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?),
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?),
             None => None,
         };
-        let mut mask = mask.map(|m| m.data().to_vec());
+        let mut mask = mask.map(Image::into_samples);
         if let Some(view) = view {
             super::top_down::leave(&mut out, mask.as_mut(), view);
         }
@@ -331,7 +331,7 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let mut out = astrot_ops::crop_rotated(img, cx, cy, cw, ch, c.angle)?;
         crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
         let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
-            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?.data().to_vec()),
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?.into_samples()),
             None => None,
         };
         let (w, h) = (out.width(), out.height());
@@ -375,7 +375,7 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
         astrot_core::wcs::remap_pixels(&mut out.meta, m, t);
     }
     let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
-        Some(m) => Some(transform(&Image::from_planar(sw, sh, 1, m)?)?.data().to_vec()),
+        Some(m) => Some(transform(&Image::from_samples(sw, sh, 1, m)?)?.into_samples()),
         None => None,
     };
     if e.mask.is_some() {
@@ -517,7 +517,7 @@ fn parse_rotate(args: &[String]) -> Result<Value> {
 /// `cvTransformImage` does the warp with the de-ringing clamp of Lanczos-4 and bicubic.
 fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The exact turns reuse the lossless kernels of the viewers, WCS included.
-    if let Some(turn) = p.get("turn").and_then(Value::as_str) {
+    if let Some(turn) = p.get("turn").and_then(Value::as_str).filter(|t| !t.is_empty()) {
         // The turn is the one seen on the screen: a frame with its first row at the bottom is shown
         // turned over, and its rows turn the other way.
         let rows_down = e.image()?.meta.display_top_down;
@@ -565,7 +565,7 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let planes: Vec<Vec<f32>> = e.image()?.planes().map(<[f32]>::to_vec).collect();
     let data: Vec<f32> = if super::plan_ushort(e.image()?) {
-        let adu: Vec<Vec<u16>> = crate::parx::map_collect(&planes[..], |p| p.iter().map(|&v| astrot_stats::robust::word_of(v)).collect());
+        let adu: Vec<Vec<u16>> = crate::parx::tasks(&planes[..], |p| p.iter().map(|&v| astrot_stats::robust::word_of(v)).collect());
         let out = astrot_register::global::transform_planes(&adu, w, h, tw, th, &homography, 1.0, interp, c.clamp);
         out.iter().flat_map(|p| p.iter().map(|&v| f32::from(v) / 65535.0)).collect()
     } else {
@@ -793,9 +793,11 @@ fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // decide it, as the linked spin boxes of the reference do.
     let (c_width, c_height) = (c.width.filter(|v| *v > 0), c.height.filter(|v| *v > 0));
     let (nw, nh) = match (c.factor.filter(|f| *f > 0.0), c_width, c_height, c.maxdim) {
-        (Some(f), ..) => ((f * w).round() as usize, (f * h).round() as usize),
+        // A side that is given decides over the factor, which a window always holds.
+        (_, Some(nw), Some(nh), _) => (nw, nh),
         (_, Some(nw), ..) => (nw, (h * nw as f64 / w).round() as usize),
         (_, _, Some(nh), _) => ((w * nh as f64 / h).round() as usize, nh),
+        (Some(f), ..) => ((f * w).round() as usize, (f * h).round() as usize),
         (.., Some(m)) if w > h => (m, (h * m as f64 / w).round() as usize),
         (.., Some(m)) => ((w * m as f64 / h).round() as usize, m),
         _ => return Err(Error::param("resample", "factor, width or height required")),
@@ -1044,7 +1046,7 @@ mod tests {
                 img.meta.display_top_down = top_down;
                 img.meta.plan_float = true;
                 let mut e = Engine::new();
-                e.mask = Some(data.clone());
+                e.mask = Some(data.clone().into());
                 e.image = Some(img);
                 e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));
                 let (out, mask) = (e.image().unwrap(), e.mask.as_ref().unwrap_or_else(|| panic!("{line}: the mask is there")));
@@ -1381,7 +1383,7 @@ mod tests {
                     let mut img = Image::from_planar(w, h, 1, data).unwrap();
                     img.meta.display_top_down = top_down;
                     let mut e = Engine::new();
-                    e.mask = Some(img.data().to_vec());
+                    e.mask = Some(img.samples().clone());
                     e.image = Some(img);
                     e.selection = selection;
                     e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));

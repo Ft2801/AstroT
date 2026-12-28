@@ -56,6 +56,29 @@ pub(crate) fn applied_steps(doc: &crate::session::Document) -> Vec<String> {
     }
 }
 
+fn t_step(text: &'static str, step: usize) -> String {
+    crate::l10n::t(text).replace("%1", &step.to_string())
+}
+
+/// The name of the first state Undo reaches: the image as it was opened, or a later one when the
+/// oldest steps have left the history.
+fn first_state(doc: &crate::session::Document) -> String {
+    match doc.dropped {
+        0 => crate::l10n::t("[Initial State]").to_string(),
+        n => crate::l10n::t("[State after step %1]").replace("%1", &n.to_string()),
+    }
+}
+
+/// The states of an image that Undo and Redo reach, with the names the history gives them.
+pub(crate) fn state_names(doc: &crate::session::Document) -> Vec<(usize, String)> {
+    let mut out = vec![(doc.dropped, first_state(doc))];
+    let undone = doc.redo.iter().rev().map(|s| s.entry.clone().unwrap_or_else(|| s.label.clone()));
+    for entry in applied_steps(doc).into_iter().chain(undone) {
+        out.push((doc.dropped + out.len(), format!("{}. {}", out.len(), history_label(&entry).0)));
+    }
+    out
+}
+
 /// The seconds a task lasts before its end flashes the taskbar entry of a window in the background.
 const ATTENTION_AFTER: f64 = 10.0;
 
@@ -86,7 +109,7 @@ pub(crate) fn history_script(title: &str, entries: &[String]) -> String {
 /// The row of a history entry: the name of the tool in the language of the interface, and its
 /// settings one per line for the tooltip. The entry itself keeps the command and its parameters,
 /// which the function bundles run again.
-fn history_label(entry: &str) -> (String, Option<String>) {
+pub(crate) fn history_label(entry: &str) -> (String, Option<String>) {
     let (command, rest) = entry.split_once(' ').unwrap_or((entry, ""));
     let is_command = !command.is_empty() && command.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if is_command
@@ -426,6 +449,11 @@ pub enum Pending {
     SetHome(String),
     RunScriptFile(String),
     CombineRun(u64),
+    /// A step of the Narrowband Extraction window: `nb_spectra`, `nb_calibrate` or `nb_extract`.
+    NbExtract {
+        window: u64,
+        step: &'static str,
+    },
     /// The browser of the scripts hands a script to the Script Runner.
     OpenScriptInRunner {
         browser: u64,
@@ -442,6 +470,24 @@ pub enum Pending {
     },
     /// Restore the image of `doc` to the state `steps` undo operations earlier (the reference History
     /// panel: clicking an entry returns the image to that point of its pipeline).
+    /// The history of an image: open a step (from 1) with its settings, take one out, put back the
+    /// steps the last change replaced.
+    EditStep {
+        doc: u64,
+        step: usize,
+    },
+    RemoveStep {
+        doc: u64,
+        step: usize,
+    },
+    RestoreSteps {
+        doc: u64,
+    },
+    /// A state of the history (0 is the initial one) as a new image.
+    CopyStep {
+        doc: u64,
+        row: usize,
+    },
     JumpHistory {
         doc: u64,
         steps: usize,
@@ -590,6 +636,11 @@ pub struct AstroTApp {
     pub(crate) project_baseline: Option<(u64, bool)>,
     /// A step of the Project menu waiting for the project to be saved through Save As.
     pub(crate) project_after_save: Option<crate::workspace::ProjectStep>,
+    /// The project being saved or opened on the worker threads.
+    pub(crate) project_job: Option<crate::projectjob::ProjectJob>,
+    /// The question about the changes of the open project has been answered: the file chosen
+    /// next opens without asking again.
+    pub(crate) project_asked: bool,
     /// The row picked in the list of Delete Workspace Project.
     pub(crate) project_pick: usize,
     /// The project waiting for the folder of "Missing source images".
@@ -605,6 +656,10 @@ pub struct AstroTApp {
     pub(crate) continuum_job: Option<crate::continuumjob::ContinuumJob>,
     /// The frames and the background work of the Export Animation window.
     pub(crate) anim: crate::animexport::AnimRun,
+    /// The picture of the Export for the Web window.
+    pub(crate) web: crate::webexport::WebRun,
+    pub(crate) surface: crate::surfacemosaic::SurfaceRun,
+    pub(crate) corners: crate::aligncorners::CornerRun,
     /// When the engine or an export became busy, for the attention at the end of long work.
     busy_since: Option<f64>,
     /// The times the taskbar was asked to flash (read by the tests and the control channel).
@@ -658,15 +713,25 @@ pub struct AstroTApp {
     pub frame: u64,
     /// Rectangles of named widgets in the last frame (for the control channel: `ui.inspect`).
     pub widget_rects: BTreeMap<String, [f32; 4]>,
+    /// The tool window whose main button the Enter key presses in this frame.
+    pub(crate) enter_for: Option<u64>,
     /// Cache of the reference stats panel per document id (`m_statsCache` upstream).
     pub(crate) stats_cache: Option<(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)>,
     /// Set by the "Calculate Statistics" button; the panel computes next frame.
     pub(crate) pending_stats_calc: Option<()>,
     pub(crate) preview_cache: HashMap<u64, (String, std::sync::Arc<astrot_core::Image>)>,
-    /// The preview of a tool window at the full size of the frame, worked out on a thread of its
-    /// own once the values hold still: the key it was asked for and where it arrives.
+    /// The preview each tool window, and each channel dialog, is working out on a thread: the key
+    /// it was asked for and where it arrives.
+    pub(crate) preview_jobs: HashMap<u64, crate::mdi::PreviewJob>,
+    /// The key of the last preview of a tool window that could not be worked out: it is not tried
+    /// again until a value or the image changes.
+    pub(crate) failed_previews: HashMap<u64, String>,
+    /// Since when the preview of a tool window is being worked out.
+    pub(crate) preview_since: HashMap<u64, f64>,
     /// The full size preview of each channel dialog.
     pub(crate) sharp_channels: HashMap<u64, SharpChannels>,
+    /// The preview of a tool window at the full size of the frame, worked out on a thread of its
+    /// own once the values hold still: the key it was asked for and where it arrives.
     pub(crate) full_previews: HashMap<u64, (String, std::sync::mpsc::Receiver<Option<astrot_core::Image>>)>,
     /// The curve a stretch tool draws the whole frame through while its values move, per
     /// document: the tool, the key of its values and the curve of every channel on the 65536
@@ -758,6 +823,10 @@ pub struct AstroTApp {
     /// (oldest first) and the one recalled with the arrow keys.
     pub(crate) console_input: String,
     pub(crate) console_history: Vec<String>,
+    pub(crate) history_edit: Option<crate::historyedit::HistoryEdit>,
+    pub(crate) replay: Option<crate::historyedit::Replay>,
+    /// The change that waits for the answer about the steps after it.
+    pub(crate) history_ask: Option<(crate::historyedit::HistoryEdit, crate::historyedit::Again, bool)>,
     pub(crate) console_recall: Option<usize>,
     /// Script console runtime: the reference JavaScript script console
     /// (`ScriptConsoleWidget` port, running scripts on a worker thread).
@@ -867,6 +936,8 @@ impl AstroTApp {
             installer_on_exit: None,
             project_baseline: None,
             project_after_save: None,
+            project_job: None,
+            project_asked: false,
             project_pick: 0,
             project_relink: None,
             background_jobs: false,
@@ -874,6 +945,9 @@ impl AstroTApp {
             line_job: None,
             continuum_job: None,
             anim: Default::default(),
+            web: Default::default(),
+            surface: Default::default(),
+            corners: Default::default(),
             busy_since: None,
             attention_requests: 0,
             live_progress: None,
@@ -901,11 +975,15 @@ impl AstroTApp {
             pdf_count: 0,
             frame: 0,
             widget_rects: BTreeMap::new(),
+            enter_for: None,
             stats_cache: None,
             pending_stats_calc: None,
             preview_cache: HashMap::new(),
             sharp_channels: HashMap::new(),
             full_previews: HashMap::new(),
+            preview_jobs: HashMap::new(),
+            failed_previews: HashMap::new(),
+            preview_since: HashMap::new(),
             live_curves: HashMap::new(),
             proxy_cache: HashMap::new(),
             spike_stars: HashMap::new(),
@@ -944,6 +1022,9 @@ impl AstroTApp {
             header_filter: String::new(),
             console_input: String::new(),
             console_history: Vec::new(),
+            history_edit: None,
+            replay: None,
+            history_ask: None,
             console_recall: None,
             resize_drag: None,
             js_rt: crate::jsconsole::ScriptRuntime::new(),
@@ -1162,18 +1243,24 @@ impl AstroTApp {
                 let doc = job.job.doc;
                 // The window was closed while its tool ended: nothing of it is applied.
                 let result = if job.closed { Err(astrot_core::Error::Cancelled) } else { result };
+                if self.replay.is_some() {
+                    self.replay_done(job.job, result);
+                    return;
+                }
                 let result = self.session.finish_apply(job.job, result);
                 if result.is_ok() {
                     self.session.log(LogLevel::Info, format!("{} finished in {elapsed:.1} s", job.title));
                 }
+                let bump = self.session.log_bump;
                 if let Err(e) = self.tool_applied(job.window, doc, job.command, job.title, job.values, job.preview, job.next_ghs, result) {
-                    self.state.status = e;
+                    self.report_unless_told(bump, &e);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.job = None;
                 self.session.log(LogLevel::Error, "The tool stopped without a result.");
+                self.replay_lost();
             }
         }
     }
@@ -1268,18 +1355,10 @@ impl AstroTApp {
         let now = self.time;
         if let Some(splash) = &mut self.splash {
             if splash.update(now) {
-                // Splash has faded out completely. Maximize borderless first to avoid border zoom animation.
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                // The size it had before is the one the system gives back to a window that leaves
-                // the maximized state: the normal one, not the one of the splash.
                 let (monitor, splash_rect) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect));
-                let size = crate::splash::normal_size(monitor);
-                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(crate::splash::MIN_SIZE.into()));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                if let Some(r) = splash_rect {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.center() - size / 2.0));
+                for command in crate::splash::main_window(monitor, splash_rect, cfg!(all(unix, not(target_os = "macos")))) {
+                    ctx.send_viewport_cmd(command);
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             ctx.request_repaint();
             match splash.phase() {
@@ -1310,6 +1389,11 @@ impl AstroTApp {
         self.pump_line_job(&ctx);
         self.pump_continuum(&ctx);
         self.pump_anim(&ctx);
+        self.pump_project(&ctx);
+        self.pump_history();
+        self.pump_web(&ctx);
+        self.pump_surface(&ctx);
+        self.drop_corners(&ctx);
         self.tick_recovery(&ctx);
         self.attention_after_work(&ctx);
         self.pump_file_sheet(&ctx);
@@ -1397,6 +1481,7 @@ impl AstroTApp {
             self.state.right_tab = Some(RightTab::Search);
             self.search_focus = true;
         }
+        self.tool_keys(ctx);
         // Ctrl+W closes the active window the way its close button does: an image with unsaved
         // changes asks first, an image in use by a tool stays.
         if !typing
@@ -1404,6 +1489,44 @@ impl AstroTApp {
             && let Some(active) = self.state.active
         {
             self.request_close_window(active);
+        }
+    }
+
+    /// Enter presses the button that does the work of the active tool window; Esc closes the window,
+    /// or stops the tool while it runs. Neither is taken from a field, a button reached with Tab, a
+    /// list, a message or the help. The tools that keep what was drawn by hand stay open on Esc.
+    fn tool_keys(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        self.enter_for = None;
+        let Some(id) = self.state.active else { return };
+        let Some(WindowKind::Tool { command, .. }) = self.state.window(id).map(|w| &w.kind) else { return };
+        let help = egui::Id::unique(("subwin", id)).with("window-help-open");
+        let busy = ctx.egui_wants_keyboard_input()
+            || self.message_box.is_some()
+            || self.closing.contains_key(&id)
+            || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || ctx.data(|d| d.get_temp::<bool>(help).unwrap_or(false))
+            || ctx.input(|i| i.pointer.any_down());
+        if busy {
+            return;
+        }
+        let pressed = |key: Key| {
+            ctx.input(|i| {
+                i.events.iter().any(
+                    |e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. } if *k == key && modifiers.is_none()),
+                )
+            })
+        };
+        let running = self.job.as_ref().is_some_and(|j| j.window == id) || self.continuum_job.as_ref().is_some_and(|j| j.window == id);
+        if pressed(Key::Escape) {
+            if running {
+                self.stop_work();
+            } else if !matches!(command.as_str(), "correction_brush" | "annotate" | "create_mask") {
+                self.closing.entry(id).or_insert(self.time);
+            }
+        } else if pressed(Key::Enter) && !running {
+            self.enter_for = Some(id);
         }
     }
 
@@ -1427,6 +1550,7 @@ impl AstroTApp {
         let size = Vec2::splat(28.0);
         let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
         self.note_rect(&format!("toolbar.{icon}"), rect);
+        crate::qt::named(&resp, tip);
         let p = ui.painter();
         if checked {
             p.rect_filled(rect, CornerRadius::same(3), t.tab_checked);
@@ -1448,7 +1572,7 @@ impl AstroTApp {
         let resp = resp.on_hover_ui(|ui: &mut egui::Ui| {
             let base = crate::l10n::tr(lang, tip);
             if let Some(sc) = hint {
-                ui.label(format!("{base} ({sc})"));
+                ui.label(format!("{base} ({})", crate::l10n::keys(sc)));
             } else {
                 ui.label(base);
             }
@@ -1468,6 +1592,16 @@ impl AstroTApp {
         style.spacing.button_padding = Vec2::new(12.0, 3.0);
     }
 
+    /// An entry that opens a submenu starts its text where the other rows of the menu do.
+    pub(crate) fn submenu_style(ui: &mut egui::Ui) {
+        ui.spacing_mut().button_padding = Vec2::new(crate::qt::LIST_PAD, 4.0);
+        let w = &mut ui.visuals_mut().widgets;
+        for w in [&mut w.hovered, &mut w.active, &mut w.open] {
+            w.corner_radius = CornerRadius::same(crate::qt::RADIUS);
+            w.weak_bg_fill = PALETTE.menu_selected;
+        }
+    }
+
     /// A framed text button of the toolbar (Open, Save), the look of the menu buttons.
     fn text_tool_button(&mut self, ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
         Self::menu_button_style(ui);
@@ -1479,7 +1613,7 @@ impl AstroTApp {
         let r = r.on_hover_ui(|ui: &mut egui::Ui| {
             let base = crate::l10n::tr(lang, label);
             if let Some(sc) = hint {
-                ui.label(format!("{base} ({sc})"));
+                ui.label(format!("{base} ({})", crate::l10n::keys(sc)));
             } else {
                 ui.label(base);
             }
@@ -1536,8 +1670,9 @@ impl AstroTApp {
 
     pub(crate) fn menu_row(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+        crate::qt::named(&resp, text);
         if enabled && resp.hovered() {
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(3), PALETTE.menu_selected);
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(crate::qt::RADIUS), PALETTE.menu_selected);
         }
         let color = if enabled { PALETTE.text } else { PALETTE.panel_header_text };
         ui.painter().text(
@@ -1555,7 +1690,7 @@ impl AstroTApp {
         Self::menu_button_style(ui);
         let shown = self.tr("Open").to_string();
         let r = ui.menu_button(shown, |ui| {
-            let open = format!("{} (Ctrl+O)", self.tr("Open..."));
+            let open = format!("{} ({})", self.tr("Open..."), crate::l10n::keys("Ctrl+O"));
             let recent = self.tr("Recent Images").to_string();
             Self::menu_width(ui, &[&open, &recent], 30.0);
             if Self::menu_row(ui, &open, true).clicked() {
@@ -1580,6 +1715,7 @@ impl AstroTApp {
             .iter()
             .map(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone()))
             .collect();
+        Self::submenu_style(ui);
         let r = ui.menu_button(title, |ui| {
             let mut texts: Vec<&str> = names.iter().map(String::as_str).collect();
             texts.extend([empty.as_str(), clear.as_str()]);
@@ -1646,8 +1782,9 @@ impl AstroTApp {
         }
         let text = self.tr(label).to_string();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+        crate::qt::named(&resp, &text);
         if resp.hovered() {
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(3), PALETTE.menu_selected);
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(crate::qt::RADIUS), PALETTE.menu_selected);
         }
         ui.painter().text(
             rect.left_center() + egui::vec2(8.0, 0.0),
@@ -1695,7 +1832,7 @@ impl AstroTApp {
         let title = self.tr(if favorites { "Favorites" } else { "Recent Tools" });
         let empty = self.tr(if favorites { "Click the star of a tool to keep it here" } else { "No recent tools" });
         ui.scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            Self::submenu_style(ui);
             let r = ui.menu_button(title, |ui| {
                 let labels: Vec<&'static str> = items.iter().map(|m| m.path.rsplit('/').next().unwrap_or(m.path)).collect();
                 let mut texts: Vec<&str> = labels.iter().map(|l| self.tr(l)).collect();
@@ -1814,7 +1951,7 @@ impl AstroTApp {
                     let shown = self.tr(label);
                     // The text of a submenu starts where the text of the entries does (8 px).
                     ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+                        Self::submenu_style(ui);
                         ui.menu_button(shown, |ui| {
                             self.menu_contents(ui, &path);
                         });
@@ -2074,8 +2211,9 @@ impl AstroTApp {
             ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
             let button = egui::Button::new(label).min_size(size);
             let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                crate::qt::menu_fit(ui, &["RGB", "0.00"]);
                 for (v, l) in [(ChannelView::Rgb, "RGB"), (ChannelView::R, "R"), (ChannelView::G, "G"), (ChannelView::B, "B")] {
-                    if ui.selectable_label(self.state.display.channel_view == v, crate::l10n::t(l)).clicked() {
+                    if crate::qt::menu_item(ui, self.state.display.channel_view == v, crate::l10n::t(l)).clicked() {
                         self.state.display.channel_view = v;
                         ui.close();
                     }
@@ -2095,8 +2233,9 @@ impl AstroTApp {
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
             let r = ui.menu_button(label, |ui| {
+                crate::qt::menu_fit(ui, &["0.00"]);
                 for v in [0.10f32, 0.15, 0.20, 0.25, 0.30, 0.35] {
-                    if ui.selectable_label((self.state.display.target_median - v).abs() < 1e-7, format!("{v:.2}")).clicked() {
+                    if crate::qt::menu_item(ui, (self.state.display.target_median - v).abs() < 1e-7, format!("{v:.2}")).clicked() {
                         self.state.display.target_median = v;
                         self.state.display.mode = astrot_stretch::display::DisplayMode::AutoStretch;
                         self.state.display_mode_touched = true;
@@ -2163,8 +2302,11 @@ impl AstroTApp {
             let shows_lock = lock.is_some() && current == DisplayMode::AutoStretch;
             let button = egui::Button::new(crate::l10n::t(current.label())).min_size(egui::vec2(width, 0.0)).selected(shows_lock);
             let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                let mut texts: Vec<&str> = DisplayMode::ALL.iter().map(|(_, l)| crate::l10n::t(l)).collect();
+                texts.push(crate::l10n::t("Lock Auto Stretch"));
+                crate::qt::menu_fit(ui, &texts);
                 for (m, l) in DisplayMode::ALL {
-                    if ui.selectable_label(current == m, crate::l10n::t(l)).clicked() {
+                    if crate::qt::menu_item(ui, current == m, crate::l10n::t(l)).clicked() {
                         if self.state.display.mode != m {
                             self.session.log(LogLevel::Info, format!("Display Mode changed to: {l}"));
                         }
@@ -2176,7 +2318,10 @@ impl AstroTApp {
                 ui.separator();
                 let on = self.state.stretch_lock.is_some();
                 let r = ui
-                    .add_enabled(on || self.state.active_doc().is_some(), egui::Button::selectable(on, crate::l10n::t("Lock Auto Stretch")))
+                    .add_enabled_ui(on || self.state.active_doc().is_some(), |ui| {
+                        crate::qt::menu_item(ui, on, crate::l10n::t("Lock Auto Stretch"))
+                    })
+                    .inner
                     .on_hover_text(crate::l10n::t(
                         "Shows every image with the automatic stretch of the active one, so that their brightness can be compared",
                     ));
@@ -2214,67 +2359,62 @@ impl AstroTApp {
                 // The progress and the Stop button keep to the height of the bar.
                 ui.spacing_mut().interact_size.y = ui.available_height();
                 ui.spacing_mut().button_padding.y = 0.0;
-                ui.horizontal_centered(|ui| {
-                    // The reference: pixel readout on the left (`m_pixelInfoLabel`, Consolas), the
-                    // ResourceMonitorWidget on the right (color #999, 11 px monospace, 500 ms).
-                    if let Some((text, fraction)) = &self.live_progress {
-                        ui.add(egui::ProgressBar::new(*fraction).desired_width(320.0).text(format!(
-                            "{} {:.2}%",
-                            crate::l10n::t_dyn(text),
-                            fraction * 100.0
-                        )));
-                        ui.separator();
-                    }
-                    if self.engine_busy() {
-                        self.stop_button(ui, "status.stop");
-                        ui.separator();
-                    }
-                    if let Some(text) = self.image_info() {
-                        let font = FontId::monospace(crate::theme::TEXT);
-                        let r = ui
-                            .label(egui::RichText::new(text).font(font).color(t.pixel_info_text))
-                            .on_hover_text(self.tr("Size, channels and depth of the active image"));
-                        self.note_rect("status.image", r.rect);
-                        ui.separator();
-                    }
-                    let info = if self.state.pixel_info.is_empty() {
-                        crate::l10n::t_dyn(&self.state.status).into_owned()
-                    } else {
-                        self.state.pixel_info.clone()
-                    };
-                    ui.label(egui::RichText::new(info).font(FontId::monospace(crate::theme::TEXT)).color(t.pixel_info_text));
-                    // The update notice of the right of the status bar: the version of a release
-                    // that is waiting, or the package that is ready to install.
-                    if let Some(banner) = crate::updates_ui::update_banner(&self.update_state) {
-                        ui.separator();
-                        if ui
-                            .add(
-                                egui::Label::new(
-                                    egui::RichText::new(banner).font(egui::FontId::monospace(crate::theme::TEXT)).color(t.text_blue),
-                                )
-                                .sense(Sense::click()),
-                            )
-                            .on_hover_text(self.tr("Check for updates"))
-                            .clicked()
-                        {
-                            self.pending.push(Pending::Ui(crate::menus::UiAction::CheckForUpdates));
-                        }
-                    }
-                    // Keep the 500 ms upstream tick alive between frames.
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                    let stats = {
-                        let now = self.time;
-                        self.resmon.sample(now).to_string()
-                    };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(stats)
-                                .font(egui::FontId::monospace(crate::theme::TEXT))
-                                .color(egui::Color32::from_rgb(0x99, 0x99, 0x99)),
-                        );
+                // Keep the 500 ms upstream tick alive between frames.
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                let now = self.time;
+                let stats = self.resmon.sample(now).to_string();
+                // The monitor of the resources on the right has its room first (color #999, 500 ms);
+                // the progress and the pixel readout share what is left and never run under it.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.label(
+                        egui::RichText::new(stats)
+                            .font(egui::FontId::monospace(crate::theme::TEXT))
+                            .color(egui::Color32::from_rgb(0x99, 0x99, 0x99)),
+                    );
+                    self.note_rect("status.monitor", r.rect);
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        self.status_left(ui);
                     });
                 });
             });
+    }
+
+    fn status_left(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        if let Some((text, fraction)) = &self.live_progress {
+            ui.add(egui::ProgressBar::new(*fraction).desired_width(320.0).text(format!(
+                "{} {:.2}%",
+                crate::l10n::t_dyn(text),
+                fraction * 100.0
+            )));
+            ui.separator();
+        }
+        if self.engine_busy() {
+            self.stop_button(ui, "status.stop");
+            ui.separator();
+        }
+        if let Some(text) = self.image_info() {
+            let font = FontId::monospace(crate::theme::TEXT);
+            let r = ui
+                .label(egui::RichText::new(text).font(font).color(t.pixel_info_text))
+                .on_hover_text(self.tr("Size, channels and depth of the active image"));
+            self.note_rect("status.image", r.rect);
+            ui.separator();
+        }
+        // The update notice: the version of a release that is waiting, or the package that is
+        // ready to install.
+        if let Some(banner) = crate::updates_ui::update_banner(&self.update_state) {
+            let text = egui::RichText::new(banner).font(FontId::monospace(crate::theme::TEXT)).color(t.text_blue);
+            let r = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(self.tr("Check for updates"));
+            if r.clicked() {
+                self.pending.push(Pending::Ui(crate::menus::UiAction::CheckForUpdates));
+            }
+            ui.separator();
+        }
+        let info = egui::RichText::new(&self.state.pixel_info).font(FontId::monospace(crate::theme::TEXT)).color(t.pixel_info_text);
+        ui.add(egui::Label::new(info).truncate());
     }
 
     // ------------------------------------------------------------------ sidebars
@@ -2285,6 +2425,7 @@ impl AstroTApp {
         let t = PALETTE;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         self.note_rect(&format!("tab.{label}"), rect);
+        crate::qt::named(&resp, label);
         let p = ui.painter();
         if checked {
             p.rect_filled(rect, CornerRadius::ZERO, t.tab_checked);
@@ -2432,15 +2573,26 @@ impl AstroTApp {
 
     /// The 26 px bar at the top of a sidebar panel (`#202020`, bottom border `#1a1a1a`, margins
     /// 8 px) holding its checkbox or search box; the rest of the panel goes below it.
-    fn panel_top_bar(&mut self, ui: &mut egui::Ui, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+    fn panel_top_bar(&mut self, ui: &mut egui::Ui, rows: f32, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
         let t = PALETTE;
         let full = ui.max_rect();
-        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), 26.0));
+        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), 26.0 * rows));
         ui.painter().rect_filled(bar, CornerRadius::ZERO, t.panel_header_bg);
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, t.strip_border));
         ui.scope_builder(
-            egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| add(self, ui),
+            egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(8.0, if rows > 1.0 { 2.0 } else { 0.0 }))).layout(if rows > 1.0 {
+                egui::Layout::top_down(egui::Align::Min)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Center)
+            }),
+            |ui| {
+                if rows > 1.0 {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal_wrapped(|ui| add(self, ui));
+                } else {
+                    add(self, ui);
+                }
+            },
         );
         ui.advance_cursor_after_rect(bar);
     }
@@ -2574,7 +2726,7 @@ impl AstroTApp {
         let t = PALETTE;
         // The reference SidebarWidget top bar of the Console panel: the "Auto-open console on log"
         // checkbox (persisted in QSettings `Console/autoOpen`, default on).
-        self.panel_top_bar(ui, |app, ui| {
+        self.panel_top_bar(ui, 1.0, |app, ui| {
             let mut auto_open = app.settings.console_auto_open;
             let text = egui::RichText::new(app.tr("Auto-open console on log")).size(crate::theme::TEXT).color(t.status_text);
             if ui.checkbox(&mut auto_open, text).changed() {
@@ -2622,18 +2774,19 @@ impl AstroTApp {
         // The QTextEdit context menu: copy the text, clear the console.
         let resp = console_menu.unwrap_or_else(|| resp.interact(Sense::click()));
         resp.context_menu(|ui| {
-            if ui.button(self.tr("Copy")).clicked() {
+            crate::qt::menu_fit(ui, &[self.tr("Copy"), self.tr("Clear"), self.tr("Open Log Folder")]);
+            if crate::qt::menu_item(ui, false, self.tr("Copy")).clicked() {
                 // The lines as the console shows them, in the language of the interface.
                 let text: String = self.session.log.iter().map(|l| format!("[{}] {}\n", l.stamp, crate::l10n::t_dyn(&l.text))).collect();
                 ui.ctx().copy_text(text);
                 ui.close();
             }
-            if ui.button(self.tr("Clear")).clicked() {
+            if crate::qt::menu_item(ui, false, self.tr("Clear")).clicked() {
                 self.pending.push(Pending::ClearConsole);
                 ui.close();
             }
             ui.separator();
-            if ui.button(self.tr("Open Log Folder")).clicked() {
+            if crate::qt::menu_item(ui, false, self.tr("Open Log Folder")).clicked() {
                 self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
                 ui.close();
             }
@@ -2873,7 +3026,8 @@ impl AstroTApp {
                 .response;
             let text = copy(&rows, &self.header_selected);
             table.interact(Sense::click()).context_menu(|ui| {
-                if ui.button(self.tr("Copy Selected")).clicked() {
+                crate::qt::menu_fit(ui, &[self.tr("Copy Selected")]);
+                if crate::qt::menu_item(ui, false, self.tr("Copy Selected")).clicked() {
                     if !text.is_empty() {
                         ui.ctx().copy_text(text.clone());
                     }
@@ -2904,55 +3058,166 @@ impl AstroTApp {
         let Some(doc) = self.session.doc(id) else { return };
         let applied = applied_steps(doc);
         let any = applied.iter().any(|h| crate::bundles::step_of_history(h).is_some());
-        self.panel_top_bar(ui, |app, ui| {
+        let stepped = !doc.undo.is_empty();
+        let mut compare: Option<(usize, Option<usize>)> = None;
+        let mut ask: Option<Pending> = None;
+        let restorable = doc.replaced.is_some();
+        let (row, undone) = (doc.undo.len(), doc.redo.len());
+        // What the step chosen in the list allows: change its settings, take it out.
+        let (edit, remove) = if self.engine_busy() || self.replay.is_some() {
+            let wait = self.tr("Wait for the end of the operation in progress.").to_string();
+            (Some(wait.clone()), Some(wait))
+        } else if row == 0 {
+            let choose = self.tr("Choose a step in the list first.").to_string();
+            (Some(choose.clone()), Some(choose))
+        } else {
+            (crate::historyedit::uneditable(&self.session, doc, row), crate::historyedit::blocked(&self.session, doc, row))
+        };
+        let font = FontId::proportional(crate::theme::TEXT);
+        let width: f32 = ["Save as Script...", "Compare...", "Apply to a Folder..."]
+            .iter()
+            .map(|b| {
+                let text = ui.painter().layout_no_wrap(self.tr(b).to_string(), font.clone(), Color32::WHITE);
+                text.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+            })
+            .sum();
+        let rows = if width + 16.0 > ui.max_rect().width() { 2.0 } else { 1.0 };
+        self.panel_top_bar(ui, rows, |app, ui| {
             let text = egui::RichText::new(app.tr("Save as Script...")).size(crate::theme::TEXT);
             let r = ui
                 .add_enabled(any, egui::Button::new(text))
                 .on_hover_text(app.tr("Saves the steps of the history as a JavaScript file: the Script Console runs it on another image"));
+            let r = r.on_disabled_hover_text(app.tr("The history has no step with its settings yet."));
             app.note_rect("history.save_script", r.rect);
             if r.clicked() {
                 app.save_history_script(id);
             }
+            let text = egui::RichText::new(app.tr("Compare...")).size(crate::theme::TEXT);
+            let r = ui.add_enabled(stepped || undone > 0, egui::Button::new(text)).on_hover_text(
+                app.tr("Shows the image before its last step beside the image of now; with an earlier step chosen in the list, that state beside the last one"),
+            );
+            let r = r.on_disabled_hover_text(app.tr("The history has no steps yet."));
+            app.note_rect("history.compare", r.rect);
+            if r.clicked() {
+                let now = app.session.doc(id).map_or(0, |d| d.current_step());
+                compare = Some(if undone > 0 { (now, Some(now + undone)) } else { (now.saturating_sub(1), None) });
+            }
+            let text = egui::RichText::new(app.tr("Apply to a Folder...")).size(crate::theme::TEXT);
+            let r = ui
+                .add_enabled(any, egui::Button::new(text))
+                .on_hover_text(app.tr("Opens Batch Processing with these steps: they run on every image of a folder"));
+            let r = r.on_disabled_hover_text(app.tr("The history has no step with its settings yet."));
+            app.note_rect("history.batch", r.rect);
+            if r.clicked() {
+                app.open_batch(Some(id));
+            }
         });
+        if row + undone > 0 {
+            // the same left edge as the buttons above
+            let left = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 2, bottom: 4 });
+            left.show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let change = "Opens the tool of the step chosen in the list, with the values it had. When you press Apply, a question asks what to do with the steps after it";
+                    let remove_tip = "Takes the step chosen in the list out of the image and makes the ones after it again, with the settings they had";
+                    let copy = "Opens a copy of the image as it was at the step chosen in the list, to try something else. This image keeps its history";
+                    let items = [
+                        ("Change the Settings...", "edit", &edit, change, Pending::EditStep { doc: id, step: row }),
+                        ("Remove this Step", "remove", &remove, remove_tip, Pending::RemoveStep { doc: id, step: row }),
+                        ("New Image from this State", "copy", &None, copy, Pending::CopyStep { doc: id, row }),
+                    ];
+                    for (label, name, why, tip, action) in items {
+                        let r = ui.add_enabled(why.is_none(), egui::Button::new(self.tr(label)));
+                        self.note_rect(&format!("history.{name}"), r.rect);
+                        let r = match why {
+                            Some(why) => r.on_disabled_hover_text(why),
+                            None => r.on_hover_text(self.tr(tip)),
+                        };
+                        if r.clicked() {
+                            ask = Some(action);
+                        }
+                    }
+                })
+            });
+        }
+        if let Some(e) = self.history_edit.filter(|e| e.doc == id) {
+            ui.add(
+                egui::Label::new(t_step("Step %1 is open in its window: Apply changes it and asks about the ones after it.", e.step))
+                    .wrap(),
+            );
+        } else if restorable {
+            let r = ui
+                .button(self.tr("Undo the Change of the History"))
+                .on_hover_text(self.tr("Puts back the steps as they were before the last change of the history"));
+            self.note_rect("history.restore", r.rect);
+            if r.clicked() {
+                ask = Some(Pending::RestoreSteps { doc: id });
+            }
+        }
+        if self.session.doc(id).is_some_and(crate::session::history_full) {
+            let text = egui::RichText::new(self.tr("There is no more room for the history: the next step removes the oldest one."));
+            let note = |ui: &mut egui::Ui| {
+                // the panel clips what passes its edge
+                ui.set_max_width((ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()) - 8.0).max(100.0));
+                ui.add(egui::Label::new(text.color(t.log_warning)).wrap())
+            };
+            let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 2)).show(ui, note).inner.on_hover_text(
+                self.tr("The steps of large images go to temporary files on the disk when the memory is full, and the disk has no room for them: at least 10 GB always stay free. Free some space, or save a copy of the image to keep this state."),
+            );
+            self.note_rect("history.full", r.rect);
+        }
         let Some(doc) = self.session.doc(id) else { return };
         // Row index of the current state: 0 = initial state, 1..=undo = applied operations.
         let current = doc.undo.len();
-        let redoable: Vec<String> = doc.redo.iter().rev().map(|s| s.label.clone()).collect();
+        let redoable: Vec<String> = doc.redo.iter().rev().map(|s| s.entry.clone().unwrap_or_else(|| s.label.clone())).collect();
+        let mut rects = Vec::new();
+        // the rows start and end where the buttons above do
+        let list = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0));
         egui::ScrollArea::vertical().id_salt("history.list").auto_shrink([false, false]).show(ui, |ui| {
-            let mut draw_row = |ui: &mut egui::Ui, index: usize, text: &str| {
-                // QListWidget `setAlternatingRowColors(true)`.
-                if index % 2 == 1 {
-                    let r = ui.available_rect_before_wrap();
-                    let pad = 2.0 * ui.spacing().button_padding.y;
-                    let row_h = (ui.text_style_height(&egui::TextStyle::Body) + pad).max(ui.spacing().interact_size.y);
-                    let stripe = Rect::from_min_size(r.min, Vec2::new(r.width(), row_h));
-                    ui.painter().rect_filled(stripe, CornerRadius::ZERO, t.alt_row);
-                }
-                let is_current = index == current;
-                let (shown, details) = history_label(text);
-                let label = egui::RichText::new(shown).font(FontId::proportional(crate::theme::TEXT)).color(t.console_text);
-                let label = if is_current { label.strong() } else { label };
-                let resp = ui.selectable_label(is_current, label);
-                let resp = match details {
-                    Some(d) => resp.on_hover_text(d),
-                    None => resp,
-                };
-                if resp.clicked() {
-                    if index < current {
-                        self.pending.push(Pending::JumpHistory { doc: id, steps: current - index });
-                    } else if index > current {
-                        self.pending.push(Pending::RedoHistory { doc: id, steps: index - current });
+            list.show(ui, |ui| {
+                ui.set_width(ui.available_width().min(ui.clip_rect().right() - ui.cursor().left() - 8.0).max(60.0));
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let mut draw_row = |ui: &mut egui::Ui, index: usize, text: &str| {
+                    // QListWidget `setAlternatingRowColors(true)`.
+                    if index % 2 == 1 {
+                        let r = ui.available_rect_before_wrap();
+                        let text_h = ui.fonts_mut(|f| f.row_height(&FontId::proportional(crate::theme::TEXT)));
+                        let stripe = Rect::from_min_size(r.min, Vec2::new(r.width(), (text_h + 6.0).max(crate::qt::ROW_H)));
+                        ui.painter().rect_filled(stripe, CornerRadius::same(crate::qt::RADIUS), t.alt_row);
                     }
+                    let is_current = index == current;
+                    let (shown, details) = history_label(text);
+                    let label = egui::RichText::new(shown).font(FontId::proportional(crate::theme::TEXT)).color(t.console_text);
+                    let label = if is_current { label.strong() } else { label };
+                    let resp = crate::qt::list_row(ui, is_current, label);
+                    let resp = match details {
+                        Some(tip) => resp.on_hover_text(tip),
+                        None => resp,
+                    };
+                    rects.push(resp.rect);
+                    if resp.clicked() {
+                        if index < current {
+                            self.pending.push(Pending::JumpHistory { doc: id, steps: current - index });
+                        } else if index > current {
+                            self.pending.push(Pending::RedoHistory { doc: id, steps: index - current });
+                        }
+                    }
+                };
+                draw_row(ui, 0, &first_state(doc));
+                for (i, h) in applied.iter().enumerate() {
+                    draw_row(ui, i + 1, h);
                 }
-            };
-            draw_row(ui, 0, "[Initial State]");
-            for (i, h) in applied.iter().enumerate() {
-                draw_row(ui, i + 1, h);
-            }
-            for (j, h) in redoable.iter().enumerate() {
-                draw_row(ui, current + 1 + j, h);
-            }
+                for (j, h) in redoable.iter().enumerate() {
+                    draw_row(ui, current + 1 + j, h);
+                }
+            })
         });
+        for (i, r) in rects.into_iter().enumerate() {
+            self.note_rect(&format!("history.step.{i}"), r);
+        }
+        self.pending.extend(ask);
+        if let Some((step, with)) = compare {
+            self.open_compare_step(id, step, with);
+        }
     }
 
     /// The Save dialog for the history of the image `doc` as a script; without dialogs (the
@@ -2982,7 +3247,7 @@ impl AstroTApp {
     }
 
     fn write_history_script(&mut self, path: &str, text: &str) {
-        match std::fs::write(path, text) {
+        match astrot_core::atomic::save(path, text) {
             Ok(()) => self.session.log(LogLevel::Info, format!("History saved as a script: {path}")),
             Err(e) => self.session.log(LogLevel::Error, format!("Cannot save the script {path}: {e}")),
         }
@@ -3011,11 +3276,16 @@ impl AstroTApp {
     /// Planet Stacking, Live Stacking).
     pub(crate) fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>) {
         let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        let is_project = |p: &&std::path::PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("astrotproj"));
+        if let Some(project) = files.iter().find(is_project) {
+            self.open_file(&project.to_string_lossy());
+            return;
+        }
         let images: Vec<std::path::PathBuf> = files.into_iter().filter(|p| crate::loader::accepts(p)).collect();
         if !images.is_empty() {
             self.loader.start(images);
         }
-        let Some(folder) = folders.into_iter().next() else { return };
+        let Some(folder) = folders.first() else { return };
         let target = self.state.windows.iter().rev().find(|w| {
             !w.shaded
                 && matches!(
@@ -3025,16 +3295,22 @@ impl AstroTApp {
                         | WindowKind::Preprocessing(_)
                         | WindowKind::PlanetStacking(_)
                         | WindowKind::LiveStack(_)
+                        | WindowKind::Nights(_)
                 )
         });
         let Some(window) = target.map(|w| w.id) else {
             self.session.log(
                 LogLevel::Info,
-                "Drop a folder of frames on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window.",
+                "Drop a folder of frames on the Stacking, Multi-Night Stacking, Calibration, Registration, Planet Stacking or Live Stacking window.",
             );
             return;
         };
         let path = folder.to_string_lossy().into_owned();
+        if matches!(self.state.window(window).map(|w| &w.kind), Some(WindowKind::Nights(_))) {
+            folders.iter().for_each(|f| self.add_nights(window, &f.to_string_lossy()));
+            self.state.activate(window);
+            return;
+        }
         self.set_frames_folder(window, path);
         self.state.activate(window);
     }
@@ -3075,7 +3351,7 @@ impl AstroTApp {
     /// `#333` rounded hover, a click restores and activates the view.
     fn previews_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
-        self.panel_top_bar(ui, |app, ui| {
+        self.panel_top_bar(ui, 1.0, |app, ui| {
             let mut hide_min = app.settings.hide_minimized_views;
             let text = egui::RichText::new(app.tr("Hide minimized views")).size(crate::theme::TEXT).color(t.status_text);
             // A narrow panel cuts the text, the pointer shows it whole.
@@ -3104,6 +3380,7 @@ impl AstroTApp {
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0 + thumb_h + 3.0 + 18.0 + 4.0), Sense::click());
                 self.note_rect(&format!("previews.{id}"), rect);
+                crate::qt::named(&resp, &title);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0x33, 0x33, 0x33));
                 }
@@ -3138,7 +3415,7 @@ impl AstroTApp {
     /// left-aligned button per row (padding 6/10, `#ccc`, `#3a3a3a` bottom line, `#444` hover).
     fn search_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
-        self.panel_top_bar(ui, |app, ui| {
+        self.panel_top_bar(ui, 1.0, |app, ui| {
             let hint = app.tr("Search functions...").to_string();
             let edit = egui::TextEdit::singleline(&mut app.state.search)
                 .hint_text(hint)
@@ -3423,14 +3700,12 @@ impl AstroTApp {
                         .truncate()
                         .show_ui(ui, |ui| {
                             for f in &scripts {
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        egui::RichText::new(crate::l10n::t(f))
-                                            .size(crate::theme::TEXT)
-                                            .color(egui::Color32::from_gray(0xcc)),
-                                    )
-                                    .clicked()
+                                if crate::qt::menu_item(
+                                    ui,
+                                    false,
+                                    egui::RichText::new(crate::l10n::t(f)).size(crate::theme::TEXT).color(egui::Color32::from_gray(0xcc)),
+                                )
+                                .clicked()
                                 {
                                     picked = Some(f.clone());
                                 }
@@ -3457,14 +3732,14 @@ impl AstroTApp {
                         .truncate()
                         .show_ui(ui, |ui| {
                             for (i, (name, _)) in crate::jsconsole_data::TEMPLATES.iter().enumerate() {
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        egui::RichText::new(crate::l10n::t(name))
-                                            .size(crate::theme::TEXT)
-                                            .color(egui::Color32::from_gray(0xcc)),
-                                    )
-                                    .clicked()
+                                if crate::qt::menu_item(
+                                    ui,
+                                    false,
+                                    egui::RichText::new(crate::l10n::t(name))
+                                        .size(crate::theme::TEXT)
+                                        .color(egui::Color32::from_gray(0xcc)),
+                                )
+                                .clicked()
                                 {
                                     template_pick = Some(i);
                                 }
@@ -3654,7 +3929,11 @@ impl AstroTApp {
             ui.label(egui::RichText::new(self.tr("AstroT Scripting API Reference")).size(crate::theme::TEXT).strong().color(heading));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(self.tr("Search:")).size(crate::theme::TEXT));
-                let r = ui.add(egui::TextEdit::singleline(&mut self.js_api_filter).desired_width(ui.available_width()));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.js_api_filter)
+                        .hint_text(crate::examples::shown("getPixel"))
+                        .desired_width(ui.available_width()),
+                );
                 self.note_rect("js.api.search", r.rect);
             });
         });
@@ -3991,7 +4270,7 @@ impl AstroTApp {
     fn js_load_named_script(&mut self, name: &str) {
         let path = self.js_scripts_dir_cache.as_ref().map(|(d, _)| d.join(name));
         let text = match path.as_ref().filter(|p| p.is_file()) {
-            Some(p) => std::fs::read_to_string(p).map(|t| (t, p.display().to_string())).map_err(|e| {
+            Some(p) => astrot_core::textfile::read(p).map(|t| (t, p.display().to_string())).map_err(|e| {
                 format!(
                     "{}
 {e}",
@@ -4216,6 +4495,15 @@ impl AstroTApp {
         if canon == "rgbcomp" {
             return Ok(self.open_combine());
         }
+        // These two have a window of their own.
+        if matches!(canon.as_str(), "batch_process" | "export_web" | "surface_mosaic") {
+            let own = match canon.as_str() {
+                "export_web" => self.open_web_export(),
+                "surface_mosaic" => self.open_surface(),
+                _ => self.open_batch(None),
+            };
+            return Ok(own);
+        }
         // the two-file form of the fit is for the scripts: its window works on the active image
         // and the blink runs the frames of a folder too
         let needs = (spec.needs_image && canon != "blink_comparator") || canon == "linear_fit";
@@ -4300,13 +4588,16 @@ impl AstroTApp {
             self.state.activate(existing);
             return Ok(existing);
         }
+        for (key, doc) in crate::tstar_dialogs::opening_pair(&canon, &self.pixel_math_refs()) {
+            values[key] = serde_json::json!(doc);
+        }
         let title = crate::dialogs::tool_title(&canon);
         // a title that already names the tool does not get the word twice
         let line = if title.ends_with("Tool") { format!("Opening {title}...") } else { format!("Opening {title} Tool...") };
         self.session.log(LogLevel::Action, line);
         let size = crate::dialogs::tool_size(&canon, spec_params.len());
-        // The dialogs of the reference whose Preview box starts checked.
-        let preview = matches!(canon.as_str(), "ghs" | "clahe") || crate::tstar_dialogs::layout_for(&canon).is_some_and(|l| l.preview);
+        // The preview is on in every window that has its box.
+        let preview = crate::tstar_dialogs::layout_for(&canon).map_or_else(|| crate::mdi::previewable(&canon), |l| l.preview);
         let id = self.state.add_window(title, WindowKind::Tool { command: canon, target, values, preview }, size);
         // `MainWindow::centerToolWindow`: a tool window opens in the centre of the workspace,
         // clamped so it remains reachable on compact screens.
@@ -4410,6 +4701,12 @@ impl AstroTApp {
         }
         if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::AnimExport(_))) {
             self.anim.cancel();
+        }
+        if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::WebExport(_))) {
+            self.web = Default::default();
+        }
+        if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::SurfaceMosaic(_))) {
+            self.surface = Default::default();
         }
         self.lookups.retain(|(window, _)| *window != id);
     }
@@ -4593,6 +4890,7 @@ impl AstroTApp {
             }
             UiAction::Undo => {
                 let d = need_doc()?;
+                self.no_project_job()?;
                 let label = self.session.undo(d).map_err(|e| e.to_string())?;
                 self.session.log(LogLevel::Info, format!("Undo: {label}"));
                 self.after_geometry_change(d);
@@ -4600,6 +4898,7 @@ impl AstroTApp {
             }
             UiAction::Redo => {
                 let d = need_doc()?;
+                self.no_project_job()?;
                 let label = self.session.redo(d).map_err(|e| e.to_string())?;
                 self.session.log(LogLevel::Info, format!("Redo: {label}"));
                 self.after_geometry_change(d);
@@ -4695,6 +4994,18 @@ impl AstroTApp {
             }
             UiAction::ExportAnimation => {
                 self.open_anim_export();
+                Ok(())
+            }
+            UiAction::ExportWeb => {
+                self.open_web_export();
+                Ok(())
+            }
+            UiAction::MultiNight => {
+                self.open_nights();
+                Ok(())
+            }
+            UiAction::BatchProcessing => {
+                self.open_batch(None);
                 Ok(())
             }
             UiAction::LiveStacking => {
@@ -5115,7 +5426,7 @@ impl AstroTApp {
         let png = snapshot.to_png()?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
         let path = self.session.engine.cwd.join(format!("AstroT-Snapshot-{stamp}.png"));
-        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        astrot_core::atomic::save(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
         self.session.log(LogLevel::Success, format!("Display snapshot saved to {}", path.display()));
         Ok(())
     }
@@ -5184,10 +5495,25 @@ impl AstroTApp {
                 self.pending.push(p);
                 continue;
             }
-            let r = self.run_one(p);
-            if let Err(e) = r {
-                self.state.status = e;
+            let bump = self.session.log_bump;
+            if let Err(e) = self.run_one(p) {
+                self.report_unless_told(bump, &e);
             }
+        }
+    }
+
+    /// Writes an error in the console, and opens it.
+    pub(crate) fn report_error(&mut self, e: &str) {
+        self.session.log(LogLevel::Error, crate::dialogs::plain_error(e));
+        self.show_console_temporarily(2.0);
+    }
+
+    /// The same for an error the operation has not told in the console since `bump`.
+    fn report_unless_told(&mut self, bump: u64, e: &str) {
+        let told = self.session.log_bump != bump
+            && self.session.log.last().is_some_and(|l| matches!(l.level, LogLevel::Error | LogLevel::Warning));
+        if !told {
+            self.report_error(e);
         }
     }
 
@@ -5223,6 +5549,10 @@ impl AstroTApp {
             Pending::OpenTool(c) => self.open_tool(&c).map(|_| ()),
             Pending::Run(c) => self.run_on_active(&c, &Value::Object(Default::default())),
             Pending::ApplyTool(id) => self.apply_tool_reported(id),
+            Pending::NbExtract { window, step } => {
+                self.nbextract_step(window, step);
+                Ok(())
+            }
             Pending::ResetTool(id) => {
                 self.reset_tool(id);
                 Ok(())
@@ -5287,7 +5617,12 @@ impl AstroTApp {
                 }
                 Ok(())
             }
+            Pending::EditStep { doc, step } => self.edit_step(doc, step),
+            Pending::RemoveStep { doc, step } => self.remove_step(doc, step, self.background_jobs),
+            Pending::RestoreSteps { doc } => self.restore_steps(doc),
+            Pending::CopyStep { doc, row } => self.copy_step(doc, row),
             Pending::JumpHistory { doc, steps } => {
+                self.no_project_job()?;
                 for _ in 0..steps {
                     match self.session.undo(doc) {
                         Ok(_) => {}
@@ -5298,6 +5633,7 @@ impl AstroTApp {
                 Ok(())
             }
             Pending::RedoHistory { doc, steps } => {
+                self.no_project_job()?;
                 for _ in 0..steps {
                     match self.session.redo(doc) {
                         Ok(_) => {}
@@ -5341,12 +5677,16 @@ impl AstroTApp {
                             .and_then(|s| s.params.iter().find(|p| p.key == key).and_then(|p| crate::dialogs::file_role(&c, p)))
                     });
                 let folder = key.ends_with("_dir") || role == Some(crate::dialogs::FileRole::Folder);
-                let many = key.ends_with("_files");
+                let many = key.ends_with("_files") || key.starts_with("list:");
                 let for_prep = key.starts_with("prep_");
                 let key_saves = key == "solar_preset_save";
                 self.state.pick_target = Some((window, key));
                 if many {
-                    let title = if for_prep { "Select Frames" } else { "Select RAW Files" };
+                    let title = if for_prep || self.state.pick_target.as_ref().is_some_and(|t| t.1.starts_with("list:")) {
+                        "Select Frames"
+                    } else {
+                        "Select RAW Files"
+                    };
                     self.browse(BrowserMode::PickMany, title, dir, String::new());
                 } else if folder {
                     self.browse(BrowserMode::PickDir, "Select Folder", dir, String::new());
@@ -5378,8 +5718,20 @@ impl AstroTApp {
                     self.close_window(browser);
                     return Ok(());
                 }
+                // A row of several files: every picked file goes after the ones already there.
+                if let Some(field) = key.strip_prefix("list:") {
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::Tool { command, values, .. } = &mut w.kind
+                    {
+                        let separator = if command == "supernova_scan" { "," } else { "\n" };
+                        let held = values.get(field).and_then(Value::as_str).unwrap_or("").trim_end().to_string();
+                        values[field] = Value::from(if held.is_empty() { path } else { format!("{held}{separator}{path}") });
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
                 if key == "script_runner_load" {
-                    match std::fs::read_to_string(&path) {
+                    match astrot_core::textfile::read(&path) {
                         Ok(text) => {
                             if let Some(w) = self.state.window_mut(window)
                                 && let WindowKind::ScriptRunner(f) = &mut w.kind
@@ -5473,6 +5825,15 @@ impl AstroTApp {
                     self.close_window(browser);
                     return Ok(());
                 }
+                if key == "planet_dark" || key == "planet_flat" {
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::PlanetStacking(f) = &mut w.kind
+                    {
+                        if key == "planet_dark" { f.dark = path } else { f.flat = path }
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
                 if key == "reg_output_dir" || key == "reg_external" {
                     if let Some(w) = self.state.window_mut(window)
                         && let WindowKind::Registration(f) = &mut w.kind
@@ -5522,7 +5883,7 @@ impl AstroTApp {
         let session = &self.session;
         let open = |doc: &u64| session.doc(*doc).is_some();
         let tools = self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Tool { .. }));
-        if self.full_frame.as_ref().is_some_and(|(d, _, _)| !open(d) || !tools) {
+        if self.full_frame.as_ref().is_some_and(|(d, r, _)| !tools || session.doc(*d).is_none_or(|s| s.revision != *r)) {
             self.full_frame = None;
         }
         if self.hist_cache.as_ref().is_some_and(|(d, _, _)| !open(d)) {
@@ -5546,6 +5907,9 @@ impl AstroTApp {
             self.aux_textures.remove(&id);
             self.preview_cache.remove(&id);
             self.full_previews.remove(&id);
+            self.preview_jobs.remove(&id);
+            self.failed_previews.remove(&id);
+            self.preview_since.remove(&id);
             self.pending_textures.remove(&id);
             self.preview_debounce.remove(&id);
             self.brush.remove(&id);
@@ -5620,6 +5984,9 @@ impl AstroTApp {
         self.min_dims.remove(&id);
         self.preview_cache.remove(&id);
         self.full_previews.remove(&id);
+        self.preview_jobs.remove(&id);
+        self.failed_previews.remove(&id);
+        self.preview_since.remove(&id);
         self.pending_textures.remove(&id);
         self.preview_debounce.remove(&id);
         if let Some(doc) = doc
@@ -5847,6 +6214,7 @@ impl AstroTApp {
                             "filePath": d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
                             "objectName": d.image.meta.get_str("OBJECT").unwrap_or_default(),
                             "channels": d.image.channels(),
+                            "header": d.image.meta,
                         })
                         .to_string();
                         respond(R::Pixels(
@@ -6168,7 +6536,7 @@ impl AstroTApp {
     }
 
     fn run_script_file(&mut self, path: &str) -> Result<(), String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let text = astrot_core::textfile::read(path).map_err(|e| format!("{path}: {e}"))?;
         self.session.log(LogLevel::Action, format!("Running script: {path}"));
         if self.background_jobs {
             let lines = crate::linejobs::script_lines(&text).map_err(|e| e.to_string())?;
@@ -6765,10 +7133,10 @@ mod tests {
         let source = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
         let mut app = AstroTApp::new().without_splash();
         let doc = app.session.add_image("clahe_menu_test.fit", source.clone(), None);
-        let mask: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 { 0.0 } else { 1.0 }).collect();
+        let mask: astrot_core::Samples = (0..w * h).map(|i| if i % w < w / 2 { 0.0 } else { 1.0 }).collect();
         app.session.docs.iter_mut().find(|d| d.id == doc).unwrap().mask = Some(mask);
         // A stale mask from another view must not override the target document's own mask.
-        app.session.engine.mask = Some(vec![0.0; w * h]);
+        app.session.engine.mask = Some(vec![0.0; w * h].into());
         app.show_doc(doc);
         let item = menus::find("Process/Filters & Enhancement/CLAHE").expect("the CLAHE action is reachable from the menu");
         app.invoke_menu(item).expect("the menu opens the CLAHE tool");
@@ -7326,7 +7694,7 @@ mod tests {
         let _doc_b = app.session.add_image("second.fit", astrot_core::Image::filled(2, 2, 3, 0.8).unwrap(), None);
         app.show_doc(doc_a);
         // The registry holds the mask created on the active image (the "Save Mask" flow).
-        app.session.engine.masks.insert("stars".to_string(), (vec![1.0; 16], 4, 4));
+        app.session.engine.masks.insert("stars".to_string(), (vec![1.0; 16].into(), 4, 4));
         let rows = app.apply_mask_entries(Some(doc_a));
         let (saved_display, _, _) = rows.iter().find(|(_, k, v)| k == "stars" && !*v).expect("[Saved] row of the registry mask").clone();
         assert!(saved_display.starts_with("[Saved]"), "{saved_display}");

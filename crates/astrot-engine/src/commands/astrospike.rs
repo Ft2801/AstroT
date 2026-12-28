@@ -67,7 +67,7 @@ pub(crate) fn luminance_fits(img: &Image) -> (Vec<(f32, f32, astrot_register::Ps
     grey.meta = img.meta.clone();
     grey.meta.plan_float = true;
     grey.meta.remove("BAYERPAT");
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = astrot_core::host::cores();
     let k = f as f32;
     let fits = super::stars::findstar_fits(&grey, Some(0), &astrot_register::FinderParams::default(), threads);
     (fits.into_iter().map(|(x, y, s)| ((x + 0.5) * k - 0.5, (y + 0.5) * k - 0.5, s)).collect(), f)

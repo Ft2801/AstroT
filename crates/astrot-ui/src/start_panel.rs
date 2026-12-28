@@ -15,9 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
+
 //! "What would you like to do?": the ways in of the workspace, eight framed buttons in its
 //! top right corner. A right click on one puts another function in its place.
 
@@ -56,10 +56,13 @@ const CHOICES: &[Choice] = &[
     c("calibration", "Calibration", "Stacking", Action::Ui(UiAction::Preprocessing)),
     c("registration", "Registration", "Stacking", Action::Ui(UiAction::Registration)),
     c("stacking", "Stacking", "Stacking", Action::Ui(UiAction::Stacking)),
+    c("nights", "Multi-Night Stacking", "Stacking", Action::Ui(UiAction::MultiNight)),
     c("live_stacking", "Live Stacking", "Stacking", Action::Ui(UiAction::LiveStacking)),
     c("planet_stacking", "Planet Stacking", "Stacking", Action::Ui(UiAction::PlanetStacking)),
+    c("surface_mosaic", "Lunar & Solar Mosaic", "Utilities", Action::Tool("surface_mosaic")),
     c("mosaic", "WCS Mosaic Builder", "Utilities", Action::Tool("wcs_mosaic_builder")),
     c("animation", "Export Animation", "Utilities", Action::Ui(UiAction::ExportAnimation)),
+    c("batch", "Batch Processing", "Utilities", Action::Ui(UiAction::BatchProcessing)),
     c("headers", "Batch Modify FITS Headers", "Utilities", Action::Tool("header_batch")),
     c("rename", "Batch Rename FITS Files", "Utilities", Action::Tool("batch_rename")),
     c("astrobin", "AstroBin Exporter", "Utilities", Action::Tool("astrobin_export")),
@@ -176,7 +179,7 @@ impl AstroTApp {
         texts.push(reset);
         Self::menu_width(ui, &texts, 30.0);
         // The names of the groups start where the text of a row does.
-        ui.spacing_mut().button_padding.x = 8.0;
+        Self::submenu_style(ui);
         for (group, name) in GROUPS.iter().zip(groups) {
             let list: Vec<&Choice> = CHOICES.iter().filter(|c| c.group == *group).collect();
             let r = ui.menu_button(name, |ui| {

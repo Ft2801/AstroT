@@ -1108,33 +1108,6 @@ pub fn fft2<T: Real>(data: &mut [Cx<T>], w: usize, h: usize, fwd: bool) {
     by_columns(data, w, h, |_, line| col.exec(line, fc, fwd));
 }
 
-/// `numpy.fft.fft2` / `ifft2` of a complex64 plane. Going forward the factor is the integer
-/// `1` and numpy picks the double precision loop: every axis is transformed in double
-/// precision and rounded to single. Going back the factor is a float32 `1 / n` and the single
-/// precision loop runs.
-pub fn numpy_fft2(data: &mut [C32], w: usize, h: usize, fwd: bool) {
-    if !fwd {
-        // `fct = reciprocal(n, dtype=float32)` on each axis
-        let row = PocketC::<f32>::new(w);
-        let col = PocketC::<f32>::new(h);
-        let (fr, fc) = (1.0f32 / w as f32, 1.0f32 / h as f32);
-        crate::parx::chunks_mut_enum(data, w, |_, line| row.exec(line, fr, false));
-        by_columns(data, w, h, |_, line| col.exec(line, fc, false));
-        return;
-    }
-    let row = PocketC::<f64>::new(w);
-    let col = PocketC::<f64>::new(h);
-    let wide = |line: &mut [C32], plan: &PocketC<f64>| {
-        let mut d: Vec<C64> = line.iter().map(|v| C64::new(f64::from(v.r), f64::from(v.i))).collect();
-        plan.exec(&mut d, 1.0, true);
-        for (a, b) in line.iter_mut().zip(&d) {
-            *a = C32::new(b.r as f32, b.i as f32);
-        }
-    };
-    crate::parx::chunks_mut_enum(data, w, |_, line| wide(line, &row));
-    by_columns(data, w, h, |_, line| wide(line, &col));
-}
-
 /// Runs `f` on every column of a plane of `h` rows of `w` samples.
 fn by_columns<T: Real>(data: &mut [Cx<T>], w: usize, h: usize, f: impl Fn(usize, &mut [Cx<T>]) + Sync + Send) {
     let mut t = vec![Cx::<T>::default(); w * h];

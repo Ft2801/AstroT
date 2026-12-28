@@ -15,10 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original work of AstroT, written in 2026. The geometry of the
-// body is the one the derotation of the processing engine already implements
-// (`astrot_ops::derotate`, itself a reimplementation of the documented behaviour
-// of the engine), reused here instead of written twice.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Derotation of a planetary or lunar disc inside the stacking stage.

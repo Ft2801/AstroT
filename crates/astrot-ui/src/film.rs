@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The frames of a folder run like a film in the Blink Comparator, to find the ones a cloud, a
 //! plane or the wind has spoiled. All are drawn with the stretch of the first one, so a change of

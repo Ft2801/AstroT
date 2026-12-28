@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The images and the projects opened last, newest first, for the Open and Project menus of
 //! the toolbar. They live in `recent.json` beside the settings, apart from them: the Settings
@@ -62,7 +64,7 @@ impl Recent {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, text);
+            let _ = astrot_core::atomic::save(path, text);
         }
     }
 
@@ -83,6 +85,11 @@ impl Recent {
 
     pub(crate) fn add_project(&mut self, path: &Path) {
         Self::push(&mut self.projects, &astrot_core::paths::native(path));
+        self.save();
+    }
+
+    pub(crate) fn forget_project(&mut self, path: &str) {
+        self.projects.retain(|p| !std::path::Path::new(p).eq(Path::new(path)));
         self.save();
     }
 

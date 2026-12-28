@@ -133,7 +133,9 @@ pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
     if p.is_file() {
         return Ok(p);
     }
-    for ext in [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"] {
+    for ext in
+        [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "ppm", "pgm", "pnm"]
+    {
         let cand = e.resolve(&format!("{name}.{ext}"));
         if cand.is_file() {
             return Ok(cand);
@@ -439,8 +441,6 @@ fn exec_savebmp(e: &mut Engine, p: &Value) -> Result<Outcome> {
 struct JpgParams {
     path: String,
     quality: u8,
-    /// extra words (ignored for savejpg? but we validate)
-    raw_quality: Option<String>,
 }
 
 fn parse_savejpg(args: &[String]) -> Result<Value> {
@@ -458,7 +458,7 @@ fn parse_savejpg(args: &[String]) -> Result<Value> {
     } else {
         100
     };
-    ser(&JpgParams { path, quality, raw_quality: None })
+    ser(&JpgParams { path, quality })
 }
 
 fn exec_savejpg(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -555,14 +555,16 @@ fn exec_savejxl(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
-    let bytes = astrot_io::export::jxl_bytes(&img, pp.quality, pp.effort, false, !img.meta.display_top_down)?;
+    let bytes =
+        astrot_io::export::jxl_bytes(&super::icc::in_srgb(&img), pp.quality, pp.effort, false, pp.force_8bit, !img.meta.display_top_down)?;
     astrot_io::export::write_bytes(&path, &bytes)?;
     let size = bytes.len();
     drop(bytes);
     Ok(Outcome {
         messages: vec![format!(
-            "Saving image: {} (JPEG XL, quality {}, effort {}, {} bytes, {}x{})",
+            "Saving image: {} (JPEG XL, {} bits, quality {}, effort {}, {} bytes, {}x{})",
             path.display(),
+            if pp.force_8bit { 8 } else { 16 },
             pp.quality,
             pp.effort,
             size,
@@ -894,11 +896,12 @@ fn parse_setcpu(args: &[String]) -> Result<Value> {
 
 fn exec_setcpu(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: CpuParams = de(p)?;
-    let max = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u64;
+    let max = astrot_core::host::all_cores() as u64;
     if pp.threads == 0 || pp.threads > max {
         return Err(Error::param("number", format!("Number of logical processors MUST be greater than 0 and lower or equal to {max}.")));
     }
     e.threads = Some(pp.threads as usize);
+    astrot_core::host::limit_cores(e.threads);
     Ok(Outcome::msg(format!("Using {} logical processor(s).", pp.threads)))
 }
 
@@ -921,7 +924,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "load",
             &[],
             "load filename[.ext]",
-            "Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, JXL, camera RAW)",
+            "Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, NetPBM, JXL, camera RAW)",
             &[Engine, Application, Toolkit],
             false,
             parse_load,

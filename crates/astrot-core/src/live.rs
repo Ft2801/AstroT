@@ -20,6 +20,7 @@
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
 // licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
 // in 2026.
+// -----------------------------------------------------------------------------
 
 //! The live log of the reference's console (`log_message`, `set_progress_bar_data`):
 //! when a front end installs a sink, the lines of a command are printed while it runs, those of

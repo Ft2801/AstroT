@@ -16,10 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
-#
+
 # Build FFTW 3.3.11 in single precision for the Linux and macOS packages, into deps/fftw/<triple>.
 #
 #   packaging/scripts/build_fftw.sh <rust target triple>
@@ -70,7 +69,7 @@ mkdir -p "$CACHE"
 TARBALL="${CACHE}/fftw-${VERSION}.tar.gz"
 if [ ! -f "$TARBALL" ] || [ "$(sha256_of "$TARBALL")" != "$SHA256" ]; then
     echo "downloading ${URL}"
-    curl --fail --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 30 --max-time 300 --retry 3 --output "${TARBALL}.download" "$URL"
+    curl --fail --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 30 --max-time 300 --retry 8 --retry-all-errors --retry-delay 10 --output "${TARBALL}.download" "$URL"
     mv "${TARBALL}.download" "$TARBALL"
 fi
 got="$(sha256_of "$TARBALL")"

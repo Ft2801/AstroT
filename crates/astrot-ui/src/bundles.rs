@@ -108,7 +108,7 @@ fn save_bundles(bundles: &[FunctionBundle]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(bundles).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())
+    astrot_core::atomic::save(&path, text).map_err(|e| e.to_string())
 }
 
 /// A history entry of a document (`"command {params}"`) as a step.
@@ -249,7 +249,7 @@ impl AstroTApp {
                     ui.label(egui::RichText::new(crate::l10n::t("(none)")).color(egui::Color32::from_gray(140)));
                 }
                 for (i, n) in names.iter().enumerate() {
-                    if ui.selectable_label(selected == Some(i), crate::l10n::t(n)).clicked() {
+                    if crate::qt::list_row(ui, selected == Some(i), crate::l10n::t(n)).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -315,13 +315,8 @@ impl AstroTApp {
                                         let step = &mut f.bundles[bi].steps[si];
                                         qt::check(ui, &mut step.enabled, "");
                                         let label = step.label();
-                                        if ui
-                                            .selectable_label(
-                                                f.step == Some(si),
-                                                egui::RichText::new(label).monospace().size(crate::theme::TEXT),
-                                            )
-                                            .clicked()
-                                        {
+                                        let label = egui::RichText::new(label).monospace().size(crate::theme::TEXT);
+                                        if crate::qt::list_row(ui, f.step == Some(si), label).clicked() {
                                             f.step = Some(si);
                                         }
                                     });
@@ -358,7 +353,11 @@ impl AstroTApp {
                     if let Some(s) = f.step.filter(|s| *s < f.bundles[bi].steps.len()) {
                         qt::row(ui, |ui| {
                             qt::label(ui, "Note:");
-                            ui.add_sized([ui.available_width(), qt::ROW_H], egui::TextEdit::singleline(&mut f.bundles[bi].steps[s].note));
+                            ui.add_sized(
+                                [ui.available_width(), qt::ROW_H],
+                                egui::TextEdit::singleline(&mut f.bundles[bi].steps[s].note)
+                                    .hint_text(crate::l10n::t("What this step is for")),
+                            );
                         });
                     }
                     qt::row(ui, |ui| {
@@ -396,7 +395,7 @@ impl AstroTApp {
                                     .selected_text(crate::l10n::t("Add a step from the history of the active image"))
                                     .show_ui(ui, |ui| {
                                         for (v, l) in &options {
-                                            if ui.selectable_label(false, crate::l10n::t(l)).clicked() {
+                                            if crate::qt::menu_item(ui, false, crate::l10n::t(l)).clicked() {
                                                 cur = v.clone();
                                             }
                                         }

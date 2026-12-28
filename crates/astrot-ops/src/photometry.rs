@@ -267,22 +267,20 @@ pub struct ZeroPoint {
     pub sem: Option<f64>,
     /// How many pairs entered the clip, before the rejection.
     pub used: usize,
-    /// The instrumental magnitudes `-2.5 log10(flux)` of the pairs, in the order they were made.
-    pub inst: Vec<f64>,
     /// Whether the clip kept each pair.
     pub kept: Vec<bool>,
 }
 
 /// The summary of a clipped set of zero points, as `summarize` of the reference.
-fn summarize(clipped: &[f64], used: usize, inst: Vec<f64>, kept: Vec<bool>) -> ZeroPoint {
+fn summarize(clipped: &[f64], used: usize, kept: Vec<bool>) -> ZeroPoint {
     if clipped.is_empty() {
-        return ZeroPoint { zp: None, n: 0, std: None, sem: None, used, inst, kept };
+        return ZeroPoint { zp: None, n: 0, std: None, sem: None, used, kept };
     }
     let med = median(clipped);
     let sd = std_dev(clipped);
     let n = clipped.len();
     let sem = if n > 1 && sd.is_finite() { Some(sd / (n as f64).sqrt()) } else { None };
-    ZeroPoint { zp: Some(med), n, std: Some(sd), sem, used, inst, kept }
+    ZeroPoint { zp: Some(med), n, std: Some(sd), sem, used, kept }
 }
 
 /// `_compute_zero_points_mono`: the zero point of a monochrome frame from the stars of a
@@ -294,7 +292,6 @@ pub fn compute_zero_points_mono(sources: &[Source], mags: &[Option<f64>], plane:
     let (r_ap, r_in, r_out) = per_star_radii(&sources[..n]);
     let flux = aperture_photometry_mono(plane, w, h, &xs, &ys, &r_ap, &r_in, &r_out);
     let mut zps = Vec::new();
-    let mut inst = Vec::new();
     let mut used = 0usize;
     for i in 0..n {
         let f = flux[i];
@@ -306,11 +303,10 @@ pub fn compute_zero_points_mono(sources: &[Source], mags: &[Option<f64>], plane:
             continue;
         }
         zps.push(mag + 2.5 * f.log10());
-        inst.push(-2.5 * f.log10());
         used += 1;
     }
     let (kept, mask) = sigma_clip(&zps, clip_sigma, 3);
-    summarize(&kept, used, inst, mask)
+    summarize(&kept, used, mask)
 }
 
 /// `_compute_zero_points`: one zero point per channel of a colour frame, the red one on R
@@ -329,7 +325,6 @@ pub fn compute_zero_points_rgb(
     let (r_ap, r_in, r_out) = per_star_radii(&sources[..n]);
     let flux = aperture_photometry_rgb(planes, w, h, &xs, &ys, &r_ap, &r_in, &r_out);
     let mut zps: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut inst: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut used = 0usize;
     for i in 0..n {
         let f = flux[i];
@@ -342,19 +337,18 @@ pub fn compute_zero_points_rgb(
                 && mag.is_finite()
             {
                 zps[c].push(mag + 2.5 * f[c].log10());
-                inst[c].push(-2.5 * f[c].log10());
             }
         }
         used += 1;
     }
     let mut out = [
-        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, inst: Vec::new(), kept: Vec::new() },
-        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, inst: Vec::new(), kept: Vec::new() },
-        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, inst: Vec::new(), kept: Vec::new() },
+        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, kept: Vec::new() },
+        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, kept: Vec::new() },
+        ZeroPoint { zp: None, n: 0, std: None, sem: None, used: 0, kept: Vec::new() },
     ];
     for c in 0..3 {
         let (kept, mask) = sigma_clip(&zps[c], clip_sigma, 3);
-        out[c] = summarize(&kept, used, std::mem::take(&mut inst[c]), mask);
+        out[c] = summarize(&kept, used, mask);
     }
     out
 }
@@ -576,7 +570,6 @@ mod tests {
         assert!((value - 20.0).abs() < 0.05, "{value}");
         assert!(zp.std.expect("a deviation") < 0.2);
         assert!(zp.sem.expect("a standard error") < 0.1);
-        assert_eq!(zp.inst.len(), 5);
     }
 
     #[test]

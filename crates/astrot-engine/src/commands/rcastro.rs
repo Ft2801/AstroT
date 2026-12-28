@@ -102,7 +102,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Result<Self> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("astrot-rcastro-{tag}-{}-{nanos}", std::process::id()));
+        let path = astrot_core::scratch::folder().join(format!("astrot-rcastro-{tag}-{}-{nanos}", std::process::id()));
         let path =
             if path.exists() { path } else { std::fs::create_dir_all(&path).map(|_| path.clone()).map_err(|e| Error::io(&path, e))? };
         Ok(Self(path.canonicalize().unwrap_or(path)))
@@ -884,7 +884,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // For a mono source the RGB result was already re-mixed to mono above, so the two
         // interleaved buffers line up one to one either way.
         let star_inter = compute_stars(&original_inter, &out_data, unscreen);
-        let star_img = Image::from_interleaved(w, h, oc, &star_inter)?;
+        let star_img = e.image()?.with_data(w, h, oc, Image::from_interleaved(w, h, oc, &star_inter)?.into_data())?;
         e.extra_views.push(("_stars".into(), star_img));
         data["stars"] = json!(true);
     }

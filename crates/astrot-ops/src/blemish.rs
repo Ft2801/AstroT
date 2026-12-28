@@ -369,7 +369,7 @@ fn blast_segment(
     let half_ns = ((ns as f64 - 1.0) * 0.5) as f32;
     let srel: Vec<f32> = (0..ns).map(|k| k as f32 - half_ns).collect();
     let offs32 = [t_thick, 2.0 * t_thick, 3.0 * t_thick, -t_thick, -2.0 * t_thick, -3.0 * t_thick].map(|v| v as f32);
-    let per_column: Vec<[f32; 3]> = crate::parx::collect_range(nt, |c| {
+    let per_column: Vec<[f32; 3]> = crate::parx::task_range(nt, |c| {
         let tc = t_lo32 + c as f32;
         let (cx, cy) = (p0x32 + tc * ux32, p0y32 + tc * uy32);
         let mx: Vec<f32> = srel.iter().map(|s| cx + s * nx32).collect();

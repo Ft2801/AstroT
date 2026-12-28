@@ -29,7 +29,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-rust-version.workspace = true
 
 [dependencies]
 astrot-par.workspace = true
@@ -38,15 +37,14 @@ astrot-core.workspace = true
 astrot-fits.workspace = true
 astrot-xisf.workspace = true
 chrono.workspace = true
-tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 flate2.workspace = true
-zip = { version = "2.4", default-features = false, features = ["deflate"] }
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 png = "0.17"
 rawloader = "0.37.2"
 webp = "0.3"
-image = { version = "0.25", default-features = false, features = ["bmp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "pnm"] }
 gif = "0.13"
-jxl-encoder = "0.1"
+jxl-encoder = { version = "0.1", features = ["parallel"] }
 # The SIMD crates the JPEG XL encoder pulls in (through its butteraugli quality loop) are held at
 # the release that builds on every target: the later 0.9 releases break the ARM builds (Apple
 # Silicon, Linux aarch64), and an exact requirement keeps `cargo update` from moving to them.

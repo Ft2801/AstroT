@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The rotation of the Planet Derotation window from the times of two frames: the planet turns

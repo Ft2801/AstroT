@@ -186,7 +186,7 @@ fn exec_reloadscripts(e: &mut Engine, _v: &Value) -> Result<Outcome> {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let title = std::fs::read_to_string(&path)
+            let title = astrot_core::textfile::read(&path)
                 .ok()
                 .and_then(|text| {
                     text.lines()

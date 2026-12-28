@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """ONNX accelerator selection and an explicit, whole-operation CPU retry.
 
 A provider being present is not proof that its nodes execute on a physical GPU.

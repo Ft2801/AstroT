@@ -48,9 +48,10 @@ declare the dependency; the complete transitive graph is in the next section.
 | archmage | 0.9.15 | MIT OR Apache-2.0 | astrot-io |
 | archmage-macros | 0.9.15 | MIT OR Apache-2.0 | astrot-io |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | astrot-app, astrot-engine, astrot-ui, astrot-xisf |
+| block2 | 0.6.2 | MIT | astrot-app |
 | boa_engine | 0.22.0 | Unlicense OR MIT | astrot-ui |
 | cc | 1.8.0 | MIT OR Apache-2.0 | astrot-lcmsff |
-| chrono | 0.4.45 | MIT OR Apache-2.0 | astrot-core, astrot-engine, astrot-io, astrot-ui |
+| chrono | 0.4.46 | MIT OR Apache-2.0 | astrot-core, astrot-engine, astrot-io, astrot-ui |
 | eframe | 0.37.0 | MIT OR Apache-2.0 | astrot-app |
 | egui | 0.37.0 | MIT OR Apache-2.0 | astrot-ui |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 | astrot-fits, astrot-io, astrot-xisf |
@@ -58,35 +59,41 @@ declare the dependency; the complete transitive graph is in the next section.
 | gif | 0.13.3 | MIT OR Apache-2.0 | astrot-io |
 | hayro | 0.8.0 | Apache-2.0 OR MIT | astrot-ui |
 | hcompress | 0.4.1 | MIT | astrot-fits |
+| image | 0.25.10 | MIT OR Apache-2.0 | astrot-io |
 | jxl-encoder | 0.1.4 | AGPL-3.0-only OR LicenseRef-Imazen-Commercial | astrot-io |
-| lcms2 | 6.2.0 | MIT | astrot-color |
-| lcms2-sys | 4.0.7 | MIT | astrot-lcmsff |
+| jxl-oxide | 0.12.6 | MIT OR Apache-2.0 | astrot-io |
+| lcms2 | 6.3.0 | MIT | astrot-color, astrot-engine |
+| lcms2-sys | 4.2.0 | MIT | astrot-lcmsff |
 | libc | 0.2.190 | MIT OR Apache-2.0 | astrot-cli |
 | libloading | 0.8.9 | ISC | astrot-fftw |
 | libm | 0.2.16 | MIT | astrot-cv, astrot-engine, astrot-ops, astrot-stretch |
-| lz4_flex | 0.11.6 | MIT | astrot-xisf |
+| lz4_flex | 0.11.7 | MIT | astrot-xisf |
 | magetypes | 0.9.15 | MIT OR Apache-2.0 | astrot-io |
 | multiversion | 0.9.2 | MIT OR Apache-2.0 | astrot-cv, astrot-par, astrot-register |
+| objc2 | 0.6.5 | MIT | astrot-app |
+| objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | astrot-app |
+| objc2-foundation | 0.3.2 | MIT | astrot-app |
 | png | 0.17.16 | MIT OR Apache-2.0 | astrot-io, astrot-ui |
 | quick-xml | 0.37.5 | MIT | astrot-xisf |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | astrot-app |
 | rawloader | 0.37.2 | LGPL-2.1 | astrot-io |
-| rayon | 1.12.0 | MIT OR Apache-2.0 | astrot-background, astrot-calib, astrot-color, astrot-cv, astrot-demosaic, astrot-engine, astrot-filters, astrot-fits, astrot-io, astrot-ops, astrot-par, astrot-register, astrot-seq, astrot-stack, astrot-stats, astrot-stretch, astrot-ui |
-| regex | 1.13.1 | MIT OR Apache-2.0 | astrot-engine |
+| rayon | 1.12.0 | MIT OR Apache-2.0 | astrot-background, astrot-calib, astrot-color, astrot-core, astrot-cv, astrot-demosaic, astrot-engine, astrot-filters, astrot-fits, astrot-io, astrot-ops, astrot-par, astrot-register, astrot-seq, astrot-stack, astrot-stats, astrot-stretch, astrot-ui |
+| regex | 1.13.2 | MIT OR Apache-2.0 | astrot-engine |
 | resvg | 0.49.0 | Apache-2.0 OR MIT | astrot-ui |
 | rfd | 0.17.2 | MIT | astrot-app, astrot-ui |
-| ruzstd | 0.8.2 | MIT | astrot-xisf |
+| rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | astrot-core |
+| ruzstd | 0.8.3 | MIT | astrot-xisf |
 | safe_arch | 0.9.3 | Zlib OR Apache-2.0 OR MIT | astrot-demosaic |
-| serde | 1.0.229 | MIT OR Apache-2.0 | astrot-color, astrot-core, astrot-engine, astrot-ops, astrot-stats, astrot-stretch, astrot-ui |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | astrot-app, astrot-cli, astrot-engine, astrot-net, astrot-ui |
+| serde | 1.0.230 | MIT OR Apache-2.0 | astrot-color, astrot-core, astrot-engine, astrot-ops, astrot-stats, astrot-stretch, astrot-ui |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | astrot-app, astrot-cli, astrot-engine, astrot-net, astrot-ops, astrot-ui |
 | sys-locale | 0.3.2 | MIT OR Apache-2.0 | astrot-ui |
 | sysinfo | 0.36.1 | MIT | astrot-core |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | astrot-core |
 | tiff | 0.11.3 | MIT | astrot-io |
 | ureq | 2.12.1 | MIT OR Apache-2.0 | astrot-net |
-| webp | 0.3.1 | MIT OR Apache-2.0 | astrot-io |
+| webp | 0.3.1 | MIT OR Apache-2.0 | astrot-engine, astrot-io |
+| winit | 0.30.13 | Apache-2.0 | astrot-app |
 | winresource | 0.1.34 | MIT | astrot-app, astrot-cli |
-| zip | 2.6.1 | MIT | astrot-io |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | astrot-io |
 
 `jxl-encoder` is offered by its author under AGPL-3.0-only (with an alternative commercial
@@ -96,48 +103,47 @@ distribution per section 13 of both licenses.
 ## 2. License inventory
 
 Every package in the pinned dependency graph, including the workspace crates, grouped by its
-declared SPDX expression as reported by `cargo metadata --locked` (names alphabetical; 557 locked
+declared SPDX expression as reported by `cargo metadata --locked` (names alphabetical; 606 locked
 packages total; a name that occurs at more than one locked version is suffixed with `@version`;
 build-specific packages for targets other than the host may or may not be linked into a given
 binary):
 
 - **(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0** (1): epaint_default_fonts
-- **(MIT OR Apache-2.0) AND Unicode-3.0** (1): unicode-ident
+- **(MIT OR Apache-2.0) AND Unicode-3.0** (2): unicode-ident, unicode-properties
 - **0BSD OR MIT OR Apache-2.0** (1): adler2
 - **AGPL-3.0-only OR LicenseRef-Imazen-Commercial** (2): jxl-encoder, jxl-encoder-simd
-- **Apache-2.0** (12): calendrical_calculations, codespan-reporting, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, unicode-general-category, winit, zopfli
+- **Apache-2.0** (15): ab_glyph, ab_glyph_rasterizer, accesskit_winit, calendrical_calculations, codespan-reporting, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, owned_ttf_parser, unicode-general-category, winit
 - **Apache-2.0 AND ISC** (1): ring
 - **Apache-2.0 AND MIT** (1): dpi
 - **Apache-2.0 OR BSL-1.0** (1): ryu-js
 - **Apache-2.0 OR GPL-2.0-only** (1): self_cell
 - **Apache-2.0 OR ISC OR MIT** (1): rustls
-- **Apache-2.0 OR MIT** (54): async-channel, atomic-waker, autocfg, bit-set, bit-vec, color, concurrent-queue, equivalent, event-listener, event-listener-strategy, fastrand, fearless_simd@0.4.1, fearless_simd@0.7.0, fearless_simd@1.2.0, futures-lite, glifo@0.3.0, glifo@0.4.0, hayro, hayro-ccitt, hayro-cmap, hayro-interpret, hayro-jbig2, hayro-jpeg2000, hayro-postscript, hayro-syntax, idna_adapter, indexmap, kurbo, linebender_resource_handle, nohash-hasher, ntapi, parking, peniko, pin-project, pin-project-internal, pin-project-lite, polling, portable-atomic, portable-atomic-util, resvg, rustc-hash@2.1.3, simd_cesu8, simplecss, svgtypes, usvg, utf16_iter, utf8_iter, uuid, vello_common@0.2.0, vello_common@0.3.0, vello_cpu@0.2.0, vello_cpu@0.3.0, write16, zeroize
-- **Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT** (7): linux-raw-sys@0.12.1, linux-raw-sys@0.4.15, rustix@0.38.44, rustix@1.1.5, wasi, wasip2, wit-bindgen
+- **Apache-2.0 OR MIT** (65): async-channel, async-executor, async-io, async-lock, async-process, async-signal, async-task, atomic-waker, atspi, atspi-common, atspi-proxies, autocfg, bit-set, bit-vec, blocking, color, concurrent-queue, equivalent, event-listener, event-listener-strategy, fastrand, fearless_simd@0.4.1, fearless_simd@0.7.0, fearless_simd@1.2.0, futures-lite, glifo@0.3.0, glifo@0.4.0, hayro, hayro-ccitt, hayro-cmap, hayro-interpret, hayro-jbig2, hayro-jpeg2000, hayro-postscript, hayro-syntax, idna_adapter, indexmap, kurbo, linebender_resource_handle, nohash-hasher, ntapi, parking, peniko, pin-project, pin-project-internal, pin-project-lite, polling, portable-atomic, portable-atomic-util, resvg, rustc-hash@2.1.5, simd_cesu8, simplecss, svgtypes, usvg, utf16_iter, utf8_iter, utf_types, uuid, vello_common@0.2.0, vello_common@0.3.0, vello_cpu@0.2.0, vello_cpu@0.3.0, write16, zeroize
+- **Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT** (5): linux-raw-sys@0.12.1, linux-raw-sys@0.4.15, rustix@0.38.44, rustix@1.1.5, wasi
 - **Apache-2.0/MIT** (2): pollster, rustc-hash@1.1.0
 - **BSD-2-Clause** (1): arrayref
 - **BSD-2-Clause OR Apache-2.0 OR MIT** (2): zerocopy, zerocopy-derive
-- **BSD-3-Clause** (6): alloc-no-stdlib, alloc-stdlib, butteraugli, subtle, tiny-skia, tiny-skia-path
-- **BSD-3-Clause OR Apache-2.0** (3): moxcms, pic-scale, pxfm
+- **BSD-3-Clause** (8): alloc-no-stdlib, alloc-stdlib, butteraugli, subtle, tiny-skia-path@0.11.4, tiny-skia-path@0.12.0, tiny-skia@0.11.4, tiny-skia@0.12.0
+- **BSD-3-Clause OR Apache-2.0** (4): moxcms, pic-scale, pxfm@0.1.30, pxfm@0.2.4
 - **BSD-3-Clause OR MIT OR Apache-2.0** (2): num_enum, num_enum_derive
 - **BSD-3-Clause/MIT** (1): brotli-decompressor
 - **BSL-1.0** (2): clipboard-win, error-code
 - **CC0-1.0 OR Apache-2.0** (1): imgref
 - **CC0-1.0 OR MIT-0 OR Apache-2.0** (1): dunce
-- **CDLA-Permissive-2.0** (2): webpki-roots@0.26.11, webpki-roots@1.0.10
+- **CDLA-Permissive-2.0** (2): webpki-roots@0.26.11, webpki-roots@1.0.12
 - **GPL-3.0-only** (1): astrot-stretch
 - **GPL-3.0-or-later** (26): astrot-app, astrot-background, astrot-calib, astrot-cli, astrot-color, astrot-core, astrot-cv, astrot-demosaic, astrot-engine, astrot-expr, astrot-fftw, astrot-filters, astrot-fits, astrot-gsl, astrot-io, astrot-lcmsff, astrot-net, astrot-ops, astrot-par, astrot-register, astrot-seq, astrot-stack, astrot-stats, astrot-ui, astrot-xisf, xtask
 - **ISC** (3): libloading, rustls-webpki, untrusted
 - **LGPL-2.1** (1): rawloader
-- **MIT** (108): aligned-vec, android-properties, block2@0.5.1, block2@0.6.2, bytes, calloop-wayland-source@0.3.0, calloop-wayland-source@0.4.1, calloop@0.13.0, calloop@0.14.4, cfg_aliases, color_quant, combine, core_maths, cow-utils, crunchy, dashmap, dispatch, dlib, equator, equator-macro, fax, float-cmp, glutin-winit, harfrust, hcompress, imagesize, lcms2, lcms2-sys, libm, libredox, libwebp-sys, lz4_flex, nom, objc-sys, objc2-app-kit@0.2.2, objc2-cloud-kit, objc2-contacts, objc2-core-data, objc2-core-image, objc2-core-location, objc2-encode, objc2-foundation@0.2.2, objc2-foundation@0.3.2, objc2-link-presentation, objc2-metal, objc2-quartz-core, objc2-symbols, objc2-ui-kit@0.2.2, objc2-uniform-type-identifiers, objc2-user-notifications, objc2@0.5.3, objc2@0.6.5, orbclient, os_pipe, phf@0.13.1, phf@0.14.0, phf_generator@0.13.1, phf_generator@0.14.0, phf_macros@0.13.1, phf_macros@0.14.0, phf_shared@0.13.1, phf_shared@0.14.0, pico-args, quick-xml@0.37.5, quick-xml@0.41.0, redox_syscall@0.4.1, redox_syscall@0.5.18, redox_syscall@0.9.4, rfd, rgb, ruzstd, simd-adler32, slab, smithay-client-toolkit@0.19.2, smithay-client-toolkit@0.20.0, smithay-clipboard, strict-num, strum, strum_macros, synstructure, sysinfo, tap, tiff, tokio, tracing, tracing-core, tree_magic_mini, twox-hash, wayland-backend, wayland-client, wayland-csd-frame, wayland-cursor, wayland-protocols, wayland-protocols-experimental, wayland-protocols-misc, wayland-protocols-plasma, wayland-protocols-wlr, wayland-scanner, wayland-sys, winnow, winresource, x11-dl, xcursor, xkbcommon-dl, xml-rs, xsum, zip, zmij
+- **MIT** (119): aligned-vec, block2@0.5.1, block2@0.6.2, calloop-wayland-source@0.3.0, calloop-wayland-source@0.4.2, calloop@0.13.0, calloop@0.14.5, cfg_aliases, color_quant, core_maths, cow-utils, crunchy, dashmap, dispatch, dlib, endi, equator, equator-macro, fax, float-cmp, glutin-winit, harfrust, hcompress, imagesize, lcms2, lcms2-sys, libm, libredox, libwebp-sys, lz4_flex, memoffset, nom, objc-sys, objc2-app-kit@0.2.2, objc2-cloud-kit, objc2-contacts, objc2-core-data, objc2-core-image, objc2-core-location, objc2-encode, objc2-foundation@0.2.2, objc2-foundation@0.3.2, objc2-link-presentation, objc2-metal, objc2-quartz-core, objc2-symbols, objc2-ui-kit@0.2.2, objc2-uniform-type-identifiers, objc2-user-notifications, objc2@0.5.3, objc2@0.6.5, orbclient, os_pipe, phf@0.13.1, phf@0.14.0, phf_generator@0.13.1, phf_generator@0.14.0, phf_macros@0.13.1, phf_macros@0.14.0, phf_shared@0.13.1, phf_shared@0.14.0, pico-args, quick-xml@0.37.5, quick-xml@0.41.0, redox_syscall@0.4.1, redox_syscall@0.5.18, redox_syscall@0.9.5, rfd, rgb, ruzstd, sctk-adwaita, simd-adler32, slab, smithay-client-toolkit@0.19.2, smithay-client-toolkit@0.20.0, smithay-clipboard, strict-num, strum, strum_macros, synstructure, sysinfo, tap, tiff, tokio, tracing, tracing-attributes, tracing-core, tree_magic_mini, twox-hash, uds_windows, wayland-backend, wayland-client, wayland-csd-frame, wayland-cursor, wayland-protocols, wayland-protocols-experimental, wayland-protocols-misc, wayland-protocols-plasma, wayland-protocols-wlr, wayland-scanner, wayland-sys, winnow, winresource, x11-dl, xcursor, xkbcommon-dl, xml-rs, xsum, zbus, zbus-lockstep, zbus-lockstep-macros, zbus_macros, zbus_names, zbus_xml, zcheapstr, zmij, zvariant, zvariant_derive, zvariant_utils
 - **MIT / Apache-2.0** (1): cgl
-- **MIT OR Apache-2.0** (231): accesskit, ahash, allocator-api2, android-activity, android_system_properties, arbitrary, arboard, archmage, archmage-macros, arrayvec, as-raw-xcb-connection, base64, bitflags@2.13.2, bumpalo, cc, cfg-if, chacha20, chrono, core-foundation, core-foundation-sys, core-graphics, core-graphics-types, cpufeatures, crc32fast, crossbeam-deque, crossbeam-epoch, crossbeam-utils, data-url, deranged, derive_arbitrary, displaydoc, document-features, dynify, dynify-macros, ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, either, emath, enough, enumn, epaint, errno, euclid, fast-float2, fdeflate, find-msvc-tools, fixedbitset, flate2, float16, font-types, form_urlencoded, futures-concurrency, futures-core, futures-io, futures-task, futures-util, getrandom@0.2.17, getrandom@0.3.4, getrandom@0.4.3, gif, glob, half, hashbrown@0.14.5, hashbrown@0.15.5, hashbrown@0.16.1, hashbrown@0.17.1, heck, hermit-abi, iana-time-zone, iana-time-zone-haiku, idna, image, intrusive-collections, itertools, itoa, jni, jni-macros, jni-sys-macros, jni-sys@0.3.1, jni-sys@0.4.1, jobserver, js-sys, jxl-bitstream, jxl-coding, jxl-color, jxl-frame, jxl-grid, jxl-image, jxl-jbr, jxl-modular, jxl-oxide, jxl-oxide-common, jxl-render, jxl-threadpool, jxl-vardct, lazy_static, libc, litrs, lock_api, log, magetypes, memmap2, multiversion, multiversion-macros, naga, naga-types, ndk, ndk-context, ndk-sys, num-bigint, num-conv, num-integer, num-traits, num_threads, once_cell, oneshot, parking_lot, parking_lot_core, pastey, percent-encoding, petgraph, pkg-config, png@0.17.16, png@0.18.1, polycool, powerfmt, proc-macro-crate, proc-macro2, profiling, quote, rand, rand_core, rayon, rayon-core, read-fonts@0.41.0, read-fonts@0.43.3, regex, regex-automata, regex-syntax, regress, renderdoc-sys, roxmltree, rustc_version, rustls-pki-types, rustversion, safe_unaligned_simd, scopeguard, semver, serde, serde_core, serde_derive, serde_json, serde_spanned, shlex, simdutf8, siphasher, skrifa@0.44.0, skrifa@0.46.2, smallvec, smol_str, stable_deref_trait, static_assertions, syn@2.0.119, syn@3.0.9, sys-locale, temporal_rs, thin-vec, thiserror-impl@1.0.69, thiserror-impl@2.0.21, thiserror@1.0.69, thiserror@2.0.21, time, time-core, time-macros, timezone_provider, toml@1.1.8+spec-1.1.0, toml_datetime, toml_edit, toml_parser, toml_writer, unicode-segmentation, unicode-width, ureq, url, wasm-bindgen, wasm-bindgen-futures, wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, web-sys, web-time, webp, weezl, wgpu, wgpu-core, wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge, wgpu-types, whereat, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link@0.1.3, windows-link@0.2.1, windows-numerics, windows-result, windows-strings, windows-sys@0.52.0, windows-sys@0.59.0, windows-sys@0.61.2, windows-targets, windows-threading, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, wl-clipboard-rs, x11rb, x11rb-protocol
-- **MIT OR Apache-2.0 OR LGPL-2.1-or-later** (2): r-efi@5.3.0, r-efi@6.0.0
+- **MIT OR Apache-2.0** (258): accesskit, accesskit_atspi_common, accesskit_consumer, accesskit_ios, accesskit_macos, accesskit_unix, accesskit_windows, ahash, allocator-api2, android-activity, android_system_properties, arboard, archmage, archmage-macros, arrayvec, as-raw-xcb-connection, async-broadcast, async-recursion, async-trait, base64, bitflags@2.13.2, bumpalo, cc, cfg-if, chacha20, chrono, core-foundation, core-foundation-sys, core-graphics, core-graphics-types, cpufeatures, crc32fast, crossbeam-deque, crossbeam-epoch, crossbeam-utils, data-url, deranged, displaydoc, document-features, dynify, dynify-macros, ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, either, emath, enough, enumflags2, enumflags2_derive, enumn, epaint, errno, euclid, fast-float2, fdeflate, find-msvc-tools, fixedbitset, flate2, float16, font-types, form_urlencoded, futures-concurrency, futures-core, futures-io, futures-macro, futures-task, futures-util, getrandom@0.2.17, getrandom@0.4.4, gif, glob, half, hashbrown@0.14.5, hashbrown@0.15.5, hashbrown@0.16.1, hashbrown@0.17.2, heck, hermit-abi, hex, iana-time-zone, iana-time-zone-haiku, idna, image, intrusive-collections, itertools, itoa, jni, jni-macros, jni-sys-macros, jni-sys@0.3.1, jni-sys@0.4.1, jobserver, js-sys, jxl-bitstream, jxl-coding, jxl-color, jxl-frame, jxl-grid, jxl-image, jxl-jbr, jxl-modular, jxl-oxide, jxl-oxide-common, jxl-render, jxl-threadpool, jxl-vardct, lazy_static, libc, litrs, lock_api, log, magetypes, memmap2, multiversion, multiversion-macros, naga, naga-types, ndk, ndk-context, ndk-sys, num-bigint, num-conv, num-integer, num-traits, num_threads, once_cell, oneshot, ordered-stream, parking_lot, parking_lot_core, pastey, percent-encoding, petgraph, piper, pkg-config, png@0.17.16, png@0.18.1, polycool, powerfmt, proc-macro-crate, proc-macro2, profiling, quote, rand, rand_core, rayon, rayon-core, read-fonts@0.41.0, read-fonts@0.43.3, regex, regex-automata, regex-syntax, regress, renderdoc-sys, roxmltree, rustc_version, rustls-pki-types, rustversion, safe_unaligned_simd, scopeguard, semver, serde, serde_core, serde_derive, serde_json, serde_repr, serde_spanned, shlex, signal-hook-registry, simdutf8, siphasher, skrifa@0.44.0, skrifa@0.46.2, smallvec, smol_str, stable_deref_trait, static_assertions, syn@2.0.119, syn@3.0.9, sys-locale, tempfile, temporal_rs, thin-vec, thiserror-impl@1.0.69, thiserror-impl@2.0.21, thiserror@1.0.69, thiserror@2.0.21, time, time-core, time-macros, timezone_provider, toml@1.2.3+spec-1.1.0, toml_datetime, toml_edit, toml_parser, toml_writer, ttf-parser, unicode-segmentation, unicode-width, ureq, url, wasm-bindgen, wasm-bindgen-futures, wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, web-sys, web-time, webp, weezl, wgpu, wgpu-core, wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge, wgpu-types, whereat, windows-collections@0.2.0, windows-collections@0.3.2, windows-core@0.61.2, windows-core@0.62.2, windows-future@0.2.1, windows-future@0.3.2, windows-implement, windows-interface, windows-link@0.1.3, windows-link@0.100.0, windows-link@0.101.0, windows-link@0.2.1, windows-numerics@0.2.0, windows-numerics@0.3.1, windows-result@0.3.4, windows-result@0.4.1, windows-strings@0.4.2, windows-strings@0.5.1, windows-sys@0.101.0, windows-sys@0.52.0, windows-sys@0.59.0, windows-sys@0.61.2, windows-targets, windows-threading@0.1.0, windows-threading@0.2.1, windows@0.61.3, windows@0.62.2, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, wl-clipboard-rs, x11rb, x11rb-protocol
+- **MIT OR Apache-2.0 OR LGPL-2.1-or-later** (1): r-efi
 - **MIT OR Apache-2.0 OR Zlib** (6): cursor-icon, glow, raw-window-handle, xkeysym, zune-core, zune-jpeg
 - **MIT OR Zlib OR Apache-2.0** (2): miniz_oxide@0.8.9, miniz_oxide@0.9.1
-- **MIT/Apache-2.0** (17): bitflags@1.3.2, downcast-rs, foreign-types, foreign-types-macros, foreign-types-shared, guillotiere, plain, quick-error, scoped-tls, send_wrapper, toml@0.5.11, type-map, unicode-properties, version_check, winapi, winapi-i686-pc-windows-gnu, winapi-x86_64-pc-windows-gnu
+- **MIT/Apache-2.0** (16): bitflags@1.3.2, downcast-rs, foreign-types, foreign-types-macros, foreign-types-shared, guillotiere, plain, quick-error, scoped-tls, send_wrapper, toml@0.5.11, type-map, version_check, winapi, winapi-i686-pc-windows-gnu, winapi-x86_64-pc-windows-gnu
 - **Unicode-3.0** (23): icu_calendar, icu_calendar_data, icu_collections, icu_locale_core, icu_locale_fallback, icu_locale_fallback_data, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, ixdtf, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive
-- **Unlicense OR MIT** (14): aho-corasick, boa_ast, boa_engine, boa_gc, boa_interner, boa_macros, boa_parser, boa_string, byteorder, byteorder-lite, memchr, small_btree, tag_ptr, winapi-util
-- **Unlicense/MIT** (2): same-file, walkdir
+- **Unlicense OR MIT** (13): aho-corasick, boa_ast, boa_engine, boa_gc, boa_interner, boa_macros, boa_parser, boa_string, byteorder, byteorder-lite, memchr, small_btree, tag_ptr
 - **Zlib** (4): foldhash@0.1.5, foldhash@0.2.0, slotmap, zlib-rs
 - **Zlib OR Apache-2.0 OR MIT** (10): bytemuck, bytemuck_derive, dispatch2, objc2-app-kit@0.3.2, objc2-core-foundation, objc2-core-graphics, objc2-io-kit, objc2-io-surface, objc2-ui-kit@0.3.2, safe_arch
 
@@ -181,7 +187,8 @@ and the Ubuntu Font License 1.0, both of which permit bundling with software.
 
 The seven Elle Stone V4 ICC profiles in `crates/astrot-color/data/icc/` are redistributed byte for
 byte under the Creative Commons Attribution-ShareAlike 3.0 Unported License (CC BY-SA 3.0),
-Copyright 2015 Elle Stone. The file list, tone responses and source are in
+Copyright 2015 Elle Stone. `DisplayP3.icc`, in the same folder, comes unmodified from Seti Astro
+Suite Pro (GPL-3.0). The file list, tone responses and source are in
 `crates/astrot-color/data/icc/README.md` and [ATTRIBUTION.md](ATTRIBUTION.md).
 
 ## 5. System libraries used at runtime

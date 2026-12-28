@@ -46,8 +46,6 @@ pub struct SampleCanvas {
     pub points: Vec<[f32; 2]>,
     /// Index of the sample under the last click (the one a drag moves and Delete removes).
     pub selected: Option<usize>,
-    /// Zoom over the fitted size (0.25 .. 8).
-    pub zoom: f32,
     /// Sample being dragged, with the pointer offset inside the marker.
     drag: Option<(usize, [f32; 2])>,
     /// True once the samples of the window values were read into the canvas.
@@ -56,12 +54,6 @@ pub struct SampleCanvas {
     emitted: Option<Vec<[i32; 2]>>,
     /// Background texture with the document it was baked from (id, undo depth).
     bg: Option<(egui::TextureHandle, u64, usize)>,
-}
-
-impl SampleCanvas {
-    fn new() -> Self {
-        Self { zoom: 1.0, ..Self::default() }
-    }
 }
 
 impl std::fmt::Debug for SampleCanvas {
@@ -114,8 +106,7 @@ impl crate::app::AstroTApp {
         let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
         let (pw, ph) = Self::sample_canvas_proxy(w, h);
         let tex = self.sample_canvas_bg(ui, id, doc_id, undo_len, pw, ph);
-        #[allow(clippy::unwrap_or_default)] // the canvas starts at the dialog defaults, not at zeros
-        let entry = self.sample_canvases.inner.entry(id).or_insert_with(SampleCanvas::new);
+        let entry = self.sample_canvases.inner.entry(id).or_default();
         // The samples the window already carries (a script, a reopened dialog) become markers.
         if !entry.init {
             entry.init = true;
@@ -149,24 +140,19 @@ impl crate::app::AstroTApp {
                 entry.drag = None;
                 changed = true;
             }
-            if ui.button(crate::l10n::t("Zoom Out")).clicked() {
-                entry.zoom = (entry.zoom / 1.25).max(0.25);
-            }
-            if ui.button(crate::l10n::t("Zoom In")).clicked() {
-                entry.zoom = (entry.zoom * 1.25).min(8.0);
-            }
-            if ui.button(crate::l10n::t("Fit")).clicked() {
-                entry.zoom = 1.0;
-            }
         });
 
         let avail_w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, CANVAS_HEIGHT), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
-        let fit_zoom = (rect.width() / pw).min(rect.height() / ph);
-        let zoom = (entry.zoom * fit_zoom).max(0.01);
-        let origin = rect.center() - Vec2::new(pw * zoom, ph * zoom) / 2.0;
+        // A drag that did not start on a sample moves the view.
+        let moved = if resp.dragged() && !resp.drag_started() && entry.drag.is_none() { resp.drag_delta() } else { Vec2::ZERO };
+        let fit = (rect.width() / pw).min(rect.height() / ph);
+        let (zoom, pan) = crate::viewzoom::canvas_view(ui, id, &resp, Vec2::new(pw, ph), fit, (0.05, 32.0), moved, true);
+        crate::viewzoom::set_canvas_unit(ui, id, pw / w as f32);
+        crate::viewzoom::canvas_bar(ui, id);
+        let origin = rect.center() + pan - Vec2::new(pw * zoom, ph * zoom) / 2.0;
         let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + (if flip { ph - p[1] } else { p[1] }) * zoom);
         let to_image = |p: Pos2| -> Option<[f32; 2]> {
             let x = (p.x - origin.x) / zoom;
@@ -233,12 +219,6 @@ impl crate::app::AstroTApp {
             entry.points.remove(i);
             entry.selected = None;
             changed = true;
-        }
-        if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
-                entry.zoom = (entry.zoom * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.25, 8.0);
-            }
         }
 
         // Publish the samples in image pixels: the command measures them where the user asked.
@@ -343,7 +323,7 @@ mod tests {
     #[test]
     fn the_canvas_of_a_window_is_dropped_with_it() {
         let mut c = SampleCanvases::default();
-        c.inner.insert(7, SampleCanvas::new());
+        c.inner.insert(7, SampleCanvas::default());
         c.drop_window(7);
         assert!(c.inner.is_empty());
     }

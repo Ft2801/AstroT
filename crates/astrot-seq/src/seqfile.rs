@@ -830,7 +830,10 @@ impl Sequence {
     /// The `.ser` file of a SER sequence (the engine `ser_get_filename`: the base name plus the
     /// `.ser` extension, in the sequence directory).
     pub fn ser_file_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.ser", self.name))
+        let film = self.dir.join(format!("{}.ser", self.name));
+        // where the case of a name counts, the film of a capture program may be `NAME.SER`
+        let capital = self.dir.join(format!("{}.SER", self.name));
+        if !film.exists() && capital.exists() { capital } else { film }
     }
 
     /// Image file name without extension (the engine `fit_sequence_get_image_filename`).
@@ -860,8 +863,10 @@ impl Sequence {
             }
             _ => self.image_basename(i)?,
         };
-        let exts: &[&str] = if self.fz { &[".fit.fz", ".fits.fz", ".fts.fz"] } else { &[".fit", ".fits", ".fts", ".FIT", ".FITS", ".FTS"] };
-        exts.iter().map(|e| self.dir.join(format!("{base}{e}"))).find(|p| p.exists())
+        let (packed, plain) = ([".fit.fz", ".fits.fz", ".fts.fz"], [".fit", ".fits", ".fts", ".FIT", ".FITS", ".FTS"]);
+        // the other kind too: the flag of an older file may not tell that its frames are compressed
+        let (first, second): (&[&str], &[&str]) = if self.fz { (&packed, &plain) } else { (&plain, &packed) };
+        first.iter().chain(second).map(|e| self.dir.join(format!("{base}{e}"))).find(|p| p.exists())
     }
 
     /// the engine `sequence_find_refimage`.

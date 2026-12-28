@@ -208,7 +208,7 @@ fn parse_seqresample(args: &[String]) -> Result<Value> {
     let (mut interp, mut clamp) = (Interpolation::Area, false);
     // The sequence name is the first word; each size option is read from its own word.
     for a in &rest {
-        if let Some(v) = a.strip_prefix("-scale=") {
+        if let Some(v) = a.strip_prefix("-scale=").or_else(|| Some(a.as_str()).filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))) {
             let s = super::misc::strtod_prefix(v)
                 .ok_or_else(|| Error::param("scale", format!("Error parsing argument to -scale= ({v}), aborting.")))?;
             if s < 0.01 {
@@ -279,7 +279,7 @@ fn exec_seqresample(e: &mut Engine, v: &Value) -> Result<Outcome> {
         Size::Height(y) => y / seq.ry as f64,
         Size::Maxdim(d) => d / seq.rx.max(seq.ry) as f64,
     };
-    if scale < 0.1 {
+    if scale < 0.01 {
         return Err(Error::param("scale", "Error: scale cannot be less than 0.01, aborting."));
     }
     if (scale - 1.0).abs() < 1e-10 {
@@ -509,7 +509,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "seqresample",
-            "seqresample sequencename { -scale= | -width= | -height= } [-interp=] [-prefix=]",
+            "seqresample sequencename { -scale= | -width= | -height= | -maxdim= } [-interp=] [-prefix=]",
             "Resample every selected image of a sequence (prefix scaled_, area interpolation by default)",
             parse_seqresample,
             exec_seqresample,
@@ -576,6 +576,7 @@ mod tests {
     fn resample_words() {
         let v = parse_seqresample(&w(&["s", "-scale=0.5", "-interp=cu"])).unwrap();
         assert_eq!(v["clamp"], true);
+        assert_eq!(parse_seqresample(&w(&["s", "0.5"])).unwrap()["size"], parse_seqresample(&w(&["s", "-scale=0.5"])).unwrap()["size"]);
         assert!(parse_seqresample(&w(&["s", "-scale=0.001"])).is_err());
         assert!(parse_seqresample(&w(&["s", "-interp=xx"])).is_err());
     }

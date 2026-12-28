@@ -20,6 +20,7 @@
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
 // licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
 // in 2026.
+// -----------------------------------------------------------------------------
 
 //! The parallel frame processing of the reference (`generic_sequence_worker`): the frames of a
 //! sequence are processed by as many workers as the memory and the thread limit allow
@@ -43,9 +44,9 @@ fn memory_ratio() -> f64 {
     }
 }
 
-/// `com.max_thread`: the number of logical processors.
+/// `com.max_thread`: the logical processors the work may use.
 pub fn max_threads() -> usize {
-    std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1).max(1)
+    astrot_core::host::cores()
 }
 
 /// `get_max_memory_in_MB` with the memory ratio of the reference: the memory the processing

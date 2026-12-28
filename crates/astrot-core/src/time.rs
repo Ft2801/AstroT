@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Minimal UTC clock formatting (no time zone database needed).

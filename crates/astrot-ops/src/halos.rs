@@ -174,18 +174,17 @@ pub fn compute_halo_removal(data: &[f32], w: usize, h: usize, channels: usize, p
     // The factor of every pixel: the smooth excess over the background against the light of the
     // pixel itself, so a bright core keeps its brightness and a flat background keeps its own.
     let mut out = work.clone();
-    for i in 0..n {
+    crate::parx::chunks_exact_mut_enum(&mut out[..n * channels], channels, |i, px| {
         let excess = (smooth[i] - background).max(0.0);
         if excess <= 0.0 {
-            continue;
+            return;
         }
         let light_here = light[i].max(1e-4);
         let factor = (1.0 - strength * excess / light_here).clamp(0.0, 1.0);
-        for k in 0..channels {
-            let idx = i * channels + k;
-            out[idx] = work[idx] * factor;
+        for (v, w) in px.iter_mut().zip(&work[i * channels..]) {
+            *v = w * factor;
         }
-    }
+    });
     if p.linear {
         crate::parx::each_mut(&mut out[..], |v| {
             *v = v.clamp(0.0, 1.0).powf(5.0);
@@ -202,8 +201,8 @@ pub fn apply_halo_removal(img: &mut Image, p: &HaloParams) -> Result<()> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let data = img.to_interleaved();
     let out = compute_halo_removal(&data, w, h, c, p)?;
-    *img = Image::from_interleaved(w, h, c, &out)?;
-    Ok(())
+    // the header stays: the solution, the profile, the dates
+    img.replace_data(w, h, c, Image::from_interleaved(w, h, c, &out)?.into_data())
 }
 
 #[cfg(test)]
@@ -231,6 +230,15 @@ mod tests {
             }
         }
         data
+    }
+
+    #[test]
+    fn the_header_stays_on_the_image() {
+        let mut img = Image::from_interleaved(32, 32, 3, &star_with_halo(32, 32)).unwrap();
+        img.meta.icc_profile = Some(vec![1, 2, 3]);
+        img.meta.set("CRVAL1", astrot_core::CardValue::Real(83.8), "");
+        apply_halo_removal(&mut img, &HaloParams { level: 1, linear: false }).unwrap();
+        assert!(img.meta.icc_profile.is_some() && img.meta.get_f64("CRVAL1").is_some());
     }
 
     #[test]

@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Prepare Cosmic Clarity without any window: the AI runtime and the models.
 
 Both steps are performed by the installer and the downloader of the bundled

@@ -6,12 +6,12 @@ this document says which versions receive fixes and how to report a problem.
 
 ## Supported versions
 
-| Version | Supported |
-| ------- | --------- |
-| 1.0.x   | Yes       |
-| < 1.0   | No        |
+| Version            | Supported |
+| ------------------ | --------- |
+| The latest release | Yes       |
+| Any earlier one    | No        |
 
-Only the latest patch release of the current minor version receives security fixes.
+Security fixes come in a new release: update to the latest one to receive them.
 
 ## Reporting a vulnerability
 
@@ -31,15 +31,16 @@ smallest reproducing sample joins the suite of the reader, so that the problem c
 - **File readers** are written against the specifications and are tested on truncated and hostile
   input: a FITS, XISF, TIFF, SER or ZIP file that lies about its sizes returns an error, it does not
   panic and it does not allocate memory proportional to a length field before reading the bytes.
-- **Archive extraction** of the model installer rejects absolute paths, `..` components and
-  symlinks: nothing is written outside the models directory.
+- **Saving** writes a new file beside the old one and puts it in its place only when it is complete:
+  an error or a power cut in the middle leaves the previous file as it was.
 - **Model downloads** are checked against the size and the SHA-256 pinned in
   `crates/astrot-net/src/models.rs`. A payload that does not match is deleted. A model is data, not
   program code: inference runs in the bundled Python runtime, or in the optional external program
   the user installed for that tool.
-- **External tools** (the AI runners, the planetary stacker) are launched directly with a command
-  line built from validated parameters, never through a shell, so a file name cannot become a
-  command.
+- **External tools** (the AI runners, the plate solvers) are launched directly with a command line
+  built from validated parameters, so a file name cannot become a command. The one exception is
+  astrometry.net on Windows, which needs the `bash` of its own installation: the paths in its script
+  are quoted. The `pyscript` command runs the script the user names, with the user's rights.
 - **Network access** is limited to the servers the command names: the TAP endpoints, the HiPS
   servers, the data and model mirrors. No telemetry is sent, and `offline` disables every request.
 

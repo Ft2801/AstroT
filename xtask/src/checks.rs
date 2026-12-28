@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Structural checks run by `cargo xtask ci`:
@@ -283,10 +281,36 @@ fn walk_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// True when the licence block opens the text: within its first 30 lines, which leaves room for
-/// a shebang, `@echo off` or an XML prolog before it.
-pub fn has_header(text: &str) -> bool {
-    text.lines().take(30).any(|l| l.contains(HEADER_MARKER))
+/// What is wrong with the header of a file, if anything. Every header has the same shape: a rule, the
+/// licence, a rule, where the file comes from, a rule, a blank line. A shebang or `@echo off` may
+/// stand before it.
+pub fn header_fault(text: &str) -> Option<&'static str> {
+    let mut lines = text.lines().take(60).peekable();
+    while lines.next_if(|l| l.starts_with("#!") || l.starts_with("@echo")).is_some() {}
+    let Some(first) = lines.next() else { return Some("no licence block") };
+    let is_rule = |l: &str| l.split_once(' ').is_some_and(|(_, r)| r.len() >= 20 && r.bytes().all(|b| b == b'-'));
+    if !is_rule(first) || !lines.next().is_some_and(|l| l.ends_with(HEADER_MARKER)) {
+        return Some("no licence block");
+    }
+    let mark = first.split(' ').next().unwrap_or("");
+    let mut block = || {
+        for (n, l) in lines.by_ref().enumerate() {
+            if l == first {
+                return Some(n);
+            }
+            if !l.starts_with(mark) {
+                return None;
+            }
+        }
+        None
+    };
+    if block().is_none_or(|n| n < 10) {
+        return Some("the licence is cut or has no rule under it");
+    }
+    if block().is_none_or(|n| n == 0) {
+        return Some("no note on where the file comes from, closed by a rule");
+    }
+    if lines.next().is_some_and(|l| !l.is_empty()) { Some("no blank line under the header") } else { None }
 }
 
 /// `CONTRIBUTING.md`, "Copyright headers": every source file opens with the licence block.
@@ -296,8 +320,10 @@ pub fn headers(root: &Path) -> Result<String, Vec<String>> {
     files.sort();
     let errors: Vec<String> = files
         .iter()
-        .filter(|f| fs::read_to_string(f).is_ok_and(|text| !has_header(&text)))
-        .map(|f| format!("{}: no licence block", f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/")))
+        .filter_map(|f| {
+            let fault = header_fault(&fs::read_to_string(f).ok()?)?;
+            Some(format!("{}: {fault}", f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/")))
+        })
         .collect();
     if errors.is_empty() { Ok(format!("headers OK ({} files)", files.len())) } else { Err(errors) }
 }
@@ -333,12 +359,16 @@ mod tests {
     }
 
     #[test]
-    fn the_licence_block_is_found_after_a_shebang_and_nowhere_late() {
-        let block = format!("#!/usr/bin/env python3\n# ---\n# {HEADER_MARKER}\n");
-        assert!(has_header(&block));
-        assert!(!has_header("fn main() {}\n"));
-        let late = format!("{}// {HEADER_MARKER}\n", "x\n".repeat(40));
-        assert!(!has_header(&late), "a block at line 41 does not open the file");
+    fn every_header_has_the_same_shape() {
+        let rule = format!("# {}\n", "-".repeat(77));
+        let licence = format!("{rule}# {HEADER_MARKER}\n{}{rule}", "# licence\n".repeat(14));
+        let whole = format!("#!/usr/bin/env python3\n{licence}# This file is an original work of AstroT.\n{rule}\nimport os\n");
+        assert_eq!(header_fault(&whole), None);
+        assert!(header_fault("fn main() {}\n").is_some());
+        assert!(header_fault(&format!("{licence}\nimport os\n")).is_some(), "no note");
+        assert!(header_fault(&format!("{licence}# This file is an original work of AstroT.\n\nimport os\n")).is_some(), "open");
+        assert!(header_fault(&whole.replace("\n\nimport", "\nimport")).is_some(), "no blank line");
+        assert!(header_fault(&format!("{}{licence}", "x\n".repeat(40))).is_some(), "too late");
     }
 
     #[test]
@@ -347,7 +377,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src"))?;
         let source = root.join("src/source.py");
-        fs::write(&source, format!("# {HEADER_MARKER}\n"))?;
+        let rule = format!("# {}\n", "-".repeat(77));
+        let licence = format!("{rule}# {HEADER_MARKER}\n{}{rule}", "# licence\n".repeat(14));
+        fs::write(&source, format!("{licence}# This file is an original work of AstroT.\n{rule}\nimport os\n"))?;
         for generated in ["dist", "packaging/stage", "packaging/generated", ".venv", ".cache"] {
             let dir = root.join(generated);
             fs::create_dir_all(&dir)?;

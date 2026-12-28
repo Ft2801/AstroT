@@ -43,6 +43,7 @@ mod astrometric;
 pub(crate) mod astrospike;
 mod atrous;
 mod background;
+pub(crate) mod batch_process;
 mod blemish_tools;
 mod catalogue;
 mod cbe;
@@ -81,7 +82,7 @@ mod healpix;
 mod hips;
 pub(crate) mod history;
 mod hunter;
-mod icc;
+pub(crate) mod icc;
 mod info;
 mod inspect;
 mod io;
@@ -105,7 +106,7 @@ pub(crate) mod pcc;
 mod pcc_distribution;
 mod peeker_sip;
 mod pixel;
-mod pixelmath;
+pub(crate) mod pixelmath;
 mod planetproj;
 mod plot;
 pub(crate) mod proc;
@@ -118,7 +119,7 @@ mod rcastro;
 mod region;
 mod registration;
 mod regshift;
-mod rgbalign;
+pub mod rgbalign;
 mod seq_platesolve;
 mod seqmeta;
 mod seqproc;
@@ -127,6 +128,7 @@ mod sequence;
 mod sequence_tools;
 mod seqwrap;
 mod settings;
+pub(crate) mod surface_mosaic;
 pub(crate) use settings::publish_fftw;
 mod settings_table;
 mod signature_insert;
@@ -143,6 +145,7 @@ mod tools_extra;
 pub(crate) mod top_down;
 mod updates;
 pub(crate) mod veralux;
+pub(crate) mod web_export;
 pub use pcc_distribution::{CalibrationPoint, parse_distribution, read_distribution};
 pub use process_dialogs::{display_luts, generate_tstar_mask, lut_lookup, shapes_mask};
 pub use spectral::{SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, spcc_lists, spcc_selection_curves};
@@ -231,7 +234,7 @@ pub(crate) fn mask_aware(name: &str) -> bool {
 pub use masks::limited_by_mask;
 
 /// `blend_fits_with_mask` on the engine frame: see [`masks::blend_processed`].
-pub(crate) fn blend_processed(e: &mut crate::Engine, original: &[Vec<f32>], byte_depth: bool) {
+pub(crate) fn blend_processed(e: &mut crate::Engine, original: &astrot_core::Image, byte_depth: bool) {
     masks::blend_processed(e, original, byte_depth)
 }
 
@@ -327,6 +330,9 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(fileops::specs());
     v.extend(color_tools::specs());
     v.extend(export_tools::specs());
+    v.extend(batch_process::specs());
+    v.extend(surface_mosaic::specs());
+    v.extend(web_export::specs());
     v.extend(tools_extra::specs());
     v.extend(ai_ops::specs());
     v.extend(external_tools::specs());

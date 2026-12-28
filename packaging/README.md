@@ -9,24 +9,25 @@ Windows MSI installs the uninstaller and can create a desktop shortcut.
 
 ## What is here
 
-| Path                          | Role                                                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `scripts/make_assets.py`      | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application |
-| `scripts/make_text_assets.py` | writes `generated/LICENSE.txt`, `LICENSE.rtf` and `CHANGELOG.txt`, the pages the Windows MSI shows        |
-| `assets/AstroT.ico`           | multi-size icon of Windows (16 to 256 px)                                                                 |
-| `assets/AstroT.icns`          | icon bundle of macOS (16 to 1024 px)                                                                      |
-| `assets/astrot-*.png`         | hicolor icons of Linux (16 to 512 px)                                                                     |
-| `assets/wix-banner.bmp`       | plain white banner of the Windows MSI wizard, 493 x 58                                                    |
-| `assets/wix-dialog.bmp`       | welcome page of the MSI wizard: the logo and the version, 493 x 312                                       |
-| `assets/wix-finish.bmp`       | finish page of the MSI wizard: the splash look and the version, 493 x 312                                 |
-| `windows/wix_installer.py`    | stages the installation and writes the WiX source of the MSI                                              |
-| `windows/build_installer.bat` | stages the binaries and runs the WiX Toolset                                                              |
-| `macos/Info.plist.in`         | property list of the bundle: identifier, version, icon, document types                                    |
-| `macos/package_macos.sh`      | bundles, signs, notarises and packs the disk image                                                        |
-| `linux/astrot.desktop`        | desktop entry, in the five languages of the suite                                                         |
-| `linux/astrot.mime.xml`       | file types of XISF images, AstroT projects and scripts                                                    |
-| `linux/AppRun`                | entry point of the AppImage, points the data lookup at the share directory                                |
-| `linux/package_linux.sh`      | builds the AppImage and the Debian package                                                                |
+| Path                           | Role                                                                                                      |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `scripts/make_assets.py`       | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application |
+| `scripts/make_text_assets.py`  | writes `generated/LICENSE.txt`, `LICENSE.rtf` and `CHANGELOG.txt`, the pages the Windows MSI shows        |
+| `assets/AstroT.ico`            | multi-size icon of Windows (16 to 256 px)                                                                 |
+| `assets/AstroT.icns`           | icon bundle of macOS (16 to 1024 px)                                                                      |
+| `assets/astrot-*.png`          | hicolor icons of Linux (16 to 512 px)                                                                     |
+| `assets/wix-banner.bmp`        | plain white banner of the Windows MSI wizard, 493 x 58                                                    |
+| `assets/wix-dialog.bmp`        | welcome page of the MSI wizard: the logo and the version, 493 x 312                                       |
+| `assets/wix-finish.bmp`        | finish page of the MSI wizard: the splash look and the version, 493 x 312                                 |
+| `windows/wix_installer.py`     | stages the installation and writes the WiX source of the MSI                                              |
+| `windows/build_installer.bat`  | stages the binaries and runs the WiX Toolset                                                              |
+| `macos/Info.plist.in`          | property list of the bundle: identifier, version, icon, document types                                    |
+| `macos/package_macos.sh`       | bundles, signs, notarises and packs the disk image                                                        |
+| `linux/astrot.desktop`         | desktop entry, in the five languages of the suite                                                         |
+| `linux/astrot.mime.xml`        | file types of XISF images, AstroT projects and scripts                                                    |
+| `linux/astrot.metainfo.xml.in` | AppStream entry shown by the software centres                                                             |
+| `linux/AppRun`                 | entry point of the AppImage, points the data lookup at the share directory                                |
+| `linux/package_linux.sh`       | builds the AppImage and the Debian package                                                                |
 
 ## Build
 
@@ -55,9 +56,9 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT-1.1.0-windows-x86_64.msi` and `AstroT-1.1.0-windows-x86_64-portable.zip`,
-`AstroT-1.2.1-macos-arm64.dmg` and `AstroT-1.2.1-macos-arm64-portable.zip`, `AstroT-1.2.1-x86_64.AppImage` and
-`AstroT-1.1.0-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
+The results land in `dist/`: `AstroT-1.3.0-windows-x86_64.msi` and `AstroT-1.3.0-windows-x86_64-portable.zip`,
+`AstroT-1.3.0-macos-arm64.dmg` and `AstroT-1.3.0-macos-arm64-portable.zip`, `AstroT-1.3.0-x86_64.AppImage` and
+`AstroT-1.3.0-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 

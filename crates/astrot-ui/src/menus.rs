@@ -77,6 +77,10 @@ pub enum UiAction {
     /// Two open images on one canvas: swipe, side by side or their difference.
     CompareImages,
     ExportAnimation,
+    ExportWeb,
+    BatchProcessing,
+    /// A folder for each night, calibrated on its own, and one stack of all.
+    MultiNight,
     TileGrid,
     TileVertical,
     TileHorizontal,
@@ -262,6 +266,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Planetary & Solar/Planet Derotation...", Tool("derotate")),
     m("Process/Planetary & Solar/Planetary Wavelets...", Tool("planet_wavelets")),
     m("Process/Planetary & Solar/Solar Post-Processing...", Tool("solar_process")),
+    m("Process/Planetary & Solar/Lunar & Solar Mosaic...", Tool("surface_mosaic")),
     m("Process/Planetary & Solar/Planet Projection", Tool("planetproj")),
     // `mpp` (the multipoint engine) runs from Stacking/Planet Stacking (-engine=warp|patch) and
     // from scripts (mpp, register_mpp, stack_mpp): no menu entry of its own.
@@ -279,6 +284,8 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Utilities/Blink Comparator", Tool("blink_comparator")),
     m("Process/Utilities/Bundles and Workflows...", Ui(UiAction::Bundles)),
     m("Process/Utilities/AstroBin Exporter...", Tool("astrobin_export")),
+    m("Process/Utilities/Batch Processing...", Ui(UiAction::BatchProcessing)),
+    m("Process/Utilities/Export for the Web...", Ui(UiAction::ExportWeb)),
     m("Process/Utilities/Export Animation...", Ui(UiAction::ExportAnimation)),
     // --- Process/Utilities/VeraLux: VeraLux Suite tools ---
     m("Process/Utilities/VeraLux/VeraLux Alchemy (Narrowband)", Tool("veralux_alchemy")),
@@ -299,6 +306,7 @@ pub const MENU: &[MenuItem] = &[
     sep("Stacking/Preprocessing (Calibration)...", Ui(UiAction::Preprocessing)),
     m("Stacking/Registration (Star Alignment)...", Ui(UiAction::Registration)),
     m("Stacking/Stacking...", Ui(UiAction::Stacking)),
+    m("Stacking/Multi-Night Stacking...", Ui(UiAction::MultiNight)),
     sep("Stacking/Run Script...", Ui(UiAction::RunScript)),
     sep("Stacking/Planet Stacking...", Ui(UiAction::PlanetStacking)),
     m("Stacking/Live Stacking...", Ui(UiAction::LiveStacking)),

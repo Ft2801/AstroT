@@ -34,7 +34,7 @@
 
 use std::path::PathBuf;
 
-use astrot_core::{Error, Image, Metadata, Result, SampleFormat};
+use astrot_core::{Error, Image, Result, SampleFormat};
 use astrot_cv::Interpolation;
 use astrot_register::PsfStar;
 use astrot_register::atpmatch::{MatchOutcome, Transformation, star_match_and_checks};
@@ -286,12 +286,7 @@ fn parse_options(words: &[String], seq: &Sequence, messages: &mut Vec<String>) -
             }
             match strtoull(v) {
                 Some(l) if (0..=2).contains(&l) => o.layer = l as usize,
-                parsed => {
-                    messages.push(format!("Unknown layer number {v}, must be between 0 and 2, will use green layer."));
-                    if parsed.is_none() {
-                        break;
-                    }
-                }
+                _ => return Err(abort(format!("Unknown layer number {v}, must be between 0 and 2"))),
             }
         } else if let Some(v) = w.strip_prefix("-prefix=") {
             if v.is_empty() {
@@ -566,10 +561,8 @@ pub(super) fn init_disto_setup(
                     per_frame.push(None);
                     continue;
                 }
-                let p = seq.image_path(i).ok_or_else(|| Error::param("register", format!("Could not load image# {}, aborting", i + 1)))?;
-                let (fmeta, _, _) = match astrot_fits::read_metadata(&p) {
-                    Ok(t) => t,
-                    Err(_) => return err(&format!("Could not load image# {}, aborting", i + 1)),
+                let Ok(fmeta) = seq.frame_metadata(i) else {
+                    return err(&format!("Could not load image# {}, aborting", i + 1));
                 };
                 let Some(wcsname) = astrot_core::path_parse::path_parse(
                     Some(&fmeta),
@@ -670,13 +663,18 @@ pub(super) struct Frame {
 
 /// [`read_frame`] for a frame that is only searched for stars and warped: when the image already
 /// holds the samples in the engine's order, the planes stay empty instead of being a second copy.
-fn read_frame_once(path: &std::path::Path) -> Result<Frame> {
-    let src = astrot_io::load_plan(path)?;
+fn read_frame_once(seq: &Sequence, i: usize) -> Result<Frame> {
+    let src = seq.load_plan_image(i)?;
     let floats = src.meta.plan_float || !matches!(src.meta.source_format, Some(SampleFormat::U8 | SampleFormat::U16 | SampleFormat::I16));
     if floats && !src.meta.display_top_down {
         return Ok(Frame { img: src, planes: Vec::new(), was_ushort: false });
     }
     frame_of(src)
+}
+
+/// Frame `i` of a sequence, whether it keeps one file per frame or all of them in one.
+pub(super) fn read_seq_frame(seq: &Sequence, i: usize) -> Result<Frame> {
+    frame_of(seq.load_plan_image(i)?)
 }
 
 pub(super) fn read_frame(path: &std::path::Path) -> Result<Frame> {
@@ -1167,7 +1165,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
         // the prepare hook reads the reference without force_float
-        ref_native = astrot_io::load_plan(&ref_path)?;
+        ref_native = seq.load_plan_image(reference)?;
         ref_wcs = None;
         if let Some(file) = ref_path.file_name() {
             astrot_core::live::reading_fits(&file.to_string_lossy(), ref_native.channels(), ref_native.width(), ref_native.height(), 32);
@@ -1191,8 +1189,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // the validation always targets the SEQUENCE reference frame metadata (preffit), even with
     // -extref (command.c process_register knows nothing about the extref at that point).
     let disto_setup = if let Some(req) = &o.disto {
-        let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
-        let seq_ref_meta = astrot_fits::read_metadata(&ref_path).map_or_else(|_| Metadata::default(), |(m, _, _)| m);
+        let seq_ref_meta = seq.frame_metadata(reference).unwrap_or_default();
         validate_disto_params(e, req, &seq_ref_meta, seq.rx.max(1) as usize, seq.ry.max(1) as usize)?;
         let ds = init_disto_setup(e, &seq, req, &indices, o.drizzle, &mut messages)?;
         if ds.is_none() {
@@ -1304,7 +1301,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
         let warped_only = i != reference && !extref_active && disto_setup.is_none() && matches!(o.interp, Interp::Cv(_));
-        let mut fr = if warped_only { read_frame_once(&path)? } else { read_frame(&path)? };
+        let mut fr = if warped_only { read_frame_once(seq, i)? } else { read_seq_frame(seq, i)? };
         if let Some(file) = path.file_name() {
             astrot_core::live::reading_fits(&file.to_string_lossy(), fr.img.channels(), fr.img.width(), fr.img.height(), 32);
         }
@@ -1987,8 +1984,7 @@ fn register_two_pass(
     // init the setup; the matched star coordinates are corrected in compute_transform.
     let indices_all: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
     let disto_setup = if let Some(req) = &o.disto {
-        let ref_path = seq.image_path(orig_ref).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
-        let ref_meta = astrot_fits::read_metadata(&ref_path).map(|(m, _, _)| m).unwrap_or_default();
+        let ref_meta = seq.frame_metadata(orig_ref).unwrap_or_default();
         validate_disto_params(e, req, &ref_meta, seq.rx.max(1), seq.ry.max(1))?;
         let ds = init_disto_setup(e, &seq, req, &indices_all, o.drizzle, &mut messages)?;
         if ds.is_none() {
@@ -2017,9 +2013,6 @@ fn register_two_pass(
         let (e_shared, seq_shared): (&Engine, &Sequence) = (&*e, &seq);
         astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<FrameStars> {
             let mut log = Vec::new();
-            let path = seq_shared
-                .image_path(i)
-                .ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq_shared.name)))?;
             if let Some(stars) = cached_stars(e_shared, seq_shared, i, layer, o.max_stars, &mut log) {
                 astrot_core::live::flush(&mut log);
                 // findstar_image_read_hook: the frame is read for the noise of the PSF weighting
@@ -2027,14 +2020,14 @@ fn register_two_pass(
                 let (noise, computed) = match psf_noise(e_shared, seq_shared, i, None, layer, None, None) {
                     (n, _) if n > 0.0 => (n, None),
                     _ => {
-                        let img = astrot_io::load_plan(&path)?;
+                        let img = seq_shared.load_plan_image(i)?;
                         let frame = (!found_from_cfa_cache(&img, true)).then_some(&img);
                         psf_noise(e_shared, seq_shared, i, frame, layer, None, None)
                     }
                 };
                 return Ok((stars, computed, noise, log));
             }
-            let img = astrot_io::load_plan(&path)?;
+            let img = seq_shared.load_plan_image(i)?;
             let cache = star_list_path(e_shared, seq_shared, i);
             let det = crate::commands::stars::detect_frame(
                 e_shared,
@@ -2929,6 +2922,14 @@ mod tests {
         assert_eq!(nweights, 4, "4 weight maps in drizztmp");
         for k in 1..=4u8 {
             assert!(dir.join(format!("r_stars_{k:05}.fit")).exists(), "r_stars_{k:05}.fit missing");
+        }
+        // whatever the scale the frame keeps the brightness it had: the sky is still 200 of 65535
+        for scale in ["0.5", "1.5", "2", "3"] {
+            e.exec_line(&format!("register stars -drizzle -minpairs=4 -scale={scale} -prefix=k_")).unwrap();
+            let mut sky = astrot_io::load(&dir.join("k_stars_00001.fit")).unwrap().plane(0).unwrap().to_vec();
+            sky.sort_by(f32::total_cmp);
+            let median = sky[sky.len() / 2] * 65535.0;
+            assert!((195.0..260.0).contains(&median), "scale {scale}: the sky is {median}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

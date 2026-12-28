@@ -63,13 +63,6 @@ pub const ICONS: &[(&str, &[u8])] = &[
 /// zoom and on every monitor.
 pub const LOGO_UI_SVG: &[u8] = include_bytes!("../../../assets/logo-svg/logo_ui.svg");
 
-/// The width over the height of [`LOGO_UI_SVG`], from its view box.
-pub fn logo_ui_aspect() -> Option<f32> {
-    let tree = resvg::usvg::Tree::from_data(LOGO_UI_SVG, &resvg::usvg::Options::default()).ok()?;
-    let size = tree.size();
-    (size.height() > 0.0).then(|| size.width() / size.height())
-}
-
 /// [`LOGO_UI_SVG`] rendered to fit a square of `side` pixels, keeping its proportions; `None`
 /// for an empty size or a drawing that does not parse.
 pub fn render_logo_ui(side: u32) -> Option<ColorImage> {
@@ -220,13 +213,11 @@ mod tests {
 
     #[test]
     fn the_vector_logo_renders_at_the_size_it_is_asked_for() {
-        let aspect = logo_ui_aspect().unwrap();
-        // The view box of the drawing is taller than wide.
-        assert!(aspect > 0.0 && aspect < 1.0, "{aspect}");
         for side in [64u32, 600, 1200] {
             let img = render_logo_ui(side).unwrap();
             assert_eq!(img.size[1], side as usize, "the taller side fills the square");
-            assert_eq!(img.size[0], (side as f32 * aspect).round() as usize);
+            // The view box of the drawing is taller than wide.
+            assert!(img.size[0] > 0 && img.size[0] < img.size[1]);
             assert!(img.pixels.iter().any(|p| p.a() > 0), "the drawing is not empty at {side} px");
         }
         assert!(render_logo_ui(0).is_none());

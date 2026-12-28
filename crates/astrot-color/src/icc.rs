@@ -266,7 +266,7 @@ fn transform_formats<T: Copy + Send + lcms2::Pod>(
     let transform: Transform<T, T> = Transform::new(source, format, target, out_format, rendering)
         .map_err(|e| format!("the colour transform could not be created: {e}"))?;
     let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = rayon::current_num_threads();
     let (Some(src_bytes), Some(dst_bytes)) = (src_bytes, dst_bytes) else {
         transform.transform_in_place(pixels);
         return Ok(());
@@ -367,12 +367,27 @@ pub fn default_bytes(name: &str, channels: usize) -> Option<Vec<u8>> {
     to_bytes(&profile?)
 }
 
+/// The samples of an image with `profile`, turned into sRGB: what a picture without a profile is
+/// taken for. False when they already are, or when the profile does not describe them.
+pub fn to_srgb(data: &mut [f32], channels: usize, profile: &[u8]) -> bool {
+    if !describes(profile, channels) {
+        return false;
+    }
+    let target = if channels == 1 { builtin_gray("graysrgb") } else { builtin("sRGB") };
+    let (Some(source), Some(target)) = (from_bytes(profile), target) else { return false };
+    let (source, target) = (precise(source), precise(target));
+    if channels == 3 && same_space(&source, &target) {
+        return false;
+    }
+    convert_exact(data, channels, &source, &target, intent_or_default(None)).is_ok()
+}
+
 /// The bytes of a profile, ready to be stored in an image header.
 pub fn to_bytes(profile: &Profile) -> Option<Vec<u8>> {
     profile.icc().ok()
 }
 
-/// The intent of a name, the perceptual one when the line names none.
+/// The intent of a name, the relative colorimetric one when the line names none.
 pub fn intent_or_default(name: Option<&str>) -> Intent {
     name.and_then(intent).unwrap_or(Intent::RelativeColorimetric)
 }

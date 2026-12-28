@@ -52,7 +52,13 @@ fn parse(args: &[String]) -> Result<Value> {
     for a in args {
         let (key, v) = a.trim_start_matches('-').split_once('=').unwrap_or((a.trim_start_matches('-'), ""));
         match key {
-            "auto" => p.auto = !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+            "auto" => {
+                p.auto = match v.to_ascii_lowercase().as_str() {
+                    "0" | "off" | "false" | "no" => false,
+                    "" | "1" | "on" | "true" | "yes" => true,
+                    _ => return Err(Error::param("auto", format!("`{v}` is not on or off"))),
+                }
+            }
             "thresh" => {
                 p.thresh = words::num(v, "thresh")?;
                 p.auto = false;
@@ -120,7 +126,7 @@ fn median_stamp(gray: &[f32], w: usize, h: usize, xs: &[f64], ys: &[f64], half: 
         (0..n).collect()
     };
     let side = 2 * half + 1;
-    let stamps: Vec<Vec<f32>> = crate::parx::map_collect(&idx[..], |&i| {
+    let stamps: Vec<Vec<f32>> = crate::parx::tasks(&idx[..], |&i| {
         let (x0, y0) = (xs[i].round_ties_even() as i64 - half as i64, ys[i].round_ties_even() as i64 - half as i64);
         if x0 < 0 || y0 < 0 || x0 + side as i64 > w as i64 || y0 + side as i64 > h as i64 {
             return Vec::new();
@@ -145,7 +151,7 @@ fn median_stamp(gray: &[f32], w: usize, h: usize, xs: &[f64], ys: &[f64], half: 
     if stamps.is_empty() {
         return None;
     }
-    Some(crate::parx::collect_range(side * side, |k| median32(&mut stamps.iter().map(|s| s[k]).collect::<Vec<f32>>())))
+    Some(crate::parx::task_range(side * side, |k| median32(&mut stamps.iter().map(|s| s[k]).collect::<Vec<f32>>())))
 }
 
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {

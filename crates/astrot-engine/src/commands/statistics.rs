@@ -491,7 +491,7 @@ fn exec_entropy(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     {
         return Err(Error::param("selection", "the selection is outside the image (use boxselect -clear)"));
     }
-    let layers = crate::parx::collect_range(img.channels(), |c| entropy_layer(img, c, sel));
+    let layers = crate::parx::task_range(img.channels(), |c| entropy_layer(img, c, sel));
     let mut total = 0.0f32;
     for e in layers {
         total += e;
@@ -585,64 +585,97 @@ fn exec_seqstat(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages = vec!["Statistics: processing...".to_string()];
     let mut lines: Vec<Option<String>> = vec![None; included.len() * nb_data_layers];
     let mut failure: Option<Error> = None;
-    'frames: for (o, &i) in included.iter().enumerate() {
-        if seq.image_path(i).is_none() {
-            return Err(Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)));
-        }
-        let img = match seq.load_image(i) {
-            Ok(img) => img,
-            Err(err) => {
-                failure = Some(err);
-                break;
-            }
-        };
-        if img.channels() as i32 != seq.nb_layers {
-            messages.push(format!(
-                "Image #{}: number of layers ({}) is not consistent with sequence ({}), aborting",
-                i + 1,
-                img.channels(),
-                seq.nb_layers
-            ));
-            failure = Some(Error::format("sequence", "number of layers is not consistent with the sequence"));
-            break;
-        }
-        let is_cfa = has_bayer_keyword(&img) && p.cfa;
-        let nb_image_layers = if is_cfa { 3 } else { img.channels() };
-        for layer in 0..nb_image_layers {
-            let stored = !is_cfa && sel.is_none();
-            let cached = if stored { seq.stats.get(layer).and_then(|v| v.get(i)).copied().flatten() } else { None };
-            let st = match cached {
-                Some(c) if imstats::cache_satisfies(&c, option) => Some(c),
-                _ => {
-                    let super_layer = if is_cfa { -(layer as i32) - 1 } else { layer as i32 };
-                    let (st, msg) = image_statistics(&img, super_layer, sel, option, 1)?;
-                    if let Some(m) = msg {
-                        messages.push(m);
-                    }
-                    if stored {
-                        // the engine resets an incomplete cached entry before recomputing into it,
-                        // and keeps the reset entry if the computation fails.
-                        let n = seq.number.max(0) as usize;
-                        if seq.stats.len() <= layer {
-                            seq.stats.resize(layer + 1, vec![None; n]);
-                        }
-                        if let Some(slot) = seq.stats[layer].get_mut(i) {
-                            match st {
-                                Some(s) => *slot = Some(s),
-                                None if slot.is_some() => *slot = Some(ImStats::default()),
-                                None => {}
-                            }
-                        }
-                    }
-                    st
+    // As many frames at once as the processors and the memory left allow.
+    let samples = (seq.rx.max(1) as u64) * (seq.ry.max(1) as u64) * (seq.nb_layers.max(1) as u64);
+    let room = astrot_core::host::available_memory_bytes().unwrap_or(u64::MAX) / 2 / (samples * 16).max(1);
+    let workers = astrot_seq::parallel::max_threads().min(usize::try_from(room).unwrap_or(usize::MAX)).max(1);
+    'frames: for (turn, batch) in included.chunks(workers).enumerate() {
+        let done = astrot_seq::parallel::map_ordered(batch, workers, |&i| {
+            seq.image_path(i)?;
+            Some(seq.load_image(i).map(|img| {
+                let is_cfa = has_bayer_keyword(&img) && p.cfa;
+                let layers = if img.channels() as i32 != seq.nb_layers {
+                    0
+                } else if is_cfa {
+                    3
+                } else {
+                    img.channels()
+                };
+                let stats: Vec<_> = (0..layers)
+                    .map(|layer| {
+                        let cached = !is_cfa
+                            && sel.is_none()
+                            && seq
+                                .stats
+                                .get(layer)
+                                .and_then(|v| v.get(i))
+                                .copied()
+                                .flatten()
+                                .is_some_and(|c| imstats::cache_satisfies(&c, option));
+                        let super_layer = if is_cfa { -(layer as i32) - 1 } else { layer as i32 };
+                        (!cached).then(|| image_statistics(&img, super_layer, sel, option, 1))
+                    })
+                    .collect();
+                (img.channels(), is_cfa, stats)
+            }))
+        });
+        for (k, (&i, done)) in batch.iter().zip(done).enumerate() {
+            let o = turn * workers + k;
+            let Some(done) = done else {
+                return Err(Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)));
+            };
+            let (channels, is_cfa, mut stats) = match done {
+                Ok(done) => done,
+                Err(err) => {
+                    failure = Some(err);
+                    break 'frames;
                 }
             };
-            let Some(s) = st else {
-                messages.push("Error: statistics computation failed.".into());
-                failure = Some(Error::param("statistics", format!("statistics computation failed for image {}", i + 1)));
+            if channels as i32 != seq.nb_layers {
+                messages.push(format!(
+                    "Image #{}: number of layers ({}) is not consistent with sequence ({}), aborting",
+                    i + 1,
+                    channels,
+                    seq.nb_layers
+                ));
+                failure = Some(Error::format("sequence", "number of layers is not consistent with the sequence"));
                 break 'frames;
-            };
-            lines[o * nb_data_layers + layer] = Some(seqstat_line(p.option, i, layer, &s));
+            }
+            for (layer, found) in stats.iter_mut().enumerate() {
+                let stored = !is_cfa && sel.is_none();
+                let cached = if stored { seq.stats.get(layer).and_then(|v| v.get(i)).copied().flatten() } else { None };
+                let st = match found.take() {
+                    None => cached,
+                    Some(found) => {
+                        let (st, msg) = found?;
+                        if let Some(m) = msg {
+                            messages.push(m);
+                        }
+                        if stored {
+                            // the engine resets an incomplete cached entry before recomputing into it,
+                            // and keeps the reset entry if the computation fails.
+                            let n = seq.number.max(0) as usize;
+                            if seq.stats.len() <= layer {
+                                seq.stats.resize(layer + 1, vec![None; n]);
+                            }
+                            if let Some(slot) = seq.stats[layer].get_mut(i) {
+                                match st {
+                                    Some(s) => *slot = Some(s),
+                                    None if slot.is_some() => *slot = Some(ImStats::default()),
+                                    None => {}
+                                }
+                            }
+                        }
+                        st
+                    }
+                };
+                let Some(s) = st else {
+                    messages.push("Error: statistics computation failed.".into());
+                    failure = Some(Error::param("statistics", format!("statistics computation failed for image {}", i + 1)));
+                    break 'frames;
+                };
+                lines[o * nb_data_layers + layer] = Some(seqstat_line(p.option, i, layer, &s));
+            }
         }
     }
     if failure.is_some() {
@@ -661,7 +694,7 @@ fn exec_seqstat(e: &mut Engine, v: &Value) -> Result<Outcome> {
         csv.push_str(l);
     }
     let dest = e.resolve(&p.csv);
-    std::fs::write(&dest, csv.as_bytes()).map_err(|err| Error::io(&dest, err))?;
+    astrot_core::atomic::save(&dest, csv.as_bytes()).map_err(|err| Error::io(&dest, err))?;
     messages.push(format!("Statistic file {} was successfully created.", dest.display()));
     seq.write()?;
     if let Some(err) = failure {

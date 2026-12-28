@@ -20,6 +20,7 @@
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
 // licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
 // in 2026.
+// -----------------------------------------------------------------------------
 
 //! The `qsort` of the Windows C runtime. It is not stable: where elements compare equal, what the
 //! reference finds at the top of a sorted list depends on this algorithm.

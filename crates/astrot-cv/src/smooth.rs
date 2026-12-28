@@ -137,30 +137,24 @@ pub fn gaussian_blur_8u_ksize(src: &[u8], dst: &mut [u8], width: usize, height: 
     let k = gaussian_kernel_fixed8(kw, sigma);
     let half = kw / 2;
     let mut buf = vec![0_u32; src.len()];
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let row = &src[y * width..y * width + width];
-            let out = &mut buf[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut s = 0_u32;
-                for (j, tap) in k.iter().enumerate() {
-                    s += tap * u32::from(row[reflect101(i as i64 + j as i64 - half as i64, width)]);
-                }
-                *out_at = s.min(u32::from(u16::MAX));
-            });
+    crate::parx::chunks_mut_enum(&mut buf[..], width, |y, out| {
+        let row = &src[y * width..y * width + width];
+        for (i, out_at) in out.iter_mut().enumerate() {
+            let mut s = 0_u32;
+            for (j, tap) in k.iter().enumerate() {
+                s += tap * u32::from(row[reflect101(i as i64 + j as i64 - half as i64, width)]);
+            }
+            *out_at = s.min(u32::from(u16::MAX));
         }
     });
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let out = &mut dst[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut acc = 0_u64;
-                for (j, tap) in k.iter().enumerate() {
-                    let r = reflect101(y as i64 + j as i64 - half as i64, height);
-                    acc += u64::from(*tap) * u64::from(buf[r * width + i]);
-                }
-                *out_at = ((acc + (1 << 15)) >> 16).min(255) as u8;
-            });
+    crate::parx::chunks_mut_enum(dst, width, |y, out| {
+        for (i, out_at) in out.iter_mut().enumerate() {
+            let mut acc = 0_u64;
+            for (j, tap) in k.iter().enumerate() {
+                let r = reflect101(y as i64 + j as i64 - half as i64, height);
+                acc += u64::from(*tap) * u64::from(buf[r * width + i]);
+            }
+            *out_at = ((acc + (1 << 15)) >> 16).min(255) as u8;
         }
     });
 }
@@ -240,6 +234,71 @@ pub fn median_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize
                 }
                 let mid = window.len() / 2;
                 *out = *window.select_nth_unstable_by(mid, f32::total_cmp).1;
+            }
+        },
+    );
+}
+
+/// The median of a wide window: the samples on 65536 levels between the least and the greatest of
+/// the plane, counted in a window that slides along the row, so that its size hardly matters. The
+/// border repeats the nearest edge sample; a sample that is not a number counts as the least.
+pub fn median_blur_32f_wide(src: &[f32], dst: &mut [f32], width: usize, height: usize, ksize: usize) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    assert!(ksize % 2 == 1);
+    let finite = src.iter().filter(|v| v.is_finite());
+    let (low, high) = finite.fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+    if low >= high {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let step = (f64::from(high) - f64::from(low)) / 65535.0;
+    let level: Vec<u16> = crate::parx::map_collect(src, |v| ((f64::from(*v) - f64::from(low)) / step).round() as u16);
+    let radius = ksize / 2;
+    let half = (ksize * ksize / 2) as u32;
+    crate::parx::chunks_mut_enum_init(
+        dst,
+        width,
+        || (vec![0u32; 65536], vec![0u32; 256]),
+        |y, row, (fine, coarse)| {
+            let rows: Vec<&[u16]> = (0..ksize)
+                .map(|k| {
+                    let at = (y + k).saturating_sub(radius).min(height - 1);
+                    &level[at * width..(at + 1) * width]
+                })
+                .collect();
+            let column = |x: usize, add: bool, fine: &mut [u32], coarse: &mut [u32]| {
+                for r in &rows {
+                    let v = usize::from(r[x]);
+                    for slot in [&mut fine[v], &mut coarse[v >> 8]] {
+                        *slot = if add { *slot + 1 } else { *slot - 1 };
+                    }
+                }
+            };
+            let of = |x: usize, k: usize| (x + k).saturating_sub(radius).min(width - 1);
+            for k in 0..ksize {
+                column(of(0, k), true, fine, coarse);
+            }
+            for (x, out) in row.iter_mut().enumerate() {
+                if x > 0 {
+                    column(of(x - 1, 0), false, fine, coarse);
+                    column(of(x, ksize - 1), true, fine, coarse);
+                }
+                let (mut below, mut block) = (0u32, 0usize);
+                while below + coarse[block] <= half {
+                    below += coarse[block];
+                    block += 1;
+                }
+                let mut v = block << 8;
+                while below + fine[v] <= half {
+                    below += fine[v];
+                    v += 1;
+                }
+                *out = (f64::from(low) + v as f64 * step) as f32;
+            }
+            // the counts go back to zero for the next row
+            for k in 0..ksize {
+                column(of(width - 1, k), false, fine, coarse);
             }
         },
     );
@@ -1040,6 +1099,22 @@ pub fn box_blur_32f_reflect(src: &[f32], width: usize, height: usize, k: usize) 
 #[cfg(test)]
 mod tests {
     use super::{bilateral_32f_interleaved, gaussian_kernel, kernel_size, median_blur_32f, reflect101};
+
+    #[test]
+    fn the_wide_median_is_the_median() {
+        let (w, h) = (61usize, 43usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 7919) % 1009) as f32 / 900.0 - 0.05).collect();
+        for k in [3usize, 7, 11, 71] {
+            let (mut exact, mut wide) = (vec![0f32; w * h], vec![0f32; w * h]);
+            super::median_blur_32f(&src, &mut exact, w, h, k);
+            super::median_blur_32f_wide(&src, &mut wide, w, h, k);
+            assert!(exact.iter().zip(&wide).all(|(a, b)| (a - b).abs() < 2e-5), "{k}");
+        }
+        let flat = vec![0.3f32; w * h];
+        let mut out = vec![0f32; w * h];
+        super::median_blur_32f_wide(&flat, &mut out, w, h, 11);
+        assert_eq!(out, flat);
+    }
 
     #[test]
     #[ignore = "timing (local work)"]

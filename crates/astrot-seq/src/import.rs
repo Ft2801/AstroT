@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original work of AstroT, written in 2026.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! From a capture file to a sequence: the SER and AVI movies an acquisition program leaves in
@@ -50,6 +50,9 @@ pub struct ImportOptions {
     /// Bayer pattern to record on a single plane capture (`rggb`, `bggr`, `gbrg`, `grbg`).
     /// Empty keeps the file as it is: grey or, for a SER, whatever the header declares.
     pub bayer: String,
+    /// Write the samples of an 8-bit capture on 16 bits. The masters stacked from it are then on
+    /// the scale of the calibrated frames: the stack of an 8-bit film keeps its values 0 to 255.
+    pub deep: bool,
 }
 
 /// The first SER or AVI file of a folder, in name order.
@@ -99,6 +102,17 @@ fn place_container(src: &Path, dest: &Path) -> Result<()> {
     std::fs::copy(src, dest).map(|_| ()).map_err(|e| Error::io(dest, e))
 }
 
+/// Writes the frames of an 8-bit container on 16 bits, with the same picture.
+fn deepen_container(mut reader: SerReader, dest: &Path, messages: &mut Vec<String>) -> Result<()> {
+    let header = reader.header().clone();
+    let mut writer = SerWriter::create(dest)?;
+    for i in 0..header.frame_count as usize {
+        let img = astrot_core::Image::from_planar(header.width, header.height, header.color.planes(), reader.frame_planes(i)?)?;
+        writer.append(&img, SerDepth::U16, messages)?;
+    }
+    writer.finish(messages).map(|_| ())
+}
+
 /// Import a SER movie: the container is placed under the name of the sequence and described by
 /// its `.seq` file. The frame count, the geometry, the colour id and the depth come from the
 /// header the capture program wrote.
@@ -113,7 +127,13 @@ fn import_ser(cwd: &Path, src: &Path, opts: &ImportOptions, messages: &mut Vec<S
         return Err(Error::param("import", format!("{}: the SER file holds no frame", src.display())));
     }
     let dest = cwd.join(format!("{}.ser", opts.dest_root));
-    place_container(src, &dest)?;
+    let deepen = opts.deep && depth == SerDepth::U8;
+    if deepen {
+        deepen_container(reader, &dest, messages)?;
+    } else {
+        place_container(src, &dest)?;
+    }
+    let depth = if deepen { SerDepth::U16 } else { depth };
     messages.push(format!(
         "Imported SER {}: {}x{}, {} frame(s), {} bits, {}",
         src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -151,7 +171,7 @@ fn import_avi(cwd: &Path, src: &Path, opts: &ImportOptions, messages: &mut Vec<S
         }
         // Every payload the reader decodes is 8-bit: an uncompressed frame of bytes, a grey
         // frame, or the 8-bit samples of a JPEG.
-        let depth = SerDepth::U8;
+        let depth = if opts.deep { SerDepth::U16 } else { SerDepth::U8 };
         if let Err(e) = writer.append(&img, depth, messages) {
             let text = e.to_string();
             let _ = std::fs::remove_file(&dest);
@@ -181,7 +201,15 @@ fn import_avi(cwd: &Path, src: &Path, opts: &ImportOptions, messages: &mut Vec<S
     if header.fps() > 0.0 {
         messages.push(format!("Frame rate: {:.3} frames per second", header.fps()));
     }
-    let seq = write_sequence(cwd, &opts.dest_root, frames, header.width, header.height, planes, SerDepth::U8)?;
+    let seq = write_sequence(
+        cwd,
+        &opts.dest_root,
+        frames,
+        header.width,
+        header.height,
+        planes,
+        if opts.deep { SerDepth::U16 } else { SerDepth::U8 },
+    )?;
     messages.push(format!("Created sequence {} with {} frame(s)", seq.name, frames));
     Ok(ConvertReport { seq, converted: frames, messages: std::mem::take(messages) })
 }
@@ -217,5 +245,30 @@ pub fn import(cwd: &Path, opts: &ImportOptions) -> Result<ConvertReport> {
         import_avi(cwd, &src, opts, &mut messages)
     } else {
         Err(Error::param("import", format!("{}: only SER and AVI captures can be imported", src.display())))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// An 8-bit film imported on 16 bits shows the same picture.
+    #[test]
+    fn a_film_can_be_written_on_sixteen_bits() {
+        let dir = std::env::temp_dir().join(format!("astrot-import-deep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = astrot_core::Image::from_planar(4, 3, 1, (0..12).map(|v| v as f32 / 255.0).collect()).unwrap();
+        let mut writer = SerWriter::create(dir.join("a.ser")).unwrap();
+        writer.append(&img, SerDepth::U8, &mut Vec::new()).unwrap();
+        writer.finish(&mut Vec::new()).unwrap();
+        let opts = ImportOptions { dest_root: "deep".into(), source: Some("a.ser".into()), deep: true, ..Default::default() };
+        let r = import(&dir, &opts).unwrap();
+        assert_eq!((r.converted, r.seq.bitpix), (1, 20));
+        let mut deep = SerReader::open(dir.join("deep.ser")).unwrap();
+        assert_eq!(deep.header().depth, SerDepth::U16);
+        let old = SerReader::open(dir.join("a.ser")).unwrap().frame_planes(0).unwrap();
+        assert!(deep.frame_planes(0).unwrap().iter().zip(&old).all(|(a, b)| (a - b).abs() < 1e-6));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -232,7 +232,7 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
     }
     if !p.table.is_empty() {
-        std::fs::write(e.resolve(&p.table), table_csv(&result.rows))?;
+        astrot_core::atomic::save(e.resolve(&p.table), table_csv(&result.rows))?;
     }
     let n = result.rows.len();
     let last = result.rows.last().map(|r| r.sma()).unwrap_or(0.0);

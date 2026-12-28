@@ -82,8 +82,10 @@ impl Default for Loader {
 /// The formats `MainWindow::dragEnterEvent` accepts: the standard images and the RAW containers.
 pub fn accepts(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "fits" | "fit" | "xisf" | "tiff" | "tif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "jxl")
-        || astrot_io::raw::is_raw_ext(&ext)
+    matches!(
+        ext.as_str(),
+        "fits" | "fit" | "fts" | "fz" | "xisf" | "tiff" | "tif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "jxl" | "pnm" | "ppm" | "pgm"
+    ) || astrot_io::raw::is_raw_ext(&ext)
 }
 
 impl Loader {
@@ -106,11 +108,7 @@ impl Loader {
         // Large frames are read one after the other: several of them at once take the memory and
         // the cores the window needs to show the first, and every image arrives later.
         let large = paths.iter().any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= LARGE_FILE));
-        let workers = if large {
-            1
-        } else {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1).min(paths.len())
-        };
+        let workers = if large { 1 } else { astrot_core::host::cores().saturating_sub(1).max(1).min(paths.len()) };
         let queue = Arc::new(Mutex::new(VecDeque::from(paths)));
         for _ in 0..workers {
             let (queue, tx) = (queue.clone(), self.tx.clone());
@@ -155,8 +153,8 @@ mod tests {
     #[test]
     fn the_formats_of_the_drop_are_the_ones_tstar_accepts() {
         for ok in [
-            "a.fits", "a.FIT", "b.xisf", "c.tif", "c.TIFF", "d.png", "e.jpg", "e.jpeg", "e.webp", "e.bmp", "e.jxl", "f.cr2", "g.NEF",
-            "h.dng",
+            "a.fits", "a.FIT", "a.fts", "a.fit.fz", "b.xisf", "c.tif", "c.TIFF", "d.png", "e.jpg", "e.jpeg", "e.webp", "e.bmp", "e.jxl",
+            "e.ppm", "e.pgm", "f.cr2", "g.NEF", "h.dng",
         ] {
             assert!(accepts(Path::new(ok)), "{ok}");
         }

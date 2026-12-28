@@ -20,18 +20,19 @@ header; the RawEditor module carries the AGPL-3.0 block of its origin as well.
 ## Bundled ICC profiles
 
 Elle Stone's V4 profiles are redistributed byte for byte as Siril embeds them in
-`src/core/icc_default_profiles.h`; the local copies and their tone responses are documented in
-`crates/astrot-color/data/icc/README.md`.
+`src/core/icc_default_profiles.h`, and the Display P3 profile as Seti Astro Suite Pro carries it; the
+local copies and their tone responses are documented in `crates/astrot-color/data/icc/README.md`.
 
-| Profile                                                   | Author     | Source                                                                 | Licence      |
-| --------------------------------------------------------- | ---------- | ---------------------------------------------------------------------- | ------------ |
-| `crates/astrot-color/data/icc/sRGB_elle_V4_g10.icc`       | Elle Stone | https://github.com/ellelstone/elles_icc_profiles, as embedded by Siril | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/sRGB_elle_V4_srgbtrc.icc`   | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/Rec2020_elle_V4_g10.icc`    | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/Rec2020_elle_V4_rec709.icc` | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/Gray_elle_V4_g10.icc`       | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/Gray_elle_V4_srgbtrc.icc`   | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
-| `crates/astrot-color/data/icc/Gray_elle_V4_rec709.icc`    | Elle Stone | same upstream profile set and Siril revision                           | CC BY-SA 3.0 |
+| Profile                                                   | Author               | Source                                                                  | Licence      |
+| --------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------- | ------------ |
+| `crates/astrot-color/data/icc/sRGB_elle_V4_g10.icc`       | Elle Stone           | https://github.com/ellelstone/elles_icc_profiles, as embedded by Siril  | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/sRGB_elle_V4_srgbtrc.icc`   | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/Rec2020_elle_V4_g10.icc`    | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/Rec2020_elle_V4_rec709.icc` | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/Gray_elle_V4_g10.icc`       | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/Gray_elle_V4_srgbtrc.icc`   | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/Gray_elle_V4_rec709.icc`    | Elle Stone           | same upstream profile set and Siril revision                            | CC BY-SA 3.0 |
+| `crates/astrot-color/data/icc/DisplayP3.icc`              | Seti Astro Suite Pro | setiastrosuitepro `src/setiastro/saspro/legacy/resources/DisplayP3.icc` | GPL-3.0      |
 
 ## AI model bundles (downloaded at the request of the user, never distributed)
 
@@ -70,6 +71,13 @@ of the CDS, Strasbourg (https://alasky.cds.unistra.fr). The images keep the term
 | Northern Sky Narrowband Survey DR0.2 | Stefan Ziegenbalg (http://www.simg.de/nebulae3/dr0_2) | CC BY-NC-SA 4.0                                |
 | Pan-STARRS DR1                       | PS1 Science Consortium                                | https://outerspace.stsci.edu/display/PANSTARRS |
 | unWISE                               | D. Lang, from the WISE data of NASA/IPAC              | http://unwise.me                               |
+
+## Online star spectra (downloaded on request, never redistributed)
+
+Narrowband Extraction and `gaia_library` download the sampled XP spectra of Gaia DR3 from the TAP
+service of the GAVO data center, Heidelberg (https://dc.g-vo.org). The data come from the European
+Space Agency mission Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data Processing
+and Analysis Consortium (DPAC).
 
 ## Runtime data (`data/`, pinned by `data.lock`)
 

@@ -15,9 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
+
 //! The dialog windows take their size at once and keep it: no window is seen resizing after it
 //! opens. A dialog stays hidden while it fits its size to its rows, so from its first visible
 //! frame on its geometry must not change.
@@ -273,9 +273,13 @@ mod probe {
             if app.invoke_menu(item).is_err() {
                 continue;
             }
-            for _ in 0..8 {
+            // A window finds its size in its first frames, laid out more than once each; it must
+            // have settled by the last ones. (The debug builds of egui write it on the screen.)
+            for i in 0..10 {
                 host.frame(&mut app);
-                note(&host, item.path);
+                if i > 5 {
+                    note(&host, item.path);
+                }
             }
             let opened: Vec<u64> = app.state.windows.iter().map(|w| w.id).filter(|id| !before.contains(id)).collect();
             for id in opened {
@@ -478,7 +482,9 @@ mod probe {
             let id = app.state.add_window("Save Options", kind, [300.0, 200.0]);
             let w = app.state.window(id).cloned().unwrap();
             let help = app.help_text(&w).expect("help");
-            for line in help.lines().filter(|l| !l.trim().is_empty()) {
+            // the list of the controls comes from the table of `control_tips`, which has its own test
+            let told = help.split("\n### ").next().unwrap_or_default();
+            for line in told.lines().filter(|l| !l.trim().is_empty()) {
                 let text = line.trim_start_matches("## ").trim_start_matches("- ");
                 assert!(crate::l10n::tr(crate::l10n::Lang::It, text) != text, "help line without Italian: {text}");
             }

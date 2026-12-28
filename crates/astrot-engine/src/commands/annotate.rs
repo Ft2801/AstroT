@@ -173,8 +173,10 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     match out_path {
         Some(path) => {
             let path = e.resolve(&path);
-            let save = astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() };
-            astrot_io::save(&path, &burned, &save)?;
+            // a name without a known extension is a FITS
+            let known = path.extension().and_then(|x| x.to_str()).and_then(astrot_io::FileFormat::from_extension);
+            let save = astrot_io::SaveOptions { format: known.or(Some(astrot_io::FileFormat::Fits)), ..Default::default() };
+            astrot_io::save_as_shown(&path, &burned, &save)?;
             Ok(Outcome::msg(format!("annotate: {drawn} objects burnt into {}", path.display())))
         }
         None => {

@@ -256,6 +256,15 @@ pub(crate) fn param_enabled(command: &str, key: &str, values: &Value) -> bool {
         }
         return true;
     }
+    // The target is given either by where the telescope points or by its coordinates.
+    if command == "field_rotation" {
+        let coordinates = values.get("mode").and_then(Value::as_str) == Some("radec");
+        return match key {
+            "az" | "alt" => !coordinates,
+            "ra" | "dec" | "lon" | "date" => coordinates,
+            _ => true,
+        };
+    }
     if command == "freqsep" && key == "tolerance" {
         return values.get("method").and_then(Value::as_str).is_some_and(|method| method.eq_ignore_ascii_case("bilateral"));
     }
@@ -276,6 +285,7 @@ pub fn tool_title(command: &str) -> String {
     }
     match command {
         "rcastro" => "RCAstro Tools",
+        "rgbalign" => "Align Channels",
         // RawEditorDialog.cpp: DialogBase(parent, "RawEditor (Light and Color)", 1200, 750).
         "raw_editor" => "RawEditor (Light and Color)",
         "apply_mask" => "Apply Mask",
@@ -575,14 +585,14 @@ impl AstroTApp {
             let path = if std::path::Path::new(path).extension().is_none() { format!("{path}.xml") } else { path.to_string() };
             let written = astrot_engine::solar_preset_xml(&values)
                 .map_err(|e| e.to_string())
-                .and_then(|xml| std::fs::write(&path, xml).map_err(|e| e.to_string()));
+                .and_then(|xml| astrot_core::atomic::save(&path, xml).map_err(|e| e.to_string()));
             match written {
                 Ok(()) => self.session.log(LogLevel::Info, format!("Settings saved to {path}")),
                 Err(e) => self.session.log(LogLevel::Error, format!("Cannot save the settings to {path}: {e}")),
             }
             return;
         }
-        let read = std::fs::read_to_string(path)
+        let read = astrot_core::textfile::read(path)
             .map_err(|e| e.to_string())
             .and_then(|text| astrot_engine::solar_preset_values(&text, &values).map_err(|e| e.to_string()));
         match read {
@@ -908,7 +918,26 @@ pub(crate) fn param_groups<'a>(command: &str, params: &'a [Param]) -> Vec<(&'sta
 }
 
 /// The widest range a number shows a slider for.
-const SLIDER_RANGE: f64 = 65_535.0;
+const SLIDER_RANGE: f64 = crate::qt::SLIDER_RANGE;
+
+/// The rows that hold several files, one per line or separated by commas.
+fn lists_files(command: &str, p: &Param) -> bool {
+    matches!(p.kind, ParamKind::Text { multiline: true, .. }) && (p.key == "files" || (command, p.key) == ("supernova_scan", "search"))
+}
+
+/// The text of a row of several lines. True when it changed.
+fn text_area(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value) -> bool {
+    let mut v = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
+    let r = ui.add(egui::TextEdit::multiline(&mut v).desired_rows(4).code_editor().desired_width(f32::INFINITY));
+    let changed = r.changed();
+    if let Some(tip) = crate::tooltips::for_param(command, p) {
+        crate::tooltips::attach(r, &tip);
+    }
+    if changed {
+        values[p.key] = json!(v);
+    }
+    changed
+}
 
 /// The rows that name channels of the image (`1,3`; empty for all of them).
 fn picks_channels(command: &str, key: &str) -> bool {
@@ -996,7 +1025,7 @@ fn side_by_side(ui: &egui::Ui, command: &str, a: &Param, b: &Param) -> bool {
     let needs = |p: &Param| match p.kind {
         ParamKind::Bool { .. } => Some((0, text(crate::l10n::t(p.label)) + 26.0)),
         ParamKind::Int { min, max, .. } if (max - min) as f64 > SLIDER_RANGE => {
-            Some((1, text(&form_label(p.label)) + spin_width(min as f64, max as f64, 0) + 12.0))
+            Some((1, text(&form_label(p.label)) + crate::qt::spin_width(min as f64, max as f64, 0) + 12.0))
         }
         _ => None,
     };
@@ -1057,7 +1086,12 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 let w = (ui.available_width() - 8.0).max(80.0);
-                let r = ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(&mut text).margin(egui::Margin::symmetric(4, 3)));
+                let r = ui.add_sized(
+                    [w, qt::ROW_H],
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text(crate::examples::of_param(command, p))
+                        .margin(egui::Margin::symmetric(4, 3)),
+                );
                 if r.changed() {
                     values[p.key] = json!(text);
                     changed = true;
@@ -1072,7 +1106,7 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 qt::right(ui, |ui| {
-                    let w = spin_width(min, max, decimals as usize);
+                    let w = qt::spin_width(min, max, decimals as usize);
                     let r = if percent {
                         qt::spin_suffix(ui, &mut v, (min, max, decimals as usize, step), w, "%")
                     } else {
@@ -1103,7 +1137,7 @@ pub(crate) fn param_row(
                 qt::label(ui, &if clahe_grid { "Grid Size:".to_string() } else { form_label(p.label) });
                 qt::right(ui, |ui| {
                     let mut f = v as f64;
-                    let r = qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, spin_width(min as f64, max as f64, 0));
+                    let r = qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, qt::spin_width(min as f64, max as f64, 0));
                     let r = tip(r);
                     if r.changed() {
                         v = f.round() as i64;
@@ -1156,15 +1190,31 @@ pub(crate) fn param_row(
             let mut v = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
             let r = if multiline {
                 qt::label(ui, &form_label(p.label));
-                ui.add(egui::TextEdit::multiline(&mut v).desired_rows(4).code_editor().desired_width(f32::INFINITY))
+                ui.add(
+                    egui::TextEdit::multiline(&mut v)
+                        .hint_text(crate::examples::of_param(command, p))
+                        .desired_rows(4)
+                        .code_editor()
+                        .desired_width(f32::INFINITY),
+                )
             } else {
                 qt::row(ui, |ui| {
                     qt::label(ui, &form_label(p.label));
                     let w = (ui.available_width() - 8.0).max(80.0);
-                    ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(&mut v).margin(egui::Margin::symmetric(4, 3)))
+                    ui.add_sized(
+                        [w, qt::ROW_H],
+                        egui::TextEdit::singleline(&mut v)
+                            .hint_text(crate::examples::of_param(command, p))
+                            .margin(egui::Margin::symmetric(4, 3)),
+                    )
                 })
             };
             let r = tip(r);
+            if command == "catsearch" && r.lost_focus() {
+                v = astrot_core::names::object(&v);
+                values[p.key] = json!(v);
+                changed = true;
+            }
             if r.changed() {
                 values[p.key] = json!(v);
                 changed = true;
@@ -1270,6 +1320,19 @@ impl AstroTApp {
             changed |= ui
                 .add_enabled_ui(enabled, |ui| match p.kind {
                     ParamKind::Path { .. } => app.path_row_ui(ui, id, command, p, values),
+                    _ if lists_files(command, p) => {
+                        crate::qt::row(ui, |ui| {
+                            crate::qt::label(ui, &form_label(p.label));
+                            crate::qt::right(ui, |ui| {
+                                let browse = crate::qt::button(ui, "Browse...", false);
+                                app.note_rect(&format!("window.{id}.{}.browse", p.key), browse.rect);
+                                if browse.clicked() {
+                                    app.pending.push(Pending::PickToolFile { window: id, key: format!("list:{}", p.key) });
+                                }
+                            });
+                        });
+                        text_area(command, ui, p, values)
+                    }
                     _ if file_role(command, p).is_some() => app.path_row_ui(ui, id, command, p, values),
                     _ if (command, p.key) == ("signature_insert", "margin") => margin_row(ui, command, p, values),
                     _ if picks_channels(command, p.key) => channels_row(ui, command, p, values),
@@ -1443,12 +1506,12 @@ impl AstroTApp {
         }
         ui.add_space(6.0);
         let mut clahe_preview_now = false;
-        if previewable(&command) {
+        if command == "clahe" {
             let was_preview = preview;
-            let r = ui.checkbox(&mut preview, crate::l10n::t("Preview"));
+            let r = crate::qt::check(ui, &mut preview, "Preview");
             self.note_rect(&format!("window.{id}.preview"), r.rect);
             changed |= r.changed();
-            clahe_preview_now = command == "clahe" && !was_preview && preview && r.changed();
+            clahe_preview_now = !was_preview && preview && r.changed();
         }
         if command == "clahe" {
             ui.add_space(4.0);
@@ -1456,7 +1519,7 @@ impl AstroTApp {
         }
         // The buttons sit on the bottom edge of the window, as the button row of a dialog does.
         let tail = ui.cursor().min.y - scroll.inner_rect.max.y;
-        ui.data_mut(|d| d.insert_temp(tail_key, tail));
+        crate::qt::remember_size(ui, tail_key, tail);
         let room = ui.available_height() - crate::qt::ROW_H - 1.0;
         // A window opens as tall as its content: the bottom edge sits a few pixels under the
         // button row, the space left under the last row is taken off and rows the scroll area
@@ -1482,11 +1545,11 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(fit_key, frames.saturating_add(1)));
             let excess = room - 8.0 - hidden;
             if excess.abs() > 2.0 && self.fit_tool_height(id, excess) {
-                ui.ctx().request_repaint();
+                crate::qt::lay_out_again(ui.ctx());
             }
             let lack = crate::qt::slider_deficit(ui.ctx(), id);
             if self.fit_tool_width(ui.ctx(), id, lack) {
-                ui.ctx().request_repaint();
+                crate::qt::lay_out_again(ui.ctx());
             }
         }
         ui.add_space(room.max(4.0));
@@ -1508,10 +1571,15 @@ impl AstroTApp {
                     entry.selected = None;
                 }
             } else {
-                let reset = ui.button(crate::l10n::t("Reset"));
+                let reset = crate::qt::button(ui, "Reset", false);
                 self.note_rect(&format!("window.{id}.reset"), reset.rect);
                 if reset.clicked() {
                     self.pending.push(Pending::ResetTool(id));
+                }
+                if previewable(&command) && command != "clahe" {
+                    let r = crate::qt::check(ui, &mut preview, "Preview");
+                    self.note_rect(&format!("window.{id}.preview"), r.rect);
+                    changed |= r.changed();
                 }
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1519,13 +1587,14 @@ impl AstroTApp {
                     target.is_some() || !needs_image,
                     egui::Button::new(
                         RichText::new(crate::l10n::t(if command == "create_mask" { "OK" } else { "Apply" })).color(Color32::WHITE),
-                    ),
+                    )
+                    .min_size(egui::vec2(75.0, crate::qt::ROW_H)),
                 );
                 self.note_rect(&format!("window.{id}.apply"), apply.rect);
-                if apply.clicked() {
+                if apply.clicked() || (apply.enabled() && self.enter_for == Some(id)) {
                     self.pending.push(Pending::ApplyTool(id));
                 }
-                let cancel = ui.button(crate::l10n::t("Cancel"));
+                let cancel = crate::qt::button(ui, if command == "create_mask" { "Cancel" } else { "Close" }, false);
                 self.note_rect(&format!("window.{id}.cancel"), cancel.rect);
                 if cancel.clicked() {
                     self.pending.push(Pending::CloseWindow(id));
@@ -1725,7 +1794,9 @@ impl AstroTApp {
         // The windows of a fixed size fill the height they are told: what their content took
         // beyond it (the spacing between its parts) is taken off and what it left is given to it,
         // so it ends on the bottom edge of the window, nothing scrolls and no strip stays empty.
-        let fills = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
+        let fills = crate::tstar_dialogs::previews_inside(&command)
+            || crate::tstar_dialogs::keeps_size(&command)
+            || crate::aligncorners::shows(&command, &values);
         let over_key = egui::Id::unique(("tstar.over", id));
         let over: f32 = if fills { ui.data(|d| d.get_temp(over_key)).unwrap_or(0.0) } else { 0.0 };
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), 0.0_f32));
@@ -1866,9 +1937,9 @@ impl AstroTApp {
                 self.annot_action(id, target, a, &values);
             }
             match nb_action {
-                Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
-                Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
-                _ => {}
+                Some("nb_solve") => self.pending.push(Pending::OpenTool("platesolve".into())),
+                Some(step) => self.pending.push(Pending::NbExtract { window: id, step }),
+                None => {}
             }
             if command == "annotate" {
                 self.text_prompt_ui(ui);
@@ -1897,7 +1968,7 @@ impl AstroTApp {
                 ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
             }
             let extras_h = ui.cursor().min.y - extras_top;
-            ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
+            crate::qt::remember_size(ui, reserve_id, extras_h.max(0.0));
             (changed, inner_clicked)
         });
         let (mut changed, inner_clicked) = body.inner;
@@ -1906,8 +1977,7 @@ impl AstroTApp {
         if fills {
             let next = (over + (body.content_size.y - body_max).round()).clamp(-FILL_SLACK, FILL_SLACK);
             if next != over {
-                ui.data_mut(|d| d.insert_temp(over_key, next));
-                ui.ctx().request_repaint();
+                crate::qt::remember_size(ui, over_key, next);
             }
             if next < FILL_SLACK {
                 body_hidden = 0.0;
@@ -1941,7 +2011,7 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(fit_key, frames.saturating_add(1)));
             // The windows of a fixed size (a preview fills them) only grow: for rows they hide,
             // or for a content that passes their bottom edge (the buttons would be cut off).
-            let fixed = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
+            let fixed = fills;
             // Below 2 px a hidden part is the rounding of the layout, not a row: growing for it
             // moves the rows by a fraction of a pixel and the window would never settle.
             let hides = hidden > 2.0;
@@ -1951,11 +2021,11 @@ impl AstroTApp {
                 (false, false) => room,
             };
             if room.abs() > 2.0 && self.fit_tool_height(id, room) {
-                ui.ctx().request_repaint();
+                crate::qt::lay_out_again(ui.ctx());
             }
             let lack = crate::qt::slider_deficit(ui.ctx(), id);
             if self.fit_tool_width(ui.ctx(), id, lack) {
-                ui.ctx().request_repaint();
+                crate::qt::lay_out_again(ui.ctx());
             }
         }
         if room > 0.0 {
@@ -1985,6 +2055,14 @@ impl AstroTApp {
                     form.disabled.push("brush_redo");
                 }
             }
+            if command == "align_views" {
+                // the corners are the ones of one colour image
+                if form.values.get("align_mode").and_then(Value::as_str) != Some("channels") {
+                    form.hidden.push("align_preview");
+                } else if crate::aligncorners::shows(&command, form.values) {
+                    form.renamed.push(("align_preview", "Hide Preview"));
+                }
+            }
             form.running = running;
             let c = form.buttons(ui, layout.buttons, (target.is_some() || !needs_image) && ready);
             changed |= form.changed;
@@ -1997,16 +2075,21 @@ impl AstroTApp {
         for (name, r) in &clicked.rects {
             self.note_rect(&format!("window.{id}.{name}"), *r);
         }
+        let mut clicked = clicked;
+        if self.enter_for == Some(id) {
+            match clicked.main {
+                Some("apply") => clicked.apply = true,
+                Some(action) => clicked.action = Some(action),
+                None => {}
+            }
+        }
         if let Some((footer, _)) = layout.footer {
             let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             footer(&mut form, ui, &ctx);
         }
         // What the buttons and the footer take, for the room of the body in the next frame.
         let bar = if no_bar { 0.0 } else { (ui.cursor().min.y - bar_top).max(crate::qt::ROW_H) };
-        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
-            ui.data_mut(|d| d.insert_temp(bar_key, bar));
-            ui.ctx().request_repaint();
-        }
+        crate::qt::remember_size(ui, bar_key, bar);
         if clicked.apply && command == "convert_raw_fits" {
             self.convert_raw_run(ui, id, &mut values);
             changed = true;
@@ -2016,7 +2099,7 @@ impl AstroTApp {
             self.pending.push(Pending::ApplyTool(id));
         }
         if let Some(a @ ("hdr_set" | "hdr_delete" | "hdr_import" | "hdr_save")) = clicked.action {
-            self.header_action(target, a, &values);
+            self.header_action(id, target, a, &values);
         }
         if clicked.action == Some("batch_crop") {
             changed |= self.batch_crop(&mut values);
@@ -2035,7 +2118,7 @@ impl AstroTApp {
             self.pending.push(Pending::ApplyTool(id));
         }
         if clicked.action == Some("nb_extract") {
-            self.nbextract_extract(ui, id, target, &values);
+            self.pending.push(Pending::NbExtract { window: id, step: "nb_extract" });
         }
         // Frequency Separation: "Push LF", "Push HF" and "Combine to New View".
         if let Some(a @ ("push_lf" | "push_hf" | "push_combined")) = clicked.action {
@@ -2046,6 +2129,13 @@ impl AstroTApp {
         }
         if clicked.action == Some("refresh_align") {
             changed |= self.refresh_align(ui, id, &mut values);
+        }
+        if clicked.action == Some("align_preview") {
+            self.toggle_corners(id, &mut values);
+            changed = true;
+        }
+        if crate::aligncorners::shows(&command, &values) {
+            self.refresh_corners(ui.ctx(), id, &values);
         }
         if clicked.action == Some("align_run") {
             self.align_run(ui, id, &values);
@@ -2096,7 +2186,12 @@ impl AstroTApp {
             crate::qt::label(ui, &form_label(p.label));
             let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
             let width = (ui.available_width() - crate::qt::button_room(ui, "Browse...") - 4.0).max(80.0);
-            let r = ui.add_sized([width, crate::qt::ROW_H], egui::TextEdit::singleline(&mut text).margin(egui::Margin::symmetric(4, 3)));
+            let r = ui.add_sized(
+                [width, crate::qt::ROW_H],
+                egui::TextEdit::singleline(&mut text)
+                    .hint_text(crate::examples::of_param(command, p))
+                    .margin(egui::Margin::symmetric(4, 3)),
+            );
             self.note_rect(&format!("window.{id}.{}", p.key), r.rect);
             if r.changed() {
                 values[p.key] = json!(text);
@@ -2146,20 +2241,10 @@ impl AstroTApp {
             ui.add_space(12.0);
             qt::label(ui, "Edge Blur (px):");
             let mut blur = g(values, "blur", 0.0).round();
-            qt::right(ui, |ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, qt::ROW_H), egui::Sense::hover());
-                ui.painter().text(
-                    r.right_center(),
-                    egui::Align2::RIGHT_CENTER,
-                    format!("{}", blur as i64),
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
-                );
-                if qt::slider(ui, &mut blur, 0.0, 300.0).changed() {
-                    set(values, "blur", Value::from(blur.round()));
-                    changed = true;
-                }
-            });
+            if qt::value_slider(ui, &mut blur, (0.0, 300.0, 0, 1.0), "") {
+                set(values, "blur", Value::from(blur.round()));
+                changed = true;
+            }
         });
         // Range Selection (shown with the Range Selection type): the three limits as sliders
         // from 0 to 100 shown as hundredths, the internal blur from 0 to 200, and the four
@@ -2194,13 +2279,7 @@ impl AstroTApp {
                                 2 => (&mut use_light, "Use Lightness"),
                                 _ => (&mut invrange, "Invert Range"),
                             };
-                            let (cw, shown) = match i {
-                                0 => (112.0, format!("{:.2}", lo / 100.0)),
-                                1 => (112.0, format!("{:.2}", up / 100.0)),
-                                2 => (110.0, format!("{:.2}", fz / 100.0)),
-                                _ => (112.0, format!("{} px", smooth as i64)),
-                            };
-                            let (rc, _) = ui.allocate_exact_size(egui::vec2(cw, qt::ROW_H), egui::Sense::hover());
+                            let (rc, _) = ui.allocate_exact_size(egui::vec2(112.0, qt::ROW_H), egui::Sense::hover());
                             ui.scope_builder(
                                 egui::UiBuilder::new().max_rect(rc).layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 |ui| {
@@ -2209,21 +2288,17 @@ impl AstroTApp {
                                     }
                                 },
                             );
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, qt::ROW_H), egui::Sense::hover());
-                            ui.painter().text(
-                                r.left_center(),
-                                egui::Align2::LEFT_CENTER,
-                                shown,
-                                egui::FontId::proportional(13.0),
-                                egui::Color32::WHITE,
-                            );
                             let (value, max) = match i {
                                 0 => (&mut lo, 100.0),
                                 1 => (&mut up, 100.0),
                                 2 => (&mut fz, 100.0),
                                 _ => (&mut smooth, 200.0),
                             };
-                            if qt::slider(ui, value, 0.0, max).changed() {
+                            // The limits are kept in hundredths and shown from 0 to 1.
+                            let (scale, decimals, suffix) = if i < 3 { (100.0, 2, "") } else { (1.0, 0, " px") };
+                            let mut shown = *value / scale;
+                            if qt::value_slider(ui, &mut shown, (0.0, max / scale, decimals, 1.0 / scale), suffix) {
+                                *value = (shown * scale).round();
                                 rebuild = true;
                             }
                         });
@@ -2251,20 +2326,10 @@ impl AstroTApp {
                 qt::row(ui, |ui| {
                     qt::label(ui, "Fuzziness (deg):");
                     let mut fuzz = g(values, "colorfuzz", 0.0).round().clamp(0.0, 60.0);
-                    qt::right(ui, |ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, qt::ROW_H), egui::Sense::hover());
-                        ui.painter().text(
-                            r.left_center(),
-                            egui::Align2::LEFT_CENTER,
-                            format!("{} deg", fuzz as i64),
-                            egui::FontId::proportional(13.0),
-                            egui::Color32::WHITE,
-                        );
-                        if qt::slider(ui, &mut fuzz, 0.0, 60.0).changed() {
-                            set(values, "colorfuzz", Value::from(fuzz));
-                            changed = true;
-                        }
-                    });
+                    if qt::value_slider(ui, &mut fuzz, (0.0, 60.0, 0, 1.0), " deg") {
+                        set(values, "colorfuzz", Value::from(fuzz.round()));
+                        changed = true;
+                    }
                 });
             });
         }
@@ -2517,14 +2582,9 @@ impl AstroTApp {
                 PALETTE.status_text,
             );
         }
-        if pending {
-            ui.painter().text(
-                rect.left_top() + Vec2::new(8.0, 8.0),
-                egui::Align2::LEFT_TOP,
-                crate::l10n::t("Updating preview..."),
-                egui::FontId::proportional(crate::theme::TEXT),
-                Color32::WHITE,
-            );
+        if enabled {
+            let p = ui.painter().with_clip_rect(rect);
+            self.preview_sign(&p, rect, None, id, command, false);
         }
         pending
     }
@@ -2585,82 +2645,6 @@ impl AstroTApp {
                 }
                 _ => {}
             }
-        }
-    }
-
-    /// Runs `nbextract` on the target and says what went wrong in the window.
-    fn nbextract_run(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, params: &Value) -> Option<(Value, Vec<String>)> {
-        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text));
-        let Some(image) = target.and_then(|d| self.session.doc(d)).map(|d| d.image.clone()) else {
-            say(ui, crate::l10n::t("No image").to_string());
-            return None;
-        };
-        match self.session.run_on_with(image, "nbextract", params) {
-            Ok((_, out)) => {
-                for m in &out.messages {
-                    self.session.log(LogLevel::Info, m.clone());
-                }
-                Some((out.data.unwrap_or(Value::Null), out.messages))
-            }
-            Err(e) => {
-                let text = crate::l10n::t_dyn(&e.to_string()).to_string();
-                self.session.log(LogLevel::Error, text.clone());
-                say(ui, text);
-                None
-            }
-        }
-    }
-
-    /// "Step 2: Calibrate Mixing Matrix": the matrix and the weights Q it calls for.
-    fn nbextract_calibrate(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &mut Value) -> bool {
-        let mut params = values.clone();
-        params["matrix"] = json!("");
-        params["calibrate"] = json!(true);
-        params["q1"] = Value::Null;
-        params["q2"] = Value::Null;
-        let Some((data, messages)) = self.nbextract_run(ui, id, target, &params) else { return false };
-        let matrix: Vec<String> =
-            data["matrix"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|v| format!("{v:e}")).collect()).unwrap_or_default();
-        values["matrix"] = json!(matrix.join(","));
-        for (k, key) in ["q1", "q2"].into_iter().enumerate() {
-            values[key] = data["auto_q"][k].clone();
-        }
-        let text: Vec<String> = messages.iter().map(|m| crate::l10n::t_dyn(m).to_string()).collect();
-        ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text.join("\n")));
-        true
-    }
-
-    /// "Step 3: Extract Channels": the two lines open as new views.
-    fn nbextract_extract(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &Value) {
-        let dir = std::env::temp_dir().join("astrot-views");
-        let _ = std::fs::create_dir_all(&dir);
-        let mut params = values.clone();
-        params["out"] = json!(dir.join(format!("nbextract{id}")).to_string_lossy());
-        let matrix = params.get("matrix").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        if matrix.is_empty() && !params.get("fallback").and_then(Value::as_bool).unwrap_or(false) {
-            let text = crate::l10n::t("Please run Step 2: Calibrate Mixing Matrix first.").to_string();
-            self.session.log(LogLevel::Warning, text.clone());
-            ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text));
-            return;
-        }
-        if matrix.is_empty() {
-            // the weights of the calibration the run makes itself
-            params["q1"] = Value::Null;
-            params["q2"] = Value::Null;
-        }
-        let Some((data, _)) = self.nbextract_run(ui, id, target, &params) else { return };
-        let files: Vec<String> =
-            data["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-        for (k, file) in files.iter().enumerate() {
-            let line = data["lines"][k].as_str().unwrap_or_default();
-            match astrot_io::load(std::path::Path::new(file)) {
-                Ok(image) => {
-                    let doc = self.session.add_image(format!("{line} (NBExtract)"), image, None);
-                    self.show_doc(doc);
-                }
-                Err(e) => self.session.log(LogLevel::Error, e.to_string()),
-            }
-            let _ = std::fs::remove_file(file);
         }
     }
 
@@ -2742,7 +2726,7 @@ impl AstroTApp {
     /// and its view takes the warped image (one undo step each).
     /// The buttons of the Header Editor: Set and Delete Selected change the card on the image,
     /// Import takes the cards of another view, Save Changes saves the file.
-    fn header_action(&mut self, target: Option<u64>, action: &str, values: &Value) {
+    fn header_action(&mut self, id: u64, target: Option<u64>, action: &str, values: &Value) {
         let Some(doc) = target else {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return;
@@ -2758,11 +2742,15 @@ impl AstroTApp {
                 if key.trim().is_empty() {
                     return;
                 }
-                self.session.apply(
-                    doc,
-                    "header_edit",
-                    &json!({ "key": key, "value": text("value"), "comment": text("comment"), "delete": false }),
-                )
+                let params = json!({ "key": key, "value": text("value"), "comment": text("comment"), "delete": false });
+                // The window of a step of the history: Set changes that step.
+                if let Some(done) = self.apply_edit(id, "header_edit", &params, self.background_jobs) {
+                    if let Err(e) = done {
+                        self.session.log(LogLevel::Error, format!("Header Editor: {e}"));
+                    }
+                    return;
+                }
+                self.session.apply(doc, "header_edit", &params)
             }
             "hdr_delete" => {
                 let key = text("_sel");
@@ -2879,18 +2867,40 @@ impl AstroTApp {
         dropped > 0
     }
 
-    fn align_run(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
+    pub(crate) fn align_run(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
         let status = egui::Id::unique(("tstar.slot.status", id));
         let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status, text));
         let doc = |k: &str| values.get(k).and_then(Value::as_u64);
+        let edits = self.history_edit.is_some_and(|e| e.window == id);
+        if edits && values.get("align_mode").and_then(Value::as_str) != Some("channels") {
+            say(ui, crate::l10n::t("This window changes a step of the history: it works on the channels of its image.").to_string());
+            return;
+        }
         // The channels of one colour image: `rgbalign` on the chosen reference channel.
         if values.get("align_mode").and_then(Value::as_str) == Some("channels") {
             let Some(target) = doc("rgb_view").filter(|d| self.session.doc(*d).is_some()) else {
                 say(ui, "Select a colour image.".into());
                 return;
             };
-            let reference: usize = values.get("ref_channel").and_then(Value::as_str).and_then(|v| v.parse().ok()).unwrap_or(1);
-            match self.session.apply(target, "rgbalign", &json!({ "method": "global", "reference": reference })) {
+            let (method, reference) = (crate::aligncorners::method_of(values), crate::aligncorners::reference_of(values));
+            let mut params = json!({ "method": method, "reference": reference });
+            let moves = crate::aligncorners::moves_of(values);
+            if moves.iter().flatten().any(|v| *v != 0.0) {
+                params["adjust"] = json!(moves);
+            }
+            if let Some(done) = self.apply_edit(id, "rgbalign", &params, self.background_jobs) {
+                if let Err(e) = done {
+                    say(ui, e);
+                }
+                return;
+            }
+            if self.background_jobs {
+                if let Err(e) = self.spawn_tool_job(id, target, "rgbalign".into(), "Align Channels".into(), params, false, None, None) {
+                    say(ui, e);
+                }
+                return;
+            }
+            match self.session.apply(target, "rgbalign", &params) {
                 Ok(out) => {
                     for m in &out.messages {
                         self.session.log(LogLevel::Info, m.clone());
@@ -2918,7 +2928,7 @@ impl AstroTApp {
             say(ui, "Select at least one image to align, different from the reference.".into());
             return;
         }
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         let path = dir.join(format!("align{id}-ref.fit"));
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let written = std::fs::create_dir_all(&dir)
@@ -2989,7 +2999,7 @@ impl AstroTApp {
         let (nb_key, nb_name) = if composite == "HaO3" { ("ha", "Ha") } else { ("sii", "SII") };
         let suffix = if starless { "_sl" } else { "" };
         let tail = if starless { " (starless)" } else { "" };
-        if let Ok(path) = Self::write_channel(id, &format!("{nb_key}{suffix}"), w, h, red) {
+        if let Ok(path) = Self::write_channel(id, &format!("{nb_key}{suffix}"), &img, red) {
             form.set(&format!("{nb_key}{suffix}"), json!(path));
             let text = if starless { format!("{nb_name} from {composite} (starless)") } else { format!("{nb_name} from {composite} [R]") };
             ui.data_mut(|d| d.insert_temp(slot_label_id(id, &format!("{nb_key}{suffix}")), text));
@@ -3000,7 +3010,7 @@ impl AstroTApp {
             Some(old) => (old.iter().zip(&green).map(|(a, b)| (a + b) * 0.5).collect(), format!("OIII from {composite} (averaged){tail}")),
             None => (green, format!("OIII from {composite}{tail}")),
         };
-        if let Ok(path) = Self::write_channel(id, &oiii_key, w, h, merged) {
+        if let Ok(path) = Self::write_channel(id, &oiii_key, &img, merged) {
             form.set(&oiii_key, json!(path));
             ui.data_mut(|d| d.insert_temp(slot_label_id(id, &oiii_key), label));
         }
@@ -3098,12 +3108,15 @@ impl AstroTApp {
         self.start_continuum(ui.ctx(), id, passes);
     }
 
-    /// A channel of a narrowband dialog as a temporary file (the value of `ha`, `oiii` or `sii`).
-    fn write_channel(id: u64, name: &str, width: usize, height: usize, data: Vec<f32>) -> Result<String, String> {
-        let dir = std::env::temp_dir().join("astrot-views");
+    /// A channel of `of` for a narrowband dialog as a temporary file (the value of `ha`, `oiii` or
+    /// `sii`), with the header of the image: the result takes it.
+    fn write_channel(id: u64, name: &str, of: &astrot_core::Image, data: Vec<f32>) -> Result<String, String> {
+        let dir = astrot_core::scratch::views();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("channel{id}-{name}.fit"));
-        let img = astrot_core::Image::from_planar(width, height, 1, data).map_err(|e| e.to_string())?;
+        let mut img = of.with_data(of.width(), of.height(), 1, data).map_err(|e| e.to_string())?;
+        // the profile is the one of three channels
+        img.meta.icc_profile = None;
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         astrot_io::save(&path, &img, &opts).map_err(|e| e.to_string())?;
         Ok(path.to_string_lossy().into_owned())
@@ -3143,7 +3156,7 @@ impl AstroTApp {
                 };
                 // OSC1 = Ha/OIII (Ha from R), OSC2 = SII/OIII (SII from R); OIII from (G+B)/2.
                 let first = if which == "OSC1" { ("ha", "Ha") } else { ("sii", "SII") };
-                match (Self::write_channel(id, first.0, w, h, red), Self::write_channel(id, "oiii", w, h, gb)) {
+                match (Self::write_channel(id, first.0, &d.image, red), Self::write_channel(id, "oiii", &d.image, gb)) {
                     (Ok(a), Ok(b)) => {
                         form.set(first.0, json!(a));
                         form.set("oiii", json!(b));
@@ -3171,7 +3184,6 @@ impl AstroTApp {
                     set_status(ui, "Import requires an RGB mapped composite (3-channel).".into());
                     return changed;
                 }
-                let (w, h) = (d.image.width(), d.image.height());
                 let plane = |c: usize| d.image.plane(c).map(<[f32]>::to_vec).unwrap_or_default();
                 let (r, g, b) = (plane(0), plane(1), plane(2));
                 // SHO: R=SII G=Ha B=OIII; HSO: R=Ha G=SII B=OIII; HOS: R=Ha G=OIII B=SII; HOO: R=Ha, OIII=(G+B)/2.
@@ -3184,14 +3196,14 @@ impl AstroTApp {
                         (r, mean, None)
                     }
                 };
-                let written = (Self::write_channel(id, "ha", w, h, ha), Self::write_channel(id, "oiii", w, h, oiii));
+                let written = (Self::write_channel(id, "ha", &d.image, ha), Self::write_channel(id, "oiii", &d.image, oiii));
                 if let (Ok(a), Ok(b)) = written {
                     form.set("ha", json!(a));
                     form.set("oiii", json!(b));
                     let text = format!("From {arg} import");
                     set_label(ui, "Ha", text.clone());
                     set_label(ui, "OIII", text.clone());
-                    match sii.map(|s| Self::write_channel(id, "sii", w, h, s)) {
+                    match sii.map(|s| Self::write_channel(id, "sii", &d.image, s)) {
                         Some(Ok(p)) => {
                             form.set("sii", json!(p));
                             set_label(ui, "SII", text);
@@ -3380,7 +3392,7 @@ impl AstroTApp {
                             let path = self.session.engine.resolve(&out);
                             // open(path, "w"): text mode, CRLF line ends on Windows
                             let body = if cfg!(windows) { body.replace('\n', "\r\n") } else { body };
-                            match std::fs::write(&path, body) {
+                            match astrot_core::atomic::save(&path, body) {
                                 Ok(()) => {
                                     let text = crate::l10n::t("Wrote %1 row(s) \u{2192}\n%2\n\nOpen the AAVSO WebObs upload page now?")
                                         .replace("%1", &parsed.len().to_string())
@@ -3680,7 +3692,7 @@ impl AstroTApp {
     /// first). Returns the parameters with the files and the first of the images.
     fn channel_inputs(&mut self, id: u64, tag: &str, command: &str, values: &Value, side: usize) -> Option<(Value, astrot_core::Image)> {
         let spec = self.session.engine.find(command)?;
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         let _ = std::fs::create_dir_all(&dir);
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let mut params = values.clone();
@@ -3776,15 +3788,46 @@ impl AstroTApp {
         ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(0x33, 0x33, 0x33)), egui::StrokeKind::Inside);
         let key = self.channel_key(command, values);
         let slot = id ^ (1u64 << 60);
-        if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
+        // The result that arrived, if any, with the key of its values.
+        let mut arrived = None;
+        if let Some((of, rx)) = self.preview_jobs.get(&id) {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                result => {
+                    arrived = Some((of.clone(), result.ok().flatten()));
+                    self.preview_jobs.remove(&id);
+                }
+            }
+        }
+        let of = arrived.as_ref().map(|(of, _)| of.clone()).or_else(|| self.aux_textures.get(&slot).map(|t| t.key.clone()));
+        if of.is_none_or(|of| of != key) && !self.preview_jobs.contains_key(&id) {
             let flag = |k: &str| values.get(k).and_then(Value::as_bool).unwrap_or(true);
             let side = if command == "blend" && !flag("high_res") { 1024 } else { crate::mdi::PREVIEW_SIDE };
             let show = command != "blend" || flag("show_preview");
-            let result = self
-                .channel_inputs(id, "main", command, values, side)
-                .and_then(|(params, img)| if show { self.session.run_on(img, command, &params).ok() } else { Some(img) });
+            match self.channel_inputs(id, "main", command, values, side) {
+                Some((params, img)) if show && self.background_jobs => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let (command, wake) = (command.to_string(), self.repaint.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::mdi::in_background(|| {
+                            let mut engine = astrot_engine::Engine::new();
+                            engine.image = Some(img);
+                            engine.exec_json(&command, &params).ok()?;
+                            engine.image.take()
+                        }));
+                        if let Some(ctx) = wake {
+                            ctx.request_repaint();
+                        }
+                    });
+                    self.preview_jobs.insert(id, (key.clone(), rx));
+                }
+                Some((params, img)) if show => arrived = Some((key.clone(), self.session.run_on(img, command, &params).ok())),
+                other => arrived = Some((key.clone(), other.map(|(_, img)| img))),
+            }
+        }
+        if let Some((of, result)) = arrived {
             let before = self.aux_textures.get(&slot).map(|t| t.image_size);
-            self.store_aux_texture(ui, slot, key.clone(), result.as_ref());
+            self.store_aux_texture(ui, slot, of, result.as_ref());
             // a preview of another size (the high resolution switched) keeps the picture in place
             if let (Some([w0, _]), Some([w1, _])) = (before, self.aux_textures.get(&slot).map(|t| t.image_size))
                 && w0 > 1
@@ -3802,9 +3845,16 @@ impl AstroTApp {
                 });
             }
         }
-        let Some([iw, ih]) = self.aux_textures.get(&slot).map(|t| t.image_size).filter(|s| s[0] > 1) else { return };
+        let clipped = ui.painter().with_clip_rect(rect);
+        let Some([iw, ih]) = self.aux_textures.get(&slot).map(|t| t.image_size).filter(|s| s[0] > 1) else {
+            self.preview_sign(&clipped, rect, None, id, command, false);
+            return;
+        };
         let size = egui::vec2(iw as f32, ih as f32);
         let fit = (rect.width() / size.x).min(rect.height() / size.y);
+        // the zoom is told in pixels of the images, not of their reduced copy
+        let full = values.as_object().into_iter().flat_map(|m| m.values()).filter_map(Value::as_u64).find_map(|d| self.session.doc(d));
+        crate::viewzoom::set_canvas_unit(ui, id, full.map_or(1.0, |d| size.x / d.image.width().max(1) as f32));
         let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
         let (zoom, pan) = crate::viewzoom::canvas_view(ui, id, &resp, size, fit, (0.05, 40.0), resp.drag_delta(), false);
         // Past the pixels of the reduced copy the preview is worked out at full size.
@@ -3827,6 +3877,7 @@ impl AstroTApp {
             egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        self.preview_sign(&clipped, rect, None, id, command, false);
     }
 
     /// The preview of a channel dialog at the full size of its images, worked out on a thread of
@@ -3851,7 +3902,7 @@ impl AstroTApp {
             return;
         }
         let Some(spec) = self.session.engine.find(command) else { return };
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         let mut params = values.clone();
         // the view the command starts from, then the ones it reads from files
         let mut own = None;
@@ -3995,7 +4046,7 @@ impl AstroTApp {
         let id = match self.open_tool("blink_comparator") {
             Ok(id) => id,
             Err(e) => {
-                self.state.status = e;
+                self.report_error(&e);
                 return;
             }
         };
@@ -4233,7 +4284,7 @@ impl AstroTApp {
         if selected.len() < 2 {
             return Err("Insufficient valid images or missing anchor.".into());
         }
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let mut files = Vec::new();
@@ -4367,7 +4418,7 @@ impl AstroTApp {
             |ui| {
                 crate::qt::style(ui);
                 ui.label(crate::l10n::t("Enter text:"));
-                let r = ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut prompt.text).hint_text(crate::examples::shown("M42")).desired_width(260.0));
                 r.request_focus();
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     done = Some(true);
@@ -4435,6 +4486,7 @@ impl AstroTApp {
     /// most 400 px, raised to the mask gamma, fitted into `rect`.
     fn luminance_mask(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, target: Option<u64>, gamma: f32) {
         let Some(d) = target.and_then(|t| self.session.doc(t)) else { return };
+        let top_down = d.image.meta.display_top_down;
         let key = format!("lmask:{}:{}:{gamma:.2}", d.id, d.revision);
         if self.aux_textures.get(&id).is_none_or(|t| t.key != key) {
             let img = &d.image;
@@ -4469,7 +4521,7 @@ impl AstroTApp {
             let [iw, ih] = t.image_size;
             let s = (rect.width() / iw as f32).min(rect.height() / ih as f32);
             let r = egui::Rect::from_center_size(rect.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
-            ui.painter().image(t.tex.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(t.tex.id(), r, crate::theme::image_uv(top_down), Color32::WHITE);
         }
     }
 
@@ -4608,7 +4660,7 @@ impl AstroTApp {
             };
             let (w, h) = self.session.doc(doc).map(|d| (d.image.width(), d.image.height())).unwrap_or((0, 0));
             let (mask, resized) =
-                if (mw, mh) != (w, h) { (astrot_engine::mask_resize_bilinear(&mask, mw, mh, w, h), true) } else { (mask, false) };
+                if (mw, mh) != (w, h) { (astrot_engine::mask_resize_bilinear(&mask, mw, mh, w, h).into(), true) } else { (mask, false) };
             self.session.attach_mask(doc, mask, "apply_mask").map_err(|e| e.to_string())?;
             if resized {
                 self.session.log(LogLevel::Info, self.tr("Applied mask resized to match image.").to_string());
@@ -4727,6 +4779,13 @@ impl AstroTApp {
                 return Err(msg);
             }
         }
+        if command == "background_neutralization"
+            && ["width", "height"].iter().any(|k| values.get(*k).and_then(Value::as_f64).unwrap_or(0.0) <= 0.0)
+        {
+            let msg = crate::l10n::t("Draw a rectangle on a dark area of the image first.").to_string();
+            self.session.log(LogLevel::Error, format!("{}: {msg}", crate::l10n::t(&title)));
+            return Err(msg);
+        }
         let mut next_ghs_values = (command == "ghs").then(|| values.clone());
         let values = self.resolve_views(&command, values)?;
         let values = self.normalize_lists(&command, values);
@@ -4755,6 +4814,10 @@ impl AstroTApp {
         // Apply writes the combined image whatever the layer on show.
         if command == "freqsep" {
             values["output"] = json!("combined");
+        }
+        // The window of a step of the history: its new settings, then the steps after it.
+        if let Some(done) = self.apply_edit(id, &command, &values, background) {
+            return done;
         }
         // "Apply to: Create new view" of the dialogs that offer it.
         let to_new_view = values.get("apply_to").and_then(Value::as_str) == Some("1");
@@ -4859,6 +4922,32 @@ impl AstroTApp {
     ) -> Result<(), String> {
         let mut job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
         job.new_view = new_view;
+        self.spawn_job(id, job, command, title, values, preview, next_ghs)
+    }
+
+    /// A step of the history made again on the worker thread.
+    pub(crate) fn spawn_step(
+        &mut self,
+        job: crate::session::ApplyJob,
+        command: String,
+        title: String,
+        values: Value,
+    ) -> Result<(), String> {
+        let window = self.history_edit.map_or(0, |e| e.window);
+        self.spawn_job(window, job, command, title, values, false, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_job(
+        &mut self,
+        id: u64,
+        job: crate::session::ApplyJob,
+        command: String,
+        title: String,
+        values: Value,
+        preview: bool,
+        next_ghs: Option<Value>,
+    ) -> Result<(), String> {
         astrot_core::stop::clear();
         let mut engine = self.session.lend_engine();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5061,7 +5150,7 @@ impl AstroTApp {
         if expr.contains('$') {
             return Ok(values);
         }
-        let dir = std::env::temp_dir().join("astrot-views");
+        let dir = astrot_core::scratch::views();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let mut refs = Vec::new();
@@ -5086,7 +5175,7 @@ impl AstroTApp {
             match values.get(p.key).and_then(Value::as_u64) {
                 Some(id) => {
                     let doc = self.session.doc(id).ok_or_else(|| format!("{}: the selected image is closed", p.label))?;
-                    let dir = std::env::temp_dir().join("astrot-views");
+                    let dir = astrot_core::scratch::views();
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let path = dir.join(format!("view{}-r{}.fit", doc.id, doc.revision));
                     let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
@@ -5136,7 +5225,7 @@ impl AstroTApp {
                     for (i, (label, _)) in options.iter().enumerate() {
                         let l = self.tr(label);
                         let l2 = l.to_string();
-                        ui.selectable_value(&mut depth_idx, i, RichText::new(l2).color(t.console_text));
+                        crate::qt::menu_pick(ui, &mut depth_idx, i, RichText::new(l2).color(t.console_text));
                     }
                 });
         });
@@ -5223,7 +5312,7 @@ impl AstroTApp {
             BrowserMode::Script => self.pending.push(Pending::RunScriptFile(path)),
             BrowserMode::JsEdit => {
                 let pb = std::path::PathBuf::from(&path);
-                match std::fs::read_to_string(&pb) {
+                match astrot_core::textfile::read(&pb) {
                     Ok(text) => {
                         self.state.js_editor = text;
                         if let Some(name) = pb.file_name() {
@@ -5244,7 +5333,7 @@ impl AstroTApp {
                     Some(WindowKind::ScriptRunner(f)) => f.text.clone(),
                     _ => String::new(),
                 };
-                match std::fs::write(&p2, text.as_bytes()) {
+                match astrot_core::atomic::save(&p2, text.as_bytes()) {
                     Ok(()) => {
                         if let Some(w) = self.state.window_mut(window)
                             && let WindowKind::ScriptRunner(f) = &mut w.kind
@@ -5260,7 +5349,7 @@ impl AstroTApp {
                 if p2.extension().is_none() {
                     p2.set_extension("js");
                 }
-                match std::fs::write(&p2, self.state.js_editor.as_bytes()) {
+                match astrot_core::atomic::save(&p2, self.state.js_editor.as_bytes()) {
                     Ok(()) => {
                         if let Some(name) = p2.file_name() {
                             self.state.js_status_file = Some(name.to_string_lossy().into_owned());
@@ -5280,7 +5369,11 @@ impl AstroTApp {
         let mut navigate: Option<String> = None;
         ui.horizontal(|ui| {
             ui.label(crate::l10n::t("Folder:"));
-            ui.add(egui::TextEdit::singleline(&mut dir).desired_width(ui.available_width() - 44.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut dir)
+                    .hint_text(crate::examples::shown(crate::examples::FOLDER))
+                    .desired_width(ui.available_width() - 44.0),
+            );
             if ui.button(crate::l10n::t("Up")).clicked()
                 && let Some(parent) = std::path::Path::new(&dir).parent()
             {
@@ -5314,8 +5407,11 @@ impl AstroTApp {
                 .show(ui, |ui| {
                     for (is_dir, n) in &entries {
                         let label = if *is_dir { format!("[{n}]") } else { n.clone() };
-                        let r =
-                            ui.selectable_label(name == *n, RichText::new(label).color(if *is_dir { t.text_blue } else { t.console_text }));
+                        let r = crate::qt::list_row(
+                            ui,
+                            name == *n,
+                            RichText::new(label).color(if *is_dir { t.text_blue } else { t.console_text }),
+                        );
                         if r.clicked() && !is_dir {
                             name = n.clone();
                         }
@@ -5331,7 +5427,7 @@ impl AstroTApp {
         if !matches!(mode, BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink) {
             ui.horizontal(|ui| {
                 ui.label(crate::l10n::t("File name:"));
-                ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::examples::shown("M42.fit")).desired_width(f32::INFINITY));
             });
         }
         ui.horizontal(|ui| {
@@ -5522,7 +5618,7 @@ impl AstroTApp {
                         browse("project_root_dir");
                     }
                     field(ui, w, "ASTAP Extra Args:", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.astap_extra_args).desired_width(ui.available_width()));
+                        ui.add(egui::TextEdit::singleline(&mut d.astap_extra_args).hint_text(crate::examples::shown("-z 2 -s 500")).desired_width(ui.available_width()));
                     });
                 });
 
@@ -5668,7 +5764,7 @@ impl AstroTApp {
                             ui.add(egui::DragValue::new(&mut d.threads).range(0..=256));
                         });
                         field(&mut cols[0], width[0], NAMES[0][1], |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut d.fits_ext).desired_width(60.0));
+                            ui.add(egui::TextEdit::singleline(&mut d.fits_ext).hint_text("fit").desired_width(60.0));
                         });
                         field(&mut cols[last], width[1], NAMES[1][0], |ui| {
                             use crate::settings::SaveBits;
@@ -5764,15 +5860,6 @@ impl AstroTApp {
     }
 }
 
-/// The width of a spin box: the 80 px of the dialogs, wider when the longest number of the range
-/// (sign, integer digits, point, decimals) would not fit in it with the arrows.
-fn spin_width(min: f64, max: f64, decimals: usize) -> f32 {
-    let digits = |x: f64| if x.abs() < 1.0 { 1 } else { x.abs().log10().floor() as usize + 1 };
-    let sign = usize::from(min < 0.0);
-    let chars = sign + digits(min).max(digits(max)) + if decimals > 0 { decimals + 1 } else { 0 };
-    (chars as f32 * 8.5 + 30.0).max(80.0)
-}
-
 /// The most the body of a window that fills its height may take beyond it and still be fitted
 /// by lowering it; past this the rows really do not fit and the window grows or scrolls.
 const FILL_SLACK: f32 = 60.0;
@@ -5855,7 +5942,8 @@ const SAVE_EXTENSIONS: &[&str] = &["fit", "fits", "fts", "xisf", "tif", "tiff", 
 pub fn save_file_accept(mode: BrowserMode, ext: &str) -> bool {
     match mode {
         BrowserMode::Open => {
-            ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl"].contains(&ext)
+            ["fit", "fits", "fts", "fz", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "pnm", "ppm", "pgm"]
+                .contains(&ext)
                 || astrot_io::raw::is_raw_ext(ext)
         }
         BrowserMode::Save => SAVE_EXTENSIONS.contains(&ext),
@@ -5914,7 +6002,7 @@ fn list_of<T: Clone + PartialEq>(ui: &mut egui::Ui, id: (&str, u64), items: &[(T
     let width = (ui.available_width() - 14.0).min(220.0);
     egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
         for (v, name) in items {
-            ui.selectable_value(value, v.clone(), name);
+            crate::qt::menu_pick(ui, value, v.clone(), name);
         }
     });
 }

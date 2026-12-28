@@ -336,12 +336,6 @@ pub fn correct_point(plane: &mut PlaneMut, w: usize, h: usize, x: i64, y: i64, k
     }
 }
 
-/// `getAverage3x3Line*` + `memcpy`: replace memory row `row` by the mean of the rows above
-/// and below (same colour rows for CFA data) over a 3-sample (same-colour) window.
-pub fn correct_line(plane: &mut PlaneMut, w: usize, h: usize, row: i64) {
-    correct_line_cfa(plane, w, h, row, false);
-}
-
 /// [`correct_line`] with the CFA step.
 pub fn correct_line_cfa(plane: &mut PlaneMut, w: usize, h: usize, row: i64, is_cfa: bool) {
     let (wi, hi) = (w as i64, h as i64);

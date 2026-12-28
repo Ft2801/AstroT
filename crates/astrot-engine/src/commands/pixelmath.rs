@@ -285,8 +285,9 @@ fn first_call(s: &str) -> Option<(usize, usize, usize)> {
     None
 }
 
-/// `merge_fits_headers_to_result2` on the keywords AstroT keeps.
-fn merge_headers(out: &mut Image, sources: &[&Image], do_sum: bool) {
+/// `merge_fits_headers_to_result2` on the keywords AstroT keeps: the exposures of the frames that
+/// make `out`, summed with `do_sum`.
+pub fn merge_headers(out: &mut Image, sources: &[&Image], do_sum: bool) {
     use astrot_core::CardValue;
     let Some(first) = sources.first() else { return };
     let num = |m: &astrot_core::Metadata, k: &str| m.get_f64(k);
@@ -466,18 +467,24 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let nvars = lookup.len();
     let mut out_f: Vec<Vec<f32>> = Vec::with_capacity(channels);
     for (c, node) in nodes.iter().enumerate() {
-        let mut x = vec![0.0f64; nvars];
-        let mut plane = Vec::with_capacity(npix);
-        for i in 0..npix {
-            for (k, op) in operands.iter().enumerate() {
-                x[k] = f64::from(op.planes[c][i]);
-            }
-            if let Some(gp) = gplanes.get(c) {
-                x[nvars - 1] = gp[i];
-            }
-            let v = node.eval(&x) as f32;
-            plane.push(if force16 { f32::from(astrot_stats::robust::roundf_to_word(v * 65535.0)) } else { v });
-        }
+        let mut plane = vec![0.0f32; npix];
+        crate::parx::chunks_mut_enum_init(
+            &mut plane[..],
+            width.max(1),
+            || vec![0.0f64; nvars],
+            |row, out, x| {
+                for (i, slot) in (row * width.max(1)..).zip(out.iter_mut()) {
+                    for (k, op) in operands.iter().enumerate() {
+                        x[k] = f64::from(op.planes[c][i]);
+                    }
+                    if let Some(gp) = gplanes.get(c) {
+                        x[nvars - 1] = gp[i];
+                    }
+                    let v = node.eval(x) as f32;
+                    *slot = if force16 { f32::from(astrot_stats::robust::roundf_to_word(v * 65535.0)) } else { v };
+                }
+            },
+        );
         out_f.push(plane);
     }
     if let Some((lo, hi)) = rescale {

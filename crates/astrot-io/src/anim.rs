@@ -15,14 +15,13 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Animated pictures from a list of 8-bit RGBA frames of one size: GIF, APNG and WebP. The frames
 //! follow each other at a fixed rate, forever or once.
 
 use std::io::BufWriter;
-use std::path::Path;
 
 use astrot_core::{Error, Result};
 
@@ -60,24 +59,6 @@ fn gif_delay(ms: u32) -> u16 {
     (ms as f64 / 10.0).round().clamp(2.0, f64::from(u16::MAX)) as u16
 }
 
-/// Writes `frames` (RGBA, `width` x `height`, top row first) as an animation in `format` to
-/// `path`. The file appears whole or not at all.
-pub fn write_animation(
-    path: impl AsRef<Path>,
-    format: AnimFormat,
-    width: usize,
-    height: usize,
-    frames: &[Vec<u8>],
-    opt: AnimOptions,
-) -> Result<()> {
-    let bytes = encode_animation(format, width, height, frames, opt)?;
-    let staged = astrot_core::atomic::StagedFile::new(path.as_ref())?;
-    let mut f = staged.create()?;
-    std::io::Write::write_all(&mut f, &bytes).map_err(|e| Error::io(path.as_ref(), e))?;
-    drop(f);
-    staged.publish()
-}
-
 /// The bytes of the animation [`write_animation`] writes.
 pub fn encode_animation(format: AnimFormat, width: usize, height: usize, frames: &[Vec<u8>], opt: AnimOptions) -> Result<Vec<u8>> {
     let what = "write animation";
@@ -94,7 +75,7 @@ pub fn encode_animation(format: AnimFormat, width: usize, height: usize, frames:
     match format {
         AnimFormat::Gif => {
             // The palette of every frame is chosen on every core; the encoder then writes them in order.
-            let coded: Vec<gif::Frame<'static>> = crate::parx::map_collect(frames, |rgba| {
+            let coded: Vec<gif::Frame<'static>> = crate::parx::tasks(frames, |rgba| {
                 let mut px = rgba.clone();
                 let mut f = gif::Frame::from_rgba_speed(width as u16, height as u16, &mut px, 10);
                 f.delay = gif_delay(delay);

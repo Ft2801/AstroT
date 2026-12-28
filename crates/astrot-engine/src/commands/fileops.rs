@@ -33,6 +33,18 @@ use crate::{Engine, Outcome, words};
 
 const FITS_EXTENSIONS: &[&str] = &["fit", "fits", "fts", "fz"];
 
+/// The extension of a file, both parts of it for a compressed FITS (`fit.fz`).
+fn extension_of(file: &Path) -> &str {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some((stem, ext)) = name.rsplit_once('.') else { return "" };
+    match stem.rsplit_once('.') {
+        Some((base, inner)) if ext.eq_ignore_ascii_case("fz") && ["fit", "fits", "fts"].iter().any(|e| inner.eq_ignore_ascii_case(e)) => {
+            &name[base.len() + 1..]
+        }
+        _ => ext,
+    }
+}
+
 // ------------------------------------------------------------------ file discovery
 
 /// A `*`/`?` glob, case-insensitive, matched against the whole file name.
@@ -74,10 +86,10 @@ fn collect_files(dir: &Path, mask: &str, out: &mut Vec<PathBuf>, depth: usize) -
     Ok(())
 }
 
-fn fits_files(folder: Option<&str>, mask: &str, cwd: &Path) -> Result<Vec<PathBuf>> {
+fn fits_files(e: &Engine, folder: Option<&str>, mask: &str) -> Result<Vec<PathBuf>> {
     let dir = match folder {
-        Some(f) if !f.trim().is_empty() => PathBuf::from(f),
-        _ => cwd.to_path_buf(),
+        Some(f) if !f.trim().is_empty() => e.resolve(&super::io::expand_home(f.trim())),
+        _ => e.cwd.clone(),
     };
     if !dir.is_dir() {
         return Err(Error::param("folder", format!("{} is not a folder", dir.display())));
@@ -284,8 +296,7 @@ fn render_pattern(pattern: &str, cards: &[Card], index: usize, start: u32, file:
                 return text;
             }
             if key_fmt.eq_ignore_ascii_case("ext") {
-                let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-                return apply_filters(ext, &filters);
+                return apply_filters(extension_of(file), &filters);
             }
             let (key, fmt) = key_fmt.split_once(':').unwrap_or((key_fmt.as_str(), ""));
             let upper = key.trim().to_ascii_uppercase();
@@ -314,7 +325,6 @@ fn render_pattern(pattern: &str, cards: &[Card], index: usize, start: u32, file:
                     return apply_filters(&text, &filters);
                 }
             }
-            let _ = &failure;
             apply_filters(&value, &filters)
         })
         .into_owned();
@@ -421,11 +431,11 @@ fn parse_batch_rename(args: &[String]) -> Result<Value> {
 
 fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: RenameParams = de(v)?;
-    let files = fits_files(p.folder.as_deref(), &p.mask, &e.cwd)?;
+    let files = fits_files(e, p.folder.as_deref(), &p.mask)?;
     if files.is_empty() {
         return Err(Error::param("folder", "no FITS file matches the mask"));
     }
-    let dest = p.dest.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let dest = p.dest.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| e.resolve(&super::io::expand_home(d)));
     if let Some(d) = &dest
         && !d.is_dir()
     {
@@ -435,12 +445,9 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for (i, file) in files.iter().enumerate() {
         let cards = astrot_fits::read_header_cards(file)?;
         let mut base = render_pattern(&p.pattern, &cards, i, p.start, file)?;
-        if p.keep_ext
-            && !p.pattern.contains("{ext}")
-            && let Some(ext) = file.extension().and_then(|x| x.to_str())
-        {
+        if p.keep_ext && !p.pattern.contains("{ext}") && !extension_of(file).is_empty() {
             base.push('.');
-            base.push_str(ext);
+            base.push_str(extension_of(file));
         }
         if p.lower {
             base = base.to_lowercase();
@@ -629,7 +636,7 @@ fn typed_batch_value(text: &str) -> CardValue {
 
 fn exec_header_batch(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: HeaderBatchParams = de(v)?;
-    let files = fits_files(p.folder.as_deref(), &p.mask, &e.cwd)?;
+    let files = fits_files(e, p.folder.as_deref(), &p.mask)?;
     if files.is_empty() {
         return Err(Error::param("folder", "no FITS file matches the mask"));
     }
@@ -777,7 +784,11 @@ fn exec_copy_astrometry(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if from.is_empty() {
         return Err(Error::param("from", "no source image given"));
     }
-    let mut source = astrot_fits::read_header_cards(from)?;
+    let file = super::io::find_input(e, &super::io::expand_home(from))?;
+    let mut source = match astrot_io::detect(&file) {
+        Some(f) if f != astrot_io::FileFormat::Fits => astrot_io::load(&file)?.meta.cards,
+        _ => astrot_fits::read_header_cards(&file)?,
+    };
     if p.nosip {
         source.retain(|c| is_wcs_key(&c.key, true));
         for card in &mut source {
@@ -877,6 +888,45 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
     use astrot_core::Image;
+
+    #[test]
+    fn a_relative_path_starts_from_the_working_folder() {
+        let dir = std::env::temp_dir().join(format!("astrot_relative_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let mut img = Image::new(8, 6, 1).unwrap();
+        for (k, v) in [("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN")] {
+            img.meta.set(k, CardValue::Str(v.into()), "");
+        }
+        let numbers = [("CRVAL1", 83.8), ("CRVAL2", 22.0), ("CRPIX1", 4.5), ("CRPIX2", 3.5)];
+        for (k, v) in numbers.into_iter().chain([("CD1_1", -7e-4), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 7e-4)]) {
+            img.meta.set(k, CardValue::Real(v), "");
+        }
+        img.meta.set("OBJECT", CardValue::Str("M1".into()), "");
+        for name in ["in/a.fit", "in/b.xisf"] {
+            astrot_io::save(dir.join(name), &img, &astrot_io::SaveOptions::default()).unwrap();
+        }
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        for line in ["copy_astrometry -from=in/a.fit", "copy_astrometry -from=in/b.xisf", "header_import -from=in/a.fit"] {
+            e.image = Some(Image::new(8, 6, 1).unwrap());
+            e.exec_line(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+            assert_eq!(e.image.as_ref().unwrap().meta.get_f64("CRVAL1"), Some(83.8), "{line}");
+        }
+        e.exec_line("header_batch -key=OBSERVER -value=Me -folder=in").unwrap();
+        assert_eq!(astrot_fits::read_metadata(dir.join("in/a.fit")).unwrap().0.get_str("OBSERVER").map(str::trim), Some("Me"));
+        e.exec_line("batch_rename -pattern={OBJECT} -folder=in -dest=out -apply").unwrap();
+        assert!(dir.join("out/M1.fit").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_compressed_file_keeps_both_parts_of_its_extension() {
+        for (name, ext) in [("a.fit.fz", "fit.fz"), ("m.31.FITS.FZ", "FITS.FZ"), ("a.fit", "fit"), ("a.b.fz", "fz"), ("a", "")] {
+            assert_eq!(extension_of(Path::new(name)), ext, "{name}");
+        }
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -13,12 +13,15 @@
 //
 // You should have received a copy of the GNU General Public License along with
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 908;
+pub(crate) const TOOLTIP_COUNT: usize = 898;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -353,17 +356,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip030
     (
         "seqght",
-        "inner.bp",
-        [
-            "Black point used only by the linear transform: samples below BP are set to zero and the others are remapped. The selectable modes here are GHS and ArcSinh, so BP does not affect the result.",
-            "Punto di nero usato solo dalla trasformazione lineare: i campioni sotto BP vengono portati a zero e gli altri rimappati. Le modalità selezionabili in questa finestra sono GHS e ArcSinh, quindi BP non modifica il risultato.",
-            "Punto negro usado solo por la transformación lineal: las muestras por debajo de BP pasan a cero y las demás se remapean. Los modos disponibles aquí son GHS y ArcSinh, por lo que BP no afecta al resultado.",
-            "Point noir utilisé uniquement par la transformation linéaire : les échantillons sous BP sont mis à zéro et les autres sont remappés. Les modes disponibles ici sont GHS et ArcSinh ; BP n’influe donc pas sur le résultat.",
-            "Schwarzpunkt, der nur bei der linearen Transformation verwendet wird: Abtastwerte unter BP werden auf null gesetzt, die übrigen neu abgebildet. Hier sind GHS- und ArcSinh-Modi auswählbar; BP beeinflusst das Ergebnis daher nicht.",
-        ],
-    ), // tip031
-    (
-        "seqght",
         "inner.clip",
         [
             "Chooses how to handle out-of-range RGB values in luminance-based modes: clip, rescale, blend RGB or apply a global rescale.",
@@ -472,17 +464,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Parameter B der inversen GHS-Kurve: Regelt das lokale Verhalten um den Symmetriepunkt SP. Wird in ArcSinh-Modi nicht verwendet.",
         ],
     ), // tip041
-    (
-        "seqinvght",
-        "inner.bp",
-        [
-            "Black point used only by the linear transform. The selectable modes here are GHS and ArcSinh, not linear, so changing BP has no effect.",
-            "Punto di nero usato solo dalla trasformazione lineare. Le modalità selezionabili in questa finestra sono GHS e ArcSinh, non lineare: modificare BP non cambia il risultato.",
-            "Punto negro usado solo por la transformación lineal. Los modos disponibles aquí son GHS y ArcSinh, no el lineal, así que cambiar BP no tiene efecto.",
-            "Point noir utilisé uniquement par la transformation linéaire. Les modes disponibles ici sont GHS et ArcSinh, pas le mode linéaire ; modifier BP n’a donc aucun effet.",
-            "Schwarzpunkt, der nur bei der linearen Transformation verwendet wird. Hier sind GHS- und ArcSinh-Modi, aber kein linearer Modus auswählbar; BP zu ändern hat daher keine Wirkung.",
-        ],
-    ), // tip042
     (
         "seqinvght",
         "inner.clip",
@@ -595,17 +576,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip052
     (
         "seqinvmodasinh",
-        "inner.bp",
-        [
-            "Black point used only by the linear transform; the modes listed here are nonlinear, so this field does not change the image.",
-            "Punto di nero usato solo dalla trasformazione lineare; le modalità elencate in questa finestra non sono lineari, quindi questo campo non cambia l’immagine.",
-            "Punto negro usado solo por la transformación lineal; los modos indicados aquí son no lineales, así que este campo no cambia la imagen.",
-            "Point noir utilisé uniquement par la transformation linéaire ; les modes proposés ici sont non linéaires, ce champ ne modifie donc pas l’image.",
-            "Schwarzpunkt, der nur bei der linearen Transformation verwendet wird; die hier aufgeführten Modi sind nichtlinear, daher verändert dieses Feld das Bild nicht.",
-        ],
-    ), // tip053
-    (
-        "seqinvmodasinh",
         "inner.clip",
         [
             "Chooses how to handle out-of-range RGB values in luminance-based modes: clip, rescale, blend RGB or apply a global rescale.",
@@ -705,17 +675,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip062
     (
         "seqlinstretch",
-        "inner.b",
-        [
-            "Parameter B for normal and inverse GHS curves; the linear transform does not use it, and changing the curve to ArcSinh also makes B irrelevant.",
-            "Parametro B delle curve GHS normale e inversa; la trasformazione lineare non lo usa. Se la curva viene cambiata, B non agisce sulle modalità ArcSinh.",
-            "Parámetro B de las curvas GHS normal e inversa; la transformación lineal no lo usa y, si se cambia la curva a ArcSinh, B deja de ser relevante.",
-            "Paramètre B des courbes GHS normale et inverse ; la transformation linéaire ne l’utilise pas et, si la courbe passe à ArcSinh, B devient sans effet.",
-            "Parameter B für normale und inverse GHS-Kurven; die lineare Transformation verwendet ihn nicht, und bei ArcSinh ist B ebenfalls ohne Wirkung.",
-        ],
-    ), // tip063
-    (
-        "seqlinstretch",
         "inner.bp",
         [
             "Black point of the linear curve: values below BP become zero and values above it are remapped across the remaining range. Nonlinear curves do not use BP.",
@@ -727,17 +686,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip064
     (
         "seqlinstretch",
-        "inner.clip",
-        [
-            "Chooses how to handle out-of-range RGB values in luminance-based modes; the per-channel linear curve does not use these clipping options.",
-            "Sceglie come gestire i valori RGB fuori intervallo nelle modalità basate sulla luminanza; la curva lineare per canale non applica queste opzioni di clipping.",
-            "Elige cómo tratar los valores RGB fuera de rango en los modos basados en luminancia; la curva lineal por canal no usa estas opciones de recorte.",
-            "Choisit le traitement des valeurs RGB hors plage dans les modes fondés sur la luminance ; la courbe linéaire par canal n’utilise pas ces options d’écrêtage.",
-            "Legt fest, wie außerhalb des Bereichs liegende RGB-Werte in luminanzbasierten Modi behandelt werden; die lineare Kurve pro Kanal verwendet diese Beschneidungsoptionen nicht.",
-        ],
-    ), // tip065
-    (
-        "seqlinstretch",
         "inner.colour",
         [
             "Selects the colour treatment: independent RGB channels, weighted or equal-weight luminance, or HSL saturation. Luminance modes apply to nonlinear curves; Saturation requires RGB.",
@@ -747,61 +695,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Wählt die Farbbehandlung: unabhängige RGB-Kanäle, gewichtete oder gleich gewichtete Luminanz oder HSL-Sättigung. Luminanzmodi gelten für nichtlineare Kurven; Sättigung erfordert RGB.",
         ],
     ), // tip066
-    (
-        "seqlinstretch",
-        "inner.d",
-        [
-            "Intensity parameter for nonlinear curves; it has no effect when the linear transform is selected.",
-            "Parametro di intensità delle curve non lineari; non ha effetto quando è selezionata la trasformazione lineare.",
-            "Parámetro de intensidad de las curvas no lineales; no tiene efecto si se selecciona la transformación lineal.",
-            "Paramètre d’intensité des courbes non linéaires ; il est sans effet lorsque la transformation linéaire est sélectionnée.",
-            "Intensitätsparameter für nichtlineare Kurven; bei ausgewählter linearer Transformation hat er keine Wirkung.",
-        ],
-    ), // tip067
-    (
-        "seqlinstretch",
-        "inner.hp",
-        [
-            "Upper protection limit for GHS/ArcSinh curves: above HP the transform is linear. The linear curve ignores this parameter.",
-            "Limite superiore di protezione delle curve GHS/ArcSinh: sopra HP la trasformazione è lineare. La curva lineare ignora questo parametro.",
-            "Límite superior de protección para las curvas GHS/ArcSinh: por encima de HP, la transformación es lineal. La curva lineal ignora este parámetro.",
-            "Limite supérieure de protection des courbes GHS/ArcSinh : au-dessus de HP, la transformation est linéaire. La courbe linéaire ignore ce paramètre.",
-            "Obere Schutzgrenze für GHS-/ArcSinh-Kurven: Oberhalb von HP ist die Transformation linear. Die lineare Kurve ignoriert diesen Parameter.",
-        ],
-    ), // tip068
-    (
-        "seqlinstretch",
-        "inner.lp",
-        [
-            "Lower protection limit for GHS/ArcSinh curves: below LP the transform is linear. The linear curve ignores this parameter.",
-            "Limite inferiore di protezione delle curve GHS/ArcSinh: sotto LP la trasformazione è lineare. La curva lineare ignora questo parametro.",
-            "Límite inferior de protección para las curvas GHS/ArcSinh: por debajo de LP, la transformación es lineal. La curva lineal ignora este parámetro.",
-            "Limite inférieure de protection des courbes GHS/ArcSinh : sous LP, la transformation est linéaire. La courbe linéaire ignore ce paramètre.",
-            "Untere Schutzgrenze für GHS-/ArcSinh-Kurven: Unterhalb von LP ist die Transformation linear. Die lineare Kurve ignoriert diesen Parameter.",
-        ],
-    ), // tip069
-    (
-        "seqlinstretch",
-        "inner.sp",
-        [
-            "Symmetry point used by GHS/ArcSinh curves; it must lie between LP and HP. The linear transform does not use it.",
-            "Punto di simmetria usato dalle curve GHS/ArcSinh; deve collocarsi tra LP e HP. La trasformazione lineare non lo usa.",
-            "Punto de simetría usado por las curvas GHS/ArcSinh; debe situarse entre LP y HP. La transformación lineal no lo usa.",
-            "Point de symétrie utilisé par les courbes GHS/ArcSinh ; il doit se situer entre LP et HP. La transformation linéaire ne l’utilise pas.",
-            "Symmetriepunkt der GHS-/ArcSinh-Kurven; er muss zwischen LP und HP liegen. Die lineare Transformation verwendet ihn nicht.",
-        ],
-    ), // tip070
-    (
-        "seqlinstretch",
-        "inner.stretch",
-        [
-            "Selects the curve for each frame. The declared initial value is Linear with BP as the black point, but the shared menu list shows GHS and ArcSinh curves and does not list Linear.",
-            "Sceglie la curva per i frame: il valore iniziale dichiarato è Lineare, con BP come punto di nero. L’elenco condiviso del menu mostra le curve GHS e ArcSinh ma non riporta Lineare.",
-            "Elige la curva para cada fotograma. El valor inicial declarado es Lineal, con BP como punto negro, pero el menú compartido muestra las curvas GHS y ArcSinh y no incluye Lineal.",
-            "Choisit la courbe appliquée à chaque image. La valeur initiale déclarée est Linéaire, avec BP comme point noir, mais la liste de choix partagée propose GHS et ArcSinh sans inclure Linéaire.",
-            "Wählt die Kurve für jeden Frame. Als Anfangswert ist Linear mit BP als Schwarzpunkt angegeben, doch die gemeinsame Menüliste zeigt GHS- und ArcSinh-Kurven und führt Linear nicht auf.",
-        ],
-    ), // tip071
     (
         "seqlinstretch",
         "prefix",
@@ -868,17 +761,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Parameter B steht für normale und inverse GHS-Kurven zur Verfügung; in ArcSinh- und inversen ArcSinh-Modi hat er keine Wirkung.",
         ],
     ), // tip077
-    (
-        "seqmodasinh",
-        "inner.bp",
-        [
-            "Black point used only by the linear transform; the modes listed here are nonlinear, so this field does not change the image.",
-            "Punto di nero usato solo dalla trasformazione lineare; le modalità elencate in questa finestra non sono lineari, quindi questo campo non cambia l’immagine.",
-            "Punto negro usado solo por la transformación lineal; los modos indicados aquí son no lineales, así que este campo no cambia la imagen.",
-            "Point noir utilisé uniquement par la transformation linéaire ; les modes proposés ici sont non linéaires, ce champ ne modifie donc pas l’image.",
-            "Schwarzpunkt, der nur bei der linearen Transformation verwendet wird; die hier aufgeführten Modi sind nichtlinear, daher verändert dieses Feld das Bild nicht.",
-        ],
-    ), // tip078
     (
         "seqmodasinh",
         "inner.clip",
@@ -6219,13 +6101,24 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     ), // tip569
     (
         "field_rotation",
+        "mode",
+        [
+            "How the position of the target is given: where it is in the sky now, or its coordinates. With the coordinates, the longitude and the time decide where it is.",
+            "Come si indica la posizione del soggetto: dove si trova ora nel cielo, oppure le sue coordinate. Con le coordinate, longitudine e ora decidono dove si trova.",
+            "Cómo se indica la posición del objeto: dónde está ahora en el cielo, o sus coordenadas. Con las coordenadas, la longitud y la hora deciden dónde está.",
+            "Comment la position de la cible est donnée : où elle se trouve maintenant dans le ciel, ou ses coordonnées. Avec les coordonnées, la longitude et l'heure décident où elle se trouve.",
+            "Wie die Position des Objekts angegeben wird: wo es jetzt am Himmel steht oder seine Koordinaten. Mit den Koordinaten entscheiden Länge und Uhrzeit, wo es steht.",
+        ],
+    ),
+    (
+        "field_rotation",
         "az",
         [
-            "Direction of the target, measured from north towards east. Empty uses the coordinates below.",
-            "Direzione del soggetto, misurata da nord verso est. Vuoto usa le coordinate qui sotto.",
-            "Dirección del objeto, medida desde el norte hacia el este. Vacío usa las coordenadas de abajo.",
-            "Direction de la cible, mesurée du nord vers l'est. Vide utilise les coordonnées ci-dessous.",
-            "Richtung des Objekts, von Nord über Ost gemessen. Leer nutzt die Koordinaten unten.",
+            "Direction of the target, measured from north towards east.",
+            "Direzione del soggetto, misurata da nord verso est.",
+            "Dirección del objeto, medida desde el norte hacia el este.",
+            "Direction de la cible, mesurée du nord vers l'est.",
+            "Richtung des Objekts, von Nord über Ost gemessen.",
         ],
     ), // tip570
     (
@@ -6243,22 +6136,22 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "field_rotation",
         "ra",
         [
-            "Sky coordinates of the target, used when the direction is empty.",
-            "Coordinate celesti del soggetto, usate quando la direzione è vuota.",
-            "Coordenadas celestes del objeto, usadas cuando la dirección está vacía.",
-            "Coordonnées célestes de la cible, utilisées si la direction est vide.",
-            "Himmelskoordinaten des Objekts, verwendet wenn die Richtung leer ist.",
+            "Sky coordinates of the target, in degrees.",
+            "Coordinate celesti del soggetto, in gradi.",
+            "Coordenadas celestes del objeto, en grados.",
+            "Coordonnées célestes de la cible, en degrés.",
+            "Himmelskoordinaten des Objekts, in Grad.",
         ],
     ), // tip572
     (
         "field_rotation",
         "dec",
         [
-            "Sky coordinates of the target, used when the direction is empty.",
-            "Coordinate celesti del soggetto, usate quando la direzione è vuota.",
-            "Coordenadas celestes del objeto, usadas cuando la dirección está vacía.",
-            "Coordonnées célestes de la cible, utilisées si la direction est vide.",
-            "Himmelskoordinaten des Objekts, verwendet wenn die Richtung leer ist.",
+            "Sky coordinates of the target, in degrees.",
+            "Coordinate celesti del soggetto, in gradi.",
+            "Coordenadas celestes del objeto, en grados.",
+            "Coordonnées célestes de la cible, en degrés.",
+            "Himmelskoordinaten des Objekts, in Grad.",
         ],
     ), // tip573
     (

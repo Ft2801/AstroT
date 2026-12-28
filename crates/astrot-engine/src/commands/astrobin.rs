@@ -221,7 +221,8 @@ fn frame_files(e: &Engine, p: &Value) -> Vec<PathBuf> {
     if let Some(dir) = p.get("frames_dir").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
         let dir = e.resolve(dir.trim());
         files.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
-            p.extension().is_some_and(|x| matches!(x.to_string_lossy().to_ascii_lowercase().as_str(), "fit" | "fits" | "fts" | "xisf"))
+            p.extension()
+                .is_some_and(|x| matches!(x.to_string_lossy().to_ascii_lowercase().as_str(), "fit" | "fits" | "fts" | "fz" | "xisf"))
         }));
     }
     match p.get("frames_files") {
@@ -313,7 +314,7 @@ fn exec_astrobin(e: &mut Engine, p: &Value) -> Result<Outcome> {
         } else {
             e.resolve(out.trim())
         };
-        std::fs::write(&path, &csv).map_err(|err| Error::io(&path, err))?;
+        astrot_core::atomic::save(&path, &csv).map_err(|err| Error::io(&path, err))?;
         messages.push(format!("AstroBin CSV written to {}", path.display()));
     }
     Ok(Outcome { messages, data: Some(json!({ "csv": csv, "rows": rows, "files": frames.len() })) })

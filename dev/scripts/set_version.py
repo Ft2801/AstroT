@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Set the version of AstroT in its one source and in every document that quotes it.
 
 The version lives in `[workspace.package]` of the root `Cargo.toml`: every crate inherits it,
@@ -68,7 +68,7 @@ DOCUMENTS = (
 # The package names the release produces, with the version as the second group.
 PACKAGE_PATTERNS = (
     re.compile(r"(AstroT_Setup_)(\d+\.\d+\.\d+)()"),  # AstroT_Setup_1.0.0.msi
-    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-macos-)"),  # AstroT-1.0.0-macos-arm64.dmg
+    re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-(?:windows|macos|linux)-)"),  # AstroT-1.0.0-macos-arm64.dmg
     re.compile(r"(AstroT-)(\d+\.\d+\.\d+)(-[A-Za-z0-9_]+\.AppImage)"),  # AstroT-1.0.0-x86_64.AppImage
     re.compile(r"(astrot_)(\d+\.\d+\.\d+)(_[A-Za-z0-9]+\.deb)"),  # astrot_1.0.0_amd64.deb
 )

@@ -26,7 +26,7 @@
 //! others): exposure, aperture, ISO, focal length and the date of the shot, written to the
 //! header as `readraw_in_cfa` of the reference writes them from LibRaw.
 
-use astrot_core::{CardValue, Metadata};
+use astrot_core::{CardValue, Image, Metadata, Result};
 
 const EXPOSURE_TIME: u16 = 0x829a;
 const F_NUMBER: u16 = 0x829d;
@@ -35,6 +35,7 @@ const ISO_SPEED: u16 = 0x8827;
 const DATE_TIME_ORIGINAL: u16 = 0x9003;
 const FOCAL_LENGTH: u16 = 0x920a;
 const DATE_TIME: u16 = 0x0132;
+const ORIENTATION: u16 = 0x0112;
 
 /// A TIFF stream in its byte order.
 struct Tiff<'a> {
@@ -98,6 +99,76 @@ impl Tiff<'_> {
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
         Some(String::from_utf8_lossy(&b[..end]).trim().to_string())
     }
+}
+
+/// The EXIF block of a JPEG: the TIFF stream of its APP1 segment.
+pub(crate) fn of_jpeg(data: &[u8]) -> Option<&[u8]> {
+    let mut at = 2;
+    while let Some(&[0xFF, marker, hi, lo]) = data.get(at..at + 4) {
+        let end = at + 2 + usize::from(u16::from_be_bytes([hi, lo]));
+        if marker == 0xE1
+            && let Some(block) = data.get(at + 4..end).and_then(|b| b.strip_prefix(b"Exif\0\0"))
+        {
+            return Some(block);
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        at = end;
+    }
+    None
+}
+
+/// How the camera was held (tag 274): 1 upright, 3 upside down, 6 and 8 on its sides, the even
+/// values below 5 and the odd ones above it mirrored.
+pub(crate) fn orientation(bytes: &[u8]) -> Option<u16> {
+    let little = match bytes.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let tiff = Tiff { bytes, little };
+    let first = tiff.u32_at(4)? as usize;
+    tiff.entries(first).iter().find(|(tag, ..)| *tag == ORIENTATION).and_then(|&(_, _, _, at)| tiff.u16_at(at))
+}
+
+/// [`orientation`] of a JPEG or TIFF file, 1 for the others.
+pub(crate) fn orientation_of(path: &std::path::Path, format: crate::FileFormat) -> u16 {
+    let found = match format {
+        crate::FileFormat::Jpeg => std::fs::read(path).ok().and_then(|data| orientation(of_jpeg(&data)?)),
+        crate::FileFormat::Tiff => std::fs::File::open(path).ok().and_then(|f| {
+            let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(f)).ok()?;
+            dec.get_tag_u32(tiff::tags::Tag::Orientation).ok().and_then(|v| u16::try_from(v).ok())
+        }),
+        _ => None,
+    };
+    found.filter(|v| (1..=8).contains(v)).unwrap_or(1)
+}
+
+/// The picture, held from its bottom row, turned upright for an [`orientation`] from 2 to 8.
+pub(crate) fn upright(img: &Image, turn: u16) -> Result<Image> {
+    let (w, h) = (img.width(), img.height());
+    let (nw, nh) = if turn > 4 { (h, w) } else { (w, h) };
+    let mut data = vec![0f32; img.data().len()];
+    for (plane, out) in img.data().chunks_exact(w * h).zip(data.chunks_exact_mut(w * h)) {
+        crate::parx::chunks_exact_mut_enum(out, nw, |row, line| {
+            let y = nh - 1 - row;
+            for (x, v) in line.iter_mut().enumerate() {
+                // the pixel of the file, from its top row, that shows at (x, y)
+                let (sx, sy) = match turn {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                *v = plane[(h - 1 - sy) * w + sx];
+            }
+        });
+    }
+    img.with_data(nw, nh, img.channels(), data)
 }
 
 /// The shooting data found in the TIFF directories of the file.

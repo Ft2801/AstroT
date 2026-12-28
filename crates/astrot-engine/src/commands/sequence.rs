@@ -195,7 +195,7 @@ fn exec_link(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: ConvParams = de(v)?;
     if p.ser {
         // `link -ser`: the SER or AVI capture of the folder becomes the sequence.
-        let opts = astrot_seq::import::ImportOptions { dest_root: p.name.clone(), source: None, bayer: String::new() };
+        let opts = astrot_seq::import::ImportOptions { dest_root: p.name.clone(), source: None, bayer: String::new(), deep: false };
         let r = astrot_seq::import::import(&e.cwd, &opts)?;
         return Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) });
     }
@@ -310,16 +310,19 @@ pub(crate) struct ImportParams {
     /// Bayer pattern of a single plane capture (`RGGB`, `BGGR`, `GBRG`, `GRBG`); empty for none.
     #[serde(default)]
     pub(crate) bayer: String,
+    /// `-16b`: the samples of an 8-bit capture are written on 16 bits.
+    #[serde(default)]
+    pub(crate) deep: bool,
 }
 
 fn parse_import(args: &[String]) -> Result<Value> {
     let Some(name) = args.first() else {
-        return Err(words::usage_err("import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg]"));
+        return Err(words::usage_err("import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg] [-16b]"));
     };
     if name.starts_with('-') {
         return Err(Error::param("name", "the first argument is the name of the sequence and shall not start with a -"));
     }
-    let mut p = ImportParams { name: name.clone(), from: String::new(), bayer: String::new() };
+    let mut p = ImportParams { name: name.clone(), from: String::new(), bayer: String::new(), deep: false };
     for a in &args[1..] {
         if let Some(v) = a.strip_prefix("-from=") {
             if v.is_empty() {
@@ -332,6 +335,8 @@ fn parse_import(args: &[String]) -> Result<Value> {
                 "rggb" | "bggr" | "gbrg" | "grbg" => v.to_ascii_uppercase(),
                 _ => return Err(Error::param("-bayer", format!("Unknown argument to {a}, aborting."))),
             };
+        } else if a == "-16b" {
+            p.deep = true;
         } else {
             return Err(Error::param("import", format!("Unknown parameter {a}, aborting.")));
         }
@@ -342,7 +347,7 @@ fn parse_import(args: &[String]) -> Result<Value> {
 fn exec_import(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: ImportParams = de(v)?;
     let source = (!p.from.trim().is_empty()).then(|| p.from.clone());
-    let opts = astrot_seq::import::ImportOptions { dest_root: p.name.clone(), source, bayer: p.bayer.clone() };
+    let opts = astrot_seq::import::ImportOptions { dest_root: p.name.clone(), source, bayer: p.bayer.clone(), deep: p.deep };
     let r = astrot_seq::import::import(&e.cwd, &opts)?;
     Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) })
 }
@@ -382,6 +387,8 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let ext = format!(".{}", e.fits_ext);
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut seqs: Vec<Sequence> = Vec::new();
+    let mut frames: Vec<(usize, usize)> = Vec::new();
     let mut first: Option<Sequence> = None;
     for name in &p.seqs {
         let path = std::path::Path::new(name);
@@ -390,10 +397,6 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let dir_abs = e.cwd.join(dir);
         let seq = astrot_seq::load_sequence(&dir_abs, &base, &ext)
             .map_err(|_| Error::param("merge", format!("Could not open sequence `{name}' for merging")))?;
-        if seq.seq_type != astrot_seq::SeqType::Regular {
-            // merge: file sequences converted via regular (full handling)
-            // AstroT treats file sequences as regular for merging (full handling)
-        }
         if let Some(f) = &first {
             if seq.rx != f.rx || seq.ry != f.ry || seq.nb_layers != f.nb_layers || seq.bitpix != f.bitpix {
                 return Err(Error::param(
@@ -414,12 +417,21 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 None => pth.display().to_string(),
             };
             files.push(pth);
-            names.push(shown);
+            names.push(if seq.seq_type == astrot_seq::SeqType::Regular { shown } else { format!("{shown} [{}]", i + 1) });
+            frames.push((seqs.len(), i));
         }
+        seqs.push(seq);
     }
     let opts =
         ConvertOptions { dest_root: p.out.clone(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, ext: e.fits_ext.clone() };
-    let r = convert_files(&e.cwd, &opts, &files, Some(&names))?;
+    let r = if seqs.iter().all(|s| s.seq_type == astrot_seq::SeqType::Regular) {
+        convert_files(&e.cwd, &opts, &files, Some(&names))?
+    } else {
+        astrot_seq::convert::convert_frames(&e.cwd, &opts, &names, &|k| {
+            let (s, i) = frames[k];
+            seqs[s].load_image(i)
+        })?
+    };
     Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) })
 }
 
@@ -630,6 +642,8 @@ fn parse_stack_words(seq: Option<String>, rest: &[String], out_allowed: bool) ->
                 p.notes.push("Normalization options are not allowed in this context, ignoring.".into());
             } else if matches!(v, "add" | "addscale" | "mul" | "mulscale") {
                 p.norm = v.into();
+            } else {
+                return Err(Error::param("-norm", format!("Unknown argument to {cur}, aborting.")));
             }
         } else if let Some(v) = l.strip_prefix("-feather=") {
             if !rej_ok {
@@ -1159,7 +1173,7 @@ fn exec_newproject(e: &mut Engine, v: &Value) -> Result<Outcome> {
         "name": root.file_name().map(|s| s.to_string_lossy()).unwrap_or_default(),
         "directories": PROJECT_DIRS,
     });
-    std::fs::write(&file, serde_json::to_string_pretty(&manifest).unwrap_or_default()).map_err(|err| Error::io(&file, err))?;
+    astrot_core::atomic::save(&file, serde_json::to_string_pretty(&manifest).unwrap_or_default()).map_err(|err| Error::io(&file, err))?;
     e.cwd = root.clone();
     Ok(Outcome::msg(format!("Project created: {} with the directories {}", root.display(), PROJECT_DIRS.join(", "))))
 }
@@ -1209,7 +1223,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "import",
             &[],
-            "import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg]",
+            "import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg] [-16b]",
             "Import a SER or AVI capture of the working directory as a sequence",
             &[Native],
             parse_import,
@@ -1528,7 +1542,7 @@ fn calib_config(p: &CalibParams, reffile: &std::path::Path, e: &Engine, referenc
 fn read_bpm(e: &Engine, name: Option<&str>) -> Result<Option<String>> {
     let Some(name) = name else { return Ok(None) };
     let path = e.resolve(name);
-    match std::fs::read_to_string(&path) {
+    match astrot_core::textfile::read(&path) {
         Ok(text) if cosmetic::file_sanity(&text) => Ok(Some(text)),
         _ => Err(Error::param("calibrate", format!("Could not open file {name}, aborting."))),
     }
@@ -1930,6 +1944,125 @@ mod tests {
         let err = e.exec_line("link lnk -wb=camera").expect_err("link has no decoder options");
         assert!(err.to_string().contains("Unknown parameter"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The frames of a sequence kept in one file (a FITS with an image per HDU, a SER) are read
+    /// one by one: the same work gives the same image as with a file per frame.
+    #[test]
+    fn a_sequence_in_one_file_gives_the_same_work() {
+        let root = std::env::temp_dir().join(format!("astrot_one_file_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (w, h) = (160usize, 120usize);
+        let jitter = |k: usize, m: usize| ((k * k * 31 + k * 17) % m) as f32;
+        let stars: Vec<(f32, f32)> =
+            (0..24).map(|k| (20.0 + 22.0 * (k % 6) as f32 + jitter(k, 9), 18.0 + 24.0 * (k / 6) as f32 + jitter(k + 5, 7))).collect();
+        let mut seed = 77u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65536.0
+        };
+        for (i, (dx, dy)) in [(0.0f32, 0.0f32), (4.0, -3.0), (-3.0, 5.0)].into_iter().enumerate() {
+            let data: Vec<f32> = (0..w * h)
+                .map(|p| {
+                    let (x, y) = ((p % w) as f32, (p / w) as f32);
+                    let light: f32 = stars
+                        .iter()
+                        .enumerate()
+                        .map(|(k, (sx, sy))| {
+                            let r2 = (x - sx - dx).powi(2) + (y - sy - dy).powi(2);
+                            (0.25 + 0.02 * k as f32) * (-r2 / 5.0).exp()
+                        })
+                        .sum();
+                    (0.05 + light + 0.002 * noise()).min(1.0)
+                })
+                .collect();
+            let mut img = Image::from_planar(w, h, 1, data).unwrap();
+            img.meta.set("DATE-OBS", astrot_core::CardValue::Str(format!("2026-01-01T0{i}:00:00")), "");
+            let opts = astrot_io::SaveOptions { sample: SampleFormat::U16, ..Default::default() };
+            astrot_io::save(root.join(format!("f{i}.fit")), &img, &opts).unwrap();
+        }
+        let mut results: Vec<Vec<Image>> = Vec::new();
+        for kind in ["", "-fitseq", "-ser"] {
+            let dir = root.join(format!("k{kind}"));
+            let mut e = crate::Engine::new();
+            e.cwd = root.clone();
+            let line = format!("convert s -out=k{kind} {kind}");
+            e.exec_line(line.trim()).unwrap();
+            e.cwd = dir.clone();
+            let mut run = |line: &str| e.exec_line(line).unwrap_or_else(|err| panic!("{kind} {line}: {err}"));
+            run("merge s s both");
+            if kind != "-ser" {
+                run("sequpdate_key s OBSERVER Me");
+                let out = run("seqheader s DATE-OBS OBSERVER").messages.concat();
+                assert!((0..3).all(|i| out.contains(&format!("T0{i}:00"))) && out.matches("Me").count() == 3, "{kind}: {out}");
+            }
+            run("register s");
+            run("stack r_s med -nonorm -out=aligned");
+            run("stack both sum -out=twice");
+            results.push(["aligned", "twice"].iter().map(|n| astrot_io::load(dir.join(format!("{n}.fit"))).unwrap()).collect());
+        }
+        for other in &results[1..] {
+            for (a, b) in results[0].iter().zip(other) {
+                assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+                assert_eq!(a.data(), b.data());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The colours of a film come from the mosaic its header names, whatever it is.
+    #[test]
+    fn a_film_is_debayered_with_its_own_mosaic() {
+        let root = std::env::temp_dir().join(format!("astrot_film_colours_{}", std::process::id()));
+        for (pattern, h) in [("RGGB", 40usize), ("GBRG", 40), ("BGGR", 40), ("GRBG", 41), ("RGGB", 41)] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let w = 48usize;
+            // the pattern is the one of the rows from the top, the last ones held
+            let data: Vec<f32> = (0..w * h)
+                .map(|p| match pattern.as_bytes()[2 * ((h - 1 - p / w) % 2) + (p % w) % 2] {
+                    b'R' => 0.6,
+                    b'G' => 0.4,
+                    _ => 0.1,
+                })
+                .collect();
+            let mut img = Image::from_planar(w, h, 1, data).unwrap();
+            img.meta.set("BAYERPAT", astrot_core::CardValue::Str(pattern.into()), "");
+            img.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "");
+            img.meta.row_order = astrot_core::RowOrder::BottomUp;
+            let mut writer = astrot_io::ser::SerWriter::create(root.join("film.ser")).unwrap();
+            for _ in 0..2 {
+                writer.append(&img, astrot_io::ser::SerDepth::U16, &mut Vec::new()).unwrap();
+            }
+            writer.finish(&mut Vec::new()).unwrap();
+            let mut e = crate::Engine::new();
+            e.cwd = root.clone();
+            for line in ["calibrate film -cfa -debayer -prefix=rgb_", "calibrate film -cfa -prefix=raw_"] {
+                e.exec_line(line).unwrap();
+            }
+            let find = |start: &str| {
+                let mut names: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|f| f.path()).collect();
+                names.sort();
+                names.into_iter().find(|p| {
+                    p.extension().is_some_and(|x| x == "fit") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(start))
+                })
+            };
+            let rgb = astrot_io::load(find("rgb_").unwrap()).unwrap();
+            for (c, want) in [0.6f32, 0.4, 0.1].into_iter().enumerate() {
+                let got = rgb.plane(c).unwrap()[20 * w + 20];
+                assert!((got - want).abs() < 0.01, "{pattern} {h}: channel {c} is {got}");
+            }
+            let raw = astrot_io::load(find("raw_").unwrap()).unwrap();
+            let named = super::super::cfa::validated_bayer(&raw).unwrap().compiled();
+            let wanted = [0, 1, w, w + 1].map(|p| match raw.data()[p] {
+                v if v > 0.5 => 0u8,
+                v if v > 0.25 => 1,
+                _ => 2,
+            });
+            assert_eq!(named, wanted, "{pattern} {h}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `link -ser`: the SER capture of the folder becomes the sequence through the same importer

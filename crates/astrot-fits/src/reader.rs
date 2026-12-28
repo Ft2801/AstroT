@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 use astrot_core::{Card, CardValue, Error, Metadata, Result, RowOrder, SampleFormat};
 
+use crate::source::{Opened, Source};
+use crate::tilecomp::Tiles;
 use crate::{BLOCK, CARD, bytes_per_sample, card, is_sequence_image_hdu, is_structural, parse_card, source_format};
 
 /// An open FITS file positioned on its first image HDU.
@@ -43,9 +45,48 @@ pub struct FitsImageReader {
     data_offset: u64,
     bzero: f64,
     bscale: f64,
-    /// Fully decoded planar samples for tile-compressed (`ZIMAGE`) HDUs: the
-    /// tiles cannot be seeked, so the whole frame is decoded once on open.
-    owned: Option<Vec<f32>>,
+    /// The tiles of a compressed image (`ZIMAGE`), decoded as their rows are asked for.
+    tiles: Option<Packed>,
+}
+
+/// The compressed image of a reader.
+#[derive(Debug)]
+struct Packed {
+    tiles: Tiles,
+    /// For each channel the last row of tiles decoded and its number, while rows of it are left:
+    /// a stack asks for a few rows at a time.
+    kept: Vec<Option<(usize, Vec<f32>)>>,
+}
+
+impl Packed {
+    fn rows(&mut self, src: &mut dyn Source, channel: usize, y0: usize, h: usize, (bscale, bzero): (f64, f64)) -> Result<Vec<f32>> {
+        let (w, height, _) = self.tiles.dims();
+        let (band, end) = (self.tiles.band(), y0 + h);
+        let mut out = Vec::with_capacity(h * w);
+        let mut y = y0;
+        while y < end {
+            let ty = y / band;
+            if let Some((_, rows)) = self.kept[channel].as_ref().filter(|k| k.0 == ty) {
+                let to = end.min(((ty + 1) * band).min(height));
+                out.extend_from_slice(&rows[(y - ty * band) * w..(to - ty * band) * w]);
+                y = to;
+                continue;
+            }
+            // several rows of tiles at once, as long as they stay small
+            let most = (CHUNK_SAMPLES * 16 / (w * band).max(1)).max(1);
+            let last = end.div_ceil(band).min(ty + most);
+            let mut rows = self.tiles.rows(src, channel, ty..last)?;
+            if bscale != 1.0 || bzero != 0.0 {
+                crate::parx::each_mut(&mut rows[..], |v| *v = (*v as f64 * bscale + bzero) as f32);
+            }
+            let whole = (last * band).min(height);
+            let to = end.min(whole);
+            out.extend_from_slice(&rows[(y - ty * band) * w..(to - ty * band) * w]);
+            self.kept[channel] = (to < whole).then(|| (last - 1, rows.split_off(((last - 1 - ty) * band) * w)));
+            y = to;
+        }
+        Ok(out)
+    }
 }
 
 fn read_header(file: &mut File, path: &Path, start: u64) -> Result<(Vec<Card>, u64)> {
@@ -75,16 +116,23 @@ fn read_header(file: &mut File, path: &Path, start: u64) -> Result<(Vec<Card>, u
 /// would read: the primary HDU or the first image extension holding a 2-D or 3-D image.
 /// Used where the engine hands cfitsio's own card text to the user (`seqheader`).
 pub fn image_header_records(path: impl AsRef<Path>) -> Result<Vec<String>> {
+    image_header_records_at(path, 0)
+}
+
+/// [`image_header_records`] of the `index`th image of the file.
+pub fn image_header_records_at(path: impl AsRef<Path>, index: usize) -> Result<Vec<String>> {
+    let mut before = index;
     let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let mut file = File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut src = Opened::new(&mut file, path)?;
     let mut start = 0usize;
-    while start + BLOCK <= bytes.len() {
+    while start + BLOCK <= src.size() {
         let mut records = Vec::new();
         let mut cards = Vec::new();
         let mut pos = start;
         let mut ended = false;
         while !ended {
-            let block = bytes.get(pos..pos + BLOCK).ok_or_else(|| Error::format("FITS", "truncated header (no END card)"))?;
+            let block = src.get(pos, pos + BLOCK, "truncated header (no END card)")?;
             pos += BLOCK;
             for raw in block.as_chunks::<CARD>().0 {
                 let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
@@ -113,7 +161,10 @@ pub fn image_header_records(path: impl AsRef<Path>) -> Result<Vec<String>> {
             naxes.push(axis as usize);
         }
         if is_sequence_image_hdu(&cards, &naxes) {
-            return Ok(records);
+            if before == 0 {
+                return Ok(records);
+            }
+            before -= 1;
         }
         let nelem = if naxes.is_empty() {
             0
@@ -220,9 +271,6 @@ impl FitsImageReader {
                 if found_images == image_index {
                     let zimage = cards.iter().any(|c| c.key == "ZIMAGE" && c.value.as_bool() == Some(true));
                     if zimage {
-                        // Tile-compressed frame: decode it fully via the
-                        // ZIMAGE table layer (cannot seek into compressed tiles).
-                        let all = std::fs::read(path).map_err(|e| Error::io(path, e))?;
                         let zbp = cards
                             .iter()
                             .find(|c| c.key == "ZBITPIX")
@@ -242,16 +290,9 @@ impl FitsImageReader {
                             data_offset: data_offset as usize,
                             data_len: data_bytes,
                         };
-                        let dec = crate::tilecomp::read_zimage(&all, &hdu)?;
+                        let tiles = Tiles::open(&mut Opened::new(&mut file, path)?, &hdu)?;
                         let value = |k: &str| cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_f64());
                         let (bzero, bscale) = (value("BZERO").unwrap_or(0.0), value("BSCALE").unwrap_or(1.0));
-                        // Apply BZERO/BSCALE like the uncompressed path.
-                        let mut owned = dec.data;
-                        if bscale != 1.0 || bzero != 0.0 {
-                            crate::parx::each_mut(&mut owned[..], |v| {
-                                *v = (*v as f64 * bscale + bzero) as f32;
-                            });
-                        }
                         let cleaned: Vec<Card> = crate::zimage_cards(&cards);
                         return Ok(Self {
                             file,
@@ -259,12 +300,12 @@ impl FitsImageReader {
                             bitpix: zbp,
                             width: zw,
                             height: zh,
-                            channels: dec.channels,
+                            channels: tiles.dims().2,
                             data_offset,
                             bzero,
                             bscale,
                             cards: cleaned,
-                            owned: Some(owned),
+                            tiles: Some(Packed { kept: vec![None; tiles.dims().2], tiles }),
                         });
                     }
                     if naxes.iter().skip(3).any(|&n| n != 1) {
@@ -287,7 +328,7 @@ impl FitsImageReader {
                         data_offset,
                         bzero,
                         bscale,
-                        owned: None,
+                        tiles: None,
                         cards,
                     });
                 }
@@ -351,10 +392,9 @@ impl FitsImageReader {
                 format!("rows {y0}+{h} of channel {channel} outside {}x{}x{}", self.width, self.height, self.channels),
             ));
         }
-        if let Some(owned) = &self.owned {
-            let first = (channel * self.height + y0) * self.width;
-            let n = h * self.width;
-            return owned.get(first..first + n).map(<[f32]>::to_vec).ok_or_else(|| Error::format("FITS", "row slice out of owned data"));
+        if let Some(packed) = &mut self.tiles {
+            let mut src = Opened::new(&mut self.file, &self.path)?;
+            return packed.rows(&mut src, channel, y0, h, (self.bscale, self.bzero));
         }
         let bps = bytes_per_sample(self.bitpix)?;
         let first = (channel * self.height + y0) * self.width;
@@ -362,19 +402,12 @@ impl FitsImageReader {
         self.file.seek(SeekFrom::Start(self.data_offset + (first * bps) as u64)).map_err(|e| Error::io(&self.path, e))?;
         // The samples are read a slice at a time into one small buffer and decoded straight into
         // the result, without a second copy of the rows in their file encoding.
-        let plain_float = self.bitpix == -32 && self.bscale == 1.0 && self.bzero == 0.0;
         let mut out = vec![0.0f32; n];
         let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * bps];
         for part in out.chunks_mut(CHUNK_SAMPLES) {
             let buf = &mut raw[..part.len() * bps];
             self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
-            if plain_float {
-                for (o, b) in part.iter_mut().zip(buf.as_chunks::<4>().0.iter()) {
-                    *o = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-                }
-            } else {
-                part.copy_from_slice(&crate::decode_samples(buf, self.bitpix, self.bscale, self.bzero)?);
-            }
+            crate::decode_samples(buf, part, self.bitpix, self.bscale, self.bzero)?;
         }
         Ok(out)
     }
@@ -393,7 +426,7 @@ impl FitsImageReader {
     }
 
     fn rows_of_words<T: Copy + Default>(&mut self, channel: usize, y0: usize, h: usize, map: impl Fn(i32) -> T) -> Result<Option<Vec<T>>> {
-        if self.bitpix != 16 || self.bscale != 1.0 || !(self.bzero == 0.0 || self.bzero == 32768.0) || self.owned.is_some() {
+        if self.bitpix != 16 || self.bscale != 1.0 || !(self.bzero == 0.0 || self.bzero == 32768.0) || self.tiles.is_some() {
             return Ok(None);
         }
         if channel >= self.channels || y0 + h > self.height {
@@ -460,8 +493,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
-/// A `ZIMAGE` (tile-compressed) HDU decodes to owned planes on open: the
-/// streaming readers serve them like plain FITS frames (compressed FITSEQ).
+/// The rows of a compressed image, asked for in any order and size, are the ones of the whole
+/// image, whatever the compression and the tiles.
+#[test]
+fn the_rows_of_a_compressed_image_are_the_ones_of_the_whole_image() {
+    use crate::{CompressPlan, CompressType};
+    let dir = std::env::temp_dir().join(format!("astrot-fits-rows-fz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let (w, h, c) = (61usize, 90usize, 2usize);
+    let data: Vec<f32> = (0..w * h * c).map(|i| 0.2 + ((i * 7919) % 1000) as f32 / 4000.0).collect();
+    let img = astrot_core::Image::from_planar(w, h, c, data).expect("an image");
+    let kinds = [CompressType::Rice1, CompressType::GZip1, CompressType::GZip2];
+    for (k, (ctype, tile)) in kinds.into_iter().flat_map(|t| [(t, None), (t, Some((20, 7))), (t, Some((61, 90)))]).enumerate() {
+        for sample in [SampleFormat::U16, SampleFormat::F32] {
+            let p = dir.join(format!("{k}.fz"));
+            crate::tilecomp::write_zimage_image(&p, &img, sample, &CompressPlan { ctype, tile, ..Default::default() }).expect("written");
+            let whole = crate::read_image(&p, crate::ReadOptions { raw_values: true, ..Default::default() }).expect("read");
+            let mut r = FitsImageReader::open(&p).expect("opened");
+            assert_eq!((r.width(), r.height(), r.channels()), (w, h, c));
+            for (ch, y0, n) in
+                [(0, 0, h), (1, 0, h), (0, 3, 1), (1, 3, 1), (0, 4, 1), (1, 4, 9), (0, 5, 40), (0, 45, 45), (1, 89, 1), (0, 0, 2)]
+            {
+                let rows = r.read_rows(ch, y0, n).expect("rows");
+                let first = (ch * h + y0) * w;
+                let same = rows.iter().zip(&whole.data()[first..first + n * w]).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(rows.len() == n * w && same, "{ctype:?} {tile:?} {sample:?} {ch} {y0} {n}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A `ZIMAGE` (tile-compressed) HDU is read like a plain FITS frame (compressed FITSEQ).
 #[test]
 fn open_image_index_decodes_compressed_frames() {
     let dir = std::env::temp_dir().join(format!("astrot-fits-reader-fz-{}", std::process::id()));

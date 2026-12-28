@@ -439,9 +439,10 @@ fn exec_tstar_ghs(e: &mut Engine, value: &Value) -> Result<Outcome> {
             clip_data.insert(format!("ch{ch}_above_hp"), serde_json::json!({ "count": above, "fraction": above as f64 / total as f64 }));
         }
     }
-    let original = if mask.is_some() { Some(img.data().to_vec()) } else { None };
+    let original = mask.is_some().then(|| img.samples().clone());
     astrot_stretch::ghs_dialog::apply(img, &g)?;
     if let (Some(mask), Some(original)) = (mask, original) {
+        let (mask, original) = (&mask[..], &original[..]);
         let pixels = img.pixel_count();
         for channel in 0..img.channels() {
             let plane = img.plane_mut(channel).ok_or_else(|| Error::param("ghs", "image channel is unavailable"))?;
@@ -567,12 +568,11 @@ struct AutoGhsParams {
     b: f32,
     lp: f32,
     hp: f32,
-    clip: ClipMode,
 }
 
 impl Default for AutoGhsParams {
     fn default() -> Self {
-        Self { linked: false, shadows_clipping: 0.0, amount: 0.0, b: 13.0, lp: 0.0, hp: 0.7, clip: ClipMode::RgbBlend }
+        Self { linked: false, shadows_clipping: 0.0, amount: 0.0, b: 13.0, lp: 0.0, hp: 0.7 }
     }
 }
 
@@ -585,7 +585,7 @@ fn parse_autoghs(args: &[String]) -> Result<Value> {
         argidx = 1;
     }
     let num = |w: Option<&String>, what: &str| -> Result<f32> {
-        let w = w.ok_or_else(|| words::usage_err("autoghs [-linked] <shadows_clipping> <amount> [-b=] [-lp=] [-hp=] [-clipmode=]"))?;
+        let w = w.ok_or_else(|| words::usage_err("autoghs [-linked] <shadows_clipping> <amount> [-b=] [-lp=] [-hp=]"))?;
         words::num(w, what).map(|x| x as f32).map_err(|_| Error::param("autoghs", format!("Invalid argument {w}, aborting.")))
     };
     p.shadows_clipping = num(args.get(argidx), "shadows_clipping")?;
@@ -611,19 +611,6 @@ fn parse_autoghs(args: &[String]) -> Result<Value> {
             if !(0.0..=1.0).contains(&p.lp) {
                 return Err(Error::param("autoghs", format!("Invalid argument {a}, aborting.")));
             }
-        } else if l.starts_with("-clipmode=") {
-            let m = &a[10..];
-            p.clip = if m.len() >= 4 && m[..4].eq_ignore_ascii_case("clip") {
-                ClipMode::Clip
-            } else if m.len() >= 7 && m[..7].eq_ignore_ascii_case("rescale") {
-                ClipMode::Rescale
-            } else if m.len() >= 13 && m[..13].eq_ignore_ascii_case("globalrescale") {
-                ClipMode::RescaleGlobal
-            } else if m.len() >= 8 && m[..8].eq_ignore_ascii_case("rgbblend") {
-                ClipMode::RgbBlend
-            } else {
-                return Err(Error::param("clipmode", format!("Error, unknown clip mode {m} specified")));
-            };
         } else {
             return Err(Error::param("autoghs", format!("Invalid argument {a}, aborting.")));
         }
@@ -668,7 +655,8 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
             bp: 0.0,
             stretch: StretchType::PayneNormal,
             colour: ColourModel::Independent,
-            clip: a.clip,
+            // each channel is stretched by itself and stays in range: there is nothing to clip
+            clip: ClipMode::Clip,
             channels: ChannelMask([true, true, true]),
         };
         if ushort {
@@ -683,8 +671,6 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let sp = (st.median + f64::from(a.shadows_clipping) * st.sigma) as f32 * if ushort { norm } else { 1.0 };
             out.messages.push(format!("Symmetry point for channel {c}: SP={sp:.6}"));
             let (sp, lp, hp) = ordered_points(sp, a.lp, a.hp);
-            // The engine leaves the clip mode of the structure at zero here: CLIP, whatever
-            // `-clipmode=` said, since only the linked branch forwards it.
             let g = GhtParams {
                 d: a.amount,
                 b: a.b,
@@ -768,7 +754,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "autoghs",
             &[],
-            "autoghs [-linked] shadows_clipping amount [-b=] [-lp=] [-hp=] [-clipmode=]",
+            "autoghs [-linked] shadows_clipping amount [-b=] [-lp=] [-hp=]",
             "Generalised hyperbolic stretch whose symmetry point comes from the statistics of the image",
             &[Engine],
             parse_autoghs,
@@ -840,12 +826,8 @@ mod tests {
         let a = p("1.0 2.0");
         assert!(!a.linked && a.shadows_clipping == 1.0 && a.amount == 2.0);
         assert!((a.b - 13.0).abs() < 1e-6 && a.lp == 0.0 && (a.hp - 0.7).abs() < 1e-6);
-        assert_eq!(a.clip, ClipMode::RgbBlend);
-        let a = p("-linked 1.5 2.5 -b=8 -lp=0.02 -hp=0.9 -clipmode=rescale");
+        let a = p("-linked 1.5 2.5 -b=8 -lp=0.02 -hp=0.9");
         assert!(a.linked && a.b == 8.0 && a.lp == 0.02 && a.hp == 0.9);
-        assert_eq!(a.clip, ClipMode::Rescale);
-        assert_eq!(p("-linked 1 2 -clipmode=globalrescale").clip, ClipMode::RescaleGlobal);
-        assert_eq!(p("-linked 1 2 -clipmode=clip").clip, ClipMode::Clip);
         // A tiny B snaps to zero, as in the engine.
         assert_eq!(p("1 2 -b=0.0001").b, 0.0);
         assert!(parse_autoghs(&w("1.0")).is_err(), "the amount is required");
@@ -853,7 +835,7 @@ mod tests {
         assert!(parse_autoghs(&w("1 2 -b=20")).is_err(), "B is in [-5, 15]");
         assert!(parse_autoghs(&w("1 2 -hp=2")).is_err(), "HP is in [0, 1]");
         assert!(parse_autoghs(&w("1 2 -lp=-1")).is_err(), "LP is in [0, 1]");
-        assert!(parse_autoghs(&w("1 2 -clipmode=nope")).is_err());
+        assert!(parse_autoghs(&w("1 2 -clipmode=clip")).is_err());
         assert!(parse_autoghs(&w("1 2 -what")).is_err());
     }
 
@@ -989,7 +971,7 @@ mod tests {
         let input = astrot_core::Image::from_planar(1, 1, 3, vec![0.25, 0.55, 0.82]).unwrap();
         let mut engine = Engine::new();
         engine.image = Some(input.clone());
-        engine.mask = Some(vec![0.35]);
+        engine.mask = Some(vec![0.35].into());
         let mut values = parse_ghs(&w("-D=4 -B=0 -SP=0.3 -LP=0 -HP=1 -BP=0.05 -clipmode=clip")).unwrap();
         values["channel_red"] = serde_json::json!(false);
         values["channel_green"] = serde_json::json!(true);

@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! A region of the frame drawn with the mouse: a box, an ellipse or a freehand outline, as the
 //! text a window writes (`x,y,w,h`, `ellipse:x,y,w,h`, `path:x1,y1;x2,y2;...`).

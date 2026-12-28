@@ -88,6 +88,17 @@ fn system_profile_dirs() -> Vec<std::path::PathBuf> {
     for d in ["/System/Library/ColorSync/Profiles", "/Library/ColorSync/Profiles", "/usr/share/color/icc", "/usr/local/share/color/icc"] {
         dirs.push(d.into());
     }
+    if let Some(home) = astrot_core::dirs::home().filter(|_| !cfg!(windows)) {
+        dirs.extend(["Library/ColorSync/Profiles", ".local/share/icc", ".color/icc"].map(|d| home.join(d)));
+    }
+    // the packages of Linux keep theirs in a folder each (`colord`, `ghostscript`)
+    let inside = |d: &std::path::PathBuf| -> Vec<std::path::PathBuf> {
+        let mut sub: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        sub.sort();
+        sub
+    };
+    let deeper: Vec<std::path::PathBuf> = dirs.iter().flat_map(inside).collect();
+    dirs.extend(deeper);
     dirs
 }
 

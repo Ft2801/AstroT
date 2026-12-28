@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The single precision maths of the C runtime the engine is built with on this platform: the
 //! Windows build calls the Universal C Runtime, the Linux one glibc. Rust's own `f32` functions

@@ -178,18 +178,10 @@ impl FitsDate {
     }
 }
 
-/// `DATE-OBS` and the exposure of one frame, read from its header alone. For a FITS cube
-/// (`-fitseq`) every frame lives in the same file, so the header of image `image_index` is the
-/// one that matters, exactly as the reference does when it loads the sequence.
-fn frame_date_and_exposure(path: &Path, image_index: usize, fitseq: bool) -> (Option<FitsDate>, f64) {
-    let reader = if fitseq { astrot_fits::FitsImageReader::open_image_index(path, image_index).ok() } else { None };
-    let cards: Vec<astrot_core::Card> = match reader {
-        Some(r) => r.cards().to_vec(),
-        None => match astrot_fits::read_header_cards(path) {
-            Ok(c) => c,
-            Err(_) => return (None, 0.0),
-        },
-    };
+/// `DATE-OBS` and the exposure of one frame, read from its header alone.
+fn frame_date_and_exposure(seq: &astrot_seq::Sequence, i: usize) -> (Option<FitsDate>, f64) {
+    let Ok(meta) = seq.frame_metadata(i) else { return (None, 0.0) };
+    let cards = meta.cards;
     let card = |key: &str| cards.iter().find(|c| c.key == key).map(|c| &c.value);
     let date = card("DATE-OBS").and_then(CardValue::as_str).and_then(|s| parse_fits_date(s.trim()));
     let exposure = card("EXPTIME").and_then(CardValue::as_f64).or_else(|| card("EXPOSURE").and_then(CardValue::as_f64)).unwrap_or(0.0);
@@ -484,7 +476,7 @@ pub(super) fn star_area(
         let (Some(x), Some(y)) = (super::stars::strtoll_prefix(sx), super::stars::strtoll_prefix(sy)) else {
             return Err(Error::message(format!("Invalid argument {arg}, aborting.")));
         };
-        if arg.starts_with("-refat=") {
+        if arg.starts_with("-at=") {
             target_descr = Some(format!("at {x}, {y}"));
         }
         (x as f64, y as f64)
@@ -508,7 +500,7 @@ pub(super) fn star_area(
         let (fx, fy) = (fx - 0.5, fy - 0.5);
         let (dx, dy) = (fx, ry as f64 - fy);
         messages.push(format!("Coordinates of the star: {dx:.1}, {dy:.1}"));
-        if arg.starts_with("-refwcs=") {
+        if arg.starts_with("-wcs=") {
             target_descr = Some(format!("at {ra}, {dec}"));
         }
         (dx, dy)
@@ -572,7 +564,7 @@ fn read_nina_file(
 ) -> Result<(Vec<PsfBox>, Option<String>, Option<LcMetadata>)> {
     // the target uses one of the MAX_REF_STARS slots
     let max_refs = if (1..MAX_REF_STARS).contains(&max_refs) { max_refs } else { MAX_REF_STARS - 1 };
-    let text = match std::fs::read_to_string(path) {
+    let text = match astrot_core::textfile::read_table(path) {
         Ok(t) => t,
         Err(e) => {
             let reason = match e.kind() {
@@ -852,8 +844,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut exposure = 0.0f64;
     for i in 0..n.min(seq.imgparam.len()) {
         included[i] = seq.imgparam[i].incl;
-        let Some(path) = seq.image_path(i) else { continue };
-        let (date, exp) = frame_date_and_exposure(&path, i, seq.seq_type == astrot_seq::SeqType::FitSeq);
+        let (date, exp) = frame_date_and_exposure(&seq, i);
         raws[i] = date;
         if exp > 0.0 {
             exposure = exp;
@@ -898,7 +889,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "light_curve",
         aliases: &["ninalightcurve"],
         usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
-        summary: "The light curve of a variable star and its comparison stars (LC-001)",
+        summary: "The light curve of a variable star and its comparison stars",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,
@@ -941,14 +932,13 @@ mod tests {
             .expect("a star inside the frame")
             .expect("an area");
         assert!(messages.iter().any(|m| m == "Coordinates of the star: 50.5, 99.5"), "{messages:?}");
-        assert!(descr.is_none(), "-wcs does not name the target");
+        assert_eq!(descr.as_deref(), Some("at 150.04903, 2.000999"), "the variable star is the target");
         // start = 1.5 * outer = 30, size = 3 * outer = 60, truncating the corner.
         assert_eq!((area.x, area.y, area.w, area.h), (20, 69, 60, 60));
-        // The reference of `-refwcs` names the target with the equatorial coordinates.
         let (_, descr) = star_area("-refwcs=150.049030,2.000999", 200, 200, 20.0, Some(&wcs), &mut messages)
             .expect("a reference star")
             .expect("an area");
-        assert_eq!(descr.as_deref(), Some("at 150.04903, 2.000999"));
+        assert!(descr.is_none(), "a comparison star is never the target");
     }
 
     #[test]

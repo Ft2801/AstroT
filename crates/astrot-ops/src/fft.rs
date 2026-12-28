@@ -60,12 +60,6 @@ impl Complex {
     pub fn arg(self) -> f64 {
         self.im.atan2(self.re)
     }
-
-    /// The sample of a modulus and an angle: `m (cos a + i sin a)`, the way `fft_to_freq` of
-    /// the engine rebuilds a spectrum from the two images of a transform.
-    pub fn from_polar(m: f64, a: f64) -> Self {
-        Self { re: m * a.cos(), im: m * a.sin() }
-    }
 }
 
 impl std::ops::Add for Complex {
@@ -356,8 +350,6 @@ mod tests {
         fft2(&mut data, w, h);
         assert!((data[0].re - 3.0).abs() < 1e-9, "{:?}", data[0]);
         assert!(data[0].im.abs() < 1e-9);
-        assert_eq!(Complex::from_polar(2.0, 0.0), Complex::new(2.0, 0.0));
-        assert!((Complex::from_polar(2.0, std::f64::consts::FRAC_PI_2).im - 2.0).abs() < 1e-12);
         assert!((Complex::new(3.0, 4.0).norm() - 5.0).abs() < 1e-12);
         assert!((Complex::new(1.0, 1.0).arg() - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
     }

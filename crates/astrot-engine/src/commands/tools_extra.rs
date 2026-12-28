@@ -68,11 +68,14 @@ fn parse_save_webp(args: &[String]) -> Result<Value> {
 fn exec_save_webp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: WebpParams = de(v)?;
     let img = e.image.as_ref().ok_or(Error::NoImage)?;
-    let path = e.resolve(&p.file);
+    let mut path = e.resolve(&p.file);
+    if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("webp")) {
+        path.as_mut_os_string().push(".webp");
+    }
     if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
-    let bytes = astrot_io::export::webp_bytes(img, p.quality, p.lossless, !img.meta.display_top_down)?;
+    let bytes = astrot_io::export::webp_bytes(&super::icc::in_srgb(img), p.quality, p.lossless, !img.meta.display_top_down)?;
     astrot_io::export::write_bytes(&path, &bytes)?;
     let size = bytes.len();
     drop(bytes);
@@ -161,7 +164,7 @@ fn dither_set(e: &Engine, name: &str) -> Result<(astrot_ops::dither::DitherSet, 
     let path = e.resolve(name);
     let is = |ext: &str| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
     if path.is_file() && !is("seq") {
-        let text = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
+        let text = astrot_core::textfile::read(&path).map_err(|err| Error::io(&path, err))?;
         return Ok((astrot_ops::dither::parse_dither_set(&text), None));
     }
     let mut seq = if is("seq") { astrot_seq::Sequence::read(&path)? } else { super::sequence::load_sequence(e, name)? };

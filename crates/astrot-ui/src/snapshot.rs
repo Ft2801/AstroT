@@ -1207,8 +1207,8 @@ fn is_top_left(a: (f32, f32), b: (f32, f32)) -> bool {
 
 fn raster_triangle(fb: &mut [[f32; 4]], w: usize, clip: (usize, usize, usize, usize), v: [&egui::epaint::Vertex; 3], ppp: f32, tex: &Tex) {
     let p: Vec<(f32, f32)> = crate::parx::map_collect(&v[..], |x| (x.pos.x * ppp, x.pos.y * ppp));
-    let (mut p0, mut p1, mut p2) = (p[0], p[1], p[2]);
-    let (mut v0, mut v1, mut v2) = (v[0], v[1], v[2]);
+    let (p0, mut p1, mut p2) = (p[0], p[1], p[2]);
+    let (v0, mut v1, mut v2) = (v[0], v[1], v[2]);
     let mut area = edge(p0, p1, p2);
     if area == 0.0 || !area.is_finite() {
         return;
@@ -1218,8 +1218,6 @@ fn raster_triangle(fb: &mut [[f32; 4]], w: usize, clip: (usize, usize, usize, us
         std::mem::swap(&mut v1, &mut v2);
         area = -area;
     }
-    let _ = &mut p0;
-    let _ = &mut v0;
     let minx = p0.0.min(p1.0).min(p2.0).floor().max(clip.0 as f32) as usize;
     let maxx = (p0.0.max(p1.0).max(p2.0).ceil() as usize).min(clip.2);
     let miny = p0.1.min(p1.1).min(p2.1).floor().max(clip.1 as f32) as usize;

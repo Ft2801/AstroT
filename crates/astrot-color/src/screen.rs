@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The colours of an image on screen. The numbers of an image mean the colours its profile says,
 //! and a screen takes sRGB: a picture is translated from one to the other when it is drawn, so an

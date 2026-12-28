@@ -15,10 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// builds the Little CMS fast floating point extensions, Copyright (c)
-// 1998-2023 Marti Maria Saguer, licensed under GPL-3.0-or-later, in the copy
-// Siril (https://gitlab.com/free-astro/siril) ships.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Builds the fast floating point plug-in of Little CMS (`csrc/lcms2_fast_float`), the one the

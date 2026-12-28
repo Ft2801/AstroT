@@ -89,22 +89,6 @@ impl SipPolynomials {
     pub fn at_point(&self, x: f64, y: f64) -> (f64, f64) {
         self.eval(x - self.crpix.0, y - self.crpix.1)
     }
-
-    /// The largest displacement of the frame over a mesh of `n x n` sample points that span
-    /// the whole width and height, as the grid of the pane samples it.
-    pub fn displacement_grid(&self, w: usize, h: usize, n: usize) -> Vec<Displacement> {
-        let n = n.max(1);
-        let mut out = Vec::with_capacity(n * n);
-        for j in 0..n {
-            let y = if n == 1 { 0.0 } else { j as f64 * (h.saturating_sub(1)) as f64 / (n - 1) as f64 };
-            for i in 0..n {
-                let x = if n == 1 { 0.0 } else { i as f64 * (w.saturating_sub(1)) as f64 / (n - 1) as f64 };
-                let (dx, dy) = self.at_point(x, y);
-                out.push(Displacement { x, y, dx, dy, magnitude: (dx * dx + dy * dy).sqrt() });
-            }
-        }
-        out
-    }
 }
 
 /// The displacement of one point of the frame, in pixels.
@@ -211,19 +195,6 @@ mod tests {
         assert_eq!(sip.order, 4);
         let (dx, dy) = sip.eval(1.0, 1.0);
         assert!((dx - 2e-8).abs() < 1e-15 && (dy + 1e-8).abs() < 1e-15);
-    }
-
-    #[test]
-    fn the_grid_spans_the_frame() {
-        let c = cards(&[("CRPIX1", 0.0), ("CRPIX2", 0.0), ("A_2_0", 1e-6)]);
-        let sip = SipPolynomials::from_cards(&c).expect("a sip");
-        let grid = sip.displacement_grid(100, 50, 3);
-        assert_eq!(grid.len(), 9);
-        assert!((grid[0].x).abs() < 1e-12 && (grid[0].y).abs() < 1e-12);
-        let last = grid[8];
-        assert!((last.x - 99.0).abs() < 1e-9 && (last.y - 49.0).abs() < 1e-9);
-        assert!((last.magnitude - 1e-6 * 99.0 * 99.0).abs() < 1e-9, "{}", last.magnitude);
-        assert_eq!(sip.displacement_grid(10, 10, 1).len(), 1);
     }
 
     #[test]

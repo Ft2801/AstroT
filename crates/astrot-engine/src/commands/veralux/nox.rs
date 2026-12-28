@@ -244,7 +244,7 @@ fn pyramid_variance(img: &[f32], w: usize, h: usize, grid_w: usize, grid_h: usiz
         ((fwhm_p * 20.0) as usize).max(15) | 1,
     ];
     let maps: Vec<Vec<f32>> =
-        crate::parx::map_collect(&scales[..], |s| sigmoid_weights(&proxy, wp, hp, *s, 10.0, &[3.0 * 1.4826, 1.5 * 1.4826], 1e-7));
+        crate::parx::tasks(&scales[..], |s| sigmoid_weights(&proxy, wp, hp, *s, 10.0, &[3.0 * 1.4826, 1.5 * 1.4826], 1e-7));
     let micro: Vec<f32> = (0..wp * hp).map(|i| 0.50 * maps[3][i] + 0.30 * maps[2][i] + 0.15 * maps[1][i] + 0.05 * maps[0][i]).collect();
     let macro_layer = |side: usize, m: f64, k: usize| -> Vec<f32> {
         let small = resize_area(img, w, h, side, side);
@@ -595,7 +595,7 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
         vmap = vec![1.0; vmap.len()];
     }
     // every channel has a membrane of its own
-    let models: Vec<Vec<f64>> = crate::parx::map_collect(planes, |ch| membrane(ch, w, h, &vmap, p.stiffness, p.aggression as f64));
+    let models: Vec<Vec<f64>> = crate::parx::tasks(planes, |ch| membrane(ch, w, h, &vmap, p.stiffness, p.aggression as f64));
     const TARGET_FLOOR: f64 = 0.001;
     let sample =
         |v: &[f32]| -> Vec<f32> { (0..h).step_by(5).flat_map(|r| (0..w).step_by(5).map(move |c| r * w + c)).map(|i| v[i]).collect() };
@@ -623,10 +623,16 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
 
 pub(crate) fn exec_nox(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let params: NoxParams = de(p)?;
+    // the background is measured on a copy of 1024 pixels at most, which must keep both its sides
+    let img = e.image()?;
+    let (short, long) = (img.width().min(img.height()), img.width().max(img.height()));
+    if short < 8 || short * 1024 < long {
+        return Err(Error::param("image", "the image is too small"));
+    }
     let mut messages = vec!["VeraLux: Measuring PSF for Physics Engine...".to_string()];
     let list_text = if !params.star_list.trim().is_empty() {
         let path = e.resolve(params.star_list.trim());
-        Some(std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?)
+        Some(astrot_core::textfile::read(&path).map_err(|err| Error::io(&path, err))?)
     } else {
         let base = std::env::temp_dir().join(format!("astrot_nox_{}", std::process::id()));
         let base_s = base.to_string_lossy().replace('\\', "/");

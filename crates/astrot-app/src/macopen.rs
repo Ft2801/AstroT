@@ -15,9 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
+
 //! The files macOS hands to AstroT: a double click in the Finder, Open With, a file dropped on the
 //! icon in the Dock.
 //!

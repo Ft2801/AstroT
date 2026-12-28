@@ -159,6 +159,61 @@ pub(crate) fn stacking_advice(f: &StackingForm, cfa: bool) -> Vec<Advice> {
     out
 }
 
+/// What the registration measured on the frames of a sequence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sampling {
+    /// The median width of the stars, in pixels.
+    pub fwhm: f64,
+    pub frames: usize,
+    /// How far the frames moved from one another (standard deviation), in pixels.
+    pub moved: f64,
+}
+
+/// The scale of the drizzle that suits the frames, and why.
+pub(crate) fn drizzle_scale_for(s: &Sampling, cfa: bool) -> (f64, &'static str) {
+    // The frames the finer grid needs to have no holes: a colour mosaic gives each channel a
+    // quarter or a half of the pixels.
+    let needed = |scale: f64| match (cfa, scale > 1.5) {
+        (true, _) => 64,
+        (false, true) => 30,
+        (false, false) => 20,
+    };
+    if s.fwhm >= 3.0 {
+        return (1.0, "The stars are already well sampled: a larger scale would add pixels, not detail.");
+    }
+    if s.moved < 0.5 {
+        return (1.0, "The frames did not move between one another: without dithering drizzle finds no detail between the pixels.");
+    }
+    let wanted = if s.fwhm < 2.0 { 2.0 } else { 1.5 };
+    if s.frames >= needed(wanted) {
+        return (wanted, "The stars are undersampled and the frames are enough: drizzle recovers detail.");
+    }
+    if s.frames >= needed(1.5) {
+        return (1.5, "The stars are undersampled, but the frames are not enough for a larger scale.");
+    }
+    (1.0, "The stars are undersampled, but the frames are too few: a larger scale would leave holes and noise.")
+}
+
+/// Reads what the registration measured in the `.seq` file of a sequence.
+pub(crate) fn sampling_of(file: &std::path::Path) -> Option<Sampling> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let seq = astrot_seq::seqfile::Sequence::parse(&text, file.parent()?.to_path_buf()).ok()?;
+    let regs = seq.regparam.get(seq.registration_layer().unwrap_or(0))?.as_ref()?;
+    let used: Vec<_> = regs.iter().filter(|r| r.fwhm > 0.0).collect();
+    if used.len() < 2 {
+        return None;
+    }
+    let mut widths: Vec<f64> = used.iter().map(|r| f64::from(r.fwhm)).collect();
+    widths.sort_by(f64::total_cmp);
+    let n = used.len() as f64;
+    let spread = |of: fn((f64, f64)) -> f64| {
+        let v: Vec<f64> = used.iter().map(|r| of(r.translation())).collect();
+        let mean = v.iter().sum::<f64>() / n;
+        (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt()
+    };
+    Some(Sampling { fwhm: widths[widths.len() / 2], frames: used.len(), moved: spread(|t| t.0).max(spread(|t| t.1)) })
+}
+
 /// What a header says about how a frame was taken.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Shot {
@@ -412,6 +467,16 @@ mod tests {
     #[test]
     fn the_defaults_on_registered_frames_give_no_warning() {
         assert!(fixes(&form(5), true).is_empty() && fixes(&form(200), true).is_empty());
+    }
+
+    #[test]
+    fn the_drizzle_scale_follows_the_stars_the_frames_and_the_dithering() {
+        let scale = |fwhm, frames, moved, cfa| drizzle_scale_for(&Sampling { fwhm, frames, moved }, cfa).0;
+        assert_eq!(scale(3.4, 200, 5.0, false), 1.0, "well sampled");
+        assert_eq!(scale(1.7, 200, 0.1, false), 1.0, "no dithering");
+        assert_eq!((scale(1.7, 200, 5.0, true), scale(1.7, 30, 5.0, false)), (2.0, 2.0));
+        assert_eq!((scale(1.7, 25, 5.0, false), scale(2.4, 100, 5.0, true)), (1.5, 1.5));
+        assert_eq!((scale(1.7, 50, 5.0, true), scale(1.7, 10, 5.0, false)), (1.0, 1.0), "too few frames");
     }
 
     #[test]

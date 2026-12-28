@@ -108,33 +108,6 @@ impl EllipseGeometry {
         self.radius(self.sector_angular_width() / 2.0)
     }
 
-    /// Polar radius and angle of an image coordinate, with the position angle removed and
-    /// the angle brought into `0 .. 2 pi`.
-    pub fn to_polar(&self, x: f64, y: f64) -> (f64, f64) {
-        let x1 = x - self.x0;
-        let y1 = y - self.y0;
-        let r2 = x1 * x1 + y1 * y1;
-        let (radius, mut angle) = if r2 > 0.0 {
-            let r = r2.sqrt();
-            (r, (y1.abs() / r).asin())
-        } else {
-            (0.0, 1.0)
-        };
-        if x1 >= 0.0 && y1 < 0.0 {
-            angle = 2.0 * std::f64::consts::PI - angle;
-        } else if x1 < 0.0 && y1 >= 0.0 {
-            angle = std::f64::consts::PI - angle;
-        } else if x1 < 0.0 && y1 < 0.0 {
-            angle += std::f64::consts::PI;
-        }
-        let pa1 = if self.pa < 0.0 { self.pa + 2.0 * std::f64::consts::PI } else { self.pa };
-        angle -= pa1;
-        if angle < 0.0 {
-            angle += 2.0 * std::f64::consts::PI;
-        }
-        (radius, angle)
-    }
-
     /// Semimajor axis after one growth (or shrink) step.
     pub fn update_sma(&self, step: f64) -> f64 {
         if self.linear_growth { self.sma + step } else { self.sma * (1.0 + step) }
@@ -1363,16 +1336,6 @@ mod tests {
             }
         }
         v
-    }
-
-    #[test]
-    fn the_geometry_reads_a_polar_coordinate_the_reference_way() {
-        let g = EllipseGeometry::new(10.0, 12.0, 20.0, 0.5, 0.0);
-        let (r, a) = g.to_polar(30.0, 12.0);
-        assert!((r - 20.0).abs() < 1e-12, "r={r}");
-        assert!(a.abs() < 1e-12, "a={a}");
-        // The same point on the minor axis is at the semiminor radius of the ellipse.
-        assert!((g.radius(std::f64::consts::FRAC_PI_2) - 10.0).abs() < 1e-12);
     }
 
     #[test]

@@ -217,13 +217,6 @@ impl Frame {
             FrameSource::Fits(_) => None,
         }
     }
-    /// The frame number inside its SER container (`None` for FITS frames).
-    pub fn ser_index(&self) -> Option<usize> {
-        match &self.source {
-            FrameSource::Ser { index, .. } => Some(*index),
-            FrameSource::Fits(_) => None,
-        }
-    }
 
     /// The Bayer pattern of a CFA frame: the FITS `BAYERPAT` card, or the SER colour id.
     pub fn bayer_pattern(&self) -> Option<String> {

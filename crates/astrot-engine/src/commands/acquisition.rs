@@ -71,7 +71,7 @@ fn header(path: &PathBuf) -> Option<Header> {
     };
     Some(Header {
         frame: frame_of(&meta),
-        target: meta.get_str("OBJECT").map(|s| s.trim().to_string()).unwrap_or_default(),
+        target: meta.get_str("OBJECT").map(astrot_core::names::object).unwrap_or_default(),
         temperature: meta.get_f64("CCD-TEMP"),
     })
 }
@@ -134,6 +134,27 @@ fn summarize(headers: &[Option<Header>], offset: chrono::FixedOffset) -> Acquisi
     out
 }
 
+/// What more time would give a stack of `seconds`: the seconds added, about a quarter, a half and
+/// the whole of the present ones in round figures, and the share of the noise they take away
+/// (which goes with the square root of the time).
+pub fn integration_forecast(seconds: f64) -> Vec<(f64, f64)> {
+    const MINUTES: [f64; 20] = [
+        1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0, 900.0, 1200.0, 1800.0, 3000.0, 6000.0,
+    ];
+    if seconds.is_nan() || seconds <= 0.0 {
+        return Vec::new();
+    }
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for share in [0.25, 0.5, 1.0] {
+        let far = |m: &f64| (m * 60.0 / (seconds * share)).ln().abs();
+        let Some(more) = MINUTES.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|m| m * 60.0) else { continue };
+        if out.last().is_none_or(|l| more > l.0) {
+            out.push((more, 1.0 - (seconds / (seconds + more)).sqrt()));
+        }
+    }
+    out
+}
+
 /// Reads the headers of `files` and adds them up.
 pub fn acquisition_summary(files: &[PathBuf]) -> Acquisition {
     let headers: Vec<Option<Header>> = astrot_seq::parallel::map_ordered(files, 16, header);
@@ -172,6 +193,15 @@ mod tests {
         assert_eq!(ha.gains, ["100"]);
         assert_eq!(ha.temperature, Some((-10.1, -9.5)));
         assert_eq!(a.filters[1].name, "OIII");
+    }
+
+    #[test]
+    fn the_forecast_follows_the_square_root_of_the_time() {
+        let f = integration_forecast(4.0 * 3600.0);
+        assert_eq!(f.iter().map(|x| x.0 / 3600.0).collect::<Vec<_>>(), [1.0, 2.0, 4.0]);
+        // four hours more on four: 1 - 1 / sqrt(2)
+        assert!((f[2].1 - 0.292_893).abs() < 1e-5 && (f[0].1 - (1.0 - (0.8_f64).sqrt())).abs() < 1e-12);
+        assert!(integration_forecast(0.0).is_empty());
     }
 
     #[test]

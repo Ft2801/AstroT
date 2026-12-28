@@ -220,7 +220,16 @@ impl AstroTApp {
         qt::row(ui, |ui| {
             ui.add_sized([96.0, qt::ROW_H], egui::Label::new(crate::l10n::t(label)));
             let w = (ui.available_width() - qt::button_room(ui, "Browse...") - 4.0).max(80.0);
-            ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(4, 3)));
+            ui.add_sized(
+                [w, qt::ROW_H],
+                egui::TextEdit::singleline(value)
+                    .hint_text(crate::examples::shown(match key {
+                        "live_dark" => "master_dark.fit",
+                        "live_flat" => "master_flat.fit",
+                        _ => crate::examples::FOLDER,
+                    }))
+                    .margin(egui::Margin::symmetric(4, 3)),
+            );
             if qt::button(ui, "Browse...", false).clicked() {
                 self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
             }

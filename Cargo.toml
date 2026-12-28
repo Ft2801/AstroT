@@ -15,8 +15,7 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 
 [workspace]
@@ -52,17 +51,13 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.1"
+version = "1.3.0"
 edition = "2024"
-# The oldest toolchain the locked dependency graph compiles on: egui/eframe 0.37
-# declare 1.95 (hayro 1.92, boa 1.91). This is a floor read from the manifests of
-# the lock, not a tested promise: the CI and the releases build with stable.
-rust-version = "1.95"
 license = "GPL-3.0-or-later"
 authors = ["Fabio Tempera"]
 
 [workspace.dependencies]
-# glibc 2.36 compatible float maths (the libm bundled with the pinned Pipeline AppImage).
+# Float maths in pure Rust, with the same results on every system.
 libm = "0.2.16"
 astrot-core = { path = "crates/astrot-core" }
 astrot-lcmsff = { path = "crates/astrot-lcmsff" }
@@ -113,6 +108,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # The Ctrl+C handler of the headless front end (sigaction of the Unix CLI); already in the lock as a
 # dependency of the file system watcher.
 libc = "0.2.190"
+# The limit of the open files and the free space of a disk on Unix, without unsafe code; already in
+# the lock as a dependency of the temporary files and of the window.
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs", "process"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -134,8 +132,10 @@ cast_precision_loss = "allow"
 # Image kernels are unusably slow without optimisation, so the development and test builds
 # optimise the workspace a little and the dependencies more; the parallelism of the build is
 # Cargo's default (every logical core of the machine).
+# No debugger symbols: with them the engine alone takes minutes and gigabytes.
 [profile.dev]
 opt-level = 1
+debug = false
 
 [profile.dev.package."*"]
 opt-level = 2

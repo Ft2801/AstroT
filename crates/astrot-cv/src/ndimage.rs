@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file reproduces the behaviour of SciPy (hosted at
+// https://github.com/scipy/scipy), which is licensed under BSD-3-Clause.
+// Original copyright (C) 2001-2002 Enthought, Inc., 2003-2025 SciPy Developers.
+// -----------------------------------------------------------------------------
 
 //! `scipy.ndimage` filters as SciPy computes them on float32 planes: the line is copied to a
 //! double buffer, the weights are doubles, the result of each pass is stored in single precision.
@@ -54,7 +58,7 @@ pub fn correlate1d_reflect(src: &[f32], w: usize, h: usize, weights: &[f64], axi
     let symmetric = size1 == size2 && (1..=size1).all(|k| weights[size1 - k] == weights[size1 + k]);
     let (len, lines) = if axis == 0 { (h, w) } else { (w, h) };
     let mut out = vec![0f32; w * h];
-    let lines_out: Vec<Vec<f32>> = crate::parx::collect_range(lines, |l| {
+    let lines_out: Vec<Vec<f32>> = crate::parx::task_range(lines, |l| {
         let at = |i: usize| if axis == 0 { src[i * w + l] } else { src[l * w + i] };
         let buf: Vec<f64> = (-(size1 as i64)..(len + size2) as i64).map(|i| f64::from(at(reflect_index(i, len)))).collect();
         (0..len)
@@ -76,15 +80,15 @@ pub fn correlate1d_reflect(src: &[f32], w: usize, h: usize, weights: &[f64], axi
             })
             .collect()
     });
-    for (l, line) in lines_out.iter().enumerate() {
-        for (i, v) in line.iter().enumerate() {
-            if axis == 0 {
-                out[i * w + l] = *v;
-            } else {
-                out[l * w + i] = *v;
+    crate::parx::chunks_mut_enum(&mut out, w, |y, row| {
+        if axis == 0 {
+            for (v, line) in row.iter_mut().zip(&lines_out) {
+                *v = line[y];
             }
+        } else {
+            row.copy_from_slice(&lines_out[y]);
         }
-    }
+    });
     out
 }
 

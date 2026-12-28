@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file reproduces the behaviour of scikit-image (hosted at
+// https://github.com/scikit-image/scikit-image), which is licensed under BSD-3-Clause.
+// Original copyright (C) 2009-2025 the scikit-image team.
+// -----------------------------------------------------------------------------
 
 //! `skimage.color.rgb2lab` and `lab2rgb` (D65, 2 degrees) of a float32 image as scikit-image
 //! computes them: float32 arrays, the C runtime's `powf` and `cbrtf`, the 3 x 3 products through

@@ -1130,6 +1130,20 @@ fn calibration_workers(seq: &Sequence, cfg: &CalibConfig, p: &Prepared, frames: 
     limit.min(max_threads()).min(frames).max(1)
 }
 
+/// The mosaic of a film, named for its rows from the top.
+fn film_pattern(f: &Frame) -> Option<&'static str> {
+    f.ser_header().and_then(|h| h.color.bayer_pattern())
+}
+
+/// The frames of a film are held from the bottom row, which the header has to tell for the
+/// pattern to be read in the right place.
+fn set_film_pattern(img: &mut Image, pattern: &str) {
+    if img.channels() == 1 {
+        img.meta.set("BAYERPAT", CardValue::Str(pattern.into()), "Bayer color pattern");
+        img.meta.set("ROWORDER", CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
+    }
+}
+
 /// [`calibrate_sequence`] with a [`PostHook`] run on every calibrated image.
 pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &PostHook) -> Result<CalibOutput> {
     seq.check_basic_data()?;
@@ -1186,15 +1200,23 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
         if let Some(r) = f.fits_reader() {
             img.meta = output_meta(r, &hist);
         } else {
-            img.meta = astrot_core::Metadata { source_format: Some(f.format()), ..Default::default() };
+            img.meta = astrot_core::Metadata { source_format: Some(SampleFormat::F32), ..Default::default() };
             img.meta.history = hist;
         }
+        let film = film_pattern(&f);
+        let film_date = f.ser_frame_date();
         drop(f);
         if cfg.force_16bit {
             img.meta.source_format = Some(SampleFormat::U16);
             img.meta.plan_float = false;
         }
-        let img = post(img, &mut log)?;
+        if let Some(pattern) = film {
+            set_film_pattern(&mut img, pattern);
+        }
+        let mut img = post(img, &mut log)?;
+        if let Some(date) = film_date {
+            img.meta.set("DATE-OBS", CardValue::Str(date), "");
+        }
         let dims = (img.width(), img.height(), img.channels());
 
         let filenum = seq.imgparam[i].filenum;
@@ -1306,8 +1328,11 @@ pub fn calibrate_single_with(dir: &Path, file: &str, cfg: &CalibConfig, post: &P
     if let Some(r) = f.fits_reader() {
         img.meta = output_meta(r, &hist);
     } else {
-        img.meta = astrot_core::Metadata { source_format: Some(f.format()), ..Default::default() };
+        img.meta = astrot_core::Metadata { source_format: Some(SampleFormat::F32), ..Default::default() };
         img.meta.history = hist;
+        if let Some(pattern) = film_pattern(&f) {
+            set_film_pattern(&mut img, pattern);
+        }
     }
     if cfg.force_16bit {
         img.meta.source_format = Some(SampleFormat::U16);

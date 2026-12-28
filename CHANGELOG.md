@@ -5,6 +5,33 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.3.0
+
+- Overall performance improvements across the software
+- New editable history: change the settings of an earlier step, or remove it, and repeat automatically the steps after it, on the image or on a copy
+- New Lunar & Solar Mosaic: joins the panels of Sun and Moon
+- New Multi-Night Stacking: a folder for each night, calibrated with its own masters
+- New Batch Processing: the steps of an image, or a bundle, on every image of a folder
+- New Export for the Web: size, quality, sRGB, signature and presets in one window
+- New HDR photos in the Export for the Web, for screens that support them
+- History steps go to temporary files on the disk to avoid losing them
+- Projects are saved and opened in the background, and a save that fails leaves the previous version as it was
+- Compare Images also compares an image with an earlier step of its history
+- Stacking suggests the scale of the drizzle from the stars and the frames
+- The Acquisition Summary says how much the noise would drop with more hours
+- Planet Stacking can calibrate the film with a dark and a flat
+- The result of a planetary stacking carries the data of the raw files
+- Align Channels can remove the aberrations of the optics at the edges
+- The interface can be read by screen readers
+- Fixed the registration of 32-bit frames with stars above white
+- Fixed the RCD debayer, which failed or left empty edges with some image sizes
+- Fixed Narrowband Extraction, which could not download the Gaia spectra of the field
+- Fixed XISF images from other programs, which opened upside down
+- Fixed Catalogue Export, which wrote its pictures upside down
+- Fixed PNG, TIFF and JPEG images saved in a project, which lost their orientation
+- Fixed images copied by the scripts, which lost their header
+- Other minor fixes
+
 ## v1.2.1
 
 - StarNet and other AI tools show their percentage while they run in the scripts

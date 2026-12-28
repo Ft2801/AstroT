@@ -95,7 +95,7 @@ fn convolve_reflect_tiled(plane: &[f32], w: usize, h: usize, kernel: &[f32], ks:
     fft2(&mut kfft, size, size);
     let tiles: Vec<(usize, usize)> =
         (0..h.div_ceil(tile)).flat_map(|ty| (0..w.div_ceil(tile)).map(move |tx| (tx * tile, ty * tile))).collect();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(tiles.len().max(1));
+    let threads = astrot_core::host::cores().min(tiles.len().max(1));
     let per = tiles.len().div_ceil(threads).max(1);
     let mut pieces: Vec<Vec<Tile>> = Vec::new();
     std::thread::scope(|s| {
@@ -170,20 +170,17 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
     let tau = 0.25f32;
     for i in 0..max_iter.max(1) {
         if i > 0 {
-            crate::parx::each_mut_enum(&mut d[..n], |k, d_at| {
-                (*d_at) = -(p0[k] + p1[k]);
-            });
-            for y in 1..h {
-                for x in 0..w {
-                    d[y * w + x] += p0[(y - 1) * w + x];
-                }
-            }
-            crate::parx::chunks_mut_enum(&mut (d)[..], w, |y, row_out| {
-                if y >= h {
-                    return;
-                }
-                for x in 1..w {
-                    row_out[x] += p1[y * w + x - 1];
+            crate::parx::chunks_mut_enum(&mut d[..n], w, |y, row| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    let k = y * w + x;
+                    let mut s = -(p0[k] + p1[k]);
+                    if y > 0 {
+                        s += p0[k - w];
+                    }
+                    if x > 0 {
+                        s += p1[k - 1];
+                    }
+                    *v = s;
                 }
             });
             crate::parx::each_mut_enum(&mut out[..n], |k, out_at| {
@@ -191,26 +188,24 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
             });
         }
         // The energy is float32 and NumPy's pairwise sums: it decides when the loop stops.
-        let sq: Vec<f32> = d.iter().map(|v| v * v).collect();
+        let sq: Vec<f32> = crate::parx::map_collect(&d, |v| v * v);
         let mut energy = 0.0 + astrot_cv::fops::pairwise_sum(&sq);
-        crate::parx::simd(|| {
-            for y in 0..h {
-                for x in 0..w {
-                    let k = y * w + x;
-                    g0[k] = if y + 1 < h { out[k + w] - out[k] } else { 0.0 };
-                    g1[k] = if x + 1 < w { out[k + 1] - out[k] } else { 0.0 };
-                }
+        crate::parx::chunks_mut_enum2(&mut g0, &mut g1, w, |y, row0, row1| {
+            for (x, (v0, v1)) in row0.iter_mut().zip(row1).enumerate() {
+                let k = y * w + x;
+                *v0 = if y + 1 < h { out[k + w] - out[k] } else { 0.0 };
+                *v1 = if x + 1 < w { out[k + 1] - out[k] } else { 0.0 };
             }
         });
         crate::parx::each_mut_enum(&mut norms[..n], |k, o| {
             *o = (g0[k] * g0[k] + g1[k] * g1[k]).sqrt();
         });
         let norm_sum = 0.0 + astrot_cv::fops::pairwise_sum(&norms);
-        for k in 0..n {
+        crate::parx::each_mut_enum2(&mut p0, &mut p1, |k, v0, v1| {
             let denom = norms[k] * scale + 1.0;
-            p0[k] = (p0[k] - tau * g0[k]) / denom;
-            p1[k] = (p1[k] - tau * g1[k]) / denom;
-        }
+            *v0 = (*v0 - tau * g0[k]) / denom;
+            *v1 = (*v1 - tau * g1[k]) / denom;
+        });
         energy += weight as f32 * norm_sum;
         energy /= n as f32;
         if i == 0 {
@@ -246,8 +241,9 @@ fn fast_exp(y: f64) -> f64 {
 
 /// `skimage.restoration.denoise_nl_means(plane, patch_size, patch_distance, h, fast_mode=True,
 /// sigma)` of a float32 plane: `_fast_nl_means_denoising_2d`, in double, the loops in their
-/// order (the integral image is reused from one shift to the next, as the Cython kernel does),
-/// the weights from `_fast_exp`.
+/// order, the weights from `_fast_exp`. No shift reads what another one left in the integral
+/// image, so the shifts run side by side, a band of rows at a time; every sample then adds up
+/// its weights in the order of the shifts.
 fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: usize, sigma: f64) -> Vec<f32> {
     let s = if patch.is_multiple_of(2) { patch + 1 } else { patch };
     let d = dist as i64;
@@ -271,58 +267,131 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
             *slot = f64::from(src_row[refl(c as i64 - pad as i64, w)]);
         }
     });
-    let mut weights = vec![0f64; nr * nc];
-    let mut integral = vec![0f64; nr * nc];
-    let mut result = vec![0f64; nr * nc];
     let h2s2 = h_val * h_val * s as f64 * s as f64;
     let var2 = sigma * sigma * 2.0;
+    let (nri, reach) = (nr as i64, dist);
     let off = offset as i64;
-    let (nri, nci) = (nr as i64, nc as i64);
-    let at = |r: i64, c: i64| (r * nci + c) as usize;
-    for t_row in -d..=d {
-        let row_start = off.max(off - t_row);
-        let row_end = (nri - off).min(nri - off - t_row);
-        for t_col in 0..=d {
-            let alpha = if t_col == 0 { 0.5 } else { 1.0 };
-            // `_integral_image_2d`
-            for row in 1i64.max(-t_row)..nri.min(nri - t_row) {
-                for col in 1..nci - t_col {
-                    let t = padded[at(row, col)] - padded[at(row + t_row, col + t_col)];
-                    let mut distance = 0.0 + t * t;
-                    distance -= var2;
-                    integral[at(row, col)] =
-                        distance + integral[at(row - 1, col)] + integral[at(row, col - 1)] - integral[at(row - 1, col - 1)];
-                }
+    // the rows of the output of one round, and those of the weights it reads
+    const BAND: usize = 32;
+    let kept = BAND + 2 * reach;
+    let ring = 2 * offset + 2;
+    let mut shifts: Vec<Shift> = (-d..=d)
+        .flat_map(|t_row| (0..=d).map(move |t_col| (t_row, t_col as usize)))
+        .map(|(t_row, t_col)| Shift {
+            t_row,
+            t_col,
+            sums: vec![0f64; ring * nc],
+            summed: 1i64.max(-t_row),
+            weights: vec![0u32; kept * nc],
+            next: (pad - reach) as i64,
+        })
+        .collect();
+    let mut out = vec![0f32; w * h];
+    for (round, band) in out.chunks_mut(BAND * w).enumerate() {
+        let first = pad + round * BAND;
+        // the weights of the row `r` lie at `r - base`
+        let base = first - reach;
+        let until = (first + BAND + reach) as i64;
+        crate::parx::each_task(&mut shifts, |shift| {
+            if round > 0 {
+                shift.weights.copy_within(BAND * nc.., 0);
             }
-            for row in row_start..row_end {
-                let row_shift = row + t_row;
-                for col in off..nci - off - t_col {
-                    let raw = integral[at(row + off, col + off)] + integral[at(row - off, col - off)]
-                        - integral[at(row - off, col + off)]
-                        - integral[at(row + off, col - off)];
+            let (t_row, t_col) = (shift.t_row, shift.t_col);
+            let alpha = if t_col == 0 { 0.5 } else { 1.0 };
+            let row_start = off.max(off - t_row);
+            let row_end = (nri - off).min(nri - off - t_row);
+            while shift.next < until {
+                let row = shift.next;
+                shift.next += 1;
+                let at = (row as usize - base) * nc;
+                let slots = &mut shift.weights[at..at + nc];
+                slots.fill(0);
+                if row < row_start || row >= row_end {
+                    continue;
+                }
+                // `_integral_image_2d`, down to the last row this one needs
+                while shift.summed <= row + off {
+                    let r = shift.summed as usize;
+                    shift.summed += 1;
+                    let (here, there) = (&padded[r * nc..(r + 1) * nc], &padded[(r as i64 + t_row) as usize * nc..]);
+                    let (up, now) = ((r - 1) % ring * nc, r % ring * nc);
+                    let mut left = shift.sums[now];
+                    let mut above = shift.sums[up];
+                    for col in 1..nc - t_col {
+                        let t = here[col] - there[col + t_col];
+                        let mut distance = 0.0 + t * t;
+                        distance -= var2;
+                        let over = shift.sums[up + col];
+                        left = distance + over + left - above;
+                        above = over;
+                        shift.sums[now + col] = left;
+                    }
+                }
+                let (low, high) = ((row + off) as usize % ring * nc, (row - off) as usize % ring * nc);
+                let (low, high) = (&shift.sums[low..low + nc], &shift.sums[high..high + nc]);
+                for col in offset..nc - offset - t_col {
+                    let raw = low[col + offset] + high[col - offset] - high[col + offset] - low[col - offset];
                     let distance = (if 0.0 > raw { 0.0 } else { raw }) / h2s2;
                     if distance > 5.0 {
                         continue;
                     }
-                    let col_shift = col + t_col;
-                    let weight = alpha * fast_exp(-distance);
-                    weights[at(row, col)] += weight;
-                    weights[at(row_shift, col_shift)] += weight;
-                    result[at(row, col)] += weight * padded[at(row_shift, col_shift)];
-                    result[at(row_shift, col_shift)] += weight * padded[at(row, col)];
+                    // the low word of the weight is zero: the high one is all of it
+                    slots[col] = ((alpha * fast_exp(-distance)).to_bits() >> 32) as u32;
                 }
             }
-        }
+        });
+        crate::parx::chunks_mut_enum(band, w, |r, out_row| {
+            let row = first + r;
+            let (mut weights, mut result) = (vec![0f64; nc], vec![0f64; nc]);
+            for shift in &shifts {
+                let (t_row, t_col) = (shift.t_row, shift.t_col);
+                let end = nc - offset - t_col;
+                let weights_of = |r: i64| {
+                    let at = (r as usize - base) * nc;
+                    &shift.weights[at..at + nc]
+                };
+                let plane_row = |r: i64| &padded[r as usize * nc..(r as usize + 1) * nc];
+                // adds the weights of the row `r`: to the sample `to` columns on, from that `with` on
+                let mut add = |r: i64, from: i64, to: usize, with: usize| {
+                    let (from, slots) = (plane_row(from), weights_of(r));
+                    for col in offset..end {
+                        let weight = f64::from_bits(u64::from(slots[col]) << 32);
+                        if weight != 0.0 {
+                            weights[col + to] += weight;
+                            result[col + to] += weight * from[col + with];
+                        }
+                    }
+                };
+                let (own, shifted) = (row as i64, row as i64 - t_row);
+                // which of the two samples of a pair the loop over the rows meets first
+                let shifted_first = t_row > 0 || (t_row == 0 && t_col > 0);
+                if shifted_first {
+                    add(shifted, shifted, t_col, 0);
+                }
+                add(own, own + t_row, 0, t_col);
+                if !shifted_first {
+                    add(shifted, shifted, t_col, 0);
+                }
+            }
+            for (c, v) in out_row.iter_mut().enumerate() {
+                *v = (result[pad + c] / weights[pad + c]) as f32;
+            }
+        });
     }
-    let mut out = vec![0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut out, w, |r, out_row| {
-        let base = (r + pad) * nc + pad;
-        for c in 0..w {
-            let i = base + c;
-            out_row[c] = (result[i] / weights[i]) as f32;
-        }
-    });
     out
+}
+
+/// One shift of the non-local means: the last rows of its integral image and the weights of the
+/// rows in use, as the high word of the double (0: the patches are too far apart).
+struct Shift {
+    t_row: i64,
+    t_col: usize,
+    sums: Vec<f64>,
+    /// The next row of the integral image.
+    summed: i64,
+    weights: Vec<u32>,
+    /// The next row of the weights.
+    next: i64,
 }
 
 /// `np.median` of float32 samples: the middle one, or the two middle ones added and halved in
@@ -358,7 +427,7 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
     let plane = pywt::Plane { w, h, data: image[..w * h].to_vec() };
     let (approx, mut details) = pywt::wavedec2(&plane, &wv, levels);
     let mean_sq = |band: &[f32]| -> f32 {
-        let sq: Vec<f32> = band.iter().map(|v| v * v).collect();
+        let sq: Vec<f32> = crate::parx::map_collect(band, |v| v * v);
         (0.0 + astrot_cv::fops::pairwise_sum(&sq)) / sq.len() as f32
     };
     match sigma {

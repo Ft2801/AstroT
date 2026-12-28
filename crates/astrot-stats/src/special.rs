@@ -119,11 +119,6 @@ fn t_upper_tail(t: f64, nu: f64) -> f64 {
     0.5 * beta_inc(nu / 2.0, 0.5, x)
 }
 
-/// Cumulative distribution `P(T <= t)`.
-pub fn t_cdf(t: f64, nu: f64) -> f64 {
-    if t >= 0.0 { 1.0 - t_upper_tail(t, nu) } else { t_upper_tail(-t, nu) }
-}
-
 /// Density of Student's t.
 pub fn t_pdf(t: f64, nu: f64) -> f64 {
     let ln_c = ln_gamma((nu + 1.0) / 2.0) - ln_gamma(nu / 2.0) - 0.5 * (nu * PI).ln();
@@ -209,7 +204,6 @@ mod tests {
         assert!((t_quantile(0.995, 5.0) - 4.032_142_983_555_228).abs() < 1e-12);
         assert!((t_quantile(0.025, 10.0) + 2.228_138_851_986_274).abs() < 1e-12);
         assert!((t_quantile(0.9, 3.0) - 1.637_744_353_696_209).abs() < 1e-12);
-        assert!((t_cdf(t_quantile(0.999, 7.0), 7.0) - 0.999).abs() < 1e-14);
         assert_eq!(t_quantile(1.0, 4.0), f64::INFINITY);
     }
 }

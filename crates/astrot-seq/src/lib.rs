@@ -82,6 +82,19 @@ pub fn index_and_basename(file: &str, ext: &str) -> Option<(String, i32, i32)> {
 /// `<base><number><ext>` and write a `.seq` file for every base with at least two images that
 /// has none yet. Returns the names of the sequences found.
 pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
+    let mut names = check_seq_of(dir, ext)?;
+    // the compressed frames are a sequence too, where no plain ones have its name
+    if !ext.ends_with(".fz") {
+        for name in check_seq_of(dir, &format!("{ext}.fz"))? {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn check_seq_of(dir: &Path, ext: &str) -> Result<Vec<String>> {
     let mut found: BTreeMap<String, (i32, i32, i32)> = BTreeMap::new();
     let mut names = Vec::new();
     for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
@@ -101,8 +114,8 @@ pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
             seq.write()?;
             names.push(base.to_string());
         }
-        let Some(file_ext) = Path::new(&name).extension().and_then(|e| e.to_str()) else { continue };
-        if name.len() < 4 || !file_ext.eq_ignore_ascii_case(ext.trim_start_matches('.')) {
+        let tail = name.len().checked_sub(ext.len()).and_then(|at| name.get(at..));
+        if name.len() < 4 || !tail.is_some_and(|t| t.eq_ignore_ascii_case(ext)) {
             continue;
         }
         if let Some((base, idx, fixed)) = index_and_basename(&name, ext) {
@@ -117,6 +130,7 @@ pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
             continue;
         }
         let mut seq = Sequence::new_regular(dir.to_path_buf(), base.clone(), beg, 0, fixed);
+        seq.fz = ext.ends_with(".fz");
         seq.imgparam.clear();
         for i in beg..=end {
             let fname = if fixed <= 1 { format!("{base}{i}{ext}") } else { format!("{base}{i:0width$}{ext}", width = fixed as usize) };
@@ -156,6 +170,7 @@ pub fn create_one_regular_seq(dir: &Path, root: &str, ext: &str) -> Result<Optio
         return Ok(None);
     }
     let mut seq = Sequence::new_regular(dir.to_path_buf(), root.to_string(), beg, 0, FIXED as i32);
+    seq.fz = ext.ends_with(".fz");
     seq.imgparam.clear();
     for i in beg..=end {
         if dir.join(format!("{root}{i:05}{ext}")).is_file() {
@@ -192,7 +207,15 @@ pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
     if name.trim().is_empty() {
         return Err(Error::param("sequence", "No sequence loaded"));
     }
+    // a sequence of another folder, by its path
+    let given = Path::new(name);
+    if let (Some(folder), Some(file)) = (given.parent().filter(|p| !p.as_os_str().is_empty()), given.file_name().and_then(|f| f.to_str())) {
+        return load_sequence(&dir.join(folder), file, ext);
+    }
     let base = name.strip_suffix(".seq").unwrap_or(name);
+    // a SER film, by the name of its file
+    let film = Path::new(base).extension().is_some_and(|e| e.eq_ignore_ascii_case("ser")) && dir.join(base).is_file();
+    let base = if film { &base[..base.len() - 4] } else { base };
     let file = dir.join(format!("{base}.seq"));
     let alt = (!name.ends_with(".seq") && !base.ends_with('_')).then(|| dir.join(format!("{base}_.seq")));
     let exists = |p: &Path| p.is_file();
@@ -213,6 +236,11 @@ pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
     };
     seq.check_basic_data()?;
     Ok(seq)
+}
+
+/// The date a SER keeps for frame `i`.
+fn ser_date(header: &astrot_io::ser::SerHeader, i: usize) -> Option<String> {
+    header.timestamps.get(i).filter(|t| **t > 0).and_then(|&t| astrot_io::ser::ser_timestamp_to_fits_date(t))
 }
 
 impl Sequence {
@@ -246,6 +274,11 @@ impl Sequence {
                 });
                 if let Some(p) = pattern {
                     img.meta.set("BAYERPAT", astrot_core::CardValue::Str(p), "");
+                    img.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "");
+                    img.meta.row_order = astrot_core::RowOrder::BottomUp;
+                }
+                if let Some(date) = ser_date(r.header(), i) {
+                    img.meta.set("DATE-OBS", astrot_core::CardValue::Str(date), "");
                 }
                 // SER frames are stored top down (`ser_read_frame` fills the FITS buffer that
                 // way after flipping); the reader hands planes in FITS data order already, so
@@ -255,6 +288,37 @@ impl Sequence {
         };
         image.meta.history.clear();
         Ok(image)
+    }
+
+    /// [`Sequence::load_image`] with the scaling of [`astrot_io::load_plan`].
+    pub fn load_plan_image(&self, i: usize) -> Result<Image> {
+        match (self.seq_type, self.image_path(i)) {
+            (SeqType::Regular, Some(path)) => astrot_io::load_plan(&path),
+            (SeqType::FitSeq, Some(path)) => astrot_io::load_plan_index(&path, i),
+            _ => self.load_image(i),
+        }
+    }
+
+    /// The header of frame `i` alone, wherever the sequence keeps its frames.
+    pub fn frame_metadata(&self, i: usize) -> Result<astrot_core::Metadata> {
+        let path =
+            self.image_path(i).ok_or_else(|| Error::param("sequence", format!("image {} of sequence {} not found", i + 1, self.name)))?;
+        match self.seq_type {
+            SeqType::Regular => Ok(astrot_fits::read_metadata(&path)?.0),
+            SeqType::FitSeq => Ok(astrot_fits::FitsImageReader::open_image_index(&path, i)?.metadata()),
+            SeqType::Ser => {
+                let reader = astrot_io::ser::SerReader::open(&path)?;
+                let mut meta = astrot_core::Metadata::default();
+                if let Some(p) = reader.header().color.bayer_pattern() {
+                    meta.set("BAYERPAT", astrot_core::CardValue::Str(p.to_string()), "");
+                    meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "");
+                }
+                if let Some(date) = ser_date(reader.header(), i) {
+                    meta.set("DATE-OBS", astrot_core::CardValue::Str(date), "");
+                }
+                Ok(meta)
+            }
+        }
     }
 
     /// the engine `seq_check_basic_data`: open the first image to learn size, layers and type.
@@ -303,6 +367,28 @@ mod fitseq_tests {
     use super::*;
     use astrot_core::{Card, CardValue, SampleFormat};
     use astrot_fits::FitsSequenceWriter;
+
+    #[test]
+    fn compressed_frames_are_a_sequence_from_any_folder() {
+        let dir = std::env::temp_dir().join(format!("astrot-seq-fz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).expect("temporary directory");
+        let image = Image::from_planar(40, 30, 1, (0..1200).map(|i| i as f32 / 1200.0).collect()).expect("image");
+        let plan = astrot_fits::CompressPlan::default();
+        for i in 1..=3 {
+            let path = dir.join(format!("bkg_{i:05}.fit.fz"));
+            astrot_fits::tilecomp::write_zimage_image(&path, &image, SampleFormat::U16, &plan).expect("compressed frame");
+        }
+        // found without its `.seq`, then written by a tool, then with a flag that does not tell
+        assert_eq!(load_sequence(&dir, "bkg_", ".fit").expect("scanned").number, 3);
+        let mut seq = create_one_regular_seq(&dir, "bkg_", ".fit.fz").expect("written").expect("three frames");
+        assert!(seq.fz && load_sequence(&dir, "bkg_", ".fit").expect("read back").fz);
+        seq.fz = false;
+        seq.write().expect("rewritten");
+        assert_eq!(load_sequence(&dir.join("work"), "../bkg_", ".fit").expect("by its path").rx, 40);
+        assert!(load_sequence(&dir, "../none_", ".fit").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn fitseq_sequence_reads_each_frame_from_its_image_hdu() {

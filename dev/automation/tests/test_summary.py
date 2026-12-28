@@ -15,9 +15,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Exercise the one-summary-per-run formatter with reports shaped like the CI ones."""
 
 from __future__ import annotations

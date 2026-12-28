@@ -15,9 +15,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Conservative OpenBLAS default for the bundled Linux ARM64 interpreter.
 
 The bundled NumPy/OpenBLAS ARMv9 SME path produced incorrect matrix results with

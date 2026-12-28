@@ -676,42 +676,6 @@ pub fn remap<T: Sample>(
     });
 }
 
-/// `cv::warpAffine(src, M, size, INTER_LINEAR, BORDER_REPLICATE)` of `CV_32F` samples with `cn`
-/// interleaved channels: the matrix is inverted, the coordinates run in fixed point with 10
-/// fraction bits and the weights come from the table of `1/32` of a sample.
-pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, m: &[f64; 6], dst: &mut [f32]) {
-    let d = m[0] * m[4] - m[1] * m[3];
-    let d = if d != 0.0 { 1.0 / d } else { 0.0 };
-    let (a11, a22) = (m[4] * d, m[0] * d);
-    let (a12, a21) = (-m[1] * d, -m[3] * d);
-    let b1 = -a11 * m[2] - a12 * m[5];
-    let b2 = -a21 * m[2] - a22 * m[5];
-    const AB_SCALE: f64 = 1024.0;
-    const ROUND_DELTA: i32 = 16;
-    let adelta: Vec<i32> = crate::parx::collect_range(w, |x| cv_round(a11 * x as f64 * AB_SCALE));
-    let bdelta: Vec<i32> = crate::parx::collect_range(w, |x| cv_round(a21 * x as f64 * AB_SCALE));
-    let s = Src { data: src, w: w as i32, h: h as i32, cn };
-    crate::parx::chunks_exact_mut_enum(&mut (dst)[..], w * cn, |y, row| {
-        let x0 = cv_round((a12 * y as f64 + b1) * AB_SCALE) + ROUND_DELTA;
-        let y0 = cv_round((a22 * y as f64 + b2) * AB_SCALE) + ROUND_DELTA;
-        for x in 0..w {
-            let xx = (x0 + adelta[x]) >> 5;
-            let yy = (y0 + bdelta[x]) >> 5;
-            let alpha = ((yy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (xx & (INTER_TAB_SIZE - 1))) as usize;
-            let px = &mut row[x * cn..(x + 1) * cn];
-            sample_pixel(
-                &s,
-                px,
-                (xx >> 5).clamp(-32768, 32767),
-                (yy >> 5).clamp(-32768, 32767),
-                alpha,
-                Interpolation::Linear,
-                Border::Replicate,
-            );
-        }
-    });
-}
-
 /// [`remap`] with Lanczos4 and replicated borders for mono `f32` frames, the products of the
 /// 8 x 8 kernel summed on eight lanes (one per kernel column) instead of the order of the
 /// reference library: same sample positions, same weights and fractions of `1/32`, only the last

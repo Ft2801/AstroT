@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! What each tool does and when to use it, in the five languages of the interface. The guide
@@ -148,11 +147,11 @@ pub const TOOL_GUIDE: &[(&str, [&str; 5])] = &[
     (
         "nbextract",
         [
-            "Separates the two lights that a dual-band filter mixes in a color camera, for example Ha and OIII, into two images. Choose your filter, or type the wavelength and the width of its bands; the separation is calibrated on the stars of the image.",
-            "Separa in due immagini le due luci che un filtro dual band mescola in una camera a colori, per esempio Ha e OIII. Scegli il tuo filtro o scrivi lunghezza d'onda e larghezza delle sue bande; la separazione si calibra sulle stelle dell'immagine.",
-            "Separa en dos imágenes las dos luces que un filtro de doble banda mezcla en una cámara de color, por ejemplo Ha y OIII. Elige tu filtro o escribe la longitud de onda y el ancho de sus bandas; la separación se calibra con las estrellas de la imagen.",
-            "Sépare en deux images les deux lumières qu'un filtre double bande mélange dans une caméra couleur, par exemple Ha et OIII. Choisissez votre filtre ou saisissez la longueur d'onde et la largeur de ses bandes ; la séparation est étalonnée sur les étoiles de l'image.",
-            "Trennt die beiden Lichtanteile, die ein Dualbandfilter in einer Farbkamera mischt, zum Beispiel Ha und OIII, in zwei Bilder. Wählen Sie Ihren Filter oder geben Sie Wellenlänge und Breite seiner Bänder ein; die Trennung wird an den Sternen des Bildes kalibriert.",
+            "Separates the two lights that a dual-band filter mixes in a color camera, for example Ha and OIII, into two images. Choose your filter, or type the wavelength and the width of its bands; the separation is calibrated on the stars of the image, compared with their Gaia spectra. The buttons go in order: solve the image, with ASTAP or with Gaia, download the spectra of the field, calibrate and extract.",
+            "Separa in due immagini le due luci che un filtro dual band mescola in una camera a colori, per esempio Ha e OIII. Scegli il tuo filtro o scrivi lunghezza d'onda e larghezza delle sue bande; la separazione si calibra sulle stelle dell'immagine, confrontate con i loro spettri Gaia. I pulsanti vanno in ordine: risolvi l'immagine, con ASTAP o con Gaia, scarica gli spettri del campo, calibra ed estrai.",
+            "Separa en dos imágenes las dos luces que un filtro de doble banda mezcla en una cámara de color, por ejemplo Ha y OIII. Elige tu filtro o escribe la longitud de onda y el ancho de sus bandas; la separación se calibra con las estrellas de la imagen, comparadas con sus espectros Gaia. Los botones van en orden: resolver la imagen, con ASTAP o con Gaia, descargar los espectros del campo, calibrar y extraer.",
+            "Sépare en deux images les deux lumières qu'un filtre double bande mélange dans une caméra couleur, par exemple Ha et OIII. Choisissez votre filtre ou saisissez la longueur d'onde et la largeur de ses bandes ; la séparation est étalonnée sur les étoiles de l'image, comparées à leurs spectres Gaia. Les boutons se suivent dans l'ordre : résoudre l'image, avec ASTAP ou avec Gaia, télécharger les spectres du champ, calibrer et extraire.",
+            "Trennt die beiden Lichtanteile, die ein Dualbandfilter in einer Farbkamera mischt, zum Beispiel Ha und OIII, in zwei Bilder. Wählen Sie Ihren Filter oder geben Sie Wellenlänge und Breite seiner Bänder ein; die Trennung wird an den Sternen des Bildes kalibriert, verglichen mit ihren Gaia-Spektren. Die Schaltflächen folgen der Reihe nach: Bild mit ASTAP oder Gaia lösen, Spektren des Feldes herunterladen, kalibrieren und extrahieren.",
         ],
     ),
     (
@@ -766,6 +765,7 @@ pub fn section(command: &str) -> Option<&'static str> {
         "platesolve" => "Plate Solving",
         "annotate" => "Image Annotator",
         "wcs_mosaic_builder" => "WCS Mosaic Builder",
+        "surface_mosaic" => "Lunar & Solar Mosaic",
         "pm" => "Pixel Math",
         "crop_rotate" => "Rotate & Crop",
         "binning" => "Image Binning",
@@ -777,6 +777,8 @@ pub fn section(command: &str) -> Option<&'static str> {
         "raw_editor" => "RawEditor (Light and Color)",
         "create_mask" | "invert_mask" => "Masks",
         "pedestal" => "Remove Pedestal",
+        "header_edit" => "FITS Header Editor",
+        "convert_raw_fits" => "RAW to FITS Converter",
         _ => return None,
     })
 }
@@ -810,6 +812,9 @@ mod tests {
             A::Snapshot | A::ClipboardSnapshot | A::ScriptConsole => "View Menu",
             A::PdfViewer => "PDF Viewer",
             A::ExportAnimation => "Export Animation",
+            A::ExportWeb => "Export for the Web",
+            A::BatchProcessing => "Batch Processing",
+            A::MultiNight => "Multi-Night Stacking",
             A::AllCommands => "Tool Search & Discovery",
             _ => "",
         }

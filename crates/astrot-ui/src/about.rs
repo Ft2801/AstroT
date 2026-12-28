@@ -112,7 +112,7 @@ impl AstroTApp {
             ui.separator();
             egui::ScrollArea::vertical().id_salt(("palette.list", id)).auto_shrink([false, false]).show(ui, |ui| {
                 for (name, summary) in shown {
-                    if ui.selectable_label(false, format!("{name}  -  {summary}")).clicked() {
+                    if crate::qt::list_row(ui, false, format!("{name}  -  {summary}")).clicked() {
                         open = Some(name.clone());
                     }
                 }

@@ -16,8 +16,7 @@ rem You should have received a copy of the GNU General Public License along with
 rem AstroT.  If not, see <https://www.gnu.org/licenses/>.
 rem
 rem -----------------------------------------------------------------------------
-rem This file is an original work of AstroT: no code of another suite is
-rem incorporated in it.
+rem This file is an original work of AstroT.
 rem -----------------------------------------------------------------------------
 
 rem Compatibility entry point for the native release automation:

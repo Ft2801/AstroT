@@ -28,10 +28,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-rust-version.workspace = true
 
 [dependencies]
 astrot-core.workspace = true
+astrot-par.workspace = true
 quick-xml.workspace = true
 flate2.workspace = true
 lz4_flex.workspace = true

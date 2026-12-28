@@ -828,6 +828,11 @@ fn result_metadata(img: &mut Image, ref_frame: &Frame, infos: &[FrameInfo], stac
                 meta.set(key, CardValue::Str(text.clone()), comment);
             }
         }
+        // the mosaic of a film is named for its rows from the top, held here from the bottom
+        if let Some(pattern) = ref_frame.bayer_pattern().filter(|_| img.channels() == 1) {
+            meta.set("BAYERPAT", CardValue::Str(pattern), "Bayer color pattern");
+            meta.set("ROWORDER", CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
+        }
         if sm.exposure > 0.0 {
             meta.set("EXPTIME", CardValue::Real(sm.exposure), "[s] Exposure time duration");
         }
@@ -1777,7 +1782,7 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
                 let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
                 let (stored, size) = &stored_all[f];
 
-                crate::parx::map_collect(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
+                crate::parx::tasks(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
             })
         })
         .collect();

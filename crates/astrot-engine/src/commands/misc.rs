@@ -455,7 +455,7 @@ pub(crate) fn exec_histo(e: &mut Engine, v: &Value) -> Result<Outcome> {
         text.push_str(&format!("{i} {c}\n"));
     }
     let path = e.resolve(&file);
-    std::fs::write(&path, text).map_err(|err| Error::io(&path, err))?;
+    astrot_core::atomic::save(&path, text).map_err(|err| Error::io(&path, err))?;
     Ok(Outcome { messages: vec![format!("Saved {file}")], data: Some(json!({"file": path.display().to_string()})) })
 }
 
@@ -794,9 +794,8 @@ fn apply_satu(img: &mut Image, p: &SatuParams) -> Result<bool> {
     let d = img.data_mut();
     let (rp, rest) = d.split_at_mut(n);
     let (gp, bp) = rest.split_at_mut(n);
-    for i in 0..n {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
-        let Some((h, mut s, l)) = rgb_to_hsl_float_sat(r, g, b, bg) else { continue };
+    crate::parx::each_mut_enum3(rp, gp, &mut bp[..n], |_, rp, gp, bp| {
+        let Some((h, mut s, l)) = rgb_to_hsl_float_sat(*rp, *gp, *bp, bg) else { return };
         if l > bg {
             let inside = if loop_range { h >= h_min || h <= h_max } else { h >= h_min && h <= h_max };
             if inside {
@@ -804,11 +803,11 @@ fn apply_satu(img: &mut Image, p: &SatuParams) -> Result<bool> {
             }
             s = s.clamp(0.0, 1.0);
             let (nr, ng, nb) = hsl_to_rgb_float_sat(h, s, l);
-            rp[i] = nr;
-            gp[i] = ng;
-            bp[i] = nb;
+            *rp = nr;
+            *gp = ng;
+            *bp = nb;
         }
-    }
+    });
     Ok(true)
 }
 

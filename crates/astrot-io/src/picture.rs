@@ -15,8 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
-//! The readers of WebP, BMP and JPEG XL: pictures with the first row at the top.
+//! The readers of WebP, BMP, NetPBM and JPEG XL: pictures with the first row at the top.
 
 use std::path::Path;
 
@@ -54,16 +56,20 @@ fn webp_icc(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn read_webp(path: &Path) -> Result<Image> {
-    let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    read_webp_bytes(path, &std::fs::read(path).map_err(|e| Error::io(path, e))?)
+}
+
+/// A WebP in memory; `path` names it in the errors.
+pub fn read_webp_bytes(path: &Path, data: &[u8]) -> Result<Image> {
     let bad = |why: &str| Error::format("WebP", format!("{}: {why}", path.display()));
-    let px = webp::Decoder::new(&data).decode().ok_or_else(|| bad("damaged file or animation"))?;
+    let px = webp::Decoder::new(data).decode().ok_or_else(|| bad("damaged file or animation"))?;
     let (w, h) = (px.width() as usize, px.height() as usize);
     let spp = if px.is_alpha() { 4 } else { 3 };
     if px.len() < w * h * spp {
         return Err(bad("truncated picture"));
     }
     let mut img = from_bytes(&px, w, h, spp)?;
-    img.meta.icc_profile = webp_icc(&data);
+    img.meta.icc_profile = webp_icc(data);
     Ok(img)
 }
 
@@ -74,6 +80,27 @@ pub fn read_bmp(path: &Path) -> Result<Image> {
         .into_rgb8();
     let (w, h) = (px.width() as usize, px.height() as usize);
     from_bytes(&px, w, h, 3)
+}
+
+/// A NetPBM picture: grey or colour, 8 or 16 bits.
+pub fn read_pnm(path: &Path) -> Result<Image> {
+    let bad = |why: String| Error::format("NetPBM", format!("{}: {why}", path.display()));
+    let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), image::ImageFormat::Pnm);
+    // The memory a header may ask for goes with the size of the file (a black and white picture
+    // holds eight pixels in a byte), not with what a damaged header says.
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(data.len() as u64 * 8 + 4096);
+    reader.limits(limits);
+    let px = reader.decode().map_err(|e| bad(e.to_string()))?;
+    let (w, h) = (px.width() as usize, px.height() as usize);
+    let (grey, deep) = (!px.color().has_color(), px.color().bytes_per_pixel() / px.color().channel_count() > 1);
+    let (spp, samples) = if grey { (1, px.into_luma16().into_raw()) } else { (3, px.into_rgb16().into_raw()) };
+    let values: Vec<f32> = samples.iter().map(|&v| f32::from(v) / 65535.0).collect();
+    let mut img = Image::from_interleaved(w, h, spp, &values)?;
+    img.meta.source_format = Some(if deep { SampleFormat::U16 } else { SampleFormat::U8 });
+    img.meta.display_top_down = true;
+    Ok(img)
 }
 
 /// A JPEG XL: grey or colour, 8 bits or more, turned as its header says. An animation gives its
@@ -153,6 +180,31 @@ mod tests {
     }
 
     #[test]
+    fn a_netpbm_opens_as_it_was_written() {
+        let mut b = b"P6\n# a comment\n5 3\n255\n".to_vec();
+        for y in 0..3 {
+            for x in 0..5 {
+                b.extend((0..3).map(|c| sample(x, y, c)));
+            }
+        }
+        check("ppm", &b);
+        // what `savepnm` writes: 16 bits, grey and colour
+        let path = std::env::temp_dir().join(format!("astrot_pnm_{}.pnm", std::process::id()));
+        for channels in [1, 3] {
+            let data: Vec<f32> = (0..15 * channels).map(|i| (i * 1201) as f32 / 65535.0).collect();
+            let img = astrot_core::Image::from_planar(5, 3, channels, data).unwrap();
+            std::fs::write(&path, crate::export::netpbm_bytes(&img, true).unwrap()).unwrap();
+            let back = crate::load(&path).unwrap();
+            assert_eq!((back.width(), back.height(), back.channels()), (5, 3, channels));
+            assert!(back.data().iter().zip(img.data()).all(|(a, b)| (a - b).abs() < 1e-6), "{channels}");
+        }
+        // a header that asks for more than the file holds
+        std::fs::write(&path, b"P5\n60000 60000\n65535\n12").unwrap();
+        assert!(crate::load(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_webp_opens_with_its_colours_and_its_rows_in_place() {
         for spp in [3usize, 4] {
             let mut px = Vec::new();
@@ -172,10 +224,10 @@ mod tests {
         let colour: Vec<f32> = (0..3).flat_map(|c| (0..15).map(move |i| f32::from(sample(i % 5, i / 5, c)) / 255.0)).collect();
         let mut img = astrot_core::Image::from_planar(5, 3, 3, colour.clone()).unwrap();
         img.meta.display_top_down = true;
-        let bytes = crate::export::jxl_bytes(&img, 100.0, 3, true, false).unwrap();
+        let bytes = crate::export::jxl_bytes(&img, 100.0, 3, true, true, false).unwrap();
         check("jxl", &bytes);
         let grey = astrot_core::Image::from_planar(5, 3, 1, colour[..15].to_vec()).unwrap();
-        let bytes = crate::export::jxl_bytes(&grey, 100.0, 3, true, false).unwrap();
+        let bytes = crate::export::jxl_bytes(&grey, 100.0, 3, true, true, false).unwrap();
         let path = std::env::temp_dir().join(format!("astrot_grey_{}.jxl", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let back = crate::load(&path).unwrap();

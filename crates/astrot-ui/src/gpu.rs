@@ -41,7 +41,7 @@ use std::time::Duration;
 #[derive(Debug, Default)]
 pub struct GpuMeter {
     value: Arc<Mutex<Option<f32>>>,
-    /// The reading process running now (`typeperf`), stopped with the meter.
+    /// The reading process running now (`nvidia-smi`, `typeperf`), stopped with the meter.
     child: Arc<Mutex<Option<std::process::Child>>>,
     /// Set when the meter is dropped: the thread starts no process after it.
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -92,13 +92,27 @@ fn set(value: &Mutex<Option<f32>>, v: Option<f32>) {
     }
 }
 
-/// The NVIDIA figure: the busiest card of `nvidia-smi --query-gpu=utilization.gpu`.
-fn nvidia() -> Option<f32> {
-    let out = quiet("nvidia-smi").args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    peak(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<f32>().ok()))
+/// The NVIDIA figures: one `nvidia-smi` that writes the load of every card twice a second, for as
+/// long as the meter lasts. `false` when no card answers.
+fn nvidia(value: &Mutex<Option<f32>>, running: &Running) -> bool {
+    let mut cmd = quiet("nvidia-smi");
+    cmd.args(["--query-gpu=index,utilization.gpu", "--format=csv,noheader,nounits", "-lms", "500"]);
+    let mut cards = std::collections::BTreeMap::new();
+    let mut answered = false;
+    running.lines(&mut cmd, |line| {
+        if let Some((card, load)) = nvidia_line(line) {
+            answered = true;
+            cards.insert(card, load);
+            set(value, peak(cards.values().copied()));
+        }
+    });
+    answered
+}
+
+/// A line of the readings of `nvidia-smi`: the number of the card and its load.
+pub fn nvidia_line(line: &str) -> Option<(u32, f32)> {
+    let (card, load) = line.split_once(',')?;
+    Some((card.trim().parse().ok()?, load.trim().parse().ok()?))
 }
 
 /// The largest of `values`, `None` when there is none.
@@ -141,8 +155,6 @@ fn drm_busy() -> Option<f32> {
 
 /// The process the thread runs and the stop flag of the meter.
 struct Running {
-    // Only the Windows reader runs a process of its own (`typeperf`).
-    #[cfg_attr(not(windows), allow(dead_code))]
     child: Arc<Mutex<Option<std::process::Child>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -151,54 +163,69 @@ impl Running {
     fn stopped(&self) -> bool {
         self.stop.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Waits, but no longer than the meter lasts.
+    fn pause(&self, time: Duration) {
+        let end = std::time::Instant::now() + time;
+        while !self.stopped() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Runs a reading program and gives its lines to `take` as they come, until it ends. The meter
+    /// keeps the process, so closing the application stops it. `false` when it does not start.
+    fn lines(&self, cmd: &mut Command, mut take: impl FnMut(&str)) -> bool {
+        use std::io::BufRead;
+        let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() else { return false };
+        let stdout = child.stdout.take();
+        match self.child.lock() {
+            // the meter was dropped while the program started
+            Ok(mut slot) if !self.stopped() => *slot = Some(child),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+        if let Some(out) = stdout {
+            std::io::BufReader::new(out).lines().map_while(Result::ok).for_each(|line| take(&line));
+        }
+        if let Some(mut c) = self.child.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        true
+    }
 }
 
 /// The reading loop of the thread.
 fn run(value: &Mutex<Option<f32>>, running: &Running) {
-    let period = Duration::from_millis(500);
-    // An NVIDIA card answers `nvidia-smi`: it is read every period, the way NVML is polled.
-    if nvidia().is_some() {
-        while !running.stopped() {
-            set(value, nvidia());
-            std::thread::sleep(period);
-        }
+    // An NVIDIA card answers `nvidia-smi`; the reading starts again if the driver stops it.
+    while !running.stopped() && nvidia(value, running) {
+        set(value, None);
+        running.pause(Duration::from_secs(5));
     }
-    platform(value, running, period);
+    platform(value, running);
 }
 
 #[cfg(windows)]
-fn platform(value: &Mutex<Option<f32>>, running: &Running, _period: Duration) {
-    use std::io::BufRead;
+fn platform(value: &Mutex<Option<f32>>, running: &Running) {
     // `typeperf` keeps the instances it found at start: it runs for a minute and starts again,
     // so the engines of the programs opened meanwhile join the reading.
     let mut failures = 0;
     while !running.stopped() {
-        let child =
-            quiet("typeperf").args([r"\GPU Engine(*)\Utilization Percentage", "-si", "1", "-sc", "60"]).stdout(Stdio::piped()).spawn();
-        let Ok(mut child) = child else {
+        let mut cmd = quiet("typeperf");
+        cmd.args([r"\GPU Engine(*)\Utilization Percentage", "-si", "1", "-sc", "60"]);
+        let mut read_any = false;
+        let started = running.lines(&mut cmd, |line| {
+            if let Some(v) = typeperf_line(line) {
+                read_any = true;
+                set(value, Some(v));
+            }
+        });
+        if !started {
             set(value, None);
             return;
-        };
-        let mut read_any = false;
-        let stdout = child.stdout.take();
-        // The meter keeps the process, so closing the application stops it.
-        match running.child.lock() {
-            Ok(mut slot) => *slot = Some(child),
-            Err(_) => {
-                let _ = child.kill();
-                return;
-            }
-        }
-        if let Some(out) = stdout {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                if let Some(v) = typeperf_line(&line) {
-                    read_any = true;
-                    set(value, Some(v));
-                }
-            }
-        }
-        if let Some(mut c) = running.child.lock().ok().and_then(|mut slot| slot.take()) {
-            let _ = c.wait();
         }
         if read_any {
             failures = 0;
@@ -210,24 +237,24 @@ fn platform(value: &Mutex<Option<f32>>, running: &Running, _period: Duration) {
                 set(value, None);
                 return;
             }
-            std::thread::sleep(Duration::from_secs(5));
+            running.pause(Duration::from_secs(5));
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-fn platform(value: &Mutex<Option<f32>>, _running: &Running, period: Duration) {
+fn platform(value: &Mutex<Option<f32>>, running: &Running) {
     if drm_busy().is_none() {
         return;
     }
-    loop {
+    while !running.stopped() {
         set(value, drm_busy());
-        std::thread::sleep(period);
+        running.pause(Duration::from_millis(500));
     }
 }
 
 #[cfg(target_os = "macos")]
-fn platform(value: &Mutex<Option<f32>>, _running: &Running, _period: Duration) {
+fn platform(value: &Mutex<Option<f32>>, running: &Running) {
     let read = || {
         let out = quiet("ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output().ok()?;
         ioreg_utilization(&String::from_utf8_lossy(&out.stdout))
@@ -235,14 +262,14 @@ fn platform(value: &Mutex<Option<f32>>, _running: &Running, _period: Duration) {
     if read().is_none() {
         return;
     }
-    loop {
+    while !running.stopped() {
         set(value, read());
-        std::thread::sleep(Duration::from_secs(1));
+        running.pause(Duration::from_secs(1));
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn platform(_value: &Mutex<Option<f32>>, _running: &Running, _period: Duration) {}
+fn platform(_value: &Mutex<Option<f32>>, _running: &Running) {}
 
 #[cfg(test)]
 mod tests {
@@ -254,6 +281,13 @@ mod tests {
         assert_eq!(typeperf_line(r#""11/09/2026 17:40:01.123","0.000000","37.512000","4.2""#), Some(37.512));
         assert_eq!(typeperf_line(r#""11/09/2026 17:40:01.123"," ",""#), None);
         assert_eq!(typeperf_line(""), None);
+    }
+
+    #[test]
+    fn nvidia_lines_carry_the_card_and_its_load() {
+        assert_eq!(nvidia_line("0, 37"), Some((0, 37.0)));
+        assert_eq!(nvidia_line("1, [N/A]"), None);
+        assert_eq!(nvidia_line("No devices were found"), None);
     }
 
     #[test]

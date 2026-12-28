@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file reproduces the behaviour of NumPy (hosted at
+// https://github.com/numpy/numpy), which is licensed under BSD-3-Clause.
+// Original copyright (C) 2005-2025 NumPy Developers.
+// -----------------------------------------------------------------------------
 
 //! The single precision maths NumPy uses on Windows (AVX2 build) where it does not call the C
 //! runtime: `np.exp`, `np.sin`, `np.cos` of float32 arrays, and the runtime's own `asinhf`.

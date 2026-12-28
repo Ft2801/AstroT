@@ -339,12 +339,15 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
     // librtprocess `#pragma omp for schedule(dynamic)`: the tiles are independent. Every row of
     // tiles is filtered by one worker, with its own buffers, into its own rows of the output
     // (the inner rows of consecutive tile rows follow each other without overlapping).
+    // Where the output of the tile that starts at `start` ends: at the first sample of the next
+    // tile, or at the border of the image. A last tile narrower than its border has none, and the
+    // tile before it, which reaches the end of the image too, goes on up to that border.
+    let own_end = |start: isize, size: isize| (start + TSN + TILE_BORDER).min(size - RCD_BORDER);
     let bounds: Vec<(usize, usize)> = (0..num_th)
         .map(|tr| {
             let row_start = tr * TSN;
-            let row_end = (row_start + TS).min(h);
             let first = row_start + if tr == 0 { RCD_BORDER } else { TILE_BORDER };
-            let last = row_end - if tr == num_th - 1 { RCD_BORDER } else { TILE_BORDER };
+            let last = own_end(row_start, h);
             // a last row of tiles may lie wholly inside the bottom border
             let first = first.min(h);
             (u(first), u(last.min(h).max(first)))
@@ -415,7 +418,7 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
                 for row in 4..tile_rows - 4 {
                     {
                         let l = line(row);
-                        let n = u(tile_cols - 6);
+                        let n = u((tile_cols - 6).max(0));
                         let (m3, m1, p1, p3) = (&l[0..n], &l[2..2 + n], &l[4..4 + n], &l[6..6 + n]);
                         let (m2, p2, c0) = (&l[1..1 + n], &l[5..5 + n], &l[3..3 + n]);
                         for (k, out) in buffer_h[..n].iter_mut().enumerate() {
@@ -423,7 +426,7 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
                         }
                     }
                     {
-                        let n = u(tile_cols - 8);
+                        let n = u((tile_cols - 8).max(0));
                         let r = row + 1;
                         let cut = |r: isize| &cfa[u(r * TS + 4)..u(r * TS + 4) + n];
                         let (m3, m1, p1, p3) = (cut(r - 3), cut(r - 1), cut(r + 1), cut(r + 3));
@@ -433,7 +436,7 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
                         }
                     }
                     {
-                        let n = u(tile_cols - 8);
+                        let n = u((tile_cols - 8).max(0));
                         let (b0, b1, b2) = (&buffer_v[v0][..n], &buffer_v[v1][..n], &buffer_v[v2][..n]);
                         let (h0, h1, h2) = (&buffer_h[0..n], &buffer_h[1..1 + n], &buffer_h[2..2 + n]);
                         let at = u(row * TS + 4);
@@ -582,13 +585,13 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
 
                 // The outermost tiles use the RCD border, the inner ones the tile border.
                 let first_vertical = row_start + if tr == 0 { RCD_BORDER } else { TILE_BORDER };
-                let last_vertical = row_end - if tr == num_th - 1 { RCD_BORDER } else { TILE_BORDER };
+                let last_vertical = own_end(row_start, h);
                 let first_horizontal = col_start + if tc == 0 { RCD_BORDER } else { TILE_BORDER };
-                let last_horizontal = col_end - if tc == num_tw - 1 { RCD_BORDER } else { TILE_BORDER };
-                if !emit {
+                let last_horizontal = own_end(col_start, w);
+                if !emit || last_horizontal <= first_horizontal {
                     continue;
                 }
-                let n = u((last_horizontal - first_horizontal).max(0));
+                let n = u(last_horizontal - first_horizontal);
                 for row in first_vertical..last_vertical {
                     let idx = u((row - row_start) * TS + first_horizontal - col_start);
                     let k = (u(row) - first_row) * width + u(first_horizontal);

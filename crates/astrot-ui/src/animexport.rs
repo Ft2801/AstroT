@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The Export Animation window: a list of frames (open images or image files, in the order of
@@ -499,7 +499,8 @@ impl AstroTApp {
                                     }
                                     for (i, (_, on)) in f.docs.iter_mut().enumerate() {
                                         ui.horizontal(|ui| {
-                                            qt::check(ui, on, "");
+                                            qt::check(ui, on, "")
+                                                .on_hover_text(crate::l10n::t("Without its tick the frame is left out of the animation"));
                                             if qt::name_row(ui, f.row == Some(i), &titles[i], None, 216.0).clicked() {
                                                 f.row = Some(i);
                                             }

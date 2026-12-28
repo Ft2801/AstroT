@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The images and the projects opened last, newest first, for the Open and Project menus of
 //! the toolbar. They live in `recent.json` beside the settings, apart from them: the Settings
@@ -111,7 +113,7 @@ fn write_copy(dir: &Path, doc: u64, image: &astrot_core::Image, card: &Card) -> 
     let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
     astrot_core::catch_panic("recovery", || astrot_io::save(dir.join(format!("{doc:06}.fit")), image, &opts)).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(card).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("{doc:06}.json")), text).map_err(|e| e.to_string())
+    astrot_core::atomic::save(dir.join(format!("{doc:06}.json")), text).map_err(|e| e.to_string())
 }
 
 impl Recovery {
@@ -165,6 +167,11 @@ impl Recovery {
 impl AstroTApp {
     /// The recovery copies of this session, in the folder of the settings.
     pub fn enable_recovery(&mut self) {
+        // what a crash or a power cut left on the disk
+        let _ = std::thread::Builder::new().name("astrot-sweep".into()).spawn(|| {
+            crate::states::sweep();
+            astrot_core::scratch::sweep();
+        });
         self.recovery.start(crate::settings::AppSettings::config_path().with_file_name("recovery"));
     }
 

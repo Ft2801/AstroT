@@ -101,6 +101,19 @@ fn parse_icc(args: &[String]) -> Result<Value> {
 
 /// Whether a file is an ICC profile: the four letters every one of them carries, forty bytes
 /// from its beginning (`acsp`).
+/// The image in sRGB, for the files written without a profile (WebP, JPEG XL): the programs that
+/// open them take their samples for it.
+pub fn in_srgb(img: &astrot_core::Image) -> std::borrow::Cow<'_, astrot_core::Image> {
+    if let Some(profile) = img.meta.icc_profile.as_deref() {
+        let mut out = img.clone();
+        let channels = out.channels();
+        if astrot_color::icc::to_srgb(out.data_mut(), channels, profile) {
+            return std::borrow::Cow::Owned(out);
+        }
+    }
+    std::borrow::Cow::Borrowed(img)
+}
+
 fn is_icc(b: &[u8]) -> bool {
     b.len() > 40 && &b[36..40] == b"acsp"
 }
@@ -150,10 +163,8 @@ pub(super) fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let (exact_source, exact_target) = (astrot_color::icc::precise(source), astrot_color::icc::precise(target_profile(e, &p.profile)?));
     // Two profiles of the same space: the image only changes its label.
     let same = e.image()?.channels() == 3 && astrot_color::icc::same_space(&exact_source, &exact_target);
-    // The reference checks the intent of the line but transforms with the intent of its export
-    // preference (relative colorimetric), whatever the line says.
-    let _ = p.intent.as_deref().map(astrot_color::icc::intent);
-    let intent = astrot_color::icc::intent_or_default(None);
+    // Without an intent the conversion is relative colorimetric.
+    let intent = astrot_color::icc::intent_or_default(p.intent.as_deref());
     if !same {
         let img = e.image_mut()?;
         let channels = img.channels();
@@ -199,7 +210,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "icc_assign",
             aliases: &[],
             usage: "icc_assign profile",
-            summary: "Say what the colours of the image mean (ICC-001)",
+            summary: "Say what the colours of the image mean",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: false,
@@ -211,7 +222,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "icc_convert_to",
             aliases: &[],
             usage: "icc_convert_to profile [intent]",
-            summary: "The checks of the line, the conversion being refused (ICC-002)",
+            summary: "Convert the colours of the image to another profile",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: false,

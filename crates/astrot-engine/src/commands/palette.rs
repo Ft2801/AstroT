@@ -252,7 +252,7 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
         } else {
             e.resolve(&format!("{}.{}", p.out, e.fits_ext))
         };
-        astrot_io::save(&path, &out, &astrot_io::SaveOptions { sample: e.save_format, ..Default::default() })?;
+        astrot_io::save_as_shown(&path, &out, &astrot_io::SaveOptions { sample: e.save_format, ..Default::default() })?;
         return Ok(Outcome {
             messages: vec![format!("Palette {name} written to {}{stretch_note}", path.display())],
             data: Some(json!({ "palette": name, "path": path.display().to_string() })),

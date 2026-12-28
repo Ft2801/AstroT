@@ -190,7 +190,7 @@ fn exec_cbe(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if p.reference.trim().is_empty() {
             return Err(Error::param("reference", "no reference image selected, aborting."));
         }
-        astrot_io::load(&p.reference)?
+        astrot_io::load(super::io::find_input(e, &super::io::expand_home(p.reference.trim()))?)?
     };
     // ReferenceAlignDialog: the manual flips and rotation the dialog offers before the extraction.
     let reference = if p.flip_h || p.flip_v || p.rotate != 0.0 {

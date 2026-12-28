@@ -45,6 +45,7 @@
 #![allow(clippy::print_stdout)]
 
 mod checks;
+mod tidy;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -166,6 +167,7 @@ fn main() -> ExitCode {
                     ),
                 ),
             ];
+            check("tidy", tidy::tidy(&r, false));
             println!("\n==> CI summary");
             for (name, passed) in &results {
                 println!("  {}: {name}", if *passed { "PASS" } else { "FAIL" });
@@ -182,6 +184,8 @@ fn main() -> ExitCode {
         "layers" => check("layers", checks::layers(&r)),
         "assets" => check("assets", checks::assets(&r)),
         "headers" => check("headers", checks::headers(&r)),
+        "tidy" if args.iter().any(|a| a == "--cache") => check("tidy", tidy::cache(&r)),
+        "tidy" => check("tidy", tidy::tidy(&r, args.iter().any(|a| a == "--look"))),
         "data" => {
             let mut a = vec!["scripts/fetch_data.py"];
             a.extend(args.iter().skip(1).map(String::as_str));
@@ -193,7 +197,7 @@ fn main() -> ExitCode {
             step("build release cli", "cargo", &["+stable", "build", "--release", "--locked", "-p", "astrot-cli"]) && step("perf", &py, &a)
         }
         _ => {
-            println!("usage: cargo xtask <ci|style|layers|assets|headers|pretty|data|perf>");
+            println!("usage: cargo xtask <ci|style|layers|assets|headers|pretty|tidy|data|perf>");
             false
         }
     };

@@ -480,7 +480,7 @@ fn dither_seed(salt: u64) -> u64 {
 
 /// The image's channels as the engine holds them.
 fn planes_of(img: &Image) -> Planes {
-    let samples: Vec<Samples> = crate::parx::collect_range(img.channels(), |c| cfa::plan_plane(img, c));
+    let samples: Vec<Samples> = crate::parx::task_range(img.channels(), |c| cfa::plan_plane(img, c));
     if samples.iter().all(|s| matches!(s, Samples::Words(_))) {
         Planes::Words(samples.into_iter().map(|s| if let Samples::Words(v) = s { v } else { Vec::new() }).collect())
     } else {
@@ -812,8 +812,7 @@ fn exec_seqsubsky(e: &mut Engine, v: &Value) -> Result<Outcome> {
         s.positions = p.positions();
     }
     let reference = seq.find_refimage();
-    let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("seqsubsky", "Error reading reference metadata."))?;
-    let ref_img = astrot_io::load(&ref_path)?;
+    let ref_img = seq.load_image(reference)?;
     let cfa_seq = seq.nb_layers == 1 && cfa::validated_bayer(&ref_img).is_some();
     let prefix = match &o {
         BgOpts::Samples(o) => o.prefix.clone(),
@@ -909,7 +908,7 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let dalpha = std::f64::consts::PI / 180.0 * da;
     let nc = img.channels();
-    let samples: Vec<Samples> = crate::parx::collect_range(nc, |c| cfa::plan_plane(img, c));
+    let samples: Vec<Samples> = crate::parx::task_range(nc, |c| cfa::plan_plane(img, c));
     let was_ushort = samples.iter().all(|s| matches!(s, Samples::Words(_)));
     let inv = 1.0f32 / 65535.0;
     // fits_flip_top_to_bottom: row y of the work buffers is the engine's row h - 1 - y
@@ -926,10 +925,9 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut global_min = f32::MAX;
     for g in planes.iter_mut() {
         let a = g.clone();
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let mut buf = g[i] + g[i];
+        crate::parx::chunks_mut_enum(g, w, |y, row| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let mut buf = *v + *v;
                 let (dx, dy) = (x as f64 - xc, y as f64 - yc);
                 let r = (dx * dx + dy * dy).sqrt();
                 let theta = dy.atan2(dx);
@@ -937,10 +935,12 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 buf -= bilinear(&a, w, h, (xc + r1 * t1.cos()) as f32, (yc + r1 * t1.sin()) as f32);
                 let t2 = theta - dalpha;
                 buf -= bilinear(&a, w, h, (xc + r1 * t2.cos()) as f32, (yc + r1 * t2.sin()) as f32);
-                g[i] = if buf > 1.0 { 1.0 } else { buf };
-                if g[i] < global_min {
-                    global_min = g[i];
-                }
+                *v = if buf > 1.0 { 1.0 } else { buf };
+            }
+        });
+        for v in crate::parx::task_range(h, |y| g[y * w..(y + 1) * w].iter().fold(f32::MAX, |m, v| if *v < m { *v } else { m })) {
+            if v < global_min {
+                global_min = v;
             }
         }
     }

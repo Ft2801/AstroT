@@ -15,9 +15,9 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
+
 //! The Edit menu of macOS while a file dialog is open.
 //!
 //! Select All, Copy, Paste and the other editing keys of a file panel are the key equivalents of

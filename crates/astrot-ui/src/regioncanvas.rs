@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The image of a window on which regions are drawn with the mouse (a box, an ellipse, a freehand
 //! outline, the box of the background), and the windows built on it: SNR Tool and Magnitude Tool.
@@ -77,11 +79,6 @@ fn tool_id(id: u64) -> egui::Id {
     egui::Id::unique(("region.tool", id))
 }
 
-/// Zoom and offset of the view.
-fn view_id(id: u64) -> egui::Id {
-    egui::Id::unique(("region.view", id))
-}
-
 /// A region just drawn: the parameter and its text.
 fn drawn_id(id: u64) -> egui::Id {
     egui::Id::unique(("region.drawn", id))
@@ -121,13 +118,12 @@ fn canvas(f: &mut Form, ui: &mut Ui, keys: [&'static str; 2], h: f32) {
             f.set(keys[0], json!(""));
             f.set(keys[1], json!(""));
         }
-        if qt::button(ui, "Fit", false).clicked() {
-            ui.data_mut(|d| d.remove::<(f32, Vec2)>(view_id(id)));
-        }
     });
     let (area, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), (h - qt::ROW_H - qt::SPACING).max(120.0)), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), (h - 2.0 * (qt::ROW_H + qt::SPACING)).max(120.0)), egui::Sense::hover());
     f.notes.push(("region_canvas", area));
+    let [out, inn, fit, one] = crate::viewzoom::canvas_bar(ui, id);
+    f.notes.extend([("zoom_out", out), ("zoom_in", inn), ("zoom_fit", fit), ("zoom_1", one)]);
 }
 
 /// The button of the calculation, as wide as its column.
@@ -154,7 +150,7 @@ pub(crate) fn snr_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(300.0);
     ui.horizontal_top(|ui| {
-        let left = (ui.available_width() - 400.0 - qt::SPACING).max(260.0);
+        let left = (ui.available_width() - 400.0 - qt::column_extra(ui) - qt::SPACING).max(260.0);
         ui.vertical(|ui| {
             ui.set_width(left);
             canvas(f, ui, ["roi", "bg"], h);
@@ -205,7 +201,7 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.decimals.extend([("sigma", 1), ("clip", 1), ("sys", 2)]);
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(340.0);
     ui.horizontal_top(|ui| {
-        let left = (ui.available_width() - 400.0 - qt::SPACING).max(260.0);
+        let left = (ui.available_width() - 400.0 - qt::column_extra(ui) - qt::SPACING).max(260.0);
         ui.vertical(|ui| {
             ui.set_width(left);
             canvas(f, ui, ["region", "bg"], h);
@@ -257,7 +253,9 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         qt::row(ui, |ui| {
                             let list: Vec<(String, String)> = names.iter().map(|n| (n.clone(), n.clone())).collect();
                             let w = (ui.available_width() - 2.0 * (80.0 + qt::SPACING)).max(60.0);
-                            qt::combo(ui, ("region.kept.combo", id), &mut name, &list, w);
+                            qt::combo_with_response(ui, ("region.kept.combo", id), &mut name, &list, w)
+                                .1
+                                .on_hover_text(crate::l10n::t("The areas kept with a name, to measure them on this image"));
                             let known = names.contains(&name);
                             if ui.add_enabled_ui(known && ctx.target.is_some(), |ui| qt::button(ui, "Measure", false)).inner.clicked() {
                                 asked = format!(" \"-named={name}\"");
@@ -287,7 +285,11 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 let edit = egui::TextEdit::singleline(&mut text)
                                     .hint_text(crate::l10n::t(hint))
                                     .margin(egui::Margin::symmetric(4, 3));
-                                if ui.add_sized([ui.available_width() - 8.0, qt::ROW_H], edit).changed() {
+                                let r = ui.add_sized([ui.available_width() - 8.0, qt::ROW_H], edit);
+                                if key == "av_starid" && r.lost_focus() {
+                                    text = astrot_core::names::object(&text);
+                                    f.set(key, Value::String(text));
+                                } else if r.changed() {
                                     f.set(key, Value::String(text));
                                 }
                             });
@@ -443,26 +445,11 @@ impl crate::app::AstroTApp {
         let tex = self.defect_canvas_bg(ui, id, doc, undo, pw, ph);
         let (fw, fh) = (w as f32, h as f32);
         let fit = (rect.width() / fw).min(rect.height() / fh);
-        let (mut zoom, mut pan) = ui.data(|d| d.get_temp::<(f32, Vec2)>(view_id(id))).unwrap_or((1.0, Vec2::ZERO));
         let resp = ui.interact(rect, egui::Id::unique(("region.canvas", id)), egui::Sense::click_and_drag());
         // the wheel zooms about the pointer, the right and the middle button move the view
-        if let Some(at) = resp.hover_pos() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            if wheel != 0.0 {
-                let new = (zoom * (wheel * 0.004).exp()).clamp(1.0, 40.0);
-                let from_centre = at - rect.center() - pan;
-                pan -= from_centre * (new / zoom - 1.0);
-                zoom = new;
-            }
-        }
-        if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
-            pan += resp.drag_delta();
-        }
-        if zoom <= 1.0 {
-            pan = Vec2::ZERO;
-        }
-        ui.data_mut(|d| d.insert_temp(view_id(id), (zoom, pan)));
-        let s = fit * zoom;
+        let moved = resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle);
+        let moved = if moved { resp.drag_delta() } else { Vec2::ZERO };
+        let (s, pan) = crate::viewzoom::canvas_view(ui, id, &resp, Vec2::new(fw, fh), fit, (0.05, 40.0), moved, true);
         let origin = rect.center() + pan - Vec2::new(fw, fh) * s / 2.0;
         if let Some(tex) = tex {
             p.image(tex, Rect::from_min_size(origin, Vec2::new(fw, fh) * s), crate::theme::image_uv(!flip), Color32::WHITE);

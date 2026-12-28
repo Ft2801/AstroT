@@ -15,8 +15,7 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 
 # The packages of AstroT, started by the CI of a push to main at the start of its run, alongside the
@@ -52,11 +51,16 @@ env:
   CARGO_BUILD_JOBS: "2"
   CARGO_PROFILE_TEST_DEBUG: "0"
   LCMS2_STATIC: "1"
+  # A network that fails for a moment does not fail the run: Cargo and rustup try again, and the
+  # other downloads go through scripts/netretry.py.
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
 
 jobs:
   windows:
     name: Windows (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
       ASTROT_CI_REPORT_DIR: ci-report
       ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
@@ -85,7 +89,7 @@ jobs:
       - name: Latest Rust stable
         id: rust
         continue-on-error: true
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master commit; stable toolchain below
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -93,6 +97,7 @@ jobs:
         id: pillow
         continue-on-error: true
         run: >-
+          python scripts/netretry.py
           python -m pip --isolated install --disable-pip-version-check --no-cache-dir
           --force-reinstall --no-deps --only-binary=:all: --require-hashes
           -r packaging/python/tools-requirements.txt
@@ -102,19 +107,20 @@ jobs:
         run: |
           if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
             $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
-            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $installer
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $installer -MaximumRetryCount 8 -RetryIntervalSec 10
             & $installer -Channel 10.0 -InstallDir "$env:RUNNER_TEMP\dotnet"
             "$env:RUNNER_TEMP\dotnet" | Out-File -FilePath $env:GITHUB_PATH -Append
             $env:DOTNET_ROOT = "$env:RUNNER_TEMP\dotnet"
           }
-          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
+          python scripts/netretry.py dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
           "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Append
-          & "$env:RUNNER_TEMP\wix\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
+          python scripts/netretry.py "$env:RUNNER_TEMP\wix\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
         shell: pwsh
         env:
           DOTNET_CLI_TELEMETRY_OPTOUT: "1"
           DOTNET_NOLOGO: "1"
       - name: Cache Cargo and verified data (optional)
+        id: cache
         continue-on-error: true
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -123,12 +129,17 @@ jobs:
             ~/.cargo/git
             ~/.cache/astrot-automation/data
             target
-          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          key: release-${{ matrix.target }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
           restore-keys: release-${{ matrix.target }}-
-      - name: Test, build, package and smoke
+      - name: Build, package and smoke
         id: build
         continue-on-error: true
         run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Leave out of the cache what the next run builds again
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: cargo +stable run --quiet --locked -p xtask -- tidy --cache
       - name: Upload the error report
         if: always()
         continue-on-error: true
@@ -175,6 +186,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
       ASTROT_CI_REPORT_DIR: ci-report
       ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
@@ -204,7 +216,7 @@ jobs:
       - name: Latest Rust stable
         id: rust
         continue-on-error: true
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master commit; stable toolchain below
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -212,14 +224,16 @@ jobs:
         id: pillow
         continue-on-error: true
         run: >-
+          python scripts/netretry.py
           python -m pip --isolated install --disable-pip-version-check --no-cache-dir
           --force-reinstall --no-deps --only-binary=:all: --require-hashes
           -r packaging/python/tools-requirements.txt
       - name: create-dmg
         id: dmg
         continue-on-error: true
-        run: command -v create-dmg || brew install create-dmg
+        run: command -v create-dmg || python scripts/netretry.py brew install create-dmg
       - name: Cache Cargo and verified data (optional)
+        id: cache
         continue-on-error: true
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -228,12 +242,17 @@ jobs:
             ~/.cargo/git
             ~/.cache/astrot-automation/data
             target
-          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          key: release-${{ matrix.target }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
           restore-keys: release-${{ matrix.target }}-
-      - name: Test, build, package and smoke
+      - name: Build, package and smoke
         id: build
         continue-on-error: true
         run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Leave out of the cache what the next run builds again
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: cargo +stable run --quiet --locked -p xtask -- tidy --cache
       - name: Upload the error report
         if: always()
         continue-on-error: true
@@ -280,6 +299,7 @@ jobs:
   linux:
     name: Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
       ASTROT_CI_REPORT_DIR: ci-report
       ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
@@ -310,9 +330,11 @@ jobs:
             fi
           done
           printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99bullseye-archive
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
-            libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils patchelf
+          # Python and the scripts of the repository are not here yet
+          again() { for wait in 5 20 60 150; do "$@" && return; echo "Trying again in $wait s."; sleep "$wait"; done; "$@"; }
+          packages() { apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils patchelf; }
+          again packages
       - name: Latest Rust stable (verified rustup)
         id: rust
         continue-on-error: true
@@ -320,17 +342,19 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ matrix.arch }}" in
-            x86_64) sha=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71 ;;
-            aarch64) sha=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433 ;;
+            x86_64) sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+            aarch64) sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
             *) exit 1 ;;
           esac
-          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-            --output /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.1/${{ matrix.target }}/rustup-init"
+          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 8 --retry-all-errors --retry-delay 5 \
+            --output /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.4/${{ matrix.target }}/rustup-init"
           printf '%s  %s\n' "$sha" /tmp/rustup-init | sha256sum --check --strict
           chmod 755 /tmp/rustup-init
-          /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
+          again() { for wait in 5 20 60 150; do "$@" && return; echo "Trying again in $wait s."; sleep "$wait"; done; "$@"; }
+          again /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
           rm -f /tmp/rustup-init
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "cachekey=$("$HOME/.cargo/bin/rustc" --version --verbose | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Verified appimagetool
         id: appimage
         continue-on-error: true
@@ -342,7 +366,7 @@ jobs:
             aarch64) sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
             *) exit 1 ;;
           esac
-          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 8 --retry-all-errors --retry-delay 5 \
             --output /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage"
           printf '%s  %s\n' "$sha" /tmp/appimagetool | sha256sum --check --strict
           install -m 755 /tmp/appimagetool /usr/local/bin/appimagetool
@@ -363,6 +387,7 @@ jobs:
           python3 packaging/python/setup_python.py --bootstrap /tmp/astrot-release-tools
           echo "/tmp/astrot-release-tools/bin" >> "$GITHUB_PATH"
       - name: Cache Cargo and verified data (optional)
+        id: cache
         continue-on-error: true
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -371,12 +396,17 @@ jobs:
             ~/.cargo/git
             ~/.cache/astrot-automation/data
             target
-          key: release-${{ matrix.target }}-bullseye-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          key: release-${{ matrix.target }}-bullseye-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
           restore-keys: release-${{ matrix.target }}-bullseye-
-      - name: Test, build, package and smoke
+      - name: Build, package and smoke
         id: build
         continue-on-error: true
         run: python3 dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Leave out of the cache what the next run builds again
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        run: cargo +stable run --quiet --locked -p xtask -- tidy --cache
       - name: Upload the error report
         if: always()
         continue-on-error: true
@@ -440,7 +470,7 @@ jobs:
       - name: Collect the error reports of every machine
         if: always()
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ci-report-release-*
           path: ci-report

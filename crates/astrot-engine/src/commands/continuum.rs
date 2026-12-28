@@ -50,7 +50,6 @@ pub struct Recipe {
     pub wb_b: [f32; 3],
     pub q: f32,
     pub green_median: f32,
-    pub star_count: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -136,7 +135,7 @@ fn median(v: &[f32]) -> f32 {
 }
 
 fn channel(rgb: &[f32], c: usize) -> Vec<f32> {
-    rgb.as_chunks::<3>().0.iter().map(|p| p[c]).collect()
+    crate::parx::map_collect(rgb.as_chunks::<3>().0, |p| p[c])
 }
 
 fn channel_median(rgb: &[f32], c: usize) -> f32 {
@@ -159,7 +158,7 @@ fn mono_of(img: &Image) -> Vec<f32> {
     let mx = v.iter().copied().fold(f32::MIN, f32::max);
     if mx > 1.5 {
         let scale = if mx > 60000.0 { 65535.0 } else { 255.0 };
-        v.iter_mut().for_each(|x| *x /= scale);
+        crate::parx::each_mut(&mut v[..], |x| *x /= scale);
     }
     v
 }
@@ -167,7 +166,9 @@ fn mono_of(img: &Image) -> Vec<f32> {
 /// R = narrowband, G = B = continuum.
 fn assemble(nb: &Image, cont: &Image) -> Vec<f32> {
     let (a, b) = (mono_of(nb), mono_of(cont));
-    a.iter().zip(&b).flat_map(|(&r, &g)| [r, g, g]).collect()
+    let mut rgb = vec![0.0f32; a.len().min(b.len()) * 3];
+    crate::parx::chunks_exact_mut_enum(&mut rgb, 3, |i, p| p.copy_from_slice(&[a[i], b[i], b[i]]));
+    rgb
 }
 
 /// A small deterministic generator for the starting boxes.
@@ -205,7 +206,7 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
         median(&vals)
     };
     for _ in 0..ITER {
-        crate::parx::each_mut(&mut (boxes)[..], |b| {
+        crate::parx::each_task(&mut boxes, |b| {
             let (mut best, mut best_d) = (f32::MAX, (0_i64, 0_i64));
             for dy in -1..=1_i64 {
                 for dx in -1..=1_i64 {
@@ -241,8 +242,9 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
         }
     }
     let bg_ref = [median(&vals[0]), median(&vals[1]), median(&vals[2])];
+    let medians = crate::parx::task_range(3, |c| channel_median(rgb, c));
     for c in 0..3 {
-        ped[c] = (channel_median(rgb, c) - bg_ref[c]).max(0.0);
+        ped[c] = (medians[c] - bg_ref[c]).max(0.0);
     }
     for c in 1..3 {
         if bg_ref[c] < bg_ref[0] {
@@ -262,8 +264,8 @@ fn apply_pedestal(rgb: &mut [f32], ped: [f32; 3]) {
 
 /// `normalizeRedToGreen`: the red statistics (MAD, median) are matched to the green ones.
 fn normalize_red(rgb: &mut [f32]) -> (f32, f32) {
-    let (mad_r, mad_g) = (channel_mad(rgb, 0), channel_mad(rgb, 1));
-    let (med_r, med_g) = (channel_median(rgb, 0), channel_median(rgb, 1));
+    let levels = crate::parx::task_range(4, |i| if i < 2 { channel_mad(rgb, i) } else { channel_median(rgb, i - 2) });
+    let (mad_r, mad_g, med_r, med_g) = (levels[0], levels[1], levels[2], levels[3]);
     let gain = if mad_r > 1e-9 { mad_g / mad_r } else { 1.0 };
     let offset = -gain * med_r + med_g;
     crate::parx::chunks_exact_mut(&mut (rgb)[..], 3, |p| {
@@ -350,7 +352,12 @@ fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, thresh
             b[c] = gb;
         }
     }
-    let corrected: Vec<f32> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [0, 1, 2].map(|c| (p[c] * a[c] + b[c]).clamp(0.0, 1.0))).collect();
+    let mut corrected = rgb.clone();
+    crate::parx::chunks_exact_mut(&mut corrected, 3, |p| {
+        for c in 0..3 {
+            p[c] = (p[c] * a[c] + b[c]).clamp(0.0, 1.0);
+        }
+    });
     let n = w * h;
     let stride = (n / 100_000).max(1);
     for c in 0..3 {
@@ -371,7 +378,7 @@ fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, thresh
 
 /// `linearContinuumSubtract`.
 fn subtract(rgb: &[f32], q: f32, green_median: f32) -> Vec<f32> {
-    rgb.as_chunks::<3>().0.iter().map(|p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0)).collect()
+    crate::parx::map_collect(rgb.as_chunks::<3>().0, |p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0))
 }
 
 /// `nonLinearFinalize`: the statistical stretch to the target median, 70 % of the new median
@@ -387,7 +394,7 @@ fn finalize(data: &mut [f32], target: f32, boost: f32) {
         });
     }
     let sub = 0.7 * median(data);
-    data.iter_mut().for_each(|v| *v = (*v - sub).clamp(0.0, 1.0));
+    crate::parx::each_mut(data, |v| *v = (*v - sub).clamp(0.0, 1.0));
     let m = median(data);
     apply_curves(data, m, boost);
 }
@@ -437,7 +444,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let (star_count, wb_a, wb_b) = star_white_balance(e, &mut rgb, w, h, p.threshold)?;
             let green_median = channel_median(&rgb, 1);
             messages.push(format!("Continuum Subtraction: {star_count} stars balance the colours, Q = {:.2}", p.q));
-            let recipe = Recipe { pedestal, rnorm_gain, rnorm_offset, wb_a, wb_b, q: p.q as f32, green_median, star_count };
+            let recipe = Recipe { pedestal, rnorm_gain, rnorm_offset, wb_a, wb_b, q: p.q as f32, green_median };
             (subtract(&rgb, p.q as f32, green_median), recipe)
         }
     };

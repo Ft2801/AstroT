@@ -13,6 +13,9 @@
 //
 // You should have received a copy of the GNU General Public License along with
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! Contextual parameter help. The selected editorial copy is keyed by the canonical command
@@ -40,7 +43,7 @@ fn lookup_in(command: &str, key: &str, lang: Lang) -> Option<&'static str> {
         Lang::De => 4,
     };
     let row = TOOLTIP_ROWS.iter().find(|row| row.0 == command && row.1 == key)?;
-    Some(row.2[column])
+    Some(crate::l10n::keys(row.2[column]))
 }
 
 /// The editorial text for a selected field, or the existing localized tooltip for any other
@@ -52,16 +55,16 @@ pub(crate) fn for_param(command: &str, param: &Param) -> Option<String> {
     (!param.tooltip.is_empty()).then(|| crate::l10n::t(param.tooltip).to_owned())
 }
 
-/// Add an egui-native, rich-text tooltip to a widget response.
+/// Add an egui-native, rich-text tooltip to a widget response; a disabled widget has it too.
 pub(crate) fn attach(response: egui::Response, text: &str) -> egui::Response {
     if text.is_empty() {
         return response;
     }
-    let content = text.to_owned();
-    response.on_hover_ui(move |ui| {
+    let show = |ui: &mut Ui| {
         ui.set_max_width(420.0);
-        render_markdown(ui, &content);
-    })
+        render_markdown(ui, text);
+    };
+    response.on_hover_ui(show).on_disabled_hover_ui(show)
 }
 
 /// Split on explicit Markdown line breaks, normalize CRLF, and retain blank lines as paragraph gaps.
@@ -251,10 +254,9 @@ mod tests {
     fn lookup_is_specific_to_the_command_and_parameter_pair() {
         let clip = lookup_in("seqght", "inner.clip", Lang::En);
         let colour = lookup_in("seqght", "inner.colour", Lang::En);
-        let inverse_bp = lookup_in("seqinvght", "inner.bp", Lang::En);
         assert!(clip.is_some());
         assert_ne!(clip, colour);
-        assert_ne!(lookup_in("seqght", "inner.bp", Lang::En), inverse_bp);
+        assert_ne!(lookup_in("binxy", "factor", Lang::En), lookup_in("nb_rgb_stars", "factor", Lang::En));
         assert_eq!(lookup_in("not_a_tool", "inner.clip", Lang::En), None);
     }
 

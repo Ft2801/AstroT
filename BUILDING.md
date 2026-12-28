@@ -21,13 +21,13 @@ installers. Read the section that applies to your operating system.
 
 ## Prerequisites
 
-| Software        | Minimum Version     | Notes                                                                                          |
-| --------------- | ------------------- | ---------------------------------------------------------------------------------------------- |
-| Rust            | 1.95 (edition 2024) | Install with [rustup](https://rustup.rs/): `rustup install stable && rustup default stable`    |
-| rustfmt, clippy | Bundled with Rust   | Used by the verification gate: `rustup component add rustfmt clippy`                           |
-| C toolchain     | Any recent          | Visual Studio Build Tools on Windows, Xcode Command Line Tools on macOS, GCC or Clang on Linux |
-| Python          | 3.10 or newer       | The data, translation and packaging scripts; Pillow for the installer pictures                 |
-| Git             | Any recent          | [git-scm.com](https://git-scm.com/)                                                            |
+| Software        | Minimum Version   | Notes                                                                                          |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------------------- |
+| Rust            | Latest stable     | Install with [rustup](https://rustup.rs/): `rustup install stable && rustup default stable`    |
+| rustfmt, clippy | Bundled with Rust | Used by the verification gate: `rustup component add rustfmt clippy`                           |
+| C toolchain     | Any recent        | Visual Studio Build Tools on Windows, Xcode Command Line Tools on macOS, GCC or Clang on Linux |
+| Python          | 3.10 or newer     | The data, translation and packaging scripts; Pillow for the installer pictures                 |
+| Git             | Any recent        | [git-scm.com](https://git-scm.com/)                                                            |
 
 No other language toolchain is required: every codec and algorithm is pure Rust or vendored C built by
 the build scripts of the crates.
@@ -36,7 +36,7 @@ the build scripts of the crates.
 
 | Profile   | Command                                       | Use                                                                                             |
 | --------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `dev`     | `cargo +stable build --locked`                | Development: fast incremental builds, optimised dependencies                                    |
+| `dev`     | `cargo +stable build --locked`                | Development: fast incremental builds, optimised dependencies, no debugger symbols               |
 | `release` | `cargo +stable build --locked --release`      | Local testing of an optimised build, compiled in parallel                                       |
 | `dist`    | `cargo +stable build --locked --profile dist` | Every distributed package: fat LTO, one code generation unit, `opt-level = 3`, symbols stripped |
 
@@ -127,7 +127,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.2.1 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.3.0 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -172,7 +172,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.2.1 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.3.0 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The
@@ -191,14 +191,18 @@ EGL or GL and on xkbcommon, and recommends the X11 and Wayland libraries.
 
 ```bash
 cargo +stable xtask ci
-./target/release/astrot-cli --version
-./target/release/astrot-cli commands | head
+./target/debug/astrot-cli --version
+./target/debug/astrot-cli commands | head
 ```
 
 `cargo +stable xtask ci` runs the formatting, style, layering, asset, header and translation checks, clippy,
 the test suites and the build of the binaries. `cargo +stable xtask pretty` checks Markdown, YAML, HTML,
-CSS and JavaScript with Prettier; the CI-pinned version is 3.10.2 on Node 24. Apply formatting with
-`cargo fmt --all` and `npx --yes prettier@3.10.2 --write` on the files being changed.
+CSS and JavaScript with Prettier; the CI-pinned version is 3.10.3 on Node 24. Apply formatting with
+`cargo fmt --all` and `npx --yes prettier@3.10.3 --write` on the files being changed.
+
+Cargo never removes the builds it no longer reads, and `target/debug` grows at every change of a
+dependency or of the compiler. `cargo +stable xtask tidy` removes the superseded ones and their incremental
+data, and keeps what the next build reads again; `--look` only tells how much it would free.
 
 ## Release Packages
 
@@ -220,7 +224,7 @@ document drifted from the manifest.
 | `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `AstroT-<version>-linux-x86_64.deb`               |
 | `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `AstroT-<version>-linux-arm64.deb`               |
 
-Each job runs the target tests, builds and checks the `dist` binaries and the Python runtime, then
+Each job builds and checks the `dist` binaries and the Python runtime, then
 builds the installer of its platform. On GitHub, the Windows MSI and the Debian package are installed
 in disposable runners and their CLI and bridges are tested; the macOS disk image is mounted and its
 signature, CLI and bridges are checked, and the AppImage is started. The portable zip archives of
@@ -334,7 +338,9 @@ the reason in a message and saves it in `startup-error.log` in its data folder.
 - **`linker cc not found`**: install the C toolchain (`build-essential` on Linux, the Xcode Command
   Line Tools on macOS); several crates vendor small C libraries.
 - **The window does not open on Linux**: install the Mesa OpenGL drivers and, on Wayland sessions, the
-  Wayland client libraries; `LIBGL_ALWAYS_SOFTWARE=1 astrot` is a software fallback.
+  Wayland client libraries; `LIBGL_ALWAYS_SOFTWARE=1 astrot` is a software fallback. When a Wayland
+  session cannot open the window, AstroT starts again on X11 (XWayland) by itself; `WAYLAND_DISPLAY= astrot`
+  asks for X11 from the start.
 - **The window does not open on Windows**: install the latest driver of the graphics card; in a
   virtual machine or a remote desktop session, enable 3D acceleration.
 - **Out of memory while compiling**: Cargo builds on every logical core; the `dist` profile links in

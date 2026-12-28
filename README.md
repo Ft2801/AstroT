@@ -5,13 +5,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml"><img src="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml/badge.svg" alt="Continuous Integration"></a>
-  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/v/release/Ft2801/AstroT?style=flat-square" alt="Latest release"></a>
-  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/downloads/Ft2801/AstroT/total?style=flat-square&color=2e9e5b" alt="Release downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/MSRV-Rust%201.95%2B-orange?style=flat-square" alt="MSRV: Rust 1.95+"></a>
-  <a href="#system-requirements"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=flat-square" alt="Desktop platforms"></a>
-  <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=flat-square" alt="Command reference"></a>
+  <a href="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ft2801/AstroT/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Continuous Integration"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/v/release/Ft2801/AstroT?style=for-the-badge" alt="Latest release"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/downloads/Ft2801/AstroT/total?style=for-the-badge&color=2e9e5b" alt="Release downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=for-the-badge" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-latest%20stable-orange?style=for-the-badge" alt="Rust: latest stable"></a>
+  <a href="#system-requirements"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=for-the-badge" alt="Desktop platforms"></a>
+  <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=for-the-badge" alt="Command reference"></a>
 </p>
 
 AstroT is a complete and professional astrophotography suite written in Rust for Windows, macOS
@@ -61,14 +61,15 @@ extension rules.
 ### Stacking
 
 The Stacking area turns a set of exposures into a single, cleaner image. It calibrates the frames
-with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and
-stacks them with quality weighting and outlier rejection; live stacking builds the result as new
-frames arrive, leaves out the frames under the quality limits, weighs them by the sharpness of their
-stars and gives every filter of a mono camera its own stack, shown in colour, or keeps the maximum for star
-trails and meteors. The **Planet Stacking** section brings the same workflow to planetary, lunar and
-solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates planet
-rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
-every step can be replayed from a script or the CLI.
+with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and stacks
+them with quality weighting and outlier rejection; live stacking builds the result as new frames
+arrive, leaves out the frames under the quality limits, weighs them by the sharpness of their stars
+and gives every filter of a mono camera its own stack, shown in colour, or keeps the maximum for
+star trails and meteors. The **Planet Stacking** section brings the same workflow to planetary,
+lunar and solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates
+planet rotation and refines detail, and can calibrate the video with a dark and a flat first. FITS,
+images, camera RAW and SER/AVI sources are all supported, and every step can be replayed from a
+script or the CLI.
 
 To run a preprocessing script, put the frames in folders named `biases`, `darks`, `flats` and
 `lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
@@ -81,9 +82,22 @@ Stacking windows do the same steps one at a time: each opens on the frames of th
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
 
 The Blink Comparator runs the frames of a folder like a film, to discard the bad ones before the
-stacking. The registered frames of several nights can be added in the Stacking window and stacked
-together. A long run can be stopped at any time, and the images not saved yet are offered again
-after a crash.
+stacking. **Multi-Night Stacking** takes one folder for each night, calibrates every night with its
+own darks, flats and bias, aligns them all and makes one stack; nights already registered can also
+be added in the Stacking window. The summary at the end says how much the noise would drop with more
+hours. A long run can be stopped at any time, and the images not saved yet are offered again after a
+crash.
+
+### History
+
+The History panel keeps the steps of each image with their settings. Click a step and the buttons
+above the list change its settings or remove it: the steps after it can be repeated, made on a copy
+of the image that leaves the original as it was, or removed. The steps can also be saved as a
+script, run on a folder of images, or compared with the image of now.
+
+When the steps of large images fill the memory, the older ones go to temporary files on the disk,
+deleted when the image is closed. A workspace project keeps the images with their masks and
+histories; it is saved in the background, and a save that fails leaves the last version as it was.
 
 ### Process menu
 
@@ -96,8 +110,9 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   selective corrections, channel matching and ICC/soft proofing.
 - **AI Processing**: runs the optional Cosmic Clarity, GraXpert, StarNet++, Aberration Remover and
   RCAstro integrations.
-- **Channel Operations**: splits and recombines RGB and luminance, debayers, blends images and
-  builds narrowband combinations.
+- **Channel Operations**: splits and recombines RGB and luminance, debayers, blends images, builds
+  narrowband combinations, and aligns the channels, removing the lateral color of the optics with a
+  preview of the corners.
 - **Filters & Enhancement**: denoises, deconvolves, sharpens and applies wavelets, morphology,
   defect correction, HDR and local-contrast tools.
 - **Masks & Selective Processing**: builds masks from luminance, colour ranges, stars, channels
@@ -108,7 +123,7 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
 - **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
   catalogues, measures magnitudes, SNR and light curves, and exports results.
 - **Planetary & Solar**: provides SLaP recipes, derotation, planetary wavelets, solar
-  post-processing and planet projection.
+  post-processing, lunar and solar mosaics, and planet projection.
 - **Utilities**: covers pixel math, geometry, FITS headers and batch work, sequences, blink
   comparison, metadata, tables and the VeraLux tools.
 - **Effects**: applies RawEditor adjustments, Orton/bloom/vignette effects, diffraction spikes and
@@ -135,7 +150,7 @@ a script or an AI agent can do too: batch jobs and agents get the full engine, n
 
 ```bash
 # Headless: open, process, save
-astrot-cli exec "load m42.fit" "asinh -human 20" "save m42.tif"
+astrot-cli exec "load m42.fit" "asinh -human 20" "savetif m42"
 
 # Every command explains itself, also as machine-readable JSON
 astrot-cli commands --json
@@ -152,8 +167,10 @@ it, and look at the result. See [Control protocol](docs/control-protocol.md).
 
 ### Formats and data
 
-- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
+- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, SER, AVI and camera RAW
   workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
+- Pictures for the web in sRGB, reduced and signed, also as HDR JPEG with brighter highlights on the
+  screens that support it.
 - Offline Messier/Caldwell/NGC/IC catalogues, bright PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
 - Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
@@ -211,8 +228,8 @@ Always verify a downloaded package against the checksum published with its relea
 
 ### Source builds
 
-- Rust 1.95 or later, including `rustfmt` and `clippy`. The lock holds crates whose
-  manifests declare 1.95 (`egui`/`eframe` 0.37); the CI and the releases build with stable.
+- The latest stable Rust (`rustup update stable`), including `rustfmt` and `clippy`: the same one the
+  CI and the releases build with.
 - A host-appropriate C toolchain and linker.
 - Python 3 for data, localization, and packaging helpers.
 - Git for runtime-data refresh operations.

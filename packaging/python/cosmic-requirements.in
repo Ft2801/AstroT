@@ -15,8 +15,7 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 # Cosmic Clarity: the unmodified upstream package and only the libraries its `cc`
 # command line, its AI runtime installer and its model downloader import. Installed

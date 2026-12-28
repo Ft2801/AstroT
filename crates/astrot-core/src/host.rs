@@ -15,9 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// reproduces no third-party source, only the behaviour the applications it
-// replaces expose.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The memory and the processor of the machine, on every system.
@@ -70,7 +68,73 @@ pub fn available_memory_bytes() -> Option<u64> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Some(system_memory().available_memory()).filter(|&b| b > 0)
+        let system = system_memory();
+        available_of(system.total_memory(), system.available_memory(), system.used_memory())
+    }
+}
+
+/// The available memory of a system that reports `total`, `available` and `used`. macOS takes the
+/// compressed pages away from the free ones, and tells zero while there is still room: what is not
+/// used counts then. `None` only when the system tells nothing, which the callers take as no limit.
+#[cfg(any(not(target_os = "linux"), test))]
+fn available_of(total: u64, available: u64, used: u64) -> Option<u64> {
+    (total > 0).then(|| available.max(total.saturating_sub(used)).clamp(1, total))
+}
+
+/// The processors the work may use, as the user limited them; 0: all of them.
+static CORE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Limits the processors the work uses from now on (`None`: all of them).
+pub fn limit_cores(limit: Option<usize>) {
+    CORE_LIMIT.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The logical processors of the machine.
+pub fn all_cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+/// The processors the work may use: all of them, or as many as [`limit_cores`] says.
+pub fn cores() -> usize {
+    match CORE_LIMIT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => all_cores(),
+        limit => limit.min(all_cores()),
+    }
+}
+
+/// Runs `work` with at most `limit` processors for its parallel loops, those of the libraries it
+/// calls included. Work already inside such a group, or without a limit under the processors of
+/// the machine, runs where it is.
+pub fn with_cores<T: Send>(limit: usize, work: impl FnOnce() -> T + Send) -> T {
+    if limit >= all_cores() || rayon::current_thread_index().is_some() {
+        return work();
+    }
+    // the command goes on in a thread of the group, with the room of a main thread
+    match rayon::ThreadPoolBuilder::new().num_threads(limit.max(1)).stack_size(8 << 20).build() {
+        Ok(pool) => {
+            let stop = crate::stop::token();
+            pool.install(|| stop.carry(work))
+        }
+        Err(_) => work(),
+    }
+}
+
+/// Lets the process open as many files as the system allows it: a stack keeps every frame open,
+/// and the usual limits are 256 files on macOS and 1024 on Linux. Windows has none to raise.
+pub fn raise_file_limit() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let now = getrlimit(Resource::Nofile);
+        let most = now.maximum.unwrap_or(u64::MAX).min(1 << 18);
+        // macOS may refuse more than `OPEN_MAX`, 10240
+        for wanted in [most, most.min(10_240)] {
+            if now.current.is_none_or(|c| c >= wanted)
+                || setrlimit(Resource::Nofile, Rlimit { current: Some(wanted), maximum: now.maximum }).is_ok()
+            {
+                return;
+            }
+        }
     }
 }
 
@@ -79,6 +143,11 @@ pub fn available_memory_bytes() -> Option<u64> {
 pub fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
     let there = dir.ancestors().find(|p| p.exists())?;
     let full = std::fs::canonicalize(there).ok()?;
+    // the disk is asked itself: the list of the disks leaves out some file systems of Linux
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = rustix::fs::statvfs(&full) {
+        return Some(s.f_bavail.saturating_mul(s.f_frsize));
+    }
     let text = full.to_string_lossy();
     // Windows writes the long form of the path of a drive.
     let full = std::path::Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).to_path_buf();
@@ -128,6 +197,26 @@ impl CpuMeter {
 }
 
 #[cfg(test)]
+#[test]
+fn work_with_a_limit_stays_on_its_processors_and_can_be_stopped() {
+    if all_cores() < 3 {
+        return;
+    }
+    let inside = with_cores(2, || (rayon::current_num_threads(), with_cores(1, rayon::current_num_threads)));
+    assert_eq!(inside, (2, 2));
+    assert_eq!(with_cores(usize::MAX, || 7), 7);
+    let out = crate::stop::run(|| {
+        with_cores(2, || {
+            assert!(crate::stop::active());
+            crate::stop::request();
+            crate::stop::point();
+        });
+    });
+    assert!(out.is_none());
+    with_cores(2, || assert!(!crate::stop::active()));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -146,6 +235,26 @@ mod tests {
         let total = total_memory_bytes().unwrap();
         let available = available_memory_bytes().unwrap();
         assert!(total > 0 && available > 0 && available <= total, "{available} of {total}");
+    }
+
+    #[test]
+    fn a_machine_short_of_memory_is_not_one_without_a_limit() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(available_of(16 * GB, 6 * GB, 9 * GB), Some(7 * GB));
+        assert_eq!(available_of(16 * GB, 0, 15 * GB), Some(GB));
+        assert_eq!(available_of(16 * GB, 0, 17 * GB), Some(1));
+        assert_eq!(available_of(0, 0, 0), None);
+    }
+
+    #[test]
+    fn many_files_can_be_open_together() {
+        raise_file_limit();
+        let path = std::env::temp_dir().join(format!("astrot-many-files-{}", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let open: Vec<std::fs::File> = (0..1500).map_while(|_| std::fs::File::open(&path).ok()).collect();
+        assert_eq!(open.len(), 1500);
+        drop(open);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

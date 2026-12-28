@@ -132,14 +132,14 @@ fn rgb_to_lab(rgb: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let f = |t: f32| if t > eps { t.cbrt() } else { (kappa * t + 16.0) / 116.0 };
     let n = xyz[0].len();
     let (mut l, mut a, mut b) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
-    for i in 0..n {
+    crate::parx::each_mut_enum3(&mut l[..], &mut a[..], &mut b[..], |i, l, a, b| {
         let fx = f(xyz[0][i] / 0.95047);
         let fy = f(xyz[1][i] / 1.0);
         let fz = f(xyz[2][i] / 1.08883);
-        l[i] = 116.0 * fy - 16.0;
-        a[i] = 500.0 * (fx - fy);
-        b[i] = 200.0 * (fy - fz);
-    }
+        *l = 116.0 * fy - 16.0;
+        *a = 500.0 * (fx - fy);
+        *b = 200.0 * (fy - fz);
+    });
     vec![l, a, b]
 }
 
@@ -152,13 +152,15 @@ fn lab_to_rgb(lab: &[Vec<f32>]) -> Vec<Vec<f32>> {
     };
     let n = lab[0].len();
     let mut xyz = vec![vec![0f32; n], vec![0f32; n], vec![0f32; n]];
-    for i in 0..n {
-        let fy = (lab[0][i] + 16.0) / 116.0;
-        let fx = lab[1][i] / 500.0 + fy;
-        let fz = fy - lab[2][i] / 200.0;
-        xyz[0][i] = 0.95047f32 * finv(fx);
-        xyz[1][i] = 1.0f32 * finv(fy);
-        xyz[2][i] = 1.08883f32 * finv(fz);
+    if let [x, y, z] = &mut xyz[..] {
+        crate::parx::each_mut_enum3(&mut x[..], &mut y[..], &mut z[..], |i, x, y, z| {
+            let fy = (lab[0][i] + 16.0) / 116.0;
+            let fx = lab[1][i] / 500.0 + fy;
+            let fz = fy - lab[2][i] / 200.0;
+            *x = 0.95047f32 * finv(fx);
+            *y = 1.0f32 * finv(fy);
+            *z = 1.08883f32 * finv(fz);
+        });
     }
     einsum(&M_INV, &xyz)
 }
@@ -524,7 +526,7 @@ fn multiscale_denoise(
 ) -> Vec<f32> {
     let (w, h) = (ch.w, ch.h);
     let (padded, pw, ph) = pad(&ch.v, w, h);
-    let coeffs = swt::swt2(&plane32(pw, ph, padded), 4);
+    let mut coeffs = swt::swt2(&plane32(pw, ph, padded), 4);
     let base = 4.5 * intensity;
     let layer_weights = [0.60, 0.80, 1.0, 1.0];
     let (pad_sigma, ..) = pad(sigma_map, w, h);
@@ -553,8 +555,8 @@ fn multiscale_denoise(
             1.0 + (3.0 * deep_smooth) * f64::from(1.0f32 - gate)
         })
     });
-    let mut details: Vec<[Plane<f64>; 3]> = Vec::with_capacity(coeffs.len());
-    for (i, lvl) in coeffs.iter().enumerate() {
+    let approx = std::mem::replace(&mut coeffs[0].aa, plane32(0, 0, Vec::new()));
+    let details = coeffs.into_iter().enumerate().map(|(i, lvl)| {
         let w_layer = layer_weights[i];
         let level_idx = 4 - i as i32;
         let scale = 2f64.powi(level_idx);
@@ -586,9 +588,9 @@ fn multiscale_denoise(
                 sign * (f64::from(c.abs()) - t).max(0.0)
             }),
         };
-        details.push([soft(&lvl.da), soft(&lvl.ad), soft(&lvl.dd)]);
-    }
-    let rec = swt::iswt2(&coeffs[0].aa, &details);
+        [soft(&lvl.da), soft(&lvl.ad), soft(&lvl.dd)]
+    });
+    let rec = swt::iswt2(&approx, details);
     let mut out = vec![0f32; w * h];
     if w > 0 {
         crate::parx::chunks_mut_enum(&mut out, w, |r, row| {
@@ -741,7 +743,7 @@ pub(crate) fn exec_silentium(e: &mut Engine, p: &Value) -> Result<Outcome> {
         None
     } else if !params.star_list.trim().is_empty() {
         let path = e.resolve(params.star_list.trim());
-        Some(std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?)
+        Some(astrot_core::textfile::read(&path).map_err(|err| Error::io(&path, err))?)
     } else {
         // `findstar -out=list` then `clearstar`, as the script asks the engine.
         let base = std::env::temp_dir().join(format!("astrot_silentium_{}", std::process::id()));

@@ -44,7 +44,7 @@ use astrot_seq::{ImgParam, RegParam, Sequence};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::registration::{Interp, image_from_planes, read_frame, shift_planes, star_list_path, write_frame};
+use super::registration::{Interp, image_from_planes, read_frame, read_seq_frame, shift_planes, star_list_path, write_frame};
 use super::sequence::load_sequence;
 use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
@@ -394,9 +394,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
             match super::registration::strtoull(v) {
                 Some(l) if (0..=2).contains(&l) => layer = l as usize,
-                _ => {
-                    messages.push(format!("Unknown layer number {v}, must be between 0 and 2, will use green layer."));
-                }
+                _ => return Err(Error::param("-layer", format!("Unknown layer number {v}, must be between 0 and 2"))),
             }
         } else if let Some(v) = cur.strip_prefix("-maxstars=") {
             if v.is_empty() {
@@ -416,8 +414,8 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
         messages.push("Option -out= is not available for sequences, ignoring".into());
     }
     let reference = seq.find_refimage();
-    if let Some(path) = seq.image_path(reference) {
-        let meta = astrot_io::load(&path)?;
+    if seq.image_path(reference).is_some() {
+        let meta = seq.load_image(reference)?;
         if meta.channels() == 1 && super::stars::is_cfa(&meta) {
             messages.push(
                 "Warning: sequence contains undebayered CFA images. Star detection may produce results for this sequence but will not perform optimally and star parameters may be inaccurate."
@@ -427,8 +425,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     // Saving equatorial coordinates is possible when the reference is plate solved and, for the
     // frames that carry no solution of their own, when the registration homographies are there.
-    let reference_wcs =
-        seq.image_path(reference).and_then(|path| astrot_io::load(&path).ok()).and_then(|img| astrot_core::wcs::Wcs::from_meta(&img.meta));
+    let reference_wcs = seq.load_image(reference).ok().and_then(|img| astrot_core::wcs::Wcs::from_meta(&img.meta));
     let reference_h = seq
         .regparam
         .get(layer)
@@ -455,9 +452,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 vec![format!("Found {} stars with same settings in {}, skipping detection", stars.len(), c.display())],
             ));
         }
-        let path =
-            seq.image_path(i).ok_or_else(|| Error::param("seqfindstar", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load_plan(&path)?;
+        let img = seq.load_plan_image(i)?;
         // The frame's own solution comes first; without one, its homography carries the stars
         // onto the reference and the reference's solution names them.
         let own = astrot_core::wcs::Wcs::from_meta(&img.meta);
@@ -827,7 +822,7 @@ fn compute_max_drizzle_weights(
     let dst_ry = (src_ry as f32 * params.scale) as usize;
     let pixmap = drizzle_pixmap(src_rx, src_ry, &EYE, dst_rx, dst_ry, params.scale, if with_disto { disto } else { None });
     // the flat: the whole frame with distortion, else a tiny flat of its maxima
-    let mut tiny: Option<Vec<f32>> = None;
+    let tiny: Vec<f32>;
     let weights: Option<&[f32]> = match flat {
         Some((f, _, _)) if with_disto => Some(f),
         Some((f, fw, fh)) => {
@@ -868,14 +863,13 @@ fn compute_max_drizzle_weights(
                     }
                 }
             }
-            tiny = Some(buf);
-            tiny.as_deref()
+            tiny = buf;
+            Some(&tiny)
         }
         None => None,
     };
     let res = drizzle_frame(&buffer, src_rx as i32, src_ry as i32, weights, &pixmap, params, dst_rx as i32, dst_ry as i32, cfa)
         .map_err(|err| Error::param("seqapplyreg", format!("Could not init drizzle: {err}")))?;
-    let _ = &tiny;
     let n = res.rx as usize * res.ry as usize;
     let mut max = [1.0f32; 3];
     for c in 0..res.channels {
@@ -1000,8 +994,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 continue;
             }
             let Some(l2) = super::registration::strtoull(v) else {
-                messages.push(format!("Invalid argument to {v}, aborting."));
-                continue;
+                return Err(Error::param("-layer", format!("Unknown layer number {v}, must be between 0 and 2")));
             };
             if seq.regparam.get(l2 as usize).is_none_or(Option::is_none) {
                 messages.push(format!("Registration data does not exist for layer #{l2}, will use layer #{layer} instead."));
@@ -1118,10 +1111,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             if !crit.accepts(&seq, i) {
                 continue;
             }
-            let path = seq
-                .image_path(i)
-                .ok_or_else(|| Error::param("seqapplyreg", format!("Could not load image {} from sequence {}", i + 1, seq.name)))?;
-            let (meta, _, _) = astrot_fits::read_metadata(&path)
+            let meta = seq
+                .frame_metadata(i)
                 .map_err(|_| Error::param("seqapplyreg", format!("Could not load image {} from sequence {}", i + 1, seq.name)))?;
             *solution = super::astrometric::TanWcs::from_meta(&meta);
             if solution.is_none() {
@@ -1236,8 +1227,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         }
         // CFA of the reference image: mono images declared with a Bayer pattern get
         // drizzle-debayered (3 output channels); X-Trans patterns are refused.
-        if let Some(path) = seq.image_path(reference) {
-            let meta = astrot_io::load(&path)?;
+        if seq.image_path(reference).is_some() {
+            let meta = seq.load_image(reference)?;
             if meta.channels() == 1 && meta.meta.bayer_pattern().is_some() {
                 // get_compiled_pattern: the pattern of the header adjusted to the row order
                 // (a bottom-up frame swaps the rows) and to the Bayer offsets
@@ -1251,8 +1242,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 }
             }
         }
-    } else if let Some(path) = seq.image_path(reference) {
-        let meta = astrot_io::load(&path)?;
+    } else if seq.image_path(reference).is_some() {
+        let meta = seq.load_image(reference)?;
         if meta.channels() == 1 && super::stars::is_cfa(&meta) {
             messages.push("Applying interpolation on a sequence opened as CFA is a bad idea.".into());
         }
@@ -1319,10 +1310,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                             per_frame.push(None);
                             continue;
                         }
-                        let p = seq
-                            .image_path(i)
-                            .ok_or_else(|| Error::param("seqapplyreg", format!("Could not load image# {}, aborting", i + 1)))?;
-                        let (fmeta, _, _) = astrot_fits::read_metadata(&p)
+                        let fmeta = seq
+                            .frame_metadata(i)
                             .map_err(|_| Error::param("seqapplyreg", format!("Could not load image# {}, aborting", i + 1)))?;
                         let Some(wcsname) = astrot_core::path_parse::path_parse(
                             Some(&fmeta),
@@ -1360,10 +1349,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 let mut per_frame: Vec<Option<DistoData>> = Vec::new();
                 let mut found = false;
                 for i in 0..n {
-                    let p = seq
-                        .image_path(i)
-                        .ok_or_else(|| Error::param("seqapplyreg", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-                    let (meta, _, _) = astrot_fits::read_metadata(&p)
+                    let meta = seq
+                        .frame_metadata(i)
                         .map_err(|_| Error::param("seqapplyreg", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
                     if meta.get_i64("A_ORDER").is_some() {
                         found = true;
@@ -1410,12 +1397,12 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
     });
     // DISTO_FILE_COMET: the reference date from the reference frame (applyreg.c:1290-1300)
     let comet_ref_date: Option<f64> = if distoparam.as_ref().is_some_and(|dp| dp.source == DistoSource::FileComet) {
-        match seq.image_path(reference).and_then(|p| astrot_fits::read_metadata(p).ok()) {
-            Some((meta, _, _)) => meta
+        match seq.frame_metadata(reference) {
+            Ok(meta) => meta
                 .get_str("DATE-OBS")
                 .and_then(|d| astrot_stack::dates::parse_fits_date(d.trim().trim_matches('\'')))
                 .map(|dt| astrot_stack::dates::julian(&dt) * 86400.0),
-            None => None,
+            Err(_) => None,
         }
     } else {
         None
@@ -1479,7 +1466,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         }
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqapplyreg", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let frm = read_frame(&path)?;
+        let frm = read_seq_frame(seq, i)?;
         let (w, h) = (frm.img.width(), frm.img.height());
         let file_of = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         astrot_core::live::reading_fits(&file_of(&path), frm.img.channels(), w, h, 32);
@@ -1513,7 +1500,11 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             .map_err(|err| Error::param("seqapplyreg", format!("Drizzle error on image {}: {err}", i + 1)))?;
             let (ow, oh) = (res.rx as usize, res.ry as usize);
             // Split the planar output into per-channel planes.
-            let chans: Vec<Vec<f32>> = crate::parx::collect_range(res.channels, |c| res.data[c * ow * oh..(c + 1) * ow * oh].to_vec());
+            // The kernels multiply the samples by the square of the scale: at 2x whatever is above
+            // 0.25 would be cut by the stacking. The frame gets the brightness it had back.
+            let gain = 1.0f32 / (sel.params.scale * sel.params.scale);
+            let chans: Vec<Vec<f32>> =
+                crate::parx::task_range(res.channels, |c| res.data[c * ow * oh..(c + 1) * ow * oh].iter().map(|v| v * gain).collect());
             let mut img = image_from_planes(&frm.img, &chans, ow, oh)?;
             if driz_cfa.is_some() {
                 // clear_Bayer_information: the output is debayered RGB.
@@ -1549,7 +1540,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                         }
                         // `force_float` is off in 16-bit mode: the words themselves are interpolated.
                         _ if force16 && frm.was_ushort => {
-                            let words: Vec<Vec<u16>> = crate::parx::map_collect(&frm.planes[..], |p| {
+                            let words: Vec<Vec<u16>> = crate::parx::tasks(&frm.planes[..], |p| {
                                 p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect()
                             });
                             transform_planes(&words, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp)

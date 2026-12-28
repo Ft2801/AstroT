@@ -91,6 +91,9 @@ fn parse_linear_fit(args: &[String]) -> Result<Value> {
         v["method"] = json!("line");
         return Ok(v);
     }
+    if words::opt(args, "out").is_some() {
+        return Err(Error::param("out", "-out= goes with a reference and a target file"));
+    }
     let rescale = match words::opt(args, "rescale").unwrap_or("clip").to_ascii_lowercase().as_str() {
         "clip" | "0" => 0,
         "normalize" | "1" => 1,
@@ -553,7 +556,8 @@ fn parse_fx(args: &[String]) -> Result<Value> {
     let mode = match mode.as_str() {
         "soft_light" | "softlight" | "soft light" => "soft_light",
         "lighten" => "lighten",
-        _ => "screen",
+        "screen" => "screen",
+        other => return Err(Error::param("blend_mode", format!("unknown {other} (screen|soft_light|lighten)"))),
     };
     let mono = !matches!(words::opt(args, "mono").map(str::to_ascii_lowercase).as_deref(), Some("no" | "false" | "0"));
     let map = p.as_object_mut().ok_or_else(|| Error::param("fx", "bad parameters"))?;

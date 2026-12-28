@@ -436,7 +436,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         let (body, mirror) = astrot_net::patiently(|| download_cone(cone, log)).ok()?;
         if let (Some(d), Some(p)) = (&dir, &path) {
             let _ = std::fs::create_dir_all(d);
-            let _ = std::fs::write(p, &body);
+            let _ = astrot_core::atomic::save(p, &body);
         }
         if let Some(mirror) = mirror {
             log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
@@ -891,7 +891,7 @@ fn search_around(
     };
     let centres = centres_around((cone.ra, cone.dec), search, field * 0.6);
     for batch in centres.chunks(16) {
-        let tried = crate::parx::map_collect(batch, |&centre| {
+        let tried = crate::parx::tasks(batch, |&centre| {
             let cat = near(centre, field);
             if cat.len() < AT_MATCH_STARTN_LINEAR { None } else { match_catalog(stars, &cat, centre, scale, 1) }
         });

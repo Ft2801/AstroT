@@ -29,7 +29,7 @@
 //! row, noise drawn in row order) is run on the frame turned over the same way, and turned back
 //! afterwards.
 
-use astrot_core::{Card, CardValue, Image};
+use astrot_core::{Card, CardValue, Image, Samples};
 use serde_json::{Value, json};
 
 /// The commands run on the frame top down (canonical names).
@@ -162,10 +162,11 @@ fn flip_mask(mask: &mut [f32], w: usize) {
     }
 }
 
-/// The commands of [`TOP_DOWN_VIEW`] that draw something with an up and a down (a signature, the
-/// spikes): they run turned over whenever the application shows the frame with its first row
-/// at the bottom, so what they draw stands upright on the screen.
-pub(crate) const DISPLAY_BOUND: &[&str] = &["signature_insert"];
+/// The commands of [`TOP_DOWN_VIEW`] that draw something with an up and a down (a signature) or
+/// name places of the picture (the corners of the focal plane, the shape of a star): they run
+/// turned over whenever the application shows the frame with its first row at the bottom, so
+/// what they draw stands upright on the screen and "top left" is the top left of the view.
+pub(crate) const DISPLAY_BOUND: &[&str] = &["focal_plane", "psf_viewer", "signature_insert"];
 
 /// Whether a command of [`TOP_DOWN_VIEW`] runs on the frame turned over: the drawing ones as the
 /// frame is shown, the others as the reference holds it ([`reference_flips`]).
@@ -190,7 +191,7 @@ pub(crate) fn reference_flips(img: &Image) -> bool {
 }
 
 /// Turns a frame held bottom up over, with its world coordinates and its mask.
-pub(crate) fn enter(img: &mut Image, mask: Option<&mut Vec<f32>>) -> View {
+pub(crate) fn enter(img: &mut Image, mask: Option<&mut Samples>) -> View {
     let h = img.height();
     let snapshot = img.meta.cards.clone();
     let mut changed = Vec::new();
@@ -211,7 +212,7 @@ pub(crate) fn enter(img: &mut Image, mask: Option<&mut Vec<f32>>) -> View {
 
 /// Turns the result back: the rows, and every card `enter` set and the command left as it was
 /// gets its value back; a card the command rewrote is turned like the others.
-pub(crate) fn leave(img: &mut Image, mask: Option<&mut Vec<f32>>, view: View) {
+pub(crate) fn leave(img: &mut Image, mask: Option<&mut Samples>, view: View) {
     let h = img.height();
     let snapshot = img.meta.cards.clone();
     for card in &mut img.meta.cards {
@@ -255,10 +256,10 @@ pub(crate) fn like_source(e: &crate::Engine, img: &Image) -> Image {
 pub(crate) fn save_like_source(e: &crate::Engine, name: &str, img: &Image) -> astrot_core::Result<()> {
     let options = astrot_io::SaveOptions::default();
     if !e.turned {
-        return astrot_io::save(e.resolve(name), img, &options);
+        return astrot_io::save_as_shown(e.resolve(name), img, &options);
     }
     let out = like_source(e, img);
-    astrot_io::save(e.resolve(name), &out, &options)
+    astrot_io::save_as_shown(e.resolve(name), &out, &options)
 }
 
 #[cfg(test)]
@@ -293,7 +294,7 @@ mod tests {
             img.meta.cards.push(Card::new(k, CardValue::Real(v), ""));
         }
         let before = img.clone();
-        let mut mask = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+        let mut mask = Samples::from((0..12u8).map(f32::from).collect::<Vec<_>>());
         let view = enter(&mut img, Some(&mut mask));
         assert_eq!(&img.data()[..3], &[9.0, 10.0, 11.0], "the bottom row of the store is the top of the picture");
         let get = |img: &Image, k: &str| img.meta.cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_f64());

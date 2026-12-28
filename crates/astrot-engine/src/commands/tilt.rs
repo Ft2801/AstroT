@@ -199,9 +199,7 @@ fn exec_seqtilt(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut frames = 0usize;
     let mut messages: Vec<String> = Vec::new();
     for i in (0..n).filter(|&i| i < seq.imgparam.len() && seq.imgparam[i].incl) {
-        let path =
-            seq.image_path(i).ok_or_else(|| Error::param("seqtilt", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load(&path)?;
+        let img = seq.load_image(i)?;
         let (found, found_messages) = find_stars(e, &img)?;
         messages.extend(found_messages);
         // the engine leaves a frame out of the mean when one of its regions holds no star.

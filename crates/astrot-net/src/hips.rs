@@ -256,7 +256,7 @@ impl Cache {
     pub fn put(&self, cutout: &Cutout, bytes: &[u8]) -> Result<PathBuf, String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("cannot create {}: {e}", self.dir.display()))?;
         let path = self.path(cutout);
-        std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        astrot_core::atomic::save_quick(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(path)
     }
 

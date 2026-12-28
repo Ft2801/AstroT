@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The histograms of the dialogs, counted finely and drawn one column per screen pixel.
 //!
@@ -35,7 +37,7 @@ const LUT_SAMPLES: usize = 4097;
 /// sample; samples outside the range land in the end bins and non-finite ones are left out.
 pub(crate) fn counts(image: &astrot_core::Image) -> Vec<Vec<f32>> {
     let scale = (BINS - 1) as f32;
-    crate::parx::map_collect(&image.planes().collect::<Vec<_>>()[..], |plane| {
+    crate::parx::tasks(&image.planes().collect::<Vec<_>>()[..], |plane| {
         crate::parx::histogram(plane, BINS, |v| v.is_finite().then(|| ((v.clamp(0.0, 1.0) * scale).round() as usize).min(BINS - 1)))
             .into_iter()
             .map(|c| c as f32)

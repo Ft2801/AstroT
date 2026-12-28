@@ -16,9 +16,9 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# This file is an original work of AstroT: no code of another suite is
-# incorporated in it.
+# This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
+
 """Join the per-job reports of a workflow run into the one summary the run publishes.
 
 Every job writes `ci-report/<job>.txt` with the result of each of its checks and, for the ones

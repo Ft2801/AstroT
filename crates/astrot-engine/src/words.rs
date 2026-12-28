@@ -202,6 +202,12 @@ pub fn uint(s: &str, name: &str) -> Result<u64> {
     s.trim().parse().map_err(|_| Error::param(name, format!("`{s}` is not a non-negative integer")))
 }
 
+/// Parse a level in ADU, a whole number. `unit`: the command takes levels from 0 to 1 too.
+pub fn adu(s: &str, name: &str, unit: bool) -> Result<u64> {
+    let hint = if unit { ", or 0 to 1 with -unit" } else { "" };
+    s.trim().parse().map_err(|_| Error::param(name, format!("`{s}` is not a level: whole numbers from 0 to 65535{hint}")))
+}
+
 /// Parse a boolean word as the engine and the dialogs spell it: `on`/`off`, `true`/`false`,
 /// `yes`/`no` or `1`/`0`, case-insensitive.
 pub fn boolean(s: &str, name: &str) -> Result<bool> {

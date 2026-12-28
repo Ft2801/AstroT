@@ -36,7 +36,7 @@ use serde_json::Value;
 use super::super::{de, ser};
 use super::np;
 use crate::registry::{CommandSpec, Origin};
-use crate::{Engine, Outcome, words};
+use crate::{Engine, Error, Outcome, words};
 
 /// `SENSOR_PROFILES` (database v2.2): the name of the profile and its luminance weights.
 pub const SENSOR_PROFILES: &[(&str, [f64; 3])] = &[
@@ -71,6 +71,17 @@ pub const SENSOR_PROFILES: &[(&str, [f64; 3])] = &[
 
 /// `DEFAULT_PROFILE`.
 pub const DEFAULT_PROFILE: &str = "Rec.709 (Recommended)";
+
+/// The name of a `-space=` or `-sensor=` option (`_` for a space), refused when none of `names`
+/// is it or starts with it.
+pub(crate) fn known_name<'a>(option: &str, v: &str, mut names: impl Iterator<Item = &'a str>) -> Result<String> {
+    let name = v.replace('_', " ");
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() || !names.any(|n| n.to_ascii_lowercase().starts_with(&low)) {
+        return Err(Error::param(option, format!("unknown name {v}")));
+    }
+    Ok(name)
+}
 
 /// The weights of a profile, by its full name or the start of it ("Rec.709", "Sony IMX571").
 pub fn profile_weights(name: &str) -> [f64; 3] {
@@ -148,8 +159,11 @@ pub(crate) fn parse_hms(args: &[String]) -> Result<Value> {
         } else if let Some(v) = a.strip_prefix("-conv=") {
             p.convergence_power = words::num(v, "conv")?;
         } else if let Some(v) = a.strip_prefix("-space=") {
-            p.working_space = v.replace('_', " ");
+            p.working_space = known_name("space", v, SENSOR_PROFILES.iter().map(|(n, _)| *n))?;
         } else if let Some(v) = a.strip_prefix("-mode=") {
+            if !matches!(v, "ready_to_use" | "scientific") {
+                return Err(Error::param("mode", format!("unknown {v} (ready_to_use|scientific)")));
+            }
             p.mode = v.into();
         } else if let Some(v) = a.strip_prefix("-target_bg=") {
             p.target_bg = words::num(v, "target_bg")?;

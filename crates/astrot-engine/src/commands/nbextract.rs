@@ -27,7 +27,7 @@
 //! - The mixing matrix (what each of the three channels sees of each line) is fitted on the stars
 //!   of the frame that have a Gaia XP spectrum (`_calibrate_mixing_matrix`, `fit_mixing_matrix`):
 //!   the spectrum integrated over the two passbands against the fluxes of an aperture. The spectra
-//!   are the ones of the Gaia Local Library.
+//!   are the ones of the Gaia Local Library, where the ones of the field are downloaded when missing.
 //! - The extraction (`_extract_channels`) takes the floor of every channel away, solves the system
 //!   pixel by pixel, brings the result and the raw channel of the line to the median of the
 //!   source, blends them by the weights Q and puts the floor back.
@@ -510,18 +510,28 @@ fn planes_top_down(img: &Image) -> Vec<Vec<f32>> {
         .collect()
 }
 
+/// The spectra of the field: the ones of the library, or downloaded when it holds too few. An
+/// image that is not plate solved has none, and the calibration says so.
+fn field_spectra(e: &Engine, img: &Image) -> Result<Vec<astrot_ops::spcc_gaia::XpStar>> {
+    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else { return Ok(Vec::new()) };
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    let inside = |s: &&astrot_ops::spcc_gaia::XpStar| {
+        wcs.world_to_pixel(s.ra, s.dec).is_some_and(|[x, y]| (1.0..=w).contains(&x) && (1.0..=h).contains(&y))
+    };
+    let table = super::spectral::load_xp_table();
+    if table.iter().filter(inside).count() >= 6 {
+        return Ok(table);
+    }
+    super::gaia_library::download_field_spectra(e, img)?;
+    Ok(super::spectral::load_xp_table())
+}
+
 /// `_calibrate_mixing_matrix`: the stars of the frame with an XP spectrum, their photometry and
 /// the matrix. The error tells why there is none.
-fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
+fn calibrate(img: &Image, p: &NbParams, l: &Lines, table: &[astrot_ops::spcc_gaia::XpStar]) -> Result<Calibration> {
     let fail = |m: String| Error::param("nbextract", m);
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
         .ok_or_else(|| fail("the mixing matrix is fitted on the stars of the image: it must be plate solved".into()))?;
-    let table = super::spectral::load_xp_table();
-    if table.is_empty() {
-        return Err(fail(
-            "no Gaia XP spectra on this computer: download the field with Gaia Local Library, \"Download the XP spectra\" on".into(),
-        ));
-    }
     let (w, h) = (img.width(), img.height());
     let bottom_up = !img.meta.display_top_down;
     // `_make_working_base_for_sep` and the mask of the borders
@@ -544,7 +554,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     let noise = sep::Noise::StdDev(f64::from(bkg.globalrms));
     let sources = sep::extract(&sub, w, h, p.sigma as f32, noise, &sep::ExtractOptions::default())
         .map_err(|err| fail(format!("the detection of the stars failed: {err:?}")))?;
-    let radii: Vec<f64> = crate::parx::map_collect(&sources[..], |s| {
+    let radii: Vec<f64> = crate::parx::tasks(&sources[..], |s| {
         sep::flux_radius(&gray, w, h, s.x, s.y, f64::from(2.0f32 * s.a), 0.5, Some(f64::from(s.flux)), 5).0
     });
     let sources: Vec<sep::Source> = sources.into_iter().zip(&radii).filter(|(_, r)| **r > 0.2 && **r <= 10.0).map(|(s, _)| s).collect();
@@ -555,7 +565,12 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     let mut candidates: Vec<(usize, &astrot_ops::spcc_gaia::XpStar)> = Vec::new();
     let mut in_field = 0usize;
     let mut places: Vec<[f64; 2]> = Vec::new();
-    for star in &table {
+    // two regions of the library that overlap hold the same star twice
+    let mut known = std::collections::HashSet::new();
+    for star in table {
+        if !known.insert((star.ra.to_bits(), star.dec.to_bits())) {
+            continue;
+        }
         let Some([px, py]) = wcs.world_to_pixel(star.ra, star.dec) else { continue };
         // FITS pixels count from one, the detections from zero
         let (px, py) = (px - 1.0, if bottom_up { h as f64 - py } else { py - 1.0 });
@@ -577,7 +592,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
         }
     }
     if in_field == 0 {
-        return Err(fail("no Gaia XP spectrum in the field: download it with Gaia Local Library, \"Download the XP spectra\" on".into()));
+        return Err(fail("there is no Gaia XP spectrum in the field of the image".into()));
     }
     if !p.nocheck {
         let seen: Vec<[f64; 2]> = sources.iter().map(|s| [s.x, s.y]).collect();
@@ -591,7 +606,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     candidates.sort_by(|a, b| sources[b.0].flux.total_cmp(&sources[a.0].flux));
     candidates.truncate(p.maxstars.round() as usize);
     let wl: Vec<f64> = (0..343).map(|i| 336.0 + 2.0 * f64::from(i)).collect();
-    let records: Vec<Record> = crate::parx::map_collect(&candidates[..], |(j, star)| {
+    let records: Vec<Record> = crate::parx::tasks(&candidates[..], |(j, star)| {
         let s = &sources[*j];
         let r = (2.0 * f64::from(s.a)).clamp(2.0, 10.0);
         // an aperture over the border is left out
@@ -776,7 +791,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut lines_out: Option<[Vec<f32>; 2]> = None;
     let mut cards: Vec<(&str, CardValue, &str)> = Vec::new();
     let given = !p.matrix.trim().is_empty();
-    let calibrated = if given { None } else { Some(calibrate(img, &p, &l)) };
+    let calibrated = if given { None } else { Some(field_spectra(e, img).and_then(|table| calibrate(img, &p, &l, &table))) };
     let matrix = match calibrated {
         None => Some(read_matrix(&p.matrix)?),
         Some(Ok(c)) => {

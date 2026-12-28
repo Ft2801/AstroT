@@ -850,7 +850,7 @@ fn frame_bayer_pattern(seq: &Sequence, ser: Option<&SerSource>, i: usize) -> Opt
             let r = astrot_io::ser::SerReader::open(&path).ok()?;
             r.header().color.bayer_pattern().map(|p| flipped(p, r.header().height))
         }
-        _ => seq.load_image(i).ok()?.meta.get_str("BAYERPAT").map(str::to_string),
+        _ => super::cfa::validated_bayer(&seq.load_image(i).ok()?).map(|b| b.name().to_string()),
     }
 }
 
@@ -1164,8 +1164,11 @@ fn publish_quality(seq: &mut Sequence, run: &MppRun) -> Result<()> {
 
 /// The memory the multipoint stages may hold: four fifths of the physical memory of the machine
 /// (the `mem_ratio` rule of the reference), or 6 GiB when the system does not say how much it has.
+/// When the other programs already use a good part of it, what is left, but not under half of the
+/// machine: the frames kept in memory are only faster than the ones read again from the disk.
 fn mem_budget() -> u64 {
-    astrot_core::host::total_memory_bytes().map_or(6 * 1024 * 1024 * 1024, |total| total.saturating_mul(4) / 5)
+    let free = astrot_core::host::available_memory_bytes().unwrap_or(u64::MAX);
+    astrot_core::host::total_memory_bytes().map_or(6 << 30, |total| (free / 10 * 9).max(total / 2).min(total / 5 * 4))
 }
 
 /// What the analysis stage needs to know about the sequence it reads: a CFA frame carries one
@@ -1376,7 +1379,7 @@ fn seed_from_regdata(seq: &Sequence) -> Vec<f64> {
 }
 
 fn max_threads(e: &Engine) -> usize {
-    e.threads.or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get)).unwrap_or(1)
+    e.max_threads()
 }
 
 fn ensure_fit_ext(e: &Engine, path: &str) -> String {
@@ -1551,10 +1554,61 @@ fn render_ap_map(run: &MppRun, roi: Option<(usize, usize, usize, usize)>) -> Res
     astrot_core::Image::from_planar(w, h, 3, data).map_err(|err| Error::param("mpp", format!("invalid AP map: {err}")))
 }
 
-fn save_stacked(e: &Engine, path: &str, out: &StackOutput) -> Result<usize> {
+/// The header of a stack: what the capture says of itself. The derotation reads the time of the
+/// middle of the film in it.
+fn capture_meta(seq: &Sequence, ser: Option<&SerSource>) -> astrot_core::Metadata {
+    use astrot_core::CardValue;
+    let used: Vec<usize> = (0..seq.imgparam.len()).filter(|&i| seq.imgparam[i].incl).collect();
+    let (Some(&first), Some(&last)) = (used.first(), used.last()) else { return Default::default() };
+    let mut meta = astrot_core::Metadata::default();
+    if let Some(s) = ser {
+        for (key, value, comment) in [
+            ("INSTRUME", &s.header.instrument, "Camera"),
+            ("TELESCOP", &s.header.telescope, "Telescope"),
+            ("OBSERVER", &s.header.observer, "Observer"),
+        ] {
+            let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+            if !value.is_empty() {
+                meta.set(key, CardValue::Str(value.to_string()), comment);
+            }
+        }
+        let time = |i: usize| s.header.timestamps.get(i).copied().filter(|t| *t > 0);
+        if let (Some(a), Some(b)) = (time(first), time(last)) {
+            for (key, at, comment) in [
+                ("DATE-OBS", a.min(b), "UTC of the first frame"),
+                ("DATE-AVG", a.min(b) + a.abs_diff(b) / 2, "UTC of the middle of the capture"),
+                ("DATE-END", a.max(b), "UTC of the last frame"),
+            ] {
+                if let Some(date) = astrot_io::ser::ser_timestamp_to_fits_date(at) {
+                    meta.set(key, CardValue::Str(date), comment);
+                }
+            }
+        }
+        meta.set("ROWORDER", CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
+    } else {
+        let read = |i: usize| seq.frame_metadata(i).ok();
+        let ticks = |m: &astrot_core::Metadata| m.get_str("DATE-OBS").and_then(astrot_io::ser::date_obs_to_ser_timestamp);
+        let Some(m) = read(first) else { return meta };
+        let end = read(last).as_ref().and_then(ticks);
+        let start = ticks(&m);
+        meta.cards = m.cards;
+        for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF", "DATAMAX", "DATAMIN", "DATE-AVG", "DATE-END"] {
+            meta.remove(key);
+        }
+        if let (Some(a), Some(b)) = (start, end)
+            && let Some(date) = astrot_io::ser::ser_timestamp_to_fits_date(a.min(b) + a.abs_diff(b) / 2)
+        {
+            meta.set("DATE-AVG", CardValue::Str(date), "UTC of the middle of the capture");
+        }
+    }
+    meta
+}
+
+fn save_stacked(e: &Engine, path: &str, out: &StackOutput, meta: &astrot_core::Metadata) -> Result<usize> {
     let data: Vec<f32> = crate::parx::map_collect(&out.data_u16[..], |&v| f32::from(v) * (1.0 / 65535.0));
-    let img = astrot_core::Image::from_interleaved(out.width, out.height, out.channels, &data)
+    let mut img = astrot_core::Image::from_interleaved(out.width, out.height, out.channels, &data)
         .map_err(|err| Error::param("mpp", format!("invalid stacked image: {err}")))?;
+    img.meta = meta.clone();
     let fmt = if out.output_32bit { astrot_core::SampleFormat::F32 } else { astrot_core::SampleFormat::U16 };
     let p = e.cwd.join(path);
     if let Some(dir) = p.parent() {
@@ -1562,10 +1616,6 @@ fn save_stacked(e: &Engine, path: &str, out: &StackOutput) -> Result<usize> {
     }
     astrot_fits::write_image(&p, &img, fmt)?;
     Ok(img.width())
-}
-
-fn channels_of(out: &StackOutput) -> usize {
-    out.channels
 }
 
 // ---------------------------------------------------------------------------
@@ -1578,7 +1628,7 @@ fn same_size(seq: &Sequence) -> Result<()> {
         seq.imgparam[i].incl && astrot_seq::frames::Frame::open_sequence(seq, i).is_ok_and(|f| (f.width(), f.height()) != (seq.rx, seq.ry))
     };
     let frames = if seq.seq_type == SeqType::Regular { seq.imgparam.len() } else { 0 };
-    if seq.is_variable || crate::parx::collect_range(frames, differs).contains(&true) {
+    if seq.is_variable || crate::parx::task_range(frames, differs).contains(&true) {
         return Err(Error::param("sequencename", "Images must have same dimensions."));
     }
     Ok(())
@@ -1670,12 +1720,13 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
         t0.elapsed().as_secs_f64()
     ));
     let derot = p.derot_geometry(&run, cfg.output_scale)?;
+    let meta = capture_meta(&seq, ser.as_ref());
     let base = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_stacked", seq.name)));
     let mut outputs = Vec::new();
     if shares.is_empty() {
         let out = run_stage_c(&seq, ser.as_ref(), &mut run, None, derot, max_threads(e), (REGISTER_END, 1.0), &mut messages)?;
         messages.push(format!("{label}: Stage C done - {}x{} stack ({} frames)", out.width, out.height, run.stack_size));
-        save_stacked(e, &base, &out)?;
+        save_stacked(e, &base, &out, &meta)?;
         messages.push(format!("{label}: stacked image saved to {base} ({}x{})", out.width, out.height));
         if out.output_32bit {
             messages.push("Stacking result will be stored as a 32-bit image".into());
@@ -1687,7 +1738,7 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
         let outs = run_stage_c_multi(&seq, ser.as_ref(), &mut run, &step_cfgs, max_threads(e), &mut messages)?;
         for (&keep, (size, out)) in shares.iter().zip(outs) {
             let out_path = share_path(&base, keep);
-            save_stacked(e, &out_path, &out)?;
+            save_stacked(e, &out_path, &out, &meta)?;
             messages.push(format!(
                 "{label}: {keep}% - {size} frames stacked ({}x{}, {:.2} s)",
                 out.width,
@@ -1714,7 +1765,7 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
             }
             let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot, max_threads(e), (at(k), at(k + 1)), &mut messages)?;
             let out_path = if shares.len() > 1 { share_path(&base, keep) } else { base.clone() };
-            save_stacked(e, &out_path, &out)?;
+            save_stacked(e, &out_path, &out, &meta)?;
             messages.push(format!(
                 "{label}: {keep}% - {} frames stacked ({}x{}, {:.2} s)",
                 run.stack_size,
@@ -1767,7 +1818,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let sidecar_path = e.cwd.join(format!("{}.mpp", seq.name));
     let bytes = sidecar::serialize(&run)
         .map_err(|err| Error::param("register_mpp", format!("sidecar write to {} failed: {err}", sidecar_path.display())))?;
-    std::fs::write(&sidecar_path, bytes).map_err(|err| Error::io(&sidecar_path, err))?;
+    astrot_core::atomic::save(&sidecar_path, bytes).map_err(|err| Error::io(&sidecar_path, err))?;
     messages.push(format!("register_mpp: sidecar written to {}", sidecar_path.display()));
     Ok(Outcome { messages, data: None })
 }
@@ -1797,14 +1848,14 @@ fn exec_stack_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if cfg.output_scale > 1.001 { " (upscaled)" } else { "" }
     ));
     let derot = p.derot_geometry(&run, cfg.output_scale)?;
+    let meta = capture_meta(&seq, ser.as_ref());
     let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&cfg), derot, max_threads(e), (0.0, 1.0), &mut messages)?;
     let out_path = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_mpp_stacked.fit", seq.name)));
-    save_stacked(e, &out_path, &out)?;
+    save_stacked(e, &out_path, &out, &meta)?;
     messages.push(format!("stack_mpp: stacked image saved to {out_path} ({}x{})", out.width, out.height));
     if out.output_32bit {
         messages.push("Stacking result will be stored as a 32-bit image".into());
     }
-    let _ = channels_of(&out);
     Ok(Outcome { messages, data: None })
 }
 

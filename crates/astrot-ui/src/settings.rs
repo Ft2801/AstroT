@@ -394,6 +394,7 @@ impl AppSettings {
     /// Apply the settings of the engine (`setcpu`, `setext`, save format) to a live engine.
     pub(crate) fn apply_to_engine(&self, engine: &mut astrot_engine::Engine) {
         engine.threads = if self.threads == 0 { None } else { Some(self.threads) };
+        astrot_core::host::limit_cores(engine.threads);
         if !self.fits_ext.trim().is_empty() {
             engine.fits_ext = self.fits_ext.trim().to_string();
         }

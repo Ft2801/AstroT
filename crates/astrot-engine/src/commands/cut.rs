@@ -668,11 +668,16 @@ fn exec_seqprofile(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for i in (0..n).filter(|&i| i < seq.imgparam.len() && seq.imgparam[i].incl) {
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqprofile", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load(&path)?;
+        let img = seq.load_image(i)?;
         let profile = Profile { title: title(&cut, Some((i, selnum))), ..profile_of(&img, &cut)? };
         let mut entry = json!({ "image": i, "profile": &profile });
         if cut.savedat {
-            let name = dat_name(&cut, &frame_name(&path));
+            // the frames kept in one file are told apart by their number
+            let stem = match seq.seq_type {
+                astrot_seq::SeqType::Regular => frame_name(&path),
+                _ => format!("{}_{:05}", frame_name(&path), i + 1),
+            };
+            let name = dat_name(&cut, &stem);
             let dest = e.cwd.join(&name);
             astrot_core::textfile::write(&dest, &profile.dat()).map_err(|err| Error::io(&dest, err))?;
             files.push(name.clone());

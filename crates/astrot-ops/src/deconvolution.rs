@@ -1225,21 +1225,9 @@ fn driver(
     Ok((output, halted))
 }
 
-/// The stages of the solvers on one slice, for the comparison with the reference's own
-/// functions: `edgetaper(x, x, K, 3)` (`stage == 0`) or that and `wiener_deconvolve` (`1`).
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn stage_check(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, sigma: f32, stage: u32, threads: usize) {
-    let _session = fftwf::Session::begin(threads);
-    edgetaper(x, w, h, k, ks, 3);
-    if stage >= 1 {
-        wiener_tile(x, w, h, k, ks, sigma);
-    }
-}
-
 /// The threads of the reference's FFTW plans and of its maps (`com.max_thread`).
 fn default_threads() -> usize {
-    std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1)
+    astrot_core::host::cores()
 }
 
 /// the engine `wiener`: the Fourier-domain Wiener filter of one float plane with an explicit PSF.

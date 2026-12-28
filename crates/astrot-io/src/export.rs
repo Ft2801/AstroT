@@ -161,7 +161,13 @@ pub fn jpeg_bytes(img: &Image, quality: u8, reverse_rows: bool) -> Result<Vec<u8
         }
     });
     // libjpeg-turbo's defaults (the encoder of the engine), coefficient for coefficient.
-    Ok(crate::jpeg_turbo::encode(&buf, w, h, c, quality))
+    let jpeg = crate::jpeg_turbo::encode(&buf, w, h, c, quality);
+    // the profile of the frame, when it is one of a picture with these channels
+    let space: &[u8] = if c == 1 { b"GRAY" } else { b"RGB " };
+    Ok(match img.meta.icc_profile.as_deref().filter(|p| p.len() >= 128 && p.get(16..20) == Some(space)) {
+        Some(profile) => crate::jpeg::with_icc(jpeg, profile),
+        None => jpeg,
+    })
 }
 
 /// WebP bytes (8-bit RGB or grey): the lossy encoder at the given quality, or the lossless one.
@@ -202,27 +208,57 @@ pub fn webp_bytes(img: &Image, quality: f32, lossless: bool, reverse_rows: bool)
     Ok(memory.to_vec())
 }
 
+/// A WebP of [`webp_bytes`] with a colour profile: the extended form of the file, whose first
+/// chunk tells the size of the picture and the profile that follows.
+pub fn webp_with_profile(webp: &[u8], width: usize, height: usize, profile: &[u8]) -> Vec<u8> {
+    let Some(picture) = webp.get(12..).filter(|p| p.starts_with(b"VP8 ") || p.starts_with(b"VP8L")) else { return webp.to_vec() };
+    let mut out = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.extend_from_slice(&[0x20, 0, 0, 0]);
+    for side in [width, height] {
+        out.extend_from_slice(&(side.saturating_sub(1) as u32).to_le_bytes()[..3]);
+    }
+    out.extend_from_slice(b"ICCP");
+    out.extend_from_slice(&(profile.len() as u32).to_le_bytes());
+    out.extend_from_slice(profile);
+    if profile.len() % 2 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(picture);
+    let size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
 /// JPEG XL bytes (8-bit): the lossy encoder at the given quality with the given effort, or the
 /// lossless one. The rows are written from the top of the display, as the other exports are.
-pub fn jxl_bytes(img: &Image, quality: f64, effort: u8, lossless: bool, reverse_rows: bool) -> Result<Vec<u8>> {
+pub fn jxl_bytes(img: &Image, quality: f64, effort: u8, lossless: bool, eight_bit: bool, reverse_rows: bool) -> Result<Vec<u8>> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if c != 1 && c != 3 {
         return Err(Error::unsupported("savejxl", "only 1 or 3 channels"));
     }
     let d = img.data();
     let np = w * h;
-    let mut buf = vec![0u8; np * c];
-    crate::parx::chunks_exact_mut_enum(&mut buf, w * c, |out_y, row| {
+    let bytes_of = if eight_bit { 1 } else { 2 };
+    let mut buf = vec![0u8; np * c * bytes_of];
+    crate::parx::chunks_exact_mut_enum(&mut buf, w * c * bytes_of, |out_y, row| {
         let y = src_row(h, reverse_rows, out_y);
         let row_base = y * w;
-        for x in 0..w {
-            let at = row_base + x;
-            for ch in 0..c {
-                row[x * c + ch] = float_to_uchar_range(d[ch * np + at]);
+        for (i, out) in row.chunks_exact_mut(bytes_of).enumerate() {
+            let v = d[(i % c) * np + row_base + i / c];
+            if eight_bit {
+                out[0] = float_to_uchar_range(v);
+            } else {
+                out.copy_from_slice(&((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_ne_bytes());
             }
         }
     });
-    let layout = if c == 1 { jxl_encoder::PixelLayout::Gray8 } else { jxl_encoder::PixelLayout::Rgb8 };
+    let layout = match (c, eight_bit) {
+        (1, true) => jxl_encoder::PixelLayout::Gray8,
+        (1, false) => jxl_encoder::PixelLayout::Gray16,
+        (_, true) => jxl_encoder::PixelLayout::Rgb8,
+        (_, false) => jxl_encoder::PixelLayout::Rgb16,
+    };
     let distance = jxl_encoder::quality_to_distance(quality.clamp(0.0, 100.0) as f32);
     // The highest quality is a distance of zero, which is the lossless form of the format.
     let bytes = if lossless || distance <= 0.0 {
@@ -253,7 +289,7 @@ mod tests {
         let img = Image::from_planar(w, h, 3, data).unwrap();
         // Lossless: the codestream starts with the JPEG XL signature and a decoder gives the
         // samples back unchanged.
-        let bytes = jxl_bytes(&img, 90.0, 3, true, false).unwrap();
+        let bytes = jxl_bytes(&img, 90.0, 3, true, true, false).unwrap();
         assert_eq!(&bytes[..2], &[0xFF, 0x0A], "the JPEG XL codestream signature");
         let parsed = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&bytes[..])).unwrap();
         let render = parsed.render_frame(0).unwrap();
@@ -271,7 +307,7 @@ mod tests {
         }
         assert!(worst < 1e-3, "lossless difference {worst}");
         // Lossy: the picture is smaller and still decodes at the same size.
-        let lossy = jxl_bytes(&img, 60.0, 3, false, false).unwrap();
+        let lossy = jxl_bytes(&img, 60.0, 3, false, true, false).unwrap();
         assert_eq!(&lossy[..2], &[0xFF, 0x0A]);
         assert!(lossy.len() < bytes.len(), "{} vs {}", lossy.len(), bytes.len());
         let parsed = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&lossy[..])).unwrap();
@@ -284,12 +320,12 @@ mod tests {
         let img = Image::from_planar(48, 40, 3, data).unwrap();
         for quality in [0.0, 1.0, 50.0, 90.0, 94.0, 97.0, 99.0, 99.5, 99.9, 99.99, 99.9999, 100.0] {
             for effort in [1, 7] {
-                let bytes = jxl_bytes(&img, quality, effort, false, false).unwrap();
+                let bytes = jxl_bytes(&img, quality, effort, false, true, false).unwrap();
                 let read = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&bytes[..])).unwrap();
                 assert!(read.render_frame(0).is_ok(), "quality {quality}, effort {effort}");
             }
         }
-        assert_eq!(jxl_bytes(&img, 100.0, 7, false, false).unwrap(), jxl_bytes(&img, 100.0, 7, true, false).unwrap());
+        assert_eq!(jxl_bytes(&img, 100.0, 7, false, true, false).unwrap(), jxl_bytes(&img, 100.0, 7, true, true, false).unwrap());
     }
 
     #[test]
@@ -303,7 +339,7 @@ mod tests {
         let data: Vec<f32> = (0..w * h * 3).map(|_| noise()).collect();
         let img = Image::from_planar(w, h, 3, data.clone()).unwrap();
         for effort in [1, 3, 7, 9] {
-            let bytes = jxl_bytes(&img, 100.0, effort, true, false).unwrap();
+            let bytes = jxl_bytes(&img, 100.0, effort, true, true, false).unwrap();
             let read = jxl_oxide::JxlImage::read_with_defaults(std::io::Cursor::new(&bytes[..])).unwrap();
             let frame = read.render_frame(0).unwrap_or_else(|e| panic!("effort {effort}: {e}")).image_all_channels();
             let same = frame.buf().iter().enumerate().all(|(i, v)| (v - data[i % 3 * w * h + i / 3]).abs() < 1e-3);

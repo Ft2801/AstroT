@@ -15,8 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is an original work of AstroT: no code of another suite is
-// incorporated in it.
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The sentences of the guide that the catalogue of the reference does not hold.
@@ -37,6 +36,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Resumen de la adquisición:** al terminar el apilado, un texto para copiar con las tomas, la integración total por filtro y por noche, la ganancia y la temperatura del sensor",
         "**Résumé de l'acquisition :** à la fin de l'empilement, un texte à copier avec les images, l'intégration totale par filtre et par nuit, le gain et la température du capteur",
         "**Aufnahmeübersicht:** am Ende des Stackings ein Text zum Kopieren mit den Bildern, der Gesamtbelichtung nach Filter und Nacht, dem Gain und der Sensortemperatur",
+    ),
+    (
+        "**Add Night:** the folder of a night, with the folders lights, darks, flats and bias inside, or a folder that holds all the nights; single frames or masters. The folders can also be dragged on the window, several at once",
+        "**Aggiungi notte:** la cartella di una notte, con dentro le cartelle lights, darks, flats e bias, o una cartella che contiene tutte le notti; fotogrammi singoli o master. Le cartelle si possono anche trascinare sulla finestra, più di una insieme",
+        "**Añadir noche:** la carpeta de una noche, con las carpetas lights, darks, flats y bias dentro, o una carpeta que contiene todas las noches; tomas sueltas o másters. Las carpetas también se pueden arrastrar a la ventana, varias a la vez",
+        "**Ajouter une nuit :** le dossier d'une nuit, avec les dossiers lights, darks, flats et bias à l'intérieur, ou un dossier qui contient toutes les nuits ; images seules ou masters. Les dossiers peuvent aussi être déposés sur la fenêtre, plusieurs à la fois",
+        "**Nacht hinzufügen:** der Ordner einer Nacht mit den Ordnern lights, darks, flats und bias darin oder ein Ordner mit allen Nächten; Einzelbilder oder Master. Die Ordner lassen sich auch auf das Fenster ziehen, mehrere auf einmal",
     ),
     (
         "**Add Sequence:** stacks the registered frames of other nights together with the ones of the folder, in one run; the Acquisition Summary counts them all",
@@ -81,6 +87,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Maske anwenden:** Lädt eine vorhandene Maske und wendet sie an",
     ),
     (
+        "**Apply to a Folder...:** opens Batch Processing with the steps applied, to run them on every image of a folder",
+        "**Applica a una cartella...:** apre Elaborazione in serie con i passi applicati, per eseguirli su ogni immagine di una cartella",
+        "**Aplicar a una carpeta...:** abre Procesamiento por lotes con los pasos aplicados, para ejecutarlos en cada imagen de una carpeta",
+        "**Appliquer à un dossier... :** ouvre Traitement par lots avec les étapes appliquées, pour les exécuter sur chaque image d'un dossier",
+        "**Auf Ordner anwenden...:** öffnet die Stapelverarbeitung mit den angewendeten Schritten, um sie auf jedem Bild eines Ordners auszuführen",
+    ),
+    (
         "**ArcSinh:** Non-linear stretch preserving star colors",
         "**ArcSinh:** stretch non lineare che preserva i colori delle stelle",
         "**ArcSinh:** stretch no lineal que conserva los colores de las estrellas",
@@ -102,11 +115,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Auto Stretch:** Automatisches Histogramm-Stretching für beste Sichtbarkeit",
     ),
     (
+        "**AutoStretch of each image:** gives A and B a stretch of their own, to compare an image before and after a stretch.",
+        "**AutoStretch di ogni immagine:** dà ad A e B uno stretch proprio, per confrontare un'immagine prima e dopo uno stretch.",
+        "**AutoStretch de cada imagen:** da a A y B un stretch propio, para comparar una imagen antes y después de un stretch.",
+        "**AutoStretch de chaque image :** donne à A et B leur propre stretch, pour comparer une image avant et après un stretch.",
+        "**AutoStretch für jedes Bild:** gibt A und B einen eigenen Stretch, um ein Bild vor und nach einem Stretch zu vergleichen.",
+    ),
+    (
         "**AutoStretch Target:** Quick target-median presets for display stretch behavior",
         "**Obiettivo AutoStretch:** valori rapidi della mediana obiettivo per lo stretch di visualizzazione",
         "**Objetivo de AutoStretch:** valores rápidos de la mediana objetivo para el stretch de visualización",
         "**Cible AutoStretch :** valeurs rapides de la médiane cible pour le stretch d'affichage",
         "**AutoStretch-Ziel:** Schnelle Vorgaben für den Zielmedian des Anzeige-Stretchings",
+    ),
+    (
+        "**AutoStretch:** for an image still linear, which would come out dark.",
+        "**AutoStretch:** per un'immagine ancora lineare, che risulterebbe scura.",
+        "**AutoStretch:** para una imagen aún lineal, que saldría oscura.",
+        "**AutoStretch :** pour une image encore linéaire, qui serait sombre.",
+        "**AutoStretch:** für ein noch lineares Bild, das sonst dunkel wäre.",
     ),
     (
         "**Average:** Simple mean of all pixels. Fast but sensitive to outliers (cosmic rays, hot pixels).",
@@ -156,6 +183,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Aplicar visualización:** aplica de forma permanente a los datos la transformación de visualización actual, con precisión completa cuando el ajuste de 24 bits está activo",
         "**Appliquer l'affichage :** applique définitivement aux données la transformation d'affichage courante, en pleine précision quand le réglage 24 bits est actif",
         "**Anzeige einbrennen:** Wendet die aktuelle Anzeigetransformation dauerhaft auf die Bilddaten an, in voller Genauigkeit, wenn die 24-Bit-Einstellung aktiv ist",
+    ),
+    (
+        "**Buttons of a step:** a click on a step in the list brings the image to it, and the buttons above the list act on it. Change the Settings opens its tool with the settings it had, on the image as it was before that step; Apply asks whether the steps after it are repeated with their settings, go with the change on a new image while this one keeps its history, or are removed. Remove this Step takes it out, and New Image from this State makes a copy",
+        "**Pulsanti di un passo:** un clic su un passo dell'elenco porta l'immagine a quel punto, e i pulsanti sopra l'elenco agiscono su di esso. Cambia le impostazioni apre il suo strumento con i valori che aveva, sull'immagine com'era prima di quel passo; Applica chiede se ripetere i passi successivi con le loro impostazioni, portarli con la modifica in una nuova immagine mentre questa tiene la sua cronologia, o eliminarli. Togli questo passo lo elimina, e Nuova immagine da questo stato ne fa una copia",
+        "**Botones de un paso:** un clic en un paso de la lista lleva la imagen a ese punto, y los botones encima de la lista actúan sobre él. Cambiar los ajustes abre su herramienta con los valores que tenía, sobre la imagen como era antes de ese paso; Aplicar pregunta si repetir los pasos siguientes con sus ajustes, llevarlos con el cambio a una imagen nueva mientras esta conserva su historial, o quitarlos. Quitar este paso lo elimina, e Imagen nueva desde este estado hace una copia",
+        "**Boutons d'une étape :** un clic sur une étape de la liste amène l'image à ce point, et les boutons au-dessus de la liste agissent sur elle. Modifier les réglages ouvre son outil avec les valeurs d'alors, sur l'image telle qu'elle était avant cette étape ; Appliquer demande s'il faut répéter les étapes suivantes avec leurs réglages, les placer avec la modification sur une nouvelle image tandis que celle-ci garde son historique, ou les supprimer. Supprimer cette étape la retire, et Nouvelle image à partir de cet état en fait une copie",
+        "**Schaltflächen eines Schritts:** ein Klick auf einen Schritt der Liste bringt das Bild dorthin, und die Schaltflächen über der Liste gelten für ihn. Einstellungen ändern öffnet sein Werkzeug mit den damaligen Werten auf dem Bild vor diesem Schritt; Anwenden fragt, ob die folgenden Schritte mit ihren Einstellungen wiederholt werden, mit der Änderung in ein neues Bild kommen, während dieses seinen Verlauf behält, oder entfernt werden. Diesen Schritt entfernen nimmt ihn heraus, und Neues Bild aus diesem Zustand macht eine Kopie",
     ),
     (
         "**Calibrate the color:** use SPCC or PCC for a color based on the real spectra of the stars, then remove any residual green with SCNR.",
@@ -228,6 +262,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Bilder vergleichen:** zeigt zwei geöffnete Bilder auf derselben Fläche mit demselben Zoom und demselben Stretch: eine Linie zum Ziehen zwischen ihnen, nebeneinander oder ihre Differenz.",
     ),
     (
+        "**Compare...:** shows the image before its last step beside the image of now; with an earlier step chosen in the list, that state beside the last one",
+        "**Confronta...:** mostra l'immagine prima dell'ultimo passo accanto a quella di adesso; con un passo precedente scelto nell'elenco, quello stato accanto all'ultimo",
+        "**Comparar...:** muestra la imagen antes del último paso junto a la de ahora; con un paso anterior elegido en la lista, ese estado junto al último",
+        "**Comparer... :** montre l'image avant sa dernière étape à côté de celle de maintenant ; avec une étape précédente choisie dans la liste, cet état à côté du dernier",
+        "**Vergleichen...:** zeigt das Bild vor dem letzten Schritt neben dem jetzigen; ist in der Liste ein früherer Schritt gewählt, diesen Stand neben dem letzten",
+    ),
+    (
         "**Compression:** Controls dynamic range compression strength",
         "**Compressione:** controlla la forza della compressione della gamma dinamica",
         "**Compresión:** controla la fuerza de la compresión del rango dinámico",
@@ -242,11 +283,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Content-Aware:** füllt die Scheibe mit dem am besten passenden Ausschnitt der Umgebung, nahtlos überblendet (langsamer, aber beste Qualität)",
     ),
     (
-        "**Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Conversion).",
-        "**Conversione:** trasforma light, dark, flat e bias in sequenze (Stacking, Conversione).",
-        "**Conversión:** convierte lights, darks, flats y bias en secuencias (Apilado, Conversión).",
-        "**Conversion :** transformez les lights, darks, flats et bias en séquences (Empilement, Conversion).",
-        "**Konvertierung:** Wandeln Sie Lights, Darks, Flats und Bias in Sequenzen um (Stacking, Konvertierung).",
+        "**Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Convert Images to Sequence).",
+        "**Conversione:** trasforma light, dark, flat e bias in sequenze (Stacking, Converti le immagini in sequenza).",
+        "**Conversión:** convierte lights, darks, flats y bias en secuencias (Apilado, Convertir imágenes en secuencia).",
+        "**Conversion :** transformez les lights, darks, flats et bias en séquences (Empilement, Convertir les images en séquence).",
+        "**Konvertierung:** Wandeln Sie Lights, Darks, Flats und Bias in Sequenzen um (Stacking, Bilder in eine Sequenz umwandeln).",
     ),
     (
         "**Create Mask:** Generate masks using Binary, Range Selection, Lightness, Chrominance, Star Mask, and Color-based workflows",
@@ -268,6 +309,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**D (Stretch):** controla la intensidad del stretch (0-10)",
         "**D (Stretch) :** règle l'intensité du stretch (0-10)",
         "**D (Stretch):** Steuert die Stärke des Stretchings (0-10)",
+    ),
+    (
+        "**Dark and flat before the stack:** optional; a master, or a film of darks and of flats, calibrates every frame before the stack",
+        "**Dark e flat prima dello stack:** facoltativo; un master, o un filmato di dark e di flat, calibra ogni fotogramma prima dello stack",
+        "**Dark y flat antes del apilado:** opcional; un máster, o un vídeo de darks y de flats, calibra cada fotograma antes del apilado",
+        "**Dark et flat avant l'empilement :** facultatif ; un master, ou un film de darks et de flats, calibre chaque image avant l'empilement",
+        "**Dark und Flat vor dem Stacken:** optional; ein Master oder ein Film mit Darks und Flats kalibriert jedes Bild vor dem Stacken",
     ),
     (
         "**Debayer:** Converts Bayer pattern (OSC/DSLR) images to full RGB color",
@@ -375,11 +423,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**An Fenster anpassen:** Drücken Sie Strg+0",
     ),
     (
+        "**Folder and Save in:** the images to process and where the results go; the originals are never changed.",
+        "**Cartella e Salva in:** le immagini da elaborare e dove vanno i risultati; gli originali non vengono mai modificati.",
+        "**Carpeta y Guardar en:** las imágenes que se procesan y dónde van los resultados; los originales nunca se modifican.",
+        "**Dossier et Enregistrer dans :** les images à traiter et où vont les résultats ; les originaux ne sont jamais modifiés.",
+        "**Ordner und Speichern in:** die zu verarbeitenden Bilder und wohin die Ergebnisse kommen; die Originale werden nie verändert.",
+    ),
+    (
         "**Format Normalization:** Ensures all input images are in the same format (FITS recommended for astrophotography)",
         "**Uniformazione del formato:** assicura che tutte le immagini in ingresso abbiano lo stesso formato (per l'astrofotografia si consiglia FITS)",
         "**Normalización del formato:** garantiza que todas las imágenes de entrada tengan el mismo formato (se recomienda FITS para astrofotografía)",
         "**Normalisation du format :** garantit que toutes les images d'entrée ont le même format (FITS recommandé en astrophotographie)",
         "**Formatvereinheitlichung:** Stellt sicher, dass alle Eingabebilder dasselbe Format haben (FITS wird für die Astrofotografie empfohlen)",
+    ),
+    (
+        "**Format, Bit depth and Add to the name:** how each result is saved; a camera file becomes FITS when the format is the same as the original.",
+        "**Formato, Profondità di bit e Aggiungi al nome:** come viene salvato ogni risultato; un file della fotocamera diventa FITS quando il formato è come l'originale.",
+        "**Formato, Profundidad de bits y Añadir al nombre:** cómo se guarda cada resultado; un archivo de cámara pasa a FITS cuando el formato es como el original.",
+        "**Format, Profondeur de bits et Ajouter au nom :** comment chaque résultat est enregistré ; un fichier d'appareil photo devient FITS quand le format est comme l'original.",
+        "**Format, Bittiefe und An den Namen anhängen:** wie jedes Ergebnis gespeichert wird; eine Kameradatei wird zu FITS, wenn das Format wie das Original ist.",
     ),
     (
         "**Frames of a Folder:** the frames run like a film, all with the stretch of the first one, so that clouds, planes and trails show. The arrows change frame, the space bar plays and pauses, X discards the shown frame",
@@ -410,11 +472,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Rastergröße:** Größe der Kacheln für die lokale Bearbeitung. Kleinere Kacheln erhöhen das lokale Detail.",
     ),
     (
+        "**HDR photo:** a JPEG whose stars and cores shine more on the phones and screens that can show it, from the chosen level up; every other screen shows the normal picture. A site or an app that compresses the photo again may drop the HDR part.",
+        "**Foto HDR:** un JPEG con stelle e nuclei più luminosi sui telefoni e sugli schermi che possono mostrarlo, dal livello scelto in su; tutti gli altri schermi mostrano la foto normale. Un sito o un'app che ricomprime la foto può togliere la parte HDR.",
+        "**Foto HDR:** un JPEG cuyas estrellas y núcleos brillan más en los móviles y pantallas que pueden mostrarlo, a partir del nivel elegido; las demás pantallas muestran la foto normal. Un sitio o una aplicación que vuelva a comprimir la foto puede quitar la parte HDR.",
+        "**Photo HDR :** un JPEG dont les étoiles et les noyaux brillent davantage sur les téléphones et écrans capables de l'afficher, à partir du niveau choisi ; les autres écrans montrent la photo normale. Un site ou une application qui recompresse la photo peut supprimer la partie HDR.",
+        "**HDR-Foto:** ein JPEG, dessen Sterne und Kerne auf geeigneten Handys und Bildschirmen ab der gewählten Helligkeit stärker leuchten; alle anderen Bildschirme zeigen das normale Bild. Eine Website oder App, die das Foto neu komprimiert, kann den HDR-Teil entfernen.",
+    ),
+    (
         "**Histogram:** Histogram equalization",
         "**Istogramma:** equalizzazione dell'istogramma",
         "**Histograma:** ecualización del histograma",
         "**Histogramme :** égalisation de l'histogramme",
         "**Histogramm:** Histogrammausgleich",
+    ),
+    (
+        "**If you go on:** the Acquisition Summary also says how much the noise would drop with more hours under the same sky",
+        "**Se continui:** il riepilogo di acquisizione dice anche di quanto calerebbe il rumore con altre ore sotto lo stesso cielo",
+        "**Si continúas:** el resumen de adquisición también dice cuánto bajaría el ruido con más horas bajo el mismo cielo",
+        "**Si vous continuez :** le résumé d'acquisition indique aussi de combien le bruit baisserait avec plus d'heures sous le même ciel",
+        "**Wenn Sie weitermachen:** Die Aufnahmeübersicht sagt auch, wie stark das Rauschen mit mehr Stunden unter gleichem Himmel sinken würde",
     ),
     (
         "**Image A / Image B:** the two images; Swap A/B exchanges them.",
@@ -459,6 +535,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Lanczos4:** Interpolation höchster Qualität, am besten für detailreiche astronomische Daten (langsamer)",
     ),
     (
+        "**Large images:** when the steps fill the memory, the older ones go to temporary files on the disk and Undo still reaches them. At least 10 GB of the disk always stay free: without room there either, a notice appears before the oldest steps are removed",
+        "**Immagini grandi:** quando i passi riempiono la memoria, i più vecchi vanno in file temporanei sul disco e Annulla li raggiunge ancora. Almeno 10 GB del disco restano sempre liberi: se manca spazio anche lì, un avviso compare prima che i passi più vecchi vengano tolti",
+        "**Imágenes grandes:** cuando los pasos llenan la memoria, los más antiguos van a archivos temporales en el disco y Deshacer sigue llegando a ellos. Siempre quedan libres al menos 10 GB del disco: si tampoco hay espacio allí, aparece un aviso antes de quitar los pasos más antiguos",
+        "**Grandes images :** quand les étapes remplissent la mémoire, les plus anciennes vont dans des fichiers temporaires sur le disque et Annuler les atteint toujours. Au moins 10 Go du disque restent toujours libres : sans place là non plus, un avis apparaît avant que les étapes les plus anciennes soient retirées",
+        "**Große Bilder:** Füllen die Schritte den Speicher, kommen die älteren in temporäre Dateien auf der Festplatte, und Rückgängig erreicht sie weiterhin. Mindestens 10 GB der Festplatte bleiben immer frei: Fehlt auch dort der Platz, erscheint ein Hinweis, bevor die ältesten Schritte entfernt werden",
+    ),
+    (
         "**Linear Fit and Generalized ESD:** rejection around a fitted line, and the Generalized Extreme Studentized Deviate test for large stacks",
         "**Linear Fit e Generalized ESD:** scarto attorno a una retta interpolata, e il test Generalized Extreme Studentized Deviate per stack numerosi",
         "**Linear Fit y Generalized ESD:** rechazo alrededor de una recta ajustada, y la prueba Generalized Extreme Studentized Deviate para apilados grandes",
@@ -499,6 +582,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Lado más largo:** el tamaño de los fotogramas en píxeles, 0 para el tamaño del primero; un fotograma de otra forma se ajusta al tamaño del primero.",
         "**Plus grand côté :** la taille des images en pixels, 0 pour la taille de la première ; une image d'une autre forme est ajustée à la taille de la première.",
         "**Längste Seite:** die Größe der Bilder in Pixeln, 0 für die Größe des ersten; ein Bild mit anderem Seitenverhältnis wird auf die Größe des ersten gebracht.",
+    ),
+    (
+        "**Longest side:** the size of the picture in pixels, 0 for the size of the image; an image is never enlarged.",
+        "**Lato più lungo:** la dimensione in pixel, 0 per quella dell'immagine; un'immagine non viene mai ingrandita.",
+        "**Lado más largo:** el tamaño en píxeles, 0 para el de la imagen; una imagen nunca se amplía.",
+        "**Plus grand côté :** la taille en pixels, 0 pour celle de l'image ; une image n'est jamais agrandie.",
+        "**Längste Seite:** die Größe in Pixeln, 0 für die des Bildes; ein Bild wird nie vergrößert.",
     ),
     (
         "**LP/HP (Protection):** Protect shadows/highlights from clipping",
@@ -569,6 +659,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Gestión de metadatos:** las palabras clave FITS y las propiedades de la imagen se transfieren automáticamente para conservar los datos EXIF",
         "**Gestion des métadonnées :** les mots-clés FITS et les propriétés de l'image sont transférés automatiquement pour conserver les données EXIF",
         "**Metadatenverwaltung:** FITS-Schlüsselwörter und Bildeigenschaften werden automatisch übernommen, um die EXIF-Daten zu erhalten",
+    ),
+    (
+        "**Method:** Shift and rotation for channels taken at different times or with a different framing; Lateral color of the optics when the stars have red and blue edges that grow towards the corners, best used before cropping",
+        "**Metodo:** Spostamento e rotazione per canali ripresi in momenti diversi o con un'altra inquadratura; Colore laterale dell'ottica quando le stelle hanno bordi rossi e blu che crescono verso gli angoli, da usare preferibilmente prima di ritagliare",
+        "**Método:** Desplazamiento y rotación para canales tomados en momentos distintos o con otro encuadre; Color lateral de la óptica cuando las estrellas tienen bordes rojos y azules que crecen hacia las esquinas, mejor antes de recortar",
+        "**Méthode :** Décalage et rotation pour des canaux pris à des moments différents ou avec un autre cadrage ; Chromatisme latéral de l'optique quand les étoiles ont des bords rouges et bleus qui grandissent vers les coins, de préférence avant de recadrer",
+        "**Methode:** Verschiebung und Drehung für Kanäle, die zu verschiedenen Zeiten oder mit anderem Bildausschnitt aufgenommen wurden; Farbquerfehler der Optik, wenn die Sterne rote und blaue Säume haben, die zu den Ecken hin wachsen, am besten vor dem Zuschneiden",
     ),
     (
         "**Min Star Pairs and Max Stars:** the matched stars a frame needs, and the most stars detected on it",
@@ -660,6 +757,20 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Plate solving:** el solver nativo no necesita instalar nada: compara las estrellas con el catálogo Gaia en línea, a partir del centro del campo y de la escala de píxel. ASTAP, si está instalado, resuelve sin conexión con su propia base de estrellas.",
         "**Plate solving :** le solveur natif ne demande aucune installation : il compare les étoiles au catalogue Gaia en ligne, à partir du centre du champ et de l'échelle des pixels. ASTAP, s'il est installé, résout hors ligne avec sa propre base d'étoiles.",
         "**Plate Solving:** Der native Solver braucht keine Installation: Er vergleicht die Sterne online mit dem Gaia-Katalog, ausgehend von der Feldmitte und dem Pixelmaßstab. ASTAP löst, wenn installiert, offline mit seiner eigenen Sterndatenbank.",
+    ),
+    (
+        "**Preset:** the usual sizes, and the presets you save with a name.",
+        "**Preset:** le dimensioni più comuni, e i preset che salvi con un nome.",
+        "**Preajuste:** los tamaños habituales, y los preajustes que guardas con un nombre.",
+        "**Préréglage :** les tailles courantes, et les préréglages que vous enregistrez sous un nom.",
+        "**Vorgabe:** die üblichen Größen und die Vorgaben, die Sie unter einem Namen speichern.",
+    ),
+    (
+        "**Preview of a tool:** the mouse wheel zooms, a drag moves the image and a double click fits it; the bar under the preview has -, +, Fit, 1:1 and the current zoom",
+        "**Anteprima di uno strumento:** la rotellina ingrandisce, un trascinamento sposta l'immagine e un doppio clic la adatta; la barra sotto l'anteprima ha -, +, Adatta, 1:1 e lo zoom del momento",
+        "**Previsualización de una herramienta:** la rueda amplía, un arrastre mueve la imagen y un doble clic la ajusta; la barra bajo la previsualización tiene -, +, Ajustar, 1:1 y el zoom actual",
+        "**Aperçu d'un outil :** la molette zoome, un glissement déplace l'image et un double clic l'ajuste ; la barre sous l'aperçu contient -, +, Ajuster, 1:1 et le zoom actuel",
+        "**Vorschau eines Werkzeugs:** das Mausrad zoomt, Ziehen verschiebt das Bild und ein Doppelklick passt es ein; die Leiste unter der Vorschau hat -, +, Anpassen, 1:1 und den aktuellen Zoom",
     ),
     (
         "**Put the stars back:** Star Recomposition returns the stars to the processed nebula, with their own intensity.",
@@ -816,6 +927,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Sterne trennen (optional):** StarNet++ teilt das Bild in Nebel und Sterne, sodass beide getrennt gestreckt werden können.",
     ),
     (
+        "**Shared frames:** a folder with the darks, bias or flats for the nights that have none of their own",
+        "**File comuni:** una cartella con i dark, i bias o i flat per le notti che non ne hanno di propri",
+        "**Tomas comunes:** una carpeta con los darks, bias o flats para las noches que no tienen los suyos",
+        "**Images communes :** un dossier avec les darks, bias ou flats pour les nuits qui n'en ont pas",
+        "**Gemeinsame Bilder:** ein Ordner mit Darks, Bias oder Flats für Nächte ohne eigene",
+    ),
+    (
         "**Sharpen and denoise:** run the deconvolution and the first noise reduction now, while the data is still linear.",
         "**Nitidezza e riduzione del rumore:** applica ora la deconvoluzione e la prima riduzione del rumore, finché i dati sono lineari.",
         "**Nitidez y reducción de ruido:** aplica ahora la deconvolución y la primera reducción de ruido, mientras los datos siguen siendo lineales.",
@@ -830,11 +948,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Überlagerung anzeigen:** Schaltet die Maskenanzeige um",
     ),
     (
+        "**Show Preview:** opens the four corners of the color image before and after the alignment. If red or blue is still off, the sliders of Adjust by Hand move that channel at the corners, sideways or up and down, and the corners follow at once. Align then writes the image the preview shows",
+        "**Mostra Anteprima:** apre i quattro angoli dell'immagine a colori prima e dopo l'allineamento. Se il rosso o il blu sono ancora fuori posto, i cursori di Regola a mano spostano quel canale negli angoli, di lato o in alto e in basso, e gli angoli si aggiornano subito. Allinea scrive poi l'immagine che l'anteprima mostra",
+        "**Mostrar Vista Previa:** abre las cuatro esquinas de la imagen en color antes y después de la alineación. Si el rojo o el azul siguen desplazados, los controles de Ajustar a mano mueven ese canal en las esquinas, a los lados o arriba y abajo, y las esquinas se actualizan al momento. Alinear escribe después la imagen que muestra la vista previa",
+        "**Afficher l'Aperçu :** ouvre les quatre coins de l'image couleur avant et après l'alignement. Si le rouge ou le bleu sont encore décalés, les curseurs d'Ajuster à la main déplacent ce canal dans les coins, sur les côtés ou de haut en bas, et les coins suivent aussitôt. Aligner écrit ensuite l'image que montre l'aperçu",
+        "**Vorschau anzeigen:** öffnet die vier Ecken des Farbbildes vor und nach der Ausrichtung. Sitzt Rot oder Blau noch nicht richtig, verschieben die Regler von Von Hand anpassen diesen Kanal in den Ecken, seitlich oder nach oben und unten, und die Ecken folgen sofort. Ausrichten schreibt dann das Bild, das die Vorschau zeigt",
+    ),
+    (
         "**Sigma and MAD Clipping:** reject, iteratively, the pixels beyond N standard deviations (or median absolute deviations) from the median",
         "**Sigma e MAD Clipping:** scartano, in modo iterativo, i pixel oltre N deviazioni standard (o deviazioni assolute mediane) dalla mediana",
         "**Sigma y MAD Clipping:** rechazan, de forma iterativa, los píxeles más allá de N desviaciones estándar (o desviaciones absolutas medianas) de la mediana",
         "**Sigma et MAD Clipping :** rejettent, de façon itérative, les pixels au-delà de N écarts types (ou écarts absolus médians) de la médiane",
         "**Sigma- und MAD-Clipping:** verwerfen iterativ die Pixel, die mehr als N Standardabweichungen (oder mediane absolute Abweichungen) vom Median entfernt sind",
+    ),
+    (
+        "**Signature:** a PNG with a transparent background, with its position, width, margin and opacity.",
+        "**Firma:** un PNG con sfondo trasparente, con posizione, larghezza, margine e opacità.",
+        "**Firma:** un PNG con fondo transparente, con su posición, anchura, margen y opacidad.",
+        "**Signature :** un PNG à fond transparent, avec sa position, sa largeur, sa marge et son opacité.",
+        "**Signatur:** ein PNG mit transparentem Hintergrund, mit Position, Breite, Rand und Deckkraft.",
     ),
     (
         "**Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.",
@@ -900,6 +1032,20 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Statusleiste:** Größe, Kanäle und Tiefe des aktiven Bildes, dann das Pixel unter dem Zeiger; während eines Vorgangs dessen Fortschritt und die Schaltfläche zum Anhalten",
     ),
     (
+        "**Step:** when an image has a history, the state to compare: the image of now, the initial state or any step in between.",
+        "**Passo:** quando un'immagine ha una cronologia, lo stato da confrontare: l'immagine di adesso, lo stato iniziale o un passo intermedio.",
+        "**Paso:** cuando una imagen tiene historial, el estado que se compara: la imagen de ahora, el estado inicial o cualquier paso intermedio.",
+        "**Étape :** quand une image a un historique, l'état à comparer : l'image de maintenant, l'état initial ou une étape intermédiaire.",
+        "**Schritt:** Hat ein Bild einen Verlauf, der zu vergleichende Zustand: das jetzige Bild, der Anfangszustand oder ein Schritt dazwischen.",
+    ),
+    (
+        "**Steps:** the history of an open image, or a Function Bundle; a step without its tick is left out. A step that needs another open image, or whose settings are not in the history, cannot be repeated and says so.",
+        "**Passi:** la cronologia di un'immagine aperta, o un pacchetto di funzioni; un passo senza spunta viene escluso. Un passo che richiede un'altra immagine aperta, o le cui impostazioni non sono nella cronologia, non si può ripetere e lo indica.",
+        "**Pasos:** el historial de una imagen abierta, o un paquete de funciones; un paso sin marcar queda excluido. Un paso que necesita otra imagen abierta, o cuyos ajustes no están en el historial, no se puede repetir y lo indica.",
+        "**Étapes :** l'historique d'une image ouverte, ou un lot de fonctions ; une étape non cochée est laissée de côté. Une étape qui demande une autre image ouverte, ou dont les réglages ne sont pas dans l'historique, ne peut pas être répétée et l'indique.",
+        "**Schritte:** der Verlauf eines geöffneten Bildes oder ein Funktionspaket; ein Schritt ohne Häkchen wird ausgelassen. Ein Schritt, der ein anderes geöffnetes Bild braucht oder dessen Einstellungen nicht im Verlauf stehen, ist nicht wiederholbar und zeigt das an.",
+    ),
+    (
         "**Stretch Amount:** Controls the non-linear expansion of stars.",
         "**Quantità di stretch:** controlla l'espansione non lineare delle stelle.",
         "**Cantidad de stretch:** controla la expansión no lineal de las estrellas.",
@@ -935,11 +1081,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Subpixel-Genauigkeit:** Richtet Bilder genauer als ein Pixel aus, für optimale Stacking-Ergebnisse",
     ),
     (
+        "**Suggest the Scale:** with Drizzle on, chooses the scale from the size of the stars, the number of the frames and the dithering, and says why in the console",
+        "**Suggerisci la scala:** con Drizzle attivo, sceglie la scala dalla dimensione delle stelle, dal numero dei fotogrammi e dal dithering, e ne scrive il motivo nella console",
+        "**Sugerir la escala:** con Drizzle activo, elige la escala según el tamaño de las estrellas, el número de tomas y el dithering, y explica el motivo en la consola",
+        "**Suggérer l'échelle :** avec Drizzle activé, choisit l'échelle d'après la taille des étoiles, le nombre d'images et le dithering, et en donne la raison dans la console",
+        "**Skala vorschlagen:** wählt bei aktivem Drizzle die Skala nach Sterngröße, Bildzahl und Dithering und nennt den Grund in der Konsole",
+    ),
+    (
         "**Supported Modes:** Normal, Multiply, Screen, Overlay, Add, Subtract, Difference, Soft Light, Hard Light.",
         "**Modalità supportate:** Normale, Moltiplica, Scherma, Sovrapponi, Aggiungi, Sottrai, Differenza, Luce soffusa, Luce intensa.",
         "**Modos admitidos:** Normal, Multiplicar, Trama, Superponer, Sumar, Restar, Diferencia, Luz suave, Luz fuerte.",
         "**Modes pris en charge :** Normal, Produit, Écran, Incrustation, Addition, Soustraction, Différence, Lumière douce, Lumière crue.",
         "**Unterstützte Modi:** Normal, Multiplizieren, Negativ multiplizieren, Überlagern, Addieren, Subtrahieren, Differenz, Weiches Licht, Hartes Licht.",
+    ),
+    (
+        "**The channels of one color image:** the second choice of the window. It lines up red, green and blue of a single image on the reference channel, which does not move; green suits most images",
+        "**I canali di un'immagine a colori:** la seconda scelta della finestra. Allinea rosso, verde e blu di una sola immagine sul canale di riferimento, che resta fermo; il verde va bene per quasi tutte le immagini",
+        "**Los canales de una imagen en color:** la segunda opción de la ventana. Alinea el rojo, el verde y el azul de una sola imagen sobre el canal de referencia, que no se mueve; el verde sirve para casi todas las imágenes",
+        "**Les canaux d'une image couleur :** le second choix de la fenêtre. Il aligne le rouge, le vert et le bleu d'une seule image sur le canal de référence, qui ne bouge pas ; le vert convient à la plupart des images",
+        "**Die Kanäle eines Farbbilds:** die zweite Wahl des Fensters. Sie richtet Rot, Grün und Blau eines einzelnen Bildes am Referenzkanal aus, der sich nicht bewegt; Grün passt für die meisten Bilder",
     ),
     (
         "**Tile Images:** places the open images side by side, in a grid, in columns or in rows.",
@@ -970,11 +1130,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "**Two-pass und Drizzle:** wählt in einem ersten Durchgang die beste Referenz; drizzelt die Bilder auf einen größeren Maßstab",
     ),
     (
+        "**Undo the Change of the History:** puts the steps back as they were, until the image changes again and when the memory has room for both versions",
+        "**Annulla la modifica della cronologia:** rimette i passi com'erano, finché l'immagine non cambia di nuovo e se la memoria può tenere entrambe le versioni",
+        "**Deshacer el cambio del historial:** devuelve los pasos a como estaban, hasta que la imagen cambie otra vez y si la memoria puede guardar ambas versiones",
+        "**Annuler la modification de l'historique :** remet les étapes comme avant, tant que l'image ne change pas à nouveau et si la mémoire peut garder les deux versions",
+        "**Änderung des Verlaufs rückgängig machen:** stellt die früheren Schritte wieder her, solange sich das Bild nicht erneut ändert und der Speicher für beide Fassungen reicht",
+    ),
+    (
         "**Undo/Redo:** Ctrl+Z / Ctrl+Shift+Z",
         "**Annulla/Ripristina:** Ctrl+Z / Ctrl+Maiusc+Z",
         "**Deshacer/Rehacer:** Ctrl+Z / Ctrl+Mayús+Z",
         "**Annuler/Rétablir :** Ctrl+Z / Ctrl+Maj+Z",
         "**Rückgängig/Wiederholen:** Strg+Z / Strg+Umschalt+Z",
+    ),
+    (
+        "**Values of a tool:** move the slider, type the number in its box or change it with the arrows",
+        "**Valori di uno strumento:** sposta il cursore, scrivi il numero nella casella o cambialo con le frecce",
+        "**Valores de una herramienta:** mueve el control deslizante, escribe el número en su casilla o cámbialo con las flechas",
+        "**Valeurs d'un outil :** déplacez le curseur, saisissez le nombre dans sa case ou changez-le avec les flèches",
+        "**Werte eines Werkzeugs:** bewegen Sie den Schieberegler, geben Sie die Zahl in das Feld ein oder ändern Sie sie mit den Pfeilen",
     ),
     (
         "**View Tiling:** Smart grid, vertical, and horizontal tiling modes",
@@ -1112,6 +1286,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "`register <seq> [-2pass] [-drizzle]`: Registriert eine Sequenz anhand ihrer Sterne",
     ),
     (
+        "`rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]`: The same with a luminance image",
+        "`rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]`: lo stesso con un'immagine di luminanza",
+        "`rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]`: lo mismo con una imagen de luminancia",
+        "`rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]` : la même chose avec une image de luminance",
+        "`rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]`: Dasselbe mit einem Luminanzbild",
+    ),
+    (
         "`rgbcomp <r> <g> <b> [-out=<name>]`: Create a color image from three mono images",
         "`rgbcomp <r> <g> <b> [-out=<name>]`: crea un'immagine a colori da tre immagini mono",
         "`rgbcomp <r> <g> <b> [-out=<name>]`: crea una imagen en color a partir de tres imágenes mono",
@@ -1152,6 +1333,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "`stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: apila una secuencia",
         "`stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]` : empile une séquence",
         "`stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stackt eine Sequenz",
+    ),
+    (
+        "A step made by hand, by a script or with another open image cannot be repeated: a change before it can go on a new image or remove the steps after it, and AstroT says which one stops them",
+        "Un passo fatto a mano, da uno script o con un'altra immagine aperta non si può ripetere: una modifica prima di lui può andare in una nuova immagine o eliminare i passi successivi, e AstroT dice quale li ferma",
+        "Un paso hecho a mano, con un script o con otra imagen abierta no se puede repetir: un cambio anterior puede ir en una imagen nueva o quitar los pasos siguientes, y AstroT dice cuál los detiene",
+        "Une étape faite à la main, par un script ou avec une autre image ouverte ne peut pas être répétée : une modification avant elle peut aller sur une nouvelle image ou supprimer les étapes suivantes, et AstroT indique laquelle les arrête",
+        "Ein Schritt, der von Hand, von einem Skript oder mit einem anderen offenen Bild gemacht wurde, lässt sich nicht wiederholen: Eine Änderung davor kann in ein neues Bild kommen oder die folgenden Schritte entfernen, und AstroT nennt den Schritt, der sie aufhält",
     ),
     (
         "Activate each license once with RCAstro itself (rc-astro license in a terminal): AstroT never asks for license codes. In Settings, set the executable if it is not found automatically and use the license status buttons to check the activation.",
@@ -1224,6 +1412,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ein Bild B anderer Größe wird auf die Größe von A skaliert angezeigt.",
     ),
     (
+        "An image that cannot be processed is reported in the console and the others go on.",
+        "Un'immagine che non può essere elaborata viene segnalata nella console e le altre proseguono.",
+        "Una imagen que no se puede procesar se indica en la consola y las demás continúan.",
+        "Une image qui ne peut pas être traitée est signalée dans la console et les autres continuent.",
+        "Ein Bild, das nicht verarbeitet werden kann, wird in der Konsole gemeldet, die anderen laufen weiter.",
+    ),
+    (
         "Applies morphological operations (Erosion, Dilation, Opening, Closing, Gradient, Top Hat, Black Hat) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.",
         "Applica operazioni morfologiche (erosione, dilatazione, apertura, chiusura, gradiente, top hat, black hat) per modificare forma e dimensione delle strutture dell'immagine, come le stelle. Utile per ridurre le stelle o esaltare i dettagli fini.",
         "Aplica operaciones morfológicas (erosión, dilatación, apertura, cierre, gradiente, top hat, black hat) para modificar la forma y el tamaño de las estructuras de la imagen, como las estrellas. Útil para reducir estrellas o realzar los detalles finos.",
@@ -1287,13 +1482,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Combinez les données en bande étroite, fusionnez les expositions, faites correspondre une image à une référence et ajustez les niveaux des canaux. Les outils planétaires couvrent le traitement du Soleil, de la Lune et des planètes, la dérotation, les ondelettes, les projections et le post-traitement solaire.",
         "Schmalbanddaten lassen sich kombinieren, Belichtungen zusammenführen, Bilder an Referenzen anpassen und Kanalpegel angleichen. Für Sonne, Mond und Planeten gibt es Verarbeitung, Derotation, Wavelet-Verfahren, Projektionen und solare Nachbearbeitung.",
     ),
-    (
-        "Combining and Planetary Work",
-        "Combinazione e immagini planetarie",
-        "Combinación y procesamiento planetario",
-        "Combinaison et imagerie planétaire",
-        "Kombination und Planetenverarbeitung",
-    ),
     ("Commands of the Scripts", "Comandi degli script", "Comandos de los scripts", "Commandes des scripts", "Befehle der Skripte"),
     (
         "Compares your image with the reference: what the reference shows is sky and stays, what only your image shows is gradient and is removed",
@@ -1303,20 +1491,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Vergleicht dein Bild mit der Referenz: Was die Referenz zeigt, ist Himmel und bleibt, was nur dein Bild zeigt, ist Verlauf und wird entfernt",
     ),
     ("Consoles and Logs", "Console e log", "Consolas y registros", "Consoles et journaux", "Konsolen und Protokolle"),
-    (
-        "Corrects residual optical aberrations of the stars, such as coma and astigmatism, with an ONNX model.",
-        "Corregge le aberrazioni ottiche residue delle stelle, come coma e astigmatismo, con un modello ONNX.",
-        "Corrige las aberraciones ópticas residuales de las estrellas, como el coma y el astigmatismo, con un modelo ONNX.",
-        "Corrige les aberrations optiques résiduelles des étoiles, comme la coma et l’astigmatisme, avec un modèle ONNX.",
-        "Korrigiert verbleibende optische Abbildungsfehler der Sterne wie Koma und Astigmatismus mit einem ONNX-Modell.",
-    ),
-    (
-        "Create a table, add, delete or clear rows, and list the open tables",
-        "Crea una tabella, aggiungi, elimina o svuota righe ed elenca le tabelle aperte",
-        "Crea una tabla, añade, elimina o vacía filas y enumera las tablas abiertas",
-        "Créez une table, ajoutez, supprimez ou videz des lignes et listez les tables ouvertes",
-        "Tabelle erstellen, Zeilen hinzufügen, löschen oder leeren und offene Tabellen auflisten",
-    ),
     ("Ctrl + | Zoom in", "Ctrl + | Ingrandisci", "Ctrl + | Acercar", "Ctrl + | Zoom avant", "Strg + | Vergrößern"),
     ("Ctrl - | Zoom out", "Ctrl - | Riduci", "Ctrl - | Alejar", "Ctrl - | Zoom arrière", "Strg - | Verkleinern"),
     (
@@ -1374,11 +1548,25 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Zeichnen Sie Ausschlussbereiche auf das Bild, um das Objekt aus den Stichproben herauszuhalten; Clear Selections entfernt sie",
     ),
     (
-        "Each image keeps up to 10 undo steps, fewer for very large images, so the history never fills the memory",
-        "Ogni immagine conserva fino a 10 passi di annullamento, meno per le immagini molto grandi, così la cronologia non riempie mai la memoria",
-        "Cada imagen conserva hasta 10 pasos de deshacer, menos para las imágenes muy grandes, así el historial nunca llena la memoria",
-        "Chaque image garde jusqu'à 10 étapes d'annulation, moins pour les très grandes images, pour que l'historique ne remplisse jamais la mémoire",
-        "Jedes Bild behält bis zu 10 Rückgängig-Schritte, weniger bei sehr großen Bildern, damit der Verlauf nie den Speicher füllt",
+        "Each image keeps up to 10 undo steps; when they fill the memory, the older ones go to temporary files on the disk, deleted when the image or AstroT is closed",
+        "Ogni immagine conserva fino a 10 passi di annullamento; quando riempiono la memoria, i più vecchi vanno in file temporanei sul disco, eliminati alla chiusura dell'immagine o di AstroT",
+        "Cada imagen conserva hasta 10 pasos de deshacer; cuando llenan la memoria, los más antiguos van a archivos temporales en el disco, que se eliminan al cerrar la imagen o AstroT",
+        "Chaque image garde jusqu'à 10 étapes d'annulation ; quand elles remplissent la mémoire, les plus anciennes vont dans des fichiers temporaires sur le disque, supprimés à la fermeture de l'image ou d'AstroT",
+        "Jedes Bild behält bis zu 10 Rückgängig-Schritte; füllen sie den Speicher, kommen die älteren in temporäre Dateien auf der Festplatte, die beim Schließen des Bildes oder von AstroT gelöscht werden",
+    ),
+    (
+        "Enter | Apply the active tool",
+        "Invio | Applica lo strumento attivo",
+        "Intro | Aplicar la herramienta activa",
+        "Entrée | Appliquer l'outil actif",
+        "Eingabe | Das aktive Werkzeug anwenden",
+    ),
+    (
+        "Esc | Close the active tool, or stop it while it runs",
+        "Esc | Chiudi lo strumento attivo, o fermalo mentre lavora",
+        "Esc | Cerrar la herramienta activa, o detenerla mientras trabaja",
+        "Échap | Fermer l'outil actif, ou l'arrêter pendant qu'il travaille",
+        "Esc | Das aktive Werkzeug schließen oder anhalten, während es läuft",
     ),
     (
         "Every command, with all its options, is listed by `help` in the console and in the Command Reference of the documentation (docs/commands.md).",
@@ -1388,6 +1576,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Jeder Befehl mit allen Optionen wird von `help` in der Konsole und in der Befehlsreferenz der Dokumentation (docs/commands.md) aufgeführt.",
     ),
     (
+        "Every night is registered on the first one, then all the frames go in one stack; the nights must share the filter and the camera",
+        "Ogni notte viene registrata sulla prima, poi tutti i fotogrammi vanno in un solo stack; le notti devono avere lo stesso filtro e la stessa camera",
+        "Cada noche se registra sobre la primera y luego todas las tomas van a un solo apilado; las noches deben tener el mismo filtro y la misma cámara",
+        "Chaque nuit est alignée sur la première, puis toutes les images vont dans un seul empilement ; les nuits doivent avoir le même filtre et la même caméra",
+        "Jede Nacht wird auf die erste registriert, dann kommen alle Bilder in einen Stack; Filter und Kamera müssen gleich sein",
+    ),
+    (
         "Exposure, brightness, contrast, highlights, shadows, whites and blacks",
         "Esposizione, luminosità, contrasto, alte luci, ombre, bianchi e neri",
         "Exposición, brillo, contraste, altas luces, sombras, blancos y negros",
@@ -1395,6 +1590,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Belichtung, Helligkeit, Kontrast, Lichter, Schatten, Weiß und Schwarz",
     ),
     ("FITS Bundle Export", "Esportazione pacchetto FITS", "Exportación de paquete FITS", "Export de paquet FITS", "FITS-Paket-Export"),
+    (
+        "Follow the seeing bends the panels by the small shifts left by the air, so that the details meet at the seams",
+        "Segui il seeing deforma i pannelli seguendo i piccoli spostamenti lasciati dall'aria, così i dettagli combaciano lungo le giunzioni",
+        "Seguir el seeing deforma los paneles según los pequeños desplazamientos que deja el aire, para que los detalles coincidan en las uniones",
+        "Suivre la turbulence déforme les panneaux selon les petits décalages laissés par l'air, pour que les détails se rejoignent aux raccords",
+        "Seeing ausgleichen verformt die Kacheln nach den kleinen Verschiebungen der Luftunruhe, damit die Details an den Nähten zusammenpassen",
+    ),
     (
         "Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.",
         "Segui questi passaggi in ordine. L'ordine è importante: ogni passaggio prepara i dati per il successivo e alcuni strumenti funzionano solo su dati lineari, prima dello stretch.",
@@ -1424,25 +1626,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Globale Licht- und Farbanpassungen an einer Ansicht, mit Vorschau:",
     ),
     (
-        "Help and Command Discovery",
-        "Aiuto e ricerca dei comandi",
-        "Ayuda y búsqueda de comandos",
-        "Aide et recherche de commandes",
-        "Hilfe und Befehlssuche",
-    ),
-    (
         "Image utilities resize the canvas, crop to an equatorial rectangle, and convert images or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.",
         "Gli strumenti per le immagini ridimensionano la tela, ritagliano un rettangolo equatoriale e convertono immagini o intere cartelle in sequenze. Lo stacking in diretta integra i nuovi frame; un flusso combinato di registrazione e stacking allinea e unisce una sequenza in un’unica operazione.",
         "Las herramientas de imagen redimensionan el lienzo, recortan un rectángulo ecuatorial y convierten imágenes o carpetas completas en secuencias. El apilado en directo integra los fotogramas entrantes; un flujo combinado de registro y apilado alinea y combina una secuencia en una sola operación.",
         "Les outils d’image redimensionnent la toile, recadrent un rectangle équatorial et convertissent des images ou des dossiers entiers en séquences. L’empilement en direct intègre les nouvelles images ; un flux combinant alignement et empilement aligne et combine une séquence en une seule opération.",
         "Bildwerkzeuge ändern die Leinwandgröße, schneiden ein äquatoriales Rechteck aus und wandeln einzelne Bilder oder ganze Ordner in Sequenzen um. Live-Stacking fügt eintreffende Frames hinzu; ein kombinierter Ablauf richtet eine Sequenz aus und stapelt sie in einem Schritt.",
-    ),
-    (
-        "Image utilities resize the canvas, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences.",
-        "Gli strumenti per le immagini ridimensionano la tela, ritagliano un rettangolo equatoriale e convertono immagini, acquisizioni RAW o intere cartelle in sequenze.",
-        "Las herramientas de imagen redimensionan el lienzo, recortan un rectángulo ecuatorial y convierten imágenes, capturas RAW o carpetas completas en secuencias.",
-        "Les outils d’image redimensionnent la toile, recadrent un rectangle équatorial et convertissent des images, des prises de vue RAW ou des dossiers entiers en séquences.",
-        "Bildwerkzeuge ändern die Leinwandgröße, schneiden ein äquatoriales Rechteck aus und wandeln Bilder, RAW-Aufnahmen oder ganze Ordner in Sequenzen um.",
     ),
     (
         "Images created by a tool have no file yet: closing them, or AstroT, asks whether to keep them",
@@ -1452,11 +1640,26 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Von einem Werkzeug erzeugte Bilder haben noch keine Datei: Beim Schließen, oder beim Beenden von AstroT, wird gefragt, ob sie behalten werden sollen",
     ),
     (
-        "More Tools by Task",
-        "Altri strumenti per attività",
-        "Más herramientas por tarea",
-        "Autres outils par tâche",
-        "Weitere Werkzeuge nach Aufgabe",
+        "Joins the panels of the Moon or of the Sun into one image, without a plate solution:",
+        "Unisce i pannelli della Luna o del Sole in una sola immagine, senza soluzione astrometrica:",
+        "Une los paneles de la Luna o del Sol en una sola imagen, sin solución astrométrica:",
+        "Assemble les panneaux de la Lune ou du Soleil en une seule image, sans solution astrométrique :",
+        "Fügt die Kacheln von Mond oder Sonne zu einem Bild zusammen, ohne Plate Solving:",
+    ),
+    ("Lunar & Solar Mosaic", "Mosaico lunare e solare", "Mosaico lunar y solar", "Mosaïque lunaire et solaire", "Mond- und Sonnenmosaik"),
+    (
+        "Match the brightness of the panels evens out their exposure, and Blend sets how wide the fade across the seams is",
+        "Uniforma la luminosità dei pannelli ne pareggia l'esposizione, e Fusione stabilisce quanto è larga la sfumatura lungo le giunzioni",
+        "Igualar el brillo de los paneles compensa su exposición, y Fusión fija el ancho del difuminado en las uniones",
+        "Égaliser la luminosité des panneaux compense leur exposition, et Fusion règle la largeur du fondu le long des raccords",
+        "Helligkeit der Kacheln angleichen gleicht die Belichtung aus, Überblendung legt die Breite des Übergangs an den Nähten fest",
+    ),
+    (
+        "Multi-Night Stacking",
+        "Stacking di più notti",
+        "Apilado de varias noches",
+        "Empilement de plusieurs nuits",
+        "Stacking mehrerer Nächte",
     ),
     ("NB to RGB Stars", "Stelle da NB a RGB", "Estrellas de NB a RGB", "Étoiles de NB vers RVB", "Sterne von NB zu RGB"),
     (
@@ -1479,6 +1682,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "NSNS muestra mejor las nebulosas amplias y débiles, sin saturación; cubre el cielo al norte de unos -17° y su licencia es para uso no comercial",
         "NSNS montre mieux les nébuleuses étendues et faibles, sans saturation ; il couvre le ciel au nord d'environ -17° et sa licence est réservée à un usage non commercial",
         "NSNS zeigt ausgedehnte und schwache Nebel am besten, ohne Sättigung; es deckt den Himmel nördlich von etwa -17° ab, und seine Lizenz gilt für nicht kommerzielle Nutzung",
+    ),
+    (
+        "Object names can be typed in any way: m42, M 42 and Messier 42, or ngc7000 and NGC 7000, are the same object",
+        "I nomi degli oggetti si possono scrivere in qualunque modo: m42, M 42 e Messier 42, oppure ngc7000 e NGC 7000, sono lo stesso oggetto",
+        "Los nombres de los objetos se pueden escribir de cualquier modo: m42, M 42 y Messier 42, o ngc7000 y NGC 7000, son el mismo objeto",
+        "Les noms des objets s'écrivent comme on veut : m42, M 42 et Messier 42, ou ngc7000 et NGC 7000, désignent le même objet",
+        "Objektnamen lassen sich beliebig schreiben: m42, M 42 und Messier 42 oder ngc7000 und NGC 7000 sind dasselbe Objekt",
     ),
     (
         "One cube of frames, or one image extension per frame",
@@ -1544,13 +1754,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Primäre und sekundäre Spitzen, Halos und Regenbogeneffekte mit eigenen Reglern",
     ),
     (
-        "Projects, Export and Display",
-        "Progetti, esportazione e visualizzazione",
-        "Proyectos, exportación y visualización",
-        "Projets, exportation et affichage",
-        "Projekte, Export und Anzeige",
-    ),
-    (
         "RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.",
         "RCAstro scarica ogni modello IA la prima volta che uno strumento viene usato; Scarica tutti i modelli nelle Impostazioni li scarica in anticipo. StarXTerminator può anche creare un’immagine con le sole stelle, aperta accanto a quella senza stelle.",
         "RCAstro descarga cada modelo de IA la primera vez que se usa una herramienta; Descargar todos los modelos en Ajustes los obtiene por adelantado. StarXTerminator también puede crear una imagen solo de estrellas, abierta junto a la imagen sin estrellas.",
@@ -1586,6 +1789,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ruft anhand der WCS-Koordinaten des Bildes ein Referenzbild aus einer Online-Himmelsdurchmusterung ab.",
     ),
     (
+        "Runs the same steps on every image of a folder and saves the results in another folder.",
+        "Esegue gli stessi passi su ogni immagine di una cartella e salva i risultati in un'altra cartella.",
+        "Ejecuta los mismos pasos en cada imagen de una carpeta y guarda los resultados en otra carpeta.",
+        "Exécute les mêmes étapes sur chaque image d'un dossier et enregistre les résultats dans un autre dossier.",
+        "Führt dieselben Schritte auf jedem Bild eines Ordners aus und speichert die Ergebnisse in einem anderen Ordner.",
+    ),
+    (
         "Save a table as a comma separated file",
         "Salva una tabella come file separato da virgole",
         "Guarda una tabla como archivo separado por comas",
@@ -1607,11 +1817,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ein Wiederherstellungspunkt bewahrt einen erneut ladbaren Arbeitsstand; der Metadatenexport hält Bildinformationen fest. Bilder und mehrteilige Datensätze lassen sich in unterstützten Formaten zur Weiterverarbeitung oder Präsentation exportieren.",
     ),
     (
-        "Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log.",
-        "Gli script (.atsf e .ssf) contengono un comando per riga. I parametri tra [parentesi] sono facoltativi e una riga che inizia con # è un commento mostrato nel log.",
-        "Los scripts (.atsf y .ssf) contienen un comando por línea. Los parámetros entre [corchetes] son opcionales y una línea que empieza por # es un comentario que aparece en el registro.",
-        "Les scripts (.atsf et .ssf) contiennent une commande par ligne. Les paramètres entre [crochets] sont facultatifs et une ligne commençant par # est un commentaire affiché dans le journal.",
-        "Skripte (.atsf und .ssf) enthalten einen Befehl pro Zeile. Parameter in [Klammern] sind optional, und eine Zeile, die mit # beginnt, ist ein Kommentar, der im Protokoll erscheint.",
+        "Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log. A word that the command does not know stops the script with an error.",
+        "Gli script (.atsf e .ssf) contengono un comando per riga. I parametri tra [parentesi] sono facoltativi e una riga che inizia con # è un commento mostrato nel log. Una parola che il comando non conosce ferma lo script con un errore.",
+        "Los scripts (.atsf y .ssf) contienen un comando por línea. Los parámetros entre [corchetes] son opcionales y una línea que empieza por # es un comentario que aparece en el registro. Una palabra que el comando no conoce detiene el script con un error.",
+        "Les scripts (.atsf et .ssf) contiennent une commande par ligne. Les paramètres entre [crochets] sont facultatifs et une ligne commençant par # est un commentaire affiché dans le journal. Un mot que la commande ne connaît pas arrête le script avec une erreur.",
+        "Skripte (.atsf und .ssf) enthalten einen Befehl pro Zeile. Parameter in [Klammern] sind optional, und eine Zeile, die mit # beginnt, ist ein Kommentar, der im Protokoll erscheint. Ein Wort, das der Befehl nicht kennt, hält das Skript mit einem Fehler an.",
     ),
     (
         "Scripts automate repeatable processing workflows:",
@@ -1619,13 +1829,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Los scripts automatizan flujos de procesamiento repetibles:",
         "Les scripts automatisent les flux de traitement répétables :",
         "Skripte automatisieren wiederholbare Verarbeitungsabläufe:",
-    ),
-    (
-        "Second mode: aligns the R, G and B channels of one colour image on a reference channel",
-        "Seconda modalità: allinea i canali R, G e B di un'immagine a colori su un canale di riferimento",
-        "Segundo modo: alinea los canales R, G y B de una imagen en color sobre un canal de referencia",
-        "Second mode : aligne les canaux R, V et B d'une image couleur sur un canal de référence",
-        "Zweiter Modus: richtet die Kanäle R, G und B eines Farbbilds an einem Referenzkanal aus",
     ),
     (
         "Send the result to a new image or apply it to the current one",
@@ -1670,11 +1873,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Spezialwerkzeuge bieten außerdem Schmalbandmischung, Kurven- und Stretch-Anpassungen, Hintergrund- und Gradienten-Korrektur, Strukturverstärkung, Sternkomposition und Farbkorrektur.",
     ),
     (
-        "Stars, Optics and Diagnostics",
-        "Stelle, ottica e diagnostica",
-        "Estrellas, óptica y diagnóstico",
-        "Étoiles, optique et diagnostic",
-        "Sterne, Optik und Diagnose",
+        "Stacks the frames of several nights, each calibrated with its own darks, flats and bias.",
+        "Somma i fotogrammi di più notti, ognuna calibrata con i suoi dark, flat e bias.",
+        "Apila las tomas de varias noches, cada una calibrada con sus propios darks, flats y bias.",
+        "Empile les images de plusieurs nuits, chacune calibrée avec ses propres darks, flats et bias.",
+        "Stackt die Bilder mehrerer Nächte, jede mit ihren eigenen Darks, Flats und Bias kalibriert.",
     ),
     (
         "Subtracts the black floor of the image: its minimum, a low percentile or the first non-zero value, per channel or on all channels together. Useful before stretching to ensure true black levels.",
@@ -1684,18 +1887,18 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Zieht den Schwarzwert des Bildes ab: sein Minimum, ein niedriges Perzentil oder den ersten Wert ungleich null, pro Kanal oder für alle Kanäle gemeinsam. Nützlich vor dem Strecken für echte Schwarzwerte.",
     ),
     (
-        "Supported binning factors: 2x2 and 3x3",
-        "Fattori di binning supportati: 2x2 e 3x3",
-        "Factores de binning admitidos: 2x2 y 3x3",
-        "Facteurs de binning pris en charge : 2x2 et 3x3",
-        "Unterstützte Binning-Faktoren: 2x2 und 3x3",
+        "Supported binning factors: 2x2, 3x3 and 4x4",
+        "Fattori di binning supportati: 2x2, 3x3 e 4x4",
+        "Factores de binning admitidos: 2x2, 3x3 y 4x4",
+        "Facteurs de binning pris en charge : 2x2, 3x3 et 4x4",
+        "Unterstützte Binning-Faktoren: 2x2, 3x3 und 4x4",
     ),
     (
-        "Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, plus common camera RAW formats when the necessary decoder is available.",
-        "Tra i formati supportati in ingresso e in uscita ci sono FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP e i principali formati RAW delle fotocamere, se è disponibile il relativo decodificatore.",
-        "Entre los formatos de entrada y salida compatibles están FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP y los formatos RAW habituales de cámaras, si está disponible el decodificador necesario.",
-        "Les formats d’entrée et de sortie pris en charge comprennent FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP et les principaux formats RAW d’appareil photo, si le décodeur nécessaire est disponible.",
-        "Zu den unterstützten Ein- und Ausgabeformaten gehören FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP sowie gängige Kamera-RAW-Formate, sofern der erforderliche Decoder verfügbar ist.",
+        "Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM, plus common camera RAW formats when the necessary decoder is available.",
+        "Tra i formati supportati in ingresso e in uscita ci sono FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM e i principali formati RAW delle fotocamere, se è disponibile il relativo decodificatore.",
+        "Entre los formatos de entrada y salida compatibles están FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM y los formatos RAW habituales de cámaras, si está disponible el decodificador necesario.",
+        "Les formats d’entrée et de sortie pris en charge comprennent FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM et les principaux formats RAW d’appareil photo, si le décodeur nécessaire est disponible.",
+        "Zu den unterstützten Ein- und Ausgabeformaten gehören FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM sowie gängige Kamera-RAW-Formate, sofern der erforderliche Decoder verfügbar ist.",
     ),
     (
         "Supports common camera RAW formats",
@@ -1760,6 +1963,27 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "El solver nativo compara las estrellas con el catálogo Gaia en línea, a partir del centro del campo y de la escala de píxel (leídos del encabezado si existen)",
         "Le solveur natif compare les étoiles au catalogue Gaia en ligne, à partir du centre du champ et de l'échelle des pixels (lus dans l'en-tête s'ils existent)",
         "Der native Solver vergleicht die Sterne online mit dem Gaia-Katalog, ausgehend von Feldmitte und Pixelmaßstab (aus dem Header gelesen, falls vorhanden)",
+    ),
+    (
+        "The panels are aligned from craters, sunspots and the other details of the surface; the ones with no details in common are left out and marked in the list",
+        "I pannelli si allineano da crateri, macchie solari e altri dettagli della superficie; quelli senza dettagli in comune restano esclusi e sono segnati nell'elenco",
+        "Los paneles se alinean con cráteres, manchas solares y otros detalles de la superficie; los que no comparten detalles quedan excluidos y marcados en la lista",
+        "Les panneaux sont alignés d'après les cratères, les taches solaires et les autres détails de la surface ; ceux qui n'ont rien en commun sont écartés et signalés dans la liste",
+        "Die Kacheln werden an Kratern, Sonnenflecken und anderen Oberflächendetails ausgerichtet; Kacheln ohne gemeinsame Details werden ausgelassen und in der Liste markiert",
+    ),
+    (
+        "The preview shows the file as it will be written, with its size. The data of the header, such as the place of the observatory, is not written.",
+        "L'anteprima mostra il file come verrà scritto, con il suo peso. I dati dell'intestazione, come il luogo di osservazione, non vengono scritti.",
+        "La vista previa muestra el archivo tal como se escribirá, con su tamaño. Los datos de la cabecera, como el lugar de observación, no se escriben.",
+        "L'aperçu montre le fichier tel qu'il sera écrit, avec son poids. Les données de l'en-tête, comme le lieu d'observation, ne sont pas écrites.",
+        "Die Vorschau zeigt die Datei, wie sie geschrieben wird, mit ihrer Größe. Daten des Headers wie der Beobachtungsort werden nicht geschrieben.",
+    ),
+    (
+        "The preview shows the mosaic and the borders of the panels; Create Mosaic makes it at full size as a new image",
+        "L'anteprima mostra il mosaico e i bordi dei pannelli; Crea mosaico lo realizza a grandezza piena come nuova immagine",
+        "La vista previa muestra el mosaico y los bordes de los paneles; Crear mosaico lo genera a tamaño completo como imagen nueva",
+        "L'aperçu montre la mosaïque et les bords des panneaux ; Créer la mosaïque la réalise en taille réelle dans une nouvelle image",
+        "Die Vorschau zeigt das Mosaik und die Ränder der Kacheln; Mosaik erstellen erzeugt es in voller Größe als neues Bild",
     ),
     (
         "The two DSS2 surveys cover the whole sky; DSS2 Red also shows the nebulae in H-alpha",
@@ -1840,6 +2064,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Verwenden Sie $T für das Zielbild, Bilddateien zwischen $-Zeichen ($file.fit$), die Kanäle r, g, b und die Referenzen I1 bis I10",
     ),
     (
+        "Use panels already stacked and processed, at the same scale, that overlap by a tenth at least: the open images are listed by themselves, and Add Files... adds others",
+        "Usare pannelli già sommati ed elaborati, alla stessa scala, sovrapposti per almeno un decimo: le immagini aperte sono già in elenco e Aggiungi File... ne aggiunge altre",
+        "Use paneles ya apilados y procesados, a la misma escala, que se superpongan al menos una décima parte: las imágenes abiertas ya están en la lista y Añadir archivos... añade otras",
+        "Utilisez des panneaux déjà empilés et traités, à la même échelle, qui se recouvrent d'un dixième au moins : les images ouvertes sont déjà dans la liste et Ajouter des fichiers... en ajoute d'autres",
+        "Verwenden Sie fertig gestackte und bearbeitete Kacheln im gleichen Maßstab mit mindestens einem Zehntel Überlappung: Offene Bilder stehen schon in der Liste, Dateien hinzufügen... ergänzt weitere",
+    ),
+    (
         "Use the full command list to find tools by name. These summaries cover additional capabilities without repeating the main workflows or detailing individual controls.",
         "Usa l’elenco completo dei comandi per trovare gli strumenti per nome. Questi riepiloghi presentano altre funzioni senza ripetere i flussi di lavoro principali né descrivere i singoli controlli.",
         "Usa la lista completa de comandos para encontrar herramientas por nombre. Estos resúmenes presentan otras funciones sin repetir los flujos principales ni describir controles individuales.",
@@ -1860,6 +2091,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "¡Te damos la bienvenida! Esta guía presenta las herramientas y los flujos de trabajo disponibles en la aplicación.",
         "Bienvenue ! Ce guide présente les outils et les flux de travail disponibles dans l’application.",
         "Willkommen! Dieser Leitfaden stellt die Werkzeuge und Arbeitsabläufe der Anwendung vor.",
+    ),
+    (
+        "What a Project Keeps: the images as they are on the screen, with their masks, the steps of their histories and the windows. Saving and opening go on in the background, with their progress in the status bar; a save that fails or is stopped leaves the last version as it was",
+        "Cosa conserva un progetto: le immagini come sono sullo schermo, con le loro maschere, i passi delle cronologie e le finestre. Salvataggio e apertura proseguono in secondo piano, con l'avanzamento nella barra di stato; un salvataggio non riuscito o fermato lascia l'ultima versione com'era",
+        "Qué conserva un proyecto: las imágenes como están en pantalla, con sus máscaras, los pasos de sus historiales y las ventanas. Guardar y abrir continúan en segundo plano, con su progreso en la barra de estado; un guardado que falla o se detiene deja la última versión como estaba",
+        "Ce que garde un projet : les images telles qu'elles sont à l'écran, avec leurs masques, les étapes de leurs historiques et les fenêtres. L'enregistrement et l'ouverture se font en arrière-plan, avec leur progression dans la barre d'état ; un enregistrement échoué ou arrêté laisse la dernière version telle quelle",
+        "Was ein Projekt bewahrt: die Bilder, wie sie auf dem Bildschirm sind, mit ihren Masken, den Schritten ihrer Verläufe und den Fenstern. Speichern und Öffnen laufen im Hintergrund, mit dem Fortschritt in der Statusleiste; ein fehlgeschlagenes oder angehaltenes Speichern lässt die letzte Fassung unverändert",
     ),
     (
         "While typing in a text field, Ctrl+Z, Ctrl+W and the zoom keys act on the text, not on the image",
@@ -1902,5 +2140,12 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Escribe varias imágenes en un único archivo FITS de varias extensiones:",
         "Écrit plusieurs images dans un seul fichier FITS à extensions multiples :",
         "Schreibt mehrere Bilder in eine FITS-Datei mit mehreren Erweiterungen:",
+    ),
+    (
+        "Writes the open image as a picture for a site, a forum or a phone, in sRGB.",
+        "Scrive l'immagine aperta per un sito, un forum o un telefono, in sRGB.",
+        "Escribe la imagen abierta para un sitio, un foro o un teléfono, en sRGB.",
+        "Écrit l'image ouverte pour un site, un forum ou un téléphone, en sRGB.",
+        "Schreibt das geöffnete Bild für eine Website, ein Forum oder ein Telefon in sRGB.",
     ),
 ];

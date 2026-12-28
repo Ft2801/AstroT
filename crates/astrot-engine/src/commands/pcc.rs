@@ -147,7 +147,8 @@ fn parse(args: &[String]) -> Result<Value> {
 /// A local catalogue CSV: `ra,dec,bv,teff` with a header; `bv` may be replaced by `bp_rp`,
 /// which is converted with the polynomial of the reference.
 fn read_local(path: &std::path::Path) -> Result<Vec<Star>> {
-    let text = std::fs::read_to_string(path).map_err(|err| Error::param("pcc", format!("could not read {}: {err}", path.display())))?;
+    let text =
+        astrot_core::textfile::read_table(path).map_err(|err| Error::param("pcc", format!("could not read {}: {err}", path.display())))?;
     let mut header: Option<Vec<String>> = None;
     let mut out = Vec::new();
     for line in text.lines() {
@@ -285,7 +286,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     e.prefs.insert("pcc.last_distribution".into(), csv.clone());
     if let Some(path) = p.dist.as_deref() {
         let target = e.resolve(path);
-        std::fs::write(&target, csv).map_err(|err| Error::param("pcc", format!("could not write {}: {err}", target.display())))?;
+        astrot_core::atomic::save(&target, csv)
+            .map_err(|err| Error::param("pcc", format!("could not write {}: {err}", target.display())))?;
     }
     let mut outcome = Outcome::default();
     outcome.messages.push(format!("PCC: {} stars, factors R {:.5} G {:.5} B {:.5}", stars.len(), k[0], k[1], k[2]));

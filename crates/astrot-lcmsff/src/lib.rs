@@ -15,10 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
-// installs the Little CMS fast floating point extensions, Copyright (c)
-// 1998-2023 Marti Maria Saguer, licensed under GPL-3.0-or-later, built from
-// `csrc/lcms2_fast_float` (the copy Siril ships).
+// This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
 //! The fast floating point plug-in of Little CMS. The reference creates every colour context

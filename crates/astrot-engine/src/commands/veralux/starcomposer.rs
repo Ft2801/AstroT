@@ -143,7 +143,7 @@ pub(crate) fn parse_starcomposer(args: &[String]) -> Result<Value> {
         } else if let Some(v) = a.strip_prefix("-healing=") {
             p.healing = words::num(v, "healing")?.round() as i64;
         } else if let Some(v) = a.strip_prefix("-space=") {
-            p.sensor_profile = v.replace('_', " ");
+            p.sensor_profile = super::hypermetric::known_name("space", v, SENSOR_PROFILES.iter().map(|(n, _)| *n))?;
         } else if a == "-noadaptive" {
             p.adaptive_anchor = false;
         } else if a == "-add" {

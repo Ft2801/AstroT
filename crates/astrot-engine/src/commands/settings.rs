@@ -117,13 +117,13 @@ fn exec_setcompress(e: &mut Engine, v: &Value) -> Result<Outcome> {
         (method, q)
     };
     let (method, q) = match (p.words.get(1), p.words.get(2)) {
-        (Some(t), Some(qs)) if t.starts_with("-type=") => {
+        (Some(t), qs) if t.starts_with("-type=") => {
             let ty = &t[6..];
             let method = names
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(ty) || (ty.len() >= 4 && n.to_ascii_lowercase().starts_with(&ty.to_ascii_lowercase())))
                 .ok_or_else(|| Error::param("setcompress", "Wrong type of compression. Choices are rice, gzip1, gzip2, hcompress"))?;
-            let q = match super::misc::strtod_prefix(qs) {
+            let q = match qs.map_or_else(|| Some(stored(e).1), |qs| super::misc::strtod_prefix(qs)) {
                 Some(q) if !(q == 0.0 && method == 0) => q,
                 _ => return Err(Error::param("setcompress", "Quantization can only be equal to 0 for GZIP1 and GZIP2 algorithms.")),
             };

@@ -65,6 +65,31 @@ struct Job {
     reply: mpsc::Sender<Response>,
 }
 
+/// Whether the main window has been shown: a failure before it is one of the start-up.
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts AstroT again on X11 when a Wayland session could not open its window and has an X server
+/// too (XWayland): the event loop of the window cannot be made twice in one process. The new
+/// process has no Wayland display, so this happens once.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_on_x11(reason: &str) {
+    use std::os::unix::process::CommandExt;
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if SHOWN.load(std::sync::atomic::Ordering::Relaxed) || !(set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")) || !set("DISPLAY") {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else { return };
+    astrot_core::logger::warning("Startup", &format!("No window on Wayland ({reason}): starting again on X11"));
+    astrot_core::logger::shutdown();
+    // it returns only when the program could not be started
+    let failed = std::process::Command::new(program)
+        .args(std::env::args_os().skip(1))
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .exec();
+    eprintln!("astrot: {failed}");
+}
+
 struct AstroTWindow {
     app: AstroTApp,
     jobs: Option<mpsc::Receiver<Job>>,
@@ -309,6 +334,9 @@ impl eframe::App for AstroTWindow {
         if std::panic::catch_unwind(AssertUnwindSafe(|| self.app.ui(ui))).is_err() {
             self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
         }
+        if self.app.splash.is_none() {
+            SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.awake.set(self.app.working());
         self.tick_waits(&ctx);
         // `MainWindow::startFadeIn`: the main window comes up from transparent over 800 ms
@@ -379,6 +407,7 @@ fn main() -> eframe::Result {
     // kept. The log is the record: stderr may not be attached to a desktop launch at all.
     astrot_core::logger::init(astrot_core::logger::Config::app(env!("CARGO_PKG_VERSION")));
     astrot_core::logger::install_panic_hook();
+    astrot_core::host::raise_file_limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut port: Option<u16> = None;
     let mut files = Vec::new();
@@ -388,6 +417,12 @@ fn main() -> eframe::Result {
             "--control" => port = it.next().and_then(|p| p.parse().ok()),
             "--version" | "-V" => {
                 println!("astrot {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                println!(
+                    "AstroT, the desktop application\n\nusage: astrot [--control PORT] [--version] [file ...]\n\nThe command line is astrot-cli."
+                );
                 return Ok(());
             }
             other => files.push(other.to_string()),
@@ -466,7 +501,10 @@ fn main() -> eframe::Result {
     );
     // The programs AstroT started (installs, external tools, scripts) end with it.
     astrot_core::children::end_all();
+    astrot_core::scratch::end();
     if let Err(err) = &result {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        start_on_x11(&err.to_string());
         astrot_core::logger::critical("Startup", &format!("The window could not be created: {err}"));
         report_startup_failure(&err.to_string());
     }

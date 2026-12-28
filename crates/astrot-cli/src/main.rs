@@ -161,7 +161,7 @@ fn cmd_live(args: &[String]) -> Result<()> {
 /// `astrot-cli live -session=<script>`: the lines of the script that precede `start_ls`
 /// run first, the session runs until it stops, then the lines that follow run.
 fn live_script(e: &mut Engine, session: &str, want: Option<usize>, warmup: u64, quiet: bool) -> Result<()> {
-    let text = std::fs::read_to_string(session).map_err(|err| Error::io(session, err))?;
+    let text = astrot_core::textfile::read(session).map_err(|err| Error::io(session, err))?;
     let _ = signals::install();
     let steps = astrot_engine::parse_script(&text)?;
     let opening = steps
@@ -316,7 +316,7 @@ fn cmd_exec(lines: &[String]) -> Result<()> {
 
 fn cmd_script(args: &[String]) -> Result<()> {
     let file = args.first().ok_or_else(|| Error::param("script", "missing script file"))?;
-    let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
+    let text = astrot_core::textfile::read(file).map_err(|e| Error::io(file, e))?;
     let mut e = Engine::new();
     e.enable_preferences();
     if let Some(i) = args.iter().position(|a| a == "-d") {
@@ -338,7 +338,7 @@ fn flag_value<'a>(args: &'a [String], f: &str) -> Option<&'a String> {
 /// Preset format: `[{"command": "asinh", "params": {...}}, ...]` (the engine CommandSpec style).
 fn cmd_preset(args: &[String]) -> Result<()> {
     let file = args.first().ok_or_else(|| Error::param("preset", "missing preset file"))?;
-    let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
+    let text = astrot_core::textfile::read(file).map_err(|e| Error::io(file, e))?;
     let steps: Value = serde_json::from_str(&text).map_err(|e| Error::format("JSON", e.to_string()))?;
     let steps = steps.as_array().ok_or_else(|| Error::format("JSON", "preset must be an array"))?;
     let mut e = Engine::new();
@@ -352,7 +352,7 @@ fn cmd_preset(args: &[String]) -> Result<()> {
         print_outcome(&e.exec_json(name, &params)?);
     }
     if let Some(o) = flag_value(args, "-o") {
-        astrot_io::save(o, e.image()?, &astrot_io::SaveOptions::default())?;
+        astrot_io::save_as_shown(o, e.image()?, &astrot_io::SaveOptions::default())?;
     }
     Ok(())
 }
@@ -369,14 +369,14 @@ fn cmd_info(path: &str) -> Result<()> {
 fn cmd_convert(args: &[String]) -> Result<()> {
     let (src, dst) = match args {
         [a, b, ..] => (a, b),
-        _ => return Err(Error::param("convert", "usage: astrot convert <in> <out> [-f 8|16|32|32f|64f]")),
+        _ => return Err(Error::param("convert", "usage: astrot-cli convert <in> <out> [-f 8|16|32|32f|64f]")),
     };
     let sample = match flag_value(args, "-f") {
         Some(f) => SampleFormat::parse(f).ok_or_else(|| Error::param("-f", "unknown sample format"))?,
         None => SampleFormat::F32,
     };
     let img = astrot_io::load(src)?;
-    astrot_io::save(dst, &img, &astrot_io::SaveOptions { sample, ..Default::default() })
+    astrot_io::save_as_shown(dst, &img, &astrot_io::SaveOptions { sample, ..Default::default() })
 }
 
 /// Print the canonical name and JSON parameters of console lines without executing them.
@@ -419,7 +419,7 @@ fn cmd_render(args: &[String]) -> Result<()> {
     use astrot_stretch::display::{ChannelView, DisplayMode, DisplayOptions};
     let (src, dst) = match args {
         [a, b, ..] => (a, b),
-        _ => return Err(Error::param("render", "usage: render <in> <out.png> [options]")),
+        _ => return Err(Error::param("render", "usage: astrot-cli render <in> <out.png> [options]")),
     };
     let mode = match flag_value(args, "--mode").map(|s| s.to_ascii_lowercase()).as_deref() {
         None | Some("auto") | Some("autostretch") => DisplayMode::AutoStretch,
@@ -471,7 +471,7 @@ fn cmd_render(args: &[String]) -> Result<()> {
         rgba = rgba.chunks_exact(row).rev().flatten().copied().collect();
     }
     let png = astrot_ui::Rgba { width: d.width, height: d.height, data: rgba }.to_png().map_err(|e| Error::param("png", e))?;
-    std::fs::write(dst, png).map_err(|e| Error::Io { path: dst.into(), source: e })?;
+    astrot_core::atomic::save(dst, png).map_err(|e| Error::Io { path: dst.into(), source: e })?;
     println!("wrote {dst} ({}x{}, step {})", d.width, d.height, d.step);
     Ok(())
 }
@@ -498,12 +498,12 @@ fn cmd_snapshot(args: &[String]) -> Result<()> {
     host.frame(&mut app);
     let write = |img: &astrot_ui::Rgba, path: &str| -> Result<()> {
         let png = img.to_png().map_err(|e| Error::param("png", e))?;
-        std::fs::write(path, png).map_err(|e| Error::Io { path: path.into(), source: e })?;
+        astrot_core::atomic::save(path, png).map_err(|e| Error::Io { path: path.into(), source: e })?;
         println!("wrote {path} ({}x{})", img.width, img.height);
         Ok(())
     };
     if let Some(script) = script {
-        let text = std::fs::read_to_string(script).map_err(|e| Error::Io { path: script.into(), source: e })?;
+        let text = astrot_core::textfile::read(script).map_err(|e| Error::Io { path: script.into(), source: e })?;
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
@@ -535,6 +535,27 @@ fn cmd_snapshot(args: &[String]) -> Result<()> {
     write(&img, out)
 }
 
+/// What `astrot-cli --help` prints.
+const USAGE: &str = "\
+AstroT command line
+
+usage: astrot-cli [subcommand]      without a subcommand the interactive command line opens
+
+  commands [--json]                 every engine command, as text or JSON
+  help <command>                    usage and options of one engine command
+  exec \"line\" ...                   run engine command lines in order
+  script <file.atsf>                run a command script
+  preset <file.json>                apply a preset
+  shell                             the interactive command line
+  parse <line>                      parse a command line without running it
+  info <image>                      the metadata of an image
+  convert <in> <out> [-f 8|16|32|32f|64f]
+  render <in> <out.png> [options]   render an image to a display file
+  live [options]                    live stacking
+  snapshot [options]                draw the interface without a window
+  data                              check the runtime data
+  --version                         the version";
+
 fn run(args: &[String]) -> Result<()> {
     // Without arguments (a double click, or `astrot-cli` typed alone) the command line opens.
     let Some((sub, rest)) = args.split_first() else { return cmd_shell() };
@@ -543,11 +564,19 @@ fn run(args: &[String]) -> Result<()> {
             println!("astrot-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        "--help" | "-h" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        "help" if rest.is_empty() => {
+            println!("{USAGE}");
+            Ok(())
+        }
         "commands" => {
             cmd_commands(rest.iter().any(|a| a == "--json"));
             Ok(())
         }
-        "help" => cmd_help(rest.first().map(String::as_str).unwrap_or("help")),
+        "help" => cmd_help(rest.first().map(String::as_str).unwrap_or_default()),
         "shell" => cmd_shell(),
         "exec" => cmd_exec(rest),
         "parse" => cmd_parse(rest),
@@ -564,14 +593,35 @@ fn run(args: &[String]) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    let code = run_cli();
+    astrot_core::scratch::end();
+    code
+}
+
+/// A reader that closes the output before the end (`astrot-cli commands | head`) is not an error:
+/// the command line ends there, as the other tools do.
+fn leave_when_nobody_reads() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload().downcast_ref::<String>().is_some_and(|m| m.starts_with("failed printing to std")) {
+            astrot_core::scratch::end();
+            std::process::exit(0);
+        }
+        previous(info);
+    }));
+}
+
+fn run_cli() -> ExitCode {
     // The session log first (a file only when a warning, an error or a panic is written), so a
     // panic escaped during the start-up still lands in a file. The hook of the logger writes the
     // payload, place, thread and backtrace and chains to the previous hook; dispatch and file
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
     astrot_core::logger::init(astrot_core::logger::Config::cli(env!("CARGO_PKG_VERSION")));
     astrot_core::logger::install_panic_hook();
+    leave_when_nobody_reads();
     // Ctrl+C stops a live stacking loop instead of killing the session outright.
     let _ = signals::install();
+    astrot_core::host::raise_file_limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The console of the reference: every line is printed while the commands run, and every
     // line but the progress reports (which replace each other) goes to the log file as well.

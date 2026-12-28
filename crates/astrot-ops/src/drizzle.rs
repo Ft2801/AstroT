@@ -533,14 +533,8 @@ struct DrizParam<'a> {
     data_ry: i32,
     weights: Option<&'a [f32]>,
     pixmap: &'a ImgMap,
-    // Output (planar, channels * rx * ry)
-    output_data: Vec<f32>,
-    output_counts: Vec<f32>,
     out_rx: i32,
     out_ry: i32,
-    // Stats
-    nmiss: i64,
-    nskip: i64,
 }
 
 impl DrizParam<'_> {
@@ -550,21 +544,12 @@ impl DrizParam<'_> {
         self.data[(xpix + ypix * self.data_rx) as usize]
     }
 
+    /// The weight of an input pixel: the one of the map, scaled, or one.
     #[inline]
-    fn get_out(&self, img_data: bool, xpix: i32, ypix: i32, chan: i32) -> f32 {
-        if img_data {
-            self.output_data[(xpix + ypix * self.out_rx + chan * self.out_rx * self.out_ry) as usize]
-        } else {
-            self.output_counts[(xpix + ypix * self.out_rx + chan * self.out_rx * self.out_ry) as usize]
-        }
-    }
-
-    #[inline]
-    fn set_out(&mut self, img_data: bool, xpix: i32, ypix: i32, chan: i32, value: f32) {
-        if img_data {
-            self.output_data[(xpix + ypix * self.out_rx + chan * self.out_rx * self.out_ry) as usize] = value;
-        } else {
-            self.output_counts[(xpix + ypix * self.out_rx + chan * self.out_rx * self.out_ry) as usize] = value;
+    fn weight(&self, i: i32, j: i32) -> f32 {
+        match self.weights {
+            Some(w) => w[(i + j * self.data_rx) as usize] * self.weight_scale,
+            None => 1.0,
         }
     }
 
@@ -1010,20 +995,39 @@ fn init_image_scanner(par: &DrizParam<'_>, s: &mut Scanner, ymin_out: &mut i32, 
 // Resampling kernels (cdrizzlebox.c)
 // ---------------------------------------------------------------------------
 
-/// `update_data` (cdrizzlebox.c): accumulate one contribution of value `d` and
-/// weight `dow` on the output pixel (ii, jj) of channel `chan`.
-fn update_data(p: &mut DrizParam<'_>, ii: i32, jj: i32, chan: i32, d: f32, vc: f32, dow: f32) {
-    if dow == 0.0 {
-        return;
+/// The rows of the output one task writes: every channel of `y0..y1`, samples and weights. The
+/// contributions of a pixel of the output are blended in the order of the input, so a band goes
+/// through the input in that order too and leaves out what belongs to the others.
+struct Band<'a> {
+    y0: i32,
+    y1: i32,
+    rx: i32,
+    data: Vec<&'a mut [f32]>,
+    counts: Vec<&'a mut [f32]>,
+}
+
+impl Band<'_> {
+    /// `update_data` (cdrizzlebox.c): accumulate one contribution of value `d` and weight `dow`
+    /// on the output pixel (ii, jj) of channel `chan`.
+    #[inline]
+    fn update(&mut self, ii: i32, jj: i32, chan: i32, d: f32, dow: f32) {
+        if dow == 0.0 {
+            return;
+        }
+        let at = (ii + (jj - self.y0) * self.rx) as usize;
+        let count = &mut self.counts[chan as usize][at];
+        let vc = *count;
+        let vc_plus_dow = vc + dow;
+        let out = &mut self.data[chan as usize][at];
+        *out = if vc == 0.0 { d } else { (*out * vc + dow * d) / vc_plus_dow };
+        *count = vc_plus_dow;
     }
-    let vc_plus_dow = vc + dow;
-    if vc == 0.0 {
-        p.set_out(true, ii, jj, chan, d);
-    } else {
-        let value = (p.get_out(true, ii, jj, chan) * vc + dow * d) / vc_plus_dow;
-        p.set_out(true, ii, jj, chan, value);
+
+    /// The part of the output rows `lo..=hi` that lies in the band.
+    #[inline]
+    fn rows(&self, lo: i32, hi: i32) -> std::ops::RangeInclusive<i32> {
+        lo.max(self.y0)..=hi.min(self.y1 - 1)
     }
-    p.set_out(false, ii, jj, chan, vc_plus_dow);
 }
 
 /// `sgarea` (cdrizzlebox.c): the signed trapezoid area of the segment clipped
@@ -1093,9 +1097,8 @@ fn over(i: i32, j: i32, xmin: f32, xmax: f32, ymin: f32, ymax: f32) -> f32 {
     if dx > 0.0 && dy > 0.0 { dx * dy } else { 0.0 }
 }
 
-/// `do_kernel_point` (cdrizzlebox.c).
-fn do_kernel_point(p: &mut DrizParam<'_>) -> Result<()> {
-    let scale2 = p.scale * p.scale;
+/// The input rows the frame has inside the output, each with its first and last column.
+fn input_rows(p: &DrizParam<'_>) -> Result<Vec<(i32, i32, i32)>> {
     let mut s = Scanner {
         left_edges: Vec::new(),
         right_edges: Vec::new(),
@@ -1110,444 +1113,259 @@ fn do_kernel_point(p: &mut DrizParam<'_>) -> Result<()> {
     };
     let (mut ymin, mut ymax) = (0, 0);
     init_image_scanner(p, &mut s, &mut ymin, &mut ymax)?;
-    p.nskip = ((p.ymax - p.ymin) - (ymax - ymin)) as i64;
-    p.nmiss = p.nskip * (p.xmax - p.xmin) as i64;
-    let (osize0, osize1) = (p.out_rx, p.out_ry);
+    let mut rows = Vec::with_capacity((ymax + 1 - ymin).max(0) as usize);
     for j in ymin..=ymax {
         let (n, xmin, xmax) = get_scanline_limits(&mut s, j);
         match n {
-            SCANLINE_ENDED => {
-                p.nskip += (ymax + 1 - j) as i64;
-                p.nmiss += ((ymax + 1 - j) * (p.xmax - p.xmin)) as i64;
-                break;
-            }
-            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {
-                p.nmiss += (p.xmax - p.xmin) as i64;
-                p.nskip += 1;
-                continue;
-            }
-            _ => {
-                p.nmiss += ((p.xmax - p.xmin) - (xmax + 1 - xmin)) as i64;
-            }
-        }
-        for i in xmin..=xmax {
-            let d = p.get_data(i, j) * scale2;
-            if d == 0.0 {
-                continue;
-            }
-            let chan = p.chan(j, i);
-            match map_pixel(p.pixmap, i, j) {
-                None => {
-                    p.nmiss += 1;
-                }
-                Some((ox, oy)) => {
-                    let ii = fortran_round(ox);
-                    let jj = fortran_round(oy);
-                    if ii < 0 || ii >= osize0 || jj < 0 || jj >= osize1 {
-                        p.nmiss += 1;
-                    } else {
-                        let tvc = p.get_out(false, ii, jj, chan);
-                        let dow = match p.weights {
-                            Some(w) => w[(i + j * p.data_rx) as usize] * p.weight_scale,
-                            None => 1.0,
-                        };
-                        update_data(p, ii, jj, chan, d, tvc, dow);
-                    }
-                }
-            }
+            SCANLINE_ENDED => break,
+            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {}
+            _ => rows.push((j, xmin, xmax)),
         }
     }
-    Ok(())
+    Ok(rows)
+}
+
+/// `do_kernel_point` (cdrizzlebox.c): the whole sample on the nearest output pixel.
+fn point_pixel(p: &DrizParam<'_>, out: &mut Band<'_>, i: i32, j: i32, d: f32) {
+    let Some((ox, oy)) = map_pixel(p.pixmap, i, j) else { return };
+    let ii = fortran_round(ox);
+    let jj = fortran_round(oy);
+    if ii >= 0 && ii < p.out_rx && jj >= out.y0 && jj < out.y1 {
+        out.update(ii, jj, p.chan(j, i), d, p.weight(i, j));
+    }
 }
 
 /// `do_kernel_gaussian` (cdrizzlebox.c), including the engine efac fix.
-fn do_kernel_gaussian(p: &mut DrizParam<'_>) -> Result<()> {
-    const NSIG: f32 = 3.0;
-    let sigma_out = p.pixel_fraction * p.scale / 2.3548;
-    let pfo = NSIG * sigma_out;
-    let ac = 1.0 / (p.pixel_fraction * p.pixel_fraction);
-    let scale2 = p.scale * p.scale;
-    let gaussian_efac = (2.3548 * 2.3548) * ac / (2.0 * scale2);
-    let gaussian_es = gaussian_efac / std::f32::consts::PI;
-    let mut s = Scanner {
-        left_edges: Vec::new(),
-        right_edges: Vec::new(),
-        left: None,
-        right: None,
-        min_y: 0.0,
-        max_y: 0.0,
-        xmin: 0,
-        xmax: 0,
-        ymin: 0,
-        ymax: 0,
-    };
-    let (mut ymin, mut ymax) = (0, 0);
-    init_image_scanner(p, &mut s, &mut ymin, &mut ymax)?;
-    p.nskip = ((p.ymax - p.ymin) - (ymax - ymin)) as i64;
-    p.nmiss = p.nskip * (p.xmax - p.xmin) as i64;
-    let (osize0, osize1) = (p.out_rx, p.out_ry);
-    for j in ymin..=ymax {
-        let (n, xmin, xmax) = get_scanline_limits(&mut s, j);
-        match n {
-            SCANLINE_ENDED => {
-                p.nskip += (ymax + 1 - j) as i64;
-                p.nmiss += ((ymax + 1 - j) * (p.xmax - p.xmin)) as i64;
-                break;
-            }
-            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {
-                p.nmiss += (p.xmax - p.xmin) as i64;
-                p.nskip += 1;
-                continue;
-            }
-            _ => {
-                p.nmiss += ((p.xmax - p.xmin) - (xmax + 1 - xmin)) as i64;
-            }
-        }
-        for i in xmin..=xmax {
-            let d = p.get_data(i, j) * scale2;
-            if d == 0.0 {
-                continue;
-            }
-            let chan = p.chan(j, i);
-            let mut nhit = 0;
-            match map_pixel(p.pixmap, i, j) {
-                None => {
-                    nhit = 0;
-                }
-                Some((ox, oy)) => {
-                    let xxi = ox - pfo;
-                    let xxa = ox + pfo;
-                    let yyi = oy - pfo;
-                    let yya = oy + pfo;
-                    let nxi = (xxi.floor() as i32).max(0);
-                    let nxa = (xxa.ceil() as i32).min(osize0 - 1);
-                    let nyi = (yyi.floor() as i32).max(0);
-                    let nya = (yya.ceil() as i32).min(osize1 - 1);
-                    let w = match p.weights {
-                        Some(w) => w[(i + j * p.data_rx) as usize] * p.weight_scale,
-                        None => 1.0,
-                    };
-                    for jj in nyi..=nya {
-                        let ddy = oy - jj as f32;
-                        for ii in nxi..=nxa {
-                            let ddx = ox - ii as f32;
-                            let r2 = ddx * ddx + ddy * ddy;
-                            let dover = gaussian_es * (-r2 * gaussian_efac).exp();
-                            nhit += 1;
-                            let tvc = p.get_out(false, ii, jj, chan);
-                            let dow = dover * w;
-                            update_data(p, ii, jj, chan, d, tvc, dow);
-                        }
-                    }
-                }
-            }
-            if nhit == 0 {
-                p.nmiss += 1;
-            }
-        }
-    }
-    Ok(())
+struct Gaussian {
+    pfo: f32,
+    efac: f32,
+    es: f32,
 }
 
-/// `do_kernel_lanczos` (cdrizzlebox.c, corrected version of the engine).
-fn do_kernel_lanczos(p: &mut DrizParam<'_>, kernel_order: i32) -> Result<()> {
-    const NLUT: usize = 512;
-    const DEL: f32 = 0.01;
-    let dx = 0.5_f32;
-    let dy = 0.5_f32;
-    let scale2 = p.scale * p.scale;
-    let input_pixel_size_in_output = p.pixel_fraction * p.scale;
-    let pfo = (kernel_order as f32) * input_pixel_size_in_output;
-    let lut = create_lanczos_lut(kernel_order, NLUT, DEL);
-    let mut s = Scanner {
-        left_edges: Vec::new(),
-        right_edges: Vec::new(),
-        left: None,
-        right: None,
-        min_y: 0.0,
-        max_y: 0.0,
-        xmin: 0,
-        xmax: 0,
-        ymin: 0,
-        ymax: 0,
-    };
-    let (mut ymin, mut ymax) = (0, 0);
-    init_image_scanner(p, &mut s, &mut ymin, &mut ymax)?;
-    p.nskip = ((p.ymax - p.ymin) - (ymax - ymin)) as i64;
-    p.nmiss = p.nskip * (p.xmax - p.xmin) as i64;
-    let (osize0, osize1) = (p.out_rx, p.out_ry);
-    for j in ymin..=ymax {
-        let (n, xmin, xmax) = get_scanline_limits(&mut s, j);
-        match n {
-            SCANLINE_ENDED => {
-                p.nskip += (ymax + 1 - j) as i64;
-                p.nmiss += ((ymax + 1 - j) * (p.xmax - p.xmin)) as i64;
-                break;
-            }
-            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {
-                p.nmiss += (p.xmax - p.xmin) as i64;
-                p.nskip += 1;
-                continue;
-            }
-            _ => {
-                p.nmiss += ((p.xmax - p.xmin) - (xmax + 1 - xmin)) as i64;
-            }
-        }
-        for i in xmin..=xmax {
-            let d = p.get_data(i, j) * scale2;
-            if d == 0.0 {
-                continue;
-            }
-            let chan = p.chan(j, i);
-            let mut nhit = 0;
-            match map_pixel(p.pixmap, i, j) {
-                None => {
-                    nhit = 0;
-                }
-                Some((xx, yy)) => {
-                    let xxi = xx - dx - pfo;
-                    let xxa = xx + dx + pfo;
-                    let yyi = yy - dy - pfo;
-                    let yya = yy + dy + pfo;
-                    let nxi = (xxi.floor() as i32).max(0);
-                    let nxa = (xxa.ceil() as i32).min(osize0 - 1);
-                    let nyi = (yyi.floor() as i32).max(0);
-                    let nya = (yya.ceil() as i32).min(osize1 - 1);
-                    let w = match p.weights {
-                        Some(w) => w[(i + j * p.data_rx) as usize] * p.weight_scale,
-                        None => 1.0,
-                    };
-                    for jj in nyi..=nya {
-                        for ii in nxi..=nxa {
-                            let dist_x = (xx - ii as f32).abs();
-                            let dist_y = (yy - jj as f32).abs();
-                            let input_dist_x = dist_x / input_pixel_size_in_output;
-                            let input_dist_y = dist_y / input_pixel_size_in_output;
-                            let ix = fortran_round(input_dist_x / DEL);
-                            let iy = fortran_round(input_dist_y / DEL);
-                            if ix >= NLUT as i32 || iy >= NLUT as i32 {
-                                continue;
-                            }
-                            let dover = lut[ix as usize] * lut[iy as usize];
-                            if dover == 0.0 {
-                                continue;
-                            }
-                            nhit += 1;
-                            let tvc = p.get_out(false, ii, jj, chan);
-                            let dow = dover * w;
-                            update_data(p, ii, jj, chan, d, tvc, dow);
-                        }
-                    }
-                }
-            }
-            if nhit == 0 {
-                p.nmiss += 1;
+impl Gaussian {
+    fn new(p: &DrizParam<'_>) -> Self {
+        const NSIG: f32 = 3.0;
+        let sigma_out = p.pixel_fraction * p.scale / 2.3548;
+        let ac = 1.0 / (p.pixel_fraction * p.pixel_fraction);
+        let efac = (2.3548 * 2.3548) * ac / (2.0 * (p.scale * p.scale));
+        Gaussian { pfo: NSIG * sigma_out, efac, es: efac / std::f32::consts::PI }
+    }
+
+    fn pixel(&self, p: &DrizParam<'_>, out: &mut Band<'_>, i: i32, j: i32, d: f32) {
+        let Some((ox, oy)) = map_pixel(p.pixmap, i, j) else { return };
+        let nxi = ((ox - self.pfo).floor() as i32).max(0);
+        let nxa = ((ox + self.pfo).ceil() as i32).min(p.out_rx - 1);
+        let rows = out.rows((oy - self.pfo).floor() as i32, (oy + self.pfo).ceil() as i32);
+        let (chan, w) = (p.chan(j, i), p.weight(i, j));
+        for jj in rows {
+            let ddy = oy - jj as f32;
+            for ii in nxi..=nxa {
+                let ddx = ox - ii as f32;
+                let r2 = ddx * ddx + ddy * ddy;
+                let dover = self.es * (-r2 * self.efac).exp();
+                out.update(ii, jj, chan, d, dover * w);
             }
         }
     }
-    Ok(())
+}
+
+/// `do_kernel_lanczos` (cdrizzlebox.c) of the given order.
+struct Lanczos {
+    lut: Vec<f32>,
+    size: f32,
+    pfo: f32,
+}
+
+impl Lanczos {
+    const NLUT: usize = 512;
+    const DEL: f32 = 0.01;
+
+    fn new(p: &DrizParam<'_>, order: i32) -> Self {
+        let size = p.pixel_fraction * p.scale;
+        Lanczos { lut: create_lanczos_lut(order, Self::NLUT, Self::DEL), size, pfo: (order as f32) * size }
+    }
+
+    fn pixel(&self, p: &DrizParam<'_>, out: &mut Band<'_>, i: i32, j: i32, d: f32) {
+        let Some((xx, yy)) = map_pixel(p.pixmap, i, j) else { return };
+        let nxi = ((xx - 0.5 - self.pfo).floor() as i32).max(0);
+        let nxa = ((xx + 0.5 + self.pfo).ceil() as i32).min(p.out_rx - 1);
+        let rows = out.rows((yy - 0.5 - self.pfo).floor() as i32, (yy + 0.5 + self.pfo).ceil() as i32);
+        let (chan, w) = (p.chan(j, i), p.weight(i, j));
+        for jj in rows {
+            let iy = fortran_round((yy - jj as f32).abs() / self.size / Self::DEL);
+            if iy >= Self::NLUT as i32 {
+                continue;
+            }
+            for ii in nxi..=nxa {
+                let ix = fortran_round((xx - ii as f32).abs() / self.size / Self::DEL);
+                if ix >= Self::NLUT as i32 {
+                    continue;
+                }
+                let dover = self.lut[ix as usize] * self.lut[iy as usize];
+                if dover != 0.0 {
+                    out.update(ii, jj, chan, d, dover * w);
+                }
+            }
+        }
+    }
 }
 
 /// `do_kernel_turbo` (cdrizzlebox.c).
-fn do_kernel_turbo(p: &mut DrizParam<'_>) -> Result<()> {
+fn turbo_pixel(p: &DrizParam<'_>, out: &mut Band<'_>, i: i32, j: i32, d: f32) {
     let ac = (1.0 / f64::from(p.pixel_fraction * p.pixel_fraction)) as f32;
     let pfo = p.pixel_fraction / p.scale / 2.0;
     let scale2 = p.scale * p.scale;
-    let mut s = Scanner {
-        left_edges: Vec::new(),
-        right_edges: Vec::new(),
-        left: None,
-        right: None,
-        min_y: 0.0,
-        max_y: 0.0,
-        xmin: 0,
-        xmax: 0,
-        ymin: 0,
-        ymax: 0,
-    };
-    let (mut ymin, mut ymax) = (0, 0);
-    init_image_scanner(p, &mut s, &mut ymin, &mut ymax)?;
-    p.nskip = ((p.ymax - p.ymin) - (ymax - ymin)) as i64;
-    p.nmiss = p.nskip * (p.xmax - p.xmin) as i64;
-    let (osize0, osize1) = (p.out_rx, p.out_ry);
-    for j in ymin..=ymax {
-        let (n, xmin, xmax) = get_scanline_limits(&mut s, j);
-        match n {
-            SCANLINE_ENDED => {
-                p.nskip += (ymax + 1 - j) as i64;
-                p.nmiss += ((ymax + 1 - j) * (p.xmax - p.xmin)) as i64;
-                break;
-            }
-            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {
-                p.nmiss += (p.xmax - p.xmin) as i64;
-                p.nskip += 1;
-                continue;
-            }
-            _ => {
-                p.nmiss += ((p.xmax - p.xmin) - (xmax + 1 - xmin)) as i64;
-            }
-        }
-        for i in xmin..=xmax {
-            let d = p.get_data(i, j) * scale2;
-            if d == 0.0 {
-                continue;
-            }
-            let chan = p.chan(j, i);
-            let mut nhit = 0;
-            match map_pixel(p.pixmap, i, j) {
-                None => {
-                    nhit = 0;
-                }
-                Some((ox, oy)) => {
-                    let xxi = ox - pfo;
-                    let xxa = ox + pfo;
-                    let yyi = oy - pfo;
-                    let yya = oy + pfo;
-                    let nxi = xxi.floor() as i32;
-                    let nxa = xxa.ceil() as i32;
-                    let nyi = yyi.floor() as i32;
-                    let nya = yya.ceil() as i32;
-                    let iis = nxi.max(0); // needed to avoid edge effects
-                    let iie = nxa.min(osize0 - 1);
-                    let jjs = nyi.max(0);
-                    let jje = nya.min(osize1 - 1);
-                    let w = match p.weights {
-                        Some(w) => w[(i + j * p.data_rx) as usize] * p.weight_scale,
-                        None => 1.0,
-                    };
-                    for jj in jjs..=jje {
-                        for ii in iis..=iie {
-                            let dover0 = over(ii, jj, xxi, xxa, yyi, yya);
-                            if dover0 > 0.0 {
-                                let dover = dover0 * scale2 * ac;
-                                nhit += 1;
-                                let tvc = p.get_out(false, ii, jj, chan);
-                                let dow = dover * w;
-                                update_data(p, ii, jj, chan, d, tvc, dow);
-                            }
-                        }
-                    }
-                }
-            }
-            if nhit == 0 {
-                p.nmiss += 1;
+    let Some((ox, oy)) = map_pixel(p.pixmap, i, j) else { return };
+    let (xxi, xxa, yyi, yya) = (ox - pfo, ox + pfo, oy - pfo, oy + pfo);
+    let iis = (xxi.floor() as i32).max(0); // needed to avoid edge effects
+    let iie = (xxa.ceil() as i32).min(p.out_rx - 1);
+    let rows = out.rows(yyi.floor() as i32, yya.ceil() as i32);
+    let (chan, w) = (p.chan(j, i), p.weight(i, j));
+    for jj in rows {
+        for ii in iis..=iie {
+            let dover0 = over(ii, jj, xxi, xxa, yyi, yya);
+            if dover0 > 0.0 {
+                let dover = dover0 * scale2 * ac;
+                out.update(ii, jj, chan, d, dover * w);
             }
         }
     }
-    Ok(())
 }
 
 /// `do_kernel_square` (cdrizzlebox.c), the classic drizzling kernel.
-fn do_kernel_square(p: &mut DrizParam<'_>) -> Result<()> {
+fn square_pixel(p: &DrizParam<'_>, out: &mut Band<'_>, i: i32, j: i32, d: f32) {
     let dh = 0.5 * p.pixel_fraction;
-    let scale2 = p.scale * p.scale;
-    let mut s = Scanner {
-        left_edges: Vec::new(),
-        right_edges: Vec::new(),
-        left: None,
-        right: None,
-        min_y: 0.0,
-        max_y: 0.0,
-        xmin: 0,
-        xmax: 0,
-        ymin: 0,
-        ymax: 0,
-    };
-    let (mut ymin, mut ymax) = (0, 0);
-    init_image_scanner(p, &mut s, &mut ymin, &mut ymax)?;
-    p.nskip = ((p.ymax - p.ymin) - (ymax - ymin)) as i64;
-    p.nmiss = p.nskip * (p.xmax - p.xmin) as i64;
-    let (osize0, osize1) = (p.out_rx, p.out_ry);
-    let mapsize = [p.pixmap.rx, p.pixmap.ry];
-    for j in ymin..=ymax {
-        let (n, xmin, xmax) = get_scanline_limits(&mut s, j);
-        match n {
-            SCANLINE_ENDED => {
-                p.nskip += (ymax + 1 - j) as i64;
-                p.nmiss += ((ymax + 1 - j) * (p.xmax - p.xmin)) as i64;
-                break;
-            }
-            SCANLINE_PIXEL_OUT_OF_LIMITS | SCANLINE_LIMITS_ARE_EQUAL => {
-                p.nmiss += (p.xmax - p.xmin) as i64;
-                p.nskip += 1;
-                continue;
-            }
-            _ => {
-                p.nmiss += ((p.xmax - p.xmin) - (xmax + 1 - xmin)) as i64;
+    let corners = if i > 0 && i < p.pixmap.rx - 2 && j > 0 && j < p.pixmap.ry - 2 {
+        interpolate_four_points(p, i, j, dh)
+    } else {
+        let xin = [i as f32 - dh, i as f32 + dh, i as f32 + dh, i as f32 - dh];
+        let yin = [j as f32 + dh, j as f32 + dh, j as f32 - dh, j as f32 - dh];
+        let mut xout = [0.0_f32; 4];
+        let mut yout = [0.0_f32; 4];
+        let mut ok = true;
+        for ii in 0..4 {
+            match interpolate_point(p, xin[ii], yin[ii]) {
+                Some((x, y)) => {
+                    xout[ii] = x;
+                    yout[ii] = y;
+                }
+                None => {
+                    ok = false;
+                    break;
+                }
             }
         }
-        let yin = [j as f32 + dh, j as f32 + dh, j as f32 - dh, j as f32 - dh];
-        for i in xmin..=xmax {
-            let d = p.get_data(i, j) * scale2;
-            if d == 0.0 {
-                continue;
-            }
-            let mut nhit: i32 = 0;
-            let chan = p.chan(j, i);
-            let corners = if i > 0 && i < mapsize[0] - 2 && j > 0 && j < mapsize[1] - 2 {
-                interpolate_four_points(p, i, j, dh)
-            } else {
-                let xin = [i as f32 - dh, i as f32 + dh, i as f32 + dh, i as f32 - dh];
-                let mut xout = [0.0_f32; 4];
-                let mut yout = [0.0_f32; 4];
-                let mut ok = true;
-                for ii in 0..4 {
-                    match interpolate_point(p, xin[ii], yin[ii]) {
-                        Some((x, y)) => {
-                            xout[ii] = x;
-                            yout[ii] = y;
-                        }
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if ok { Some((xout, yout)) } else { None }
-            };
-            let Some((xout, yout)) = corners else {
-                p.nmiss += 1; // _miss: nhit == 0
-                continue;
-            };
-            let jaco = 0.5 * ((xout[1] - xout[3]) * (yout[0] - yout[2]) - (xout[0] - xout[2]) * (yout[1] - yout[3]));
-            let w = match p.weights {
-                Some(wg) => wg[(i + j * p.data_rx) as usize] * p.weight_scale / jaco,
-                // `w = 1.0 / jaco`: a double quotient stored in a float
-                None => (1.0 / f64::from(jaco)) as f32,
-            };
-            let min_jj = (min_floats(&yout).floor() as i32).max(0);
-            let max_jj = (max_floats(&yout).ceil() as i32).min(osize1 - 1);
-            let min_ii = (min_floats(&xout).floor() as i32).max(0);
-            let max_ii = (max_floats(&xout).ceil() as i32).min(osize0 - 1);
-            for jj in min_jj..=max_jj {
-                for ii in min_ii..=max_ii {
-                    let dover = boxer(ii as f32, jj as f32, &xout, &yout);
-                    if dover != 0.0 {
-                        let tvc = p.get_out(false, ii, jj, chan);
-                        let dow = dover * w;
-                        nhit += 1;
-                        update_data(p, ii, jj, chan, d, tvc, dow);
-                    }
-                }
-            }
-            if nhit == 0 {
-                p.nmiss += 1;
+        if ok { Some((xout, yout)) } else { None }
+    };
+    let Some((xout, yout)) = corners else { return };
+    let rows = out.rows(min_floats(&yout).floor() as i32, max_floats(&yout).ceil() as i32);
+    if rows.is_empty() {
+        return;
+    }
+    let jaco = 0.5 * ((xout[1] - xout[3]) * (yout[0] - yout[2]) - (xout[0] - xout[2]) * (yout[1] - yout[3]));
+    let w = match p.weights {
+        Some(wg) => wg[(i + j * p.data_rx) as usize] * p.weight_scale / jaco,
+        // `w = 1.0 / jaco`: a double quotient stored in a float
+        None => (1.0 / f64::from(jaco)) as f32,
+    };
+    let min_ii = (min_floats(&xout).floor() as i32).max(0);
+    let max_ii = (max_floats(&xout).ceil() as i32).min(p.out_rx - 1);
+    let chan = p.chan(j, i);
+    for jj in rows {
+        for ii in min_ii..=max_ii {
+            let dover = boxer(ii as f32, jj as f32, &xout, &yout);
+            if dover != 0.0 {
+                out.update(ii, jj, chan, d, dover * w);
             }
         }
     }
-    Ok(())
 }
 
-/// `dobox` (cdrizzlebox.c): the executive, dispatching to the selected kernel.
-fn dobox(p: &mut DrizParam<'_>) -> Result<()> {
-    crate::parx::simd(|| match p.kernel {
-        DrizzleKernel::Square => do_kernel_square(p),
-        DrizzleKernel::Gaussian => do_kernel_gaussian(p),
-        DrizzleKernel::Point => do_kernel_point(p),
-        DrizzleKernel::Turbo => do_kernel_turbo(p),
-        DrizzleKernel::Lanczos2 => do_kernel_lanczos(p, 2),
-        DrizzleKernel::Lanczos3 => do_kernel_lanczos(p, 3),
-    })
+/// The output rows each input row can touch, never too few: a band skips the input rows that stay
+/// away from it. The corners of a pixel are interpolated between the rows around its own, and a
+/// step past them on the borders of the frame.
+fn row_spans(p: &DrizParam<'_>, rows: &[(i32, i32, i32)], reach: f32) -> Vec<(f32, f32)> {
+    let rx = p.pixmap.rx as usize;
+    let extents = crate::parx::task_range(p.pixmap.ry as usize, |j| {
+        let row = &p.pixmap.ymap[j * rx..(j + 1) * rx];
+        row.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &y| (lo.min(y), hi.max(y)))
+    });
+    let around = |j: usize| &extents[j.saturating_sub(1)..(j + 2).min(extents.len())];
+    let span = |j: usize| around(j).iter().fold((f32::INFINITY, f32::NEG_INFINITY), |s, e| (s.0.min(e.0), s.1.max(e.1)));
+    rows.iter()
+        .map(|&(j, _, _)| {
+            let (lo, hi) = span(j as usize);
+            if lo > hi {
+                return (lo, hi);
+            }
+            let pad = reach + (hi - lo) + 3.0;
+            (lo - pad, hi + pad)
+        })
+        .collect()
+}
+
+/// `dobox` (cdrizzlebox.c): the executive, dispatching to the selected kernel. Every band of the
+/// output is a task: it takes the samples in the order of the input, so each output pixel blends
+/// the same contributions in the same order as in one pass over the frame.
+fn dobox(p: &DrizParam<'_>, channels: usize) -> Result<(Vec<f32>, Vec<f32>)> {
+    let plane = (p.out_rx * p.out_ry) as usize;
+    let mut data = vec![0.0f32; channels * plane];
+    let mut counts = vec![0.0f32; channels * plane];
+    let rows = input_rows(p)?;
+    if plane == 0 || rows.is_empty() {
+        return Ok((data, counts));
+    }
+    let gaussian = Gaussian::new(p);
+    let lanczos = match p.kernel {
+        DrizzleKernel::Lanczos2 => Some(Lanczos::new(p, 2)),
+        DrizzleKernel::Lanczos3 => Some(Lanczos::new(p, 3)),
+        _ => None,
+    };
+    let spans =
+        row_spans(p, &rows, if p.kernel == DrizzleKernel::Gaussian { gaussian.pfo } else { lanczos.as_ref().map_or(1.0, |l| l.pfo) });
+    let band = (p.out_ry as usize).div_ceil(4 * astrot_core::host::cores()).max(8);
+    let mut bands: Vec<Band<'_>> = (0..(p.out_ry as usize).div_ceil(band))
+        .map(|b| Band {
+            y0: (b * band) as i32,
+            y1: ((b + 1) * band).min(p.out_ry as usize) as i32,
+            rx: p.out_rx,
+            data: Vec::with_capacity(channels),
+            counts: Vec::with_capacity(channels),
+        })
+        .collect();
+    let size = band * p.out_rx as usize;
+    for (d, c) in data.chunks_mut(plane).zip(counts.chunks_mut(plane)) {
+        for (out, (d, c)) in bands.iter_mut().zip(d.chunks_mut(size).zip(c.chunks_mut(size))) {
+            out.data.push(d);
+            out.counts.push(c);
+        }
+    }
+    let scale2 = p.scale * p.scale;
+    crate::parx::each_task(&mut bands, |out| {
+        crate::parx::simd(|| {
+            for (&(j, x0, x1), span) in rows.iter().zip(&spans) {
+                if span.1 < out.y0 as f32 || span.0 > out.y1 as f32 {
+                    continue;
+                }
+                for i in x0..=x1 {
+                    let d = p.get_data(i, j) * scale2;
+                    if d == 0.0 {
+                        continue;
+                    }
+                    match (p.kernel, &lanczos) {
+                        (DrizzleKernel::Square, _) => square_pixel(p, out, i, j, d),
+                        (DrizzleKernel::Gaussian, _) => gaussian.pixel(p, out, i, j, d),
+                        (DrizzleKernel::Point, _) => point_pixel(p, out, i, j, d),
+                        (DrizzleKernel::Turbo, _) => turbo_pixel(p, out, i, j, d),
+                        (_, Some(l)) => l.pixel(p, out, i, j, d),
+                        (_, None) => {}
+                    }
+                }
+            }
+        });
+    });
+    drop(bands);
+    Ok((data, counts))
 }
 
 // ---------------------------------------------------------------------------
@@ -1566,10 +1384,6 @@ pub struct DrizzleFrameResult {
     pub rx: i32,
     pub ry: i32,
     pub channels: usize,
-    /// `p->nmiss`: input pixels that missed the output image.
-    pub nmiss: i64,
-    /// `p->nskip`: skipped input rows/pixels.
-    pub nskip: i64,
 }
 
 /// Drizzle one input frame (mono or CFA) onto its registered output grid.
@@ -1608,7 +1422,7 @@ pub fn drizzle_frame(
         return Err(Error::param("drizzle", "pixfrac must be positive"));
     }
     let channels = if cfa.is_some() { 3 } else { 1 };
-    let mut p = DrizParam {
+    let p = DrizParam {
         kernel: params.kernel,
         pixel_fraction: params.pixfrac,
         weight_scale: params.weight_scale,
@@ -1623,23 +1437,11 @@ pub fn drizzle_frame(
         data_ry: ry,
         weights: flat_weights,
         pixmap,
-        output_data: vec![0.0; (channels * dst_rx * dst_ry) as usize],
-        output_counts: vec![0.0; (channels * dst_rx * dst_ry) as usize],
         out_rx: dst_rx,
         out_ry: dst_ry,
-        nmiss: 0,
-        nskip: 0,
     };
-    dobox(&mut p)?;
-    Ok(DrizzleFrameResult {
-        data: p.output_data,
-        counts: p.output_counts,
-        rx: dst_rx,
-        ry: dst_ry,
-        channels: channels as usize,
-        nmiss: p.nmiss,
-        nskip: p.nskip,
-    })
+    let (data, counts) = dobox(&p, channels as usize)?;
+    Ok(DrizzleFrameResult { data, counts, rx: dst_rx, ry: dst_ry, channels: channels as usize })
 }
 
 #[cfg(test)]
@@ -1726,9 +1528,6 @@ mod tests {
             assert!((r.data[i] - data[i]).abs() < 1e-3, "px {i}: {} vs {}", r.data[i], data[i]);
             assert!((r.counts[i] - 1.0).abs() < 1e-3, "weight {i}: {}", r.counts[i]);
         }
-        // the engine diagnostic: nmiss counts rows as (xmax - xmin) = rx - 1 pixels, so an
-        // identity drizzle of ry full rows yields -ry (same in the C code).
-        assert_eq!(r.nmiss, -(ry as i64), "nmiss {}", r.nmiss);
     }
 
     #[test]

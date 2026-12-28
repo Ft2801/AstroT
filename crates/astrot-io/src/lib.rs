@@ -38,14 +38,16 @@ pub mod anim;
 pub mod avi;
 mod exif;
 pub mod export;
+pub mod gainmap;
 pub mod jpeg;
 pub mod jpeg_turbo;
 mod picture;
+pub use picture::read_webp_bytes;
 pub mod raw;
 pub mod ser;
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use astrot_core::{Error, Image, Result, SampleFormat};
@@ -53,7 +55,6 @@ use astrot_core::{Error, Image, Result, SampleFormat};
 pub use astrot_xisf::{Codec as XisfCodec, WriteOptions as XisfOptions};
 
 use astrot_par as parx;
-pub mod zipread;
 
 /// Supported container formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +70,8 @@ pub enum FileFormat {
     Bmp,
     /// Read only: `savejxl` writes it with its own options.
     Jxl,
+    /// Read only: `savepnm` writes it.
+    Pnm,
 }
 
 impl FileFormat {
@@ -83,12 +86,14 @@ impl FileFormat {
             Self::Webp => "webp",
             Self::Bmp => "bmp",
             Self::Jxl => "jxl",
+            Self::Pnm => "pnm",
         }
     }
 
-    /// Whether the file starts from the top row of the picture (FITS and XISF keep their own order).
+    /// Whether the file is a picture, saved from its top row by the caller of [`save`] (an XISF
+    /// starts from it too, and its own writer sees to that).
     pub fn top_row_first(self) -> bool {
-        matches!(self, Self::Tiff | Self::Png | Self::Jpeg | Self::Webp | Self::Bmp | Self::Jxl)
+        matches!(self, Self::Tiff | Self::Png | Self::Jpeg | Self::Webp | Self::Bmp | Self::Jxl | Self::Pnm)
     }
 
     /// Format from a file extension (case-insensitive).
@@ -102,6 +107,7 @@ impl FileFormat {
             "webp" => Self::Webp,
             "bmp" => Self::Bmp,
             "jxl" => Self::Jxl,
+            "pnm" | "ppm" | "pgm" => Self::Pnm,
             _ => return None,
         })
     }
@@ -132,6 +138,8 @@ pub fn detect(path: &Path) -> Option<FileFormat> {
     } else if head.starts_with(&[0xFF, 0x0A]) || head.starts_with(&[0, 0, 0, 12, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A]) {
         // the bare codestream, or the container
         Some(FileFormat::Jxl)
+    } else if n >= 3 && matches!(&head[..2], b"P5" | b"P6") && head[2].is_ascii_whitespace() {
+        Some(FileFormat::Pnm)
     } else {
         None
     }
@@ -160,11 +168,10 @@ pub fn load_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Result<Im
         FileFormat::Webp => picture::read_webp(path)?,
         FileFormat::Bmp => picture::read_bmp(path)?,
         FileFormat::Jxl => picture::read_jxl(path)?,
+        FileFormat::Pnm => picture::read_pnm(path)?,
     };
     img.meta.history.clear();
-    if fmt.top_row_first() {
-        hold_bottom_up(&mut img);
-    }
+    hold_bottom_up(&mut img);
     Ok(img)
 }
 
@@ -188,6 +195,7 @@ fn hold_bottom_up(img: &mut Image) {
     if img.meta.display_top_down {
         flip_rows(img);
         img.meta.display_top_down = false;
+        img.meta.row_order = astrot_core::RowOrder::BottomUp;
         img.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
     }
 }
@@ -212,30 +220,43 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<Image> {
     astrot_fits::read_image(path.as_ref(), astrot_fits::ReadOptions { raw_values: true, ..Default::default() })
 }
 
+/// [`load_snapshot`] of a file already read.
+pub fn load_snapshot_bytes(bytes: &[u8]) -> Result<Image> {
+    astrot_fits::read_image_bytes(bytes, astrot_fits::ReadOptions { raw_values: true, ..Default::default() })
+}
+
 /// The most images [`load_all_plan`] opens from one file.
 pub const MAX_IMAGES_PER_FILE: usize = 32;
 
+/// A line of the log when a file holds more images than the ones opened.
+fn say_left_out(path: &Path, n: usize) {
+    if n > MAX_IMAGES_PER_FILE {
+        astrot_core::live::log(&format!("Warning: {} holds {n} images, only the first {MAX_IMAGES_PER_FILE} are opened", path.display()));
+    }
+}
+
 /// Every image of a file, as the reference opens it (`MainWindow::loadImageFile`): each image HDU of a
 /// multi-extension FITS and each image of an XISF, with its name (`EXTNAME`, or its number) when
-/// the file holds more than one; a single image otherwise. A FITS sequence (one frame per HDU)
+/// the file holds more than one; a single image otherwise. A picture taken with the camera on its
+/// side is turned as its EXIF data says. A FITS sequence (one frame per HDU)
 /// opens its first frame, as a single image. Each image is read as [`load_plan`] reads it.
 pub fn load_all_plan(path: impl AsRef<Path>) -> Result<Vec<(Option<String>, Image)>> {
     let path = path.as_ref();
     match detect(path) {
         Some(FileFormat::Fits) => {
-            let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-            let (list, sequence) = astrot_fits::image_hdus(&bytes)?;
+            let (list, sequence) = astrot_fits::image_hdus(path)?;
             if list.len() <= 1 || sequence {
                 return Ok(vec![(None, load_plan(path)?)]);
             }
+            say_left_out(path, list.len());
             list.iter()
                 .take(MAX_IMAGES_PER_FILE)
                 .enumerate()
                 .map(|(k, (hdu, name))| {
-                    let raw = astrot_fits::read_image_bytes(&bytes, astrot_fits::ReadOptions { hdu: Some(*hdu), raw_values: true })?;
+                    let raw = astrot_fits::read_image(path, astrot_fits::ReadOptions { hdu: Some(*hdu), raw_values: true })?;
                     let img = match plan_normalise(raw)? {
                         Some(img) => img,
-                        None => astrot_fits::read_image_bytes(&bytes, astrot_fits::ReadOptions { hdu: Some(*hdu), ..Default::default() })?,
+                        None => astrot_fits::read_image(path, astrot_fits::ReadOptions { hdu: Some(*hdu), ..Default::default() })?,
                     };
                     Ok((Some(name.clone().unwrap_or_else(|| k.to_string())), img))
                 })
@@ -245,17 +266,29 @@ pub fn load_all_plan(path: impl AsRef<Path>) -> Result<Vec<(Option<String>, Imag
             let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
             let n = astrot_xisf::image_count(&bytes);
             if n <= 1 {
-                return Ok(vec![(None, load_plan(path)?)]);
+                let mut img = astrot_xisf::read_image_bytes(&bytes, 0)?;
+                img.meta.history.clear();
+                hold_bottom_up(&mut img);
+                return Ok(vec![(None, img)]);
             }
+            say_left_out(path, n);
             (0..n.min(MAX_IMAGES_PER_FILE))
                 .map(|i| {
                     let mut img = astrot_xisf::read_image_bytes(&bytes, i)?;
                     img.meta.history.clear();
+                    hold_bottom_up(&mut img);
                     Ok((Some(i.to_string()), img))
                 })
                 .collect()
         }
-        _ => Ok(vec![(None, load_plan(path)?)]),
+        format => {
+            let mut img = load_plan(path)?;
+            let turn = format.map_or(1, |f| exif::orientation_of(path, f));
+            if turn > 1 {
+                img = exif::upright(&img, turn)?;
+            }
+            Ok(vec![(None, img)])
+        }
     }
 }
 
@@ -270,6 +303,15 @@ pub fn load_plan_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Resu
         Some(img) => Ok(img),
         // 32-bit integers: the reference's rule (the engine's `convert_data_float` is not reproduced here).
         None => load(path),
+    }
+}
+
+/// Frame `index` of a FITS that holds one image per HDU, read as [`load_plan`] reads a file.
+pub fn load_plan_index(path: impl AsRef<Path>, index: usize) -> Result<Image> {
+    let path = path.as_ref();
+    match plan_normalise(astrot_fits::read_image_index(path, index, true)?)? {
+        Some(img) => Ok(img),
+        None => astrot_fits::read_image_index(path, index, false),
     }
 }
 
@@ -294,10 +336,8 @@ fn plan_normalise(mut img: Image) -> Result<Option<Image>> {
                         .map(|c| c.iter().copied().filter(|v| v.is_finite()).fold(f32::MIN, f32::max))
                         .reduce(|| f32::MIN, f32::max)
                 };
-                if max > 1.0 && max <= 255.5 {
-                    img.map_inplace(|v| v / 255.0);
-                } else if max > 255.5 && max <= 66000.0 {
-                    img.map_inplace(|v| v / 65535.0);
+                if let Some(scale) = astrot_fits::normalisation_divisor(-32, max) {
+                    img.map_inplace(|v| v / scale);
                 }
             }
         }
@@ -348,6 +388,23 @@ impl Default for SaveOptions {
     }
 }
 
+/// Save an image so that the file shows it as the window does, whatever the format of the
+/// extension: the pictures from the top row of the view, a FITS frame from the bottom one.
+pub fn save_as_shown(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<()> {
+    let path = path.as_ref();
+    let format = opts.format.or_else(|| path.extension().and_then(|e| e.to_str()).and_then(FileFormat::from_extension));
+    let top_down = img.meta.display_top_down;
+    match format {
+        Some(f) if f.top_row_first() => save(path, img, &SaveOptions { flip_rows: !top_down, ..opts.clone() }),
+        Some(FileFormat::Fits) if top_down => {
+            let mut out = img.clone();
+            out.meta.set("ROWORDER", astrot_core::CardValue::Str("TOP-DOWN".into()), "Order of the rows in image array");
+            save(path, &out, &SaveOptions { flip_rows: true, ..opts.clone() })
+        }
+        _ => save(path, img, opts),
+    }
+}
+
 /// Save an image.
 pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<()> {
     let path = path.as_ref();
@@ -376,7 +433,7 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
             let bytes = export::jpeg_bytes(img, opts.jpeg_quality, false)?;
             astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
         }
-        FileFormat::Webp | FileFormat::Bmp | FileFormat::Jxl => {
+        FileFormat::Webp | FileFormat::Bmp | FileFormat::Jxl | FileFormat::Pnm => {
             Err(Error::unsupported("save", format!("{} files are only read here: {}", fmt.extension(), path.display())))
         }
     }
@@ -469,6 +526,8 @@ fn read_tiff(path: &Path) -> Result<Image> {
     if vals.len() < np * spp {
         return Err(Error::unsupported("read TIFF", format!("{} samples for {w}x{h}x{spp}", vals.len())));
     }
+    // The header of the frame, when the description of the picture is one.
+    let header = dec.get_tag_ascii_string(tiff::tags::Tag::ImageDescription).ok().filter(|t| t.starts_with("SIMPLE  ="));
     // The profile travels with the file and is not converted (ICC-001): tag 34675 holds the
     // bytes an ICC reader would find in a profile file.
     let profile = match dec.get_tag(tiff::tags::Tag::IccProfile) {
@@ -501,14 +560,30 @@ fn read_tiff(path: &Path) -> Result<Image> {
     };
     img.meta.source_format = Some(fmt);
     img.meta.display_top_down = true;
+    if let Some(text) = header {
+        header_cards(&text, &mut img.meta, h as usize);
+    }
     if let Some(profile) = profile.filter(|bytes| !bytes.is_empty()) {
         img.meta.icc_profile = Some(profile);
     }
     Ok(img)
 }
 
+/// The cards of a FITS header kept as text, one of 80 characters per line, without those that
+/// describe the array of the file they come from.
+fn header_cards(text: &str, meta: &mut astrot_core::Metadata, h: usize) {
+    for card in text.lines().filter_map(astrot_fits::parse_card) {
+        let array = matches!(card.key.as_str(), "SIMPLE" | "BITPIX" | "EXTEND" | "BZERO" | "BSCALE" | "HISTORY" | "END" | "")
+            || card.key.starts_with("NAXIS");
+        if !array {
+            meta.cards.push(card);
+        }
+    }
+    meta.mosaic_from_the_top(h);
+}
+
 fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
-    use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
+    use tiff::encoder::{TiffEncoder, colortype};
     if img.channels() != 1 && img.channels() != 3 {
         return Err(Error::unsupported("write TIFF", "only 1 or 3 channels"));
     }
@@ -517,9 +592,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
     let staged = astrot_core::atomic::StagedFile::new(path)?;
     let f = staged.create()?;
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
-    if opts.tiff_deflate {
-        enc = enc.with_compression(Compression::Deflate(DeflateLevel::Balanced));
-    }
+    let pack = opts.tiff_deflate;
     let (w, h) = (img.width() as u32, img.height() as u32);
     let inter = img.to_interleaved();
     let q = |v: f32, m: f32| if v.is_nan() { 0.0 } else { (v * m).round().clamp(0.0, m) };
@@ -531,17 +604,17 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
         SampleFormat::U8 => {
             let d: Vec<u8> = crate::parx::map_collect(&inter[..], |&v| q(v, 255.0) as u8);
             if rgb {
-                tiff_put::<_, colortype::RGB8>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::RGB8>(&mut enc, w, h, &d, desc, profile, pack)
             } else {
-                tiff_put::<_, colortype::Gray8>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::Gray8>(&mut enc, w, h, &d, desc, profile, pack)
             }
         }
         SampleFormat::U16 | SampleFormat::I16 => {
             let d: Vec<u16> = crate::parx::map_collect(&inter[..], |&v| q(v, 65535.0) as u16);
             if rgb {
-                tiff_put::<_, colortype::RGB16>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::RGB16>(&mut enc, w, h, &d, desc, profile, pack)
             } else {
-                tiff_put::<_, colortype::Gray16>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::Gray16>(&mut enc, w, h, &d, desc, profile, pack)
             }
         }
         // `SimpleTiffWriter::Format_uint32` (32-bit Integer save choice).
@@ -549,16 +622,16 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
             let q32 = |v: f32| if v.is_nan() { 0 } else { (f64::from(v) * 4_294_967_295.0).round().clamp(0.0, 4_294_967_295.0) as u32 };
             let d: Vec<u32> = crate::parx::map_collect(&inter[..], |&v| q32(v));
             if rgb {
-                tiff_put::<_, colortype::RGB32>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::RGB32>(&mut enc, w, h, &d, desc, profile, pack)
             } else {
-                tiff_put::<_, colortype::Gray32>(&mut enc, w, h, &d, desc, profile)
+                tiff_put::<_, colortype::Gray32>(&mut enc, w, h, &d, desc, profile, pack)
             }
         }
         _ => {
             if rgb {
-                tiff_put::<_, colortype::RGB32Float>(&mut enc, w, h, &inter, desc, profile)
+                tiff_put::<_, colortype::RGB32Float>(&mut enc, w, h, &inter, desc, profile, pack)
             } else {
-                tiff_put::<_, colortype::Gray32Float>(&mut enc, w, h, &inter, desc, profile)
+                tiff_put::<_, colortype::Gray32Float>(&mut enc, w, h, &inter, desc, profile, pack)
             }
         }
     }?;
@@ -583,9 +656,9 @@ pub fn write_tiff_words(path: &Path, width: usize, height: usize, channels: usiz
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
     let (w, h) = (width as u32, height as u32);
     let r = if channels == 3 {
-        tiff_put::<_, colortype::RGB16>(&mut enc, w, h, words, None, None)
+        tiff_put::<_, colortype::RGB16>(&mut enc, w, h, words, None, None, false)
     } else {
-        tiff_put::<_, colortype::Gray16>(&mut enc, w, h, words, None, None)
+        tiff_put::<_, colortype::Gray16>(&mut enc, w, h, words, None, None, false)
     };
     r?;
     drop(enc);
@@ -600,11 +673,15 @@ fn tiff_put<W: std::io::Write + std::io::Seek, C: tiff::encoder::colortype::Colo
     data: &[C::Inner],
     description: Option<&str>,
     profile: Option<&[u8]>,
+    pack: bool,
 ) -> Result<()>
 where
     [C::Inner]: tiff::encoder::TiffValue,
 {
     use tiff::tags::Tag;
+    if pack {
+        return tiff_put_deflate::<W, C>(enc, w, h, data, description, profile);
+    }
     let mut im = enc.new_image::<C>(w, h).map_err(tiff_err)?;
     im.encoder().write_tag(Tag::Software, concat!("AstroT ", env!("CARGO_PKG_VERSION"))).map_err(tiff_err)?;
     if let Some(d) = description {
@@ -614,6 +691,74 @@ where
         im.encoder().write_tag(Tag::IccProfile, bytes).map_err(tiff_err)?;
     }
     im.write_data(data).map_err(tiff_err)
+}
+
+/// [`tiff_put`] with the Deflate compression: the strips the encoder of the library would write one
+/// after the other are compressed on every core, to the same bytes.
+fn tiff_put_deflate<W: std::io::Write + std::io::Seek, C: tiff::encoder::colortype::ColorType>(
+    enc: &mut tiff::encoder::TiffEncoder<W>,
+    w: u32,
+    h: u32,
+    data: &[C::Inner],
+    description: Option<&str>,
+    profile: Option<&[u8]>,
+) -> Result<()>
+where
+    [C::Inner]: tiff::encoder::TiffValue,
+{
+    use tiff::encoder::{Rational, TiffValue};
+    use tiff::tags::{CompressionMethod, Predictor, ResolutionUnit, Tag};
+    let bad = |_| Error::unsupported("write TIFF", "the picture is too large for the format");
+    let samples = C::BITS_PER_SAMPLE.len();
+    let row = w as usize * samples;
+    let row_bytes = row * usize::from(<C::Inner as TiffValue>::BYTE_LEN);
+    if row_bytes == 0 || h == 0 {
+        return Err(Error::unsupported("write TIFF", "the picture is empty"));
+    }
+    let rows_per_strip = 1_000_000usize.div_ceil(row_bytes);
+    let mut dir = enc.image_directory().map_err(tiff_err)?;
+    let mut tags = || -> tiff::TiffResult<()> {
+        dir.write_tag(Tag::ImageWidth, w)?;
+        dir.write_tag(Tag::ImageLength, h)?;
+        dir.write_tag(Tag::Compression, CompressionMethod::Deflate.to_u16())?;
+        dir.write_tag(Tag::Predictor, Predictor::None.to_u16())?;
+        dir.write_tag(Tag::PhotometricInterpretation, C::TIFF_VALUE.to_u16())?;
+        dir.write_tag(Tag::RowsPerStrip, rows_per_strip as u32)?;
+        dir.write_tag(Tag::SamplesPerPixel, samples as u16)?;
+        dir.write_tag(Tag::XResolution, Rational { n: 1, d: 1 })?;
+        dir.write_tag(Tag::YResolution, Rational { n: 1, d: 1 })?;
+        dir.write_tag(Tag::ResolutionUnit, ResolutionUnit::None.to_u16())?;
+        dir.write_tag(Tag::Software, concat!("AstroT ", env!("CARGO_PKG_VERSION")))?;
+        if let Some(d) = description {
+            dir.write_tag(Tag::ImageDescription, d)?;
+        }
+        if let Some(bytes) = profile {
+            dir.write_tag(Tag::IccProfile, bytes)?;
+        }
+        Ok(())
+    };
+    tags().map_err(tiff_err)?;
+    let strips: Vec<&[C::Inner]> = data.chunks(rows_per_strip * row).collect();
+    let (mut offsets, mut counts) = (Vec::with_capacity(strips.len()), Vec::with_capacity(strips.len()));
+    for group in strips.chunks(4 * astrot_core::host::cores()) {
+        // the samples of the library cannot cross to another thread, their bytes can
+        let bytes: Vec<_> = group.iter().map(|s| s.data()).collect();
+        let packed = crate::parx::tasks(&bytes, |b| {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+            z.write_all(b).and_then(|()| z.finish())
+        });
+        for strip in packed {
+            let strip = strip.map_err(Error::IoBare)?;
+            counts.push(u32::try_from(strip.len()).map_err(bad)?);
+            offsets.push(u32::try_from(dir.write_data(&strip[..]).map_err(tiff_err)?).map_err(bad)?);
+        }
+    }
+    let formats: Vec<u16> = C::SAMPLE_FORMAT.iter().map(|s| s.to_u16()).collect();
+    dir.write_tag(Tag::BitsPerSample, C::BITS_PER_SAMPLE).map_err(tiff_err)?;
+    dir.write_tag(Tag::SampleFormat, &formats[..]).map_err(tiff_err)?;
+    dir.write_tag(Tag::StripOffsets, &offsets[..]).map_err(tiff_err)?;
+    dir.write_tag(Tag::StripByteCounts, &counts[..]).map_err(tiff_err)?;
+    dir.finish().map_err(tiff_err)
 }
 
 /// A PNG that cannot be read: the decoder describes a damaged file by its internal chunk
@@ -659,8 +804,8 @@ fn read_png(path: &Path) -> Result<Image> {
     Ok(img)
 }
 
-/// Load a raster with its alpha channel: width, height and `width * height * 4` interleaved
-/// samples of red, green, blue and alpha in `0..=1`. Formats without an alpha channel load
+/// Load a raster with its alpha channel: width, height and, from the top row, `width * height * 4`
+/// interleaved samples of red, green, blue and alpha in `0..=1`. Formats without an alpha channel load
 /// through [`load`] and take an opaque alpha.
 pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
     let path = path.as_ref();
@@ -693,7 +838,10 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
         }
         return Ok((w, h, out));
     }
-    let img = load(path)?;
+    let mut img = load(path)?;
+    if !img.meta.display_top_down {
+        flip_rows(&mut img);
+    }
     let (w, h, ch) = (img.width(), img.height(), img.channels());
     let mut out = vec![1.0f32; w * h * 4];
     for i in 0..w * h {
@@ -729,20 +877,31 @@ pub fn write_png_rgba(path: impl AsRef<Path>, width: usize, height: usize, data:
 }
 
 fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    encode_png(BufWriter::new(staged.create()?), img, sample)?;
+    staged.publish()
+}
+
+/// The PNG of an image, of 8 or 16 bits, its first row at the top.
+pub fn png_bytes(img: &Image, sample: SampleFormat) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    encode_png(&mut out, img, sample)?;
+    Ok(out)
+}
+
+fn encode_png(out: impl std::io::Write, img: &Image, sample: SampleFormat) -> Result<()> {
     let ct = match img.channels() {
         1 => png::ColorType::Grayscale,
         3 => png::ColorType::Rgb,
         _ => return Err(Error::unsupported("write PNG", "only 1 or 3 channels")),
     };
-    let staged = astrot_core::atomic::StagedFile::new(path)?;
-    let f = staged.create()?;
     let sixteen = matches!(sample, SampleFormat::U16 | SampleFormat::I16);
     // The profile of the frame goes into an `iCCP` chunk, so the file keeps its colour.
     let mut info = png::Info::with_size(img.width() as u32, img.height() as u32);
     info.color_type = ct;
     info.bit_depth = if sixteen { png::BitDepth::Sixteen } else { png::BitDepth::Eight };
     info.icc_profile = img.meta.icc_profile.as_deref().filter(|p| p.len() >= 128).map(|p| std::borrow::Cow::Owned(p.to_vec()));
-    let enc = png::Encoder::with_info(BufWriter::new(f), info).map_err(|e| Error::format("PNG", e.to_string()))?;
+    let enc = png::Encoder::with_info(out, info).map_err(|e| Error::format("PNG", e.to_string()))?;
     let mut w = enc.write_header().map_err(|e| Error::format("PNG", e.to_string()))?;
     let inter = img.to_interleaved();
     let q = |v: f32, m: f32| if v.is_nan() { 0.0 } else { (v * m).round().clamp(0.0, m) };
@@ -753,8 +912,7 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
     };
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
     // `finish` writes the end of the file and closes the writer, which flushes the buffer
-    w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
-    staged.publish()
+    w.finish().map_err(|e| Error::format("PNG", e.to_string()))
 }
 
 #[cfg(test)]
@@ -839,7 +997,7 @@ mod tests {
     fn float_fits_on_a_sensor_scale_opens_in_the_unit_range_as_tstar_does() {
         let dir = std::env::temp_dir().join(format!("astrot-io-scale-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
-        for (scale, unit) in [(1.0f32, 1.0f32), (255.0, 255.0), (65535.0, 65535.0), (200_000.0, 1.0)] {
+        for (scale, unit) in [(1.0f32, 1.0f32), (1.07, 1.0), (9.5, 1.0), (255.0, 255.0), (65535.0, 65535.0), (200_000.0, 1.0)] {
             let img = Image::from_planar(8, 4, 1, (0..32).map(|i| i as f32 / 31.0 * scale).collect()).expect("image");
             let p = dir.join(format!("s{scale}.fit"));
             save(&p, &img, &SaveOptions::default()).expect("written");
@@ -904,9 +1062,75 @@ mod tests {
         std::fs::write(&px, &x).expect("xisf");
         let all = load_all_plan(&px).expect("xisf read");
         assert_eq!(all.len(), 2);
-        assert_eq!(all[0].1.data(), a.data());
-        assert_eq!(all[1].1.data(), b.data());
+        // the first row of the file is the top one: it is held last
+        for (got, stored) in all.iter().map(|(_, img)| img).zip([&a, &b]) {
+            let mut turned = stored.clone();
+            flip_rows(&mut turned);
+            assert_eq!(got.data(), turned.data());
+        }
         std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// The first row of the pixels of an XISF, wherever its block starts.
+    fn first_row(bytes: &[u8], w: usize) -> Vec<f32> {
+        let text = String::from_utf8_lossy(bytes);
+        let at: usize = text.split("attachment:").nth(1).unwrap().split(':').next().unwrap().parse().unwrap();
+        bytes[at..at + 4 * w].chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    }
+
+    /// Every format shows the picture the same way up, with its header where it has one.
+    #[test]
+    fn every_format_keeps_the_picture_upright() {
+        let dir = std::env::temp_dir().join(format!("astrot-io-upright-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (16usize, 12usize);
+        // dark at the bottom row, the first in memory; bright at the top
+        let mut img = Image::from_planar(w, h, 3, (0..3 * w * h).map(|i| ((i % (w * h)) / w) as f32 / 11.0).collect()).unwrap();
+        img.meta.set("OBJECT", astrot_core::CardValue::Str("M 42".into()), "");
+        for held_top_down in [false, true] {
+            let mut frame = img.clone();
+            if held_top_down {
+                flip_rows(&mut frame);
+                frame.meta.display_top_down = true;
+            }
+            for name in ["a.fit", "a.xisf", "a.tif", "a.png", "a.jpg"] {
+                let path = dir.join(name);
+                save_as_shown(&path, &frame, &SaveOptions::default()).unwrap();
+                let back = load(&path).unwrap();
+                assert!(!back.meta.display_top_down && back.data()[0] < 0.1 && back.data()[(h - 1) * w] > 0.9, "{name} {held_top_down}");
+                assert_eq!(back.meta.get_str("OBJECT").is_some(), matches!(name, "a.fit" | "a.xisf"), "{name}");
+                let (_, _, rgba) = load_rgba(&path).unwrap();
+                assert!(rgba[0] > 0.9, "{name}: from the top row");
+            }
+            // the first row of the file of an XISF is the top one, for the other programs
+            assert!(first_row(&std::fs::read(dir.join("a.xisf")).unwrap(), w).iter().all(|v| *v == 1.0));
+        }
+        // a file of an older version starts from the bottom row and still opens upright
+        let bytes = astrot_xisf::write_image_bytes(&img, SampleFormat::F32, XisfOptions::default()).unwrap();
+        let at = bytes.windows(15).position(|b| b == b"AstroT:RowOrder").unwrap();
+        let mut before = bytes;
+        before[at..at + 15].copy_from_slice(b"AstroT:Rows_old");
+        std::fs::write(dir.join("old.xisf"), &before).unwrap();
+        assert!(load(dir.join("old.xisf")).unwrap().data()[0] > 0.9, "the rows stay as stored");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mosaic_keeps_its_colours_through_an_xisf() {
+        let dir = std::env::temp_dir().join(format!("astrot-io-mosaic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for h in [6usize, 7] {
+            let mut img = Image::filled(8, h, 1, 0.5).unwrap();
+            img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+            img.meta.set("ROWORDER", astrot_core::CardValue::Str("TOP-DOWN".into()), "");
+            let path = dir.join("m.xisf");
+            save(&path, &img, &SaveOptions::default()).unwrap();
+            let back = load(&path).unwrap();
+            // named from the top of the view, which is the last row in memory
+            assert_eq!(back.meta.get_str("ROWORDER"), Some("BOTTOM-UP"));
+            assert_eq!(back.meta.bayer_pattern(), Some(if h == 6 { "GBRG" } else { "RGGB" }));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -967,6 +1191,22 @@ mod tests {
         save(&p, &img, &SaveOptions { format: Some(FileFormat::Xisf), ..Default::default() }).unwrap();
         assert_eq!(detect(&p), Some(FileFormat::Xisf));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The strips compressed on every core give the file the encoder of the library writes.
+    #[test]
+    fn a_deflated_tiff_has_the_bytes_of_the_library() {
+        use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype::RGB16};
+        let (w, h) = (700u32, 900u32);
+        let data: Vec<u16> = (0..w * h * 3).map(|i| (i.wrapping_mul(2_654_435_761) >> 22) as u16).collect();
+        let write = |library: bool| {
+            let mut file = std::io::Cursor::new(Vec::new());
+            let enc = TiffEncoder::new(&mut file).unwrap();
+            let mut enc = if library { enc.with_compression(Compression::Deflate(DeflateLevel::Balanced)) } else { enc };
+            tiff_put::<_, RGB16>(&mut enc, w, h, &data, Some("a description"), Some(&[7u8; 200]), !library).unwrap();
+            file.into_inner()
+        };
+        assert!(write(true) == write(false));
     }
 
     #[test]

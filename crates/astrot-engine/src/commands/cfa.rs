@@ -693,7 +693,7 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
 /// solution of the first one.
 pub fn merge_cfa(c: [&Image; 4], p: Bayer) -> Result<Image> {
     let (w, h) = (c[0].width(), c[0].height());
-    let s: Vec<Samples> = crate::parx::map_collect(&c[..], |i| plan_samples(i));
+    let s: Vec<Samples> = crate::parx::tasks(&c[..], |i| plan_samples(i));
     let same_kind = s.iter().all(|x| matches!(x, Samples::Words(_))) || s.iter().all(|x| matches!(x, Samples::Floats(_)));
     let compat = c.iter().all(|i| i.width() == w && i.height() == h && i.channels() == 1) && same_kind;
     if !compat {
@@ -814,25 +814,24 @@ struct HaOiiiParams {
     resample: Resample,
 }
 
-/// `extract_HaOIII [-resample=ha|oiii]` (first word only, case-insensitive value; other values
-/// mean no resampling, as in the engine).
-fn parse_resample_word(w: Option<&String>, case_insensitive: bool) -> Result<Resample> {
+/// `extract_HaOIII [-resample=ha|oiii]` (first word only, the value in any case).
+fn parse_resample_word(w: Option<&String>) -> Result<Resample> {
     let Some(v) = w.and_then(|w| w.strip_prefix("-resample=")) else { return Ok(Resample::None) };
     if v.is_empty() {
         return Err(Error::param("resample", "Missing argument to -resample=, aborting."));
     }
-    let eq = |a: &str| if case_insensitive { v.eq_ignore_ascii_case(a) } else { v == a };
+    let eq = |a: &str| v.eq_ignore_ascii_case(a);
     Ok(if eq("ha") {
         Resample::Ha
     } else if eq("oiii") {
         Resample::Oiii
     } else {
-        Resample::None
+        return Err(Error::param("resample", format!("unknown {v} (ha|oiii)")));
     })
 }
 
 fn parse_extract_ha_oiii(args: &[String]) -> Result<Value> {
-    ser(&HaOiiiParams { resample: parse_resample_word(args.first(), true)? })
+    ser(&HaOiiiParams { resample: parse_resample_word(args.first())? })
 }
 
 fn exec_extract_ha_oiii(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -942,10 +941,10 @@ fn parse_seq_split_cfa(args: &[String]) -> Result<Value> {
 }
 
 /// `seqextract_HaOIII sequencename [-resample=]`: only the second word is examined, the value
-/// is compared case-sensitively, and the outputs are always `Ha_` and `OIII_`.
+/// is read in any case, and the outputs are always `Ha_` and `OIII_`.
 fn parse_seq_extract_ha_oiii(args: &[String]) -> Result<Value> {
-    let seq = args.first().ok_or_else(|| crate::words::usage_err("seqextract_HaOIII sequencename [-resample=]"))?.clone();
-    let resample = parse_resample_word(args.get(1), false)?;
+    let seq = args.first().ok_or_else(|| crate::words::usage_err("seqextract_HaOIII sequencename [-resample=ha|oiii]"))?.clone();
+    let resample = parse_resample_word(args.get(1))?;
     ser(&SeqCfaParams { seq, prefix: String::new(), upscale: false, resample })
 }
 
@@ -1078,9 +1077,7 @@ fn exec_seq_merge_cfa(e: &mut Engine, v: &Value) -> Result<Outcome> {
     seqproc::run(e, s0, &job, &mut |i, img0| {
         let mut rest = Vec::with_capacity(3);
         for s in &others {
-            let path =
-                s.image_path(i).ok_or_else(|| Error::param("sequence", format!("image {} of sequence {} not found", i + 1, s.name)))?;
-            rest.push(astrot_io::load(&path)?);
+            rest.push(s.load_image(i)?);
         }
         Ok(vec![merge_cfa([&img0, &rest[0], &rest[1], &rest[2]], p.pattern)?])
     })
@@ -1149,7 +1146,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         single(
             "extract_haoiii",
-            "extract_HaOIII [-resample=]",
+            "extract_HaOIII [-resample=ha|oiii]",
             "Save Ha_<name> (red samples) and OIII_<name> (green and scaled blue samples, interpolated at red sites) from a CFA image",
             parse_extract_ha_oiii,
             exec_extract_ha_oiii,
@@ -1179,7 +1176,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         seq(
             "seqextract_haoiii",
-            "seqextract_HaOIII sequencename [-resample=]",
+            "seqextract_HaOIII sequencename [-resample=ha|oiii]",
             "extract_HaOIII on every selected image of a sequence (prefixes Ha_ and OIII_)",
             parse_seq_extract_ha_oiii,
             exec_seq_extract_ha_oiii,

@@ -187,12 +187,9 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     // DATE-OBS (seconds) of every frame, like the engine's `seq->imgparam[frame].date_obs`
     let mut dates_s: Vec<f64> = Vec::with_capacity(n as usize);
     for i in 1..=n {
-        let path = seq
-            .image_path((i - 1) as usize)
-            .ok_or_else(|| Error::param("register_comet", format!("image {i} of sequence {} not found", seq.name)))?;
-        let img = astrot_io::load(&path)?;
+        let meta = seq.frame_metadata((i - 1) as usize)?;
         let raw =
-            img.meta.get_str("DATE-OBS").ok_or_else(|| Error::param("register_comet", format!("Frame {i} has no DATE-OBS, aborting.")))?;
+            meta.get_str("DATE-OBS").ok_or_else(|| Error::param("register_comet", format!("Frame {i} has no DATE-OBS, aborting.")))?;
         let s = raw.trim().trim_matches('\'').to_string();
         let dt = dates::parse_fits_date(&s)
             .ok_or_else(|| Error::param("register_comet", format!("Frame {i} has an unparsable DATE-OBS '{s}', aborting.")))?;
@@ -212,10 +209,7 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
             let h = regs.get(i).map(|r| r.h).filter(|h| h.iter().any(|v| *v != 0.0)).ok_or_else(|| {
                 Error::param("register_comet", format!("Frame {frame} is not registered: pick the comet on another one."))
             })?;
-            let path = seq
-                .image_path(i)
-                .ok_or_else(|| Error::param("register_comet", format!("image {frame} of sequence {} not found", seq.name)))?;
-            let img = astrot_io::load(&path)?;
+            let img = seq.load_image(i)?;
             let turn = |y: f64| if img.meta.display_top_down { img.height() as f64 - y } else { y };
             let v = turn(y);
             let w = h[6] * x + h[7] * v + h[8];
@@ -229,8 +223,7 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let vy = (y2 - y1) / dt_total;
     // the picked coordinates are in display (top-down) orientation; the stored H is in the
     // the engine file convention, y negated when the frames are not displayed top-down.
-    let any_path = seq.image_path(0).ok_or_else(|| Error::param("register_comet", "empty sequence"))?;
-    let meta0 = astrot_io::load(&any_path)?.meta;
+    let meta0 = seq.load_image(0)?.meta;
     let top_down = meta0.display_top_down;
     let mut messages = Vec::new();
     let layers: Vec<usize> = (0..seq.regparam.len().max(seq.nb_layers.max(1) as usize))

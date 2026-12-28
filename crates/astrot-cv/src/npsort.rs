@@ -15,6 +15,10 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file reproduces the behaviour of NumPy (hosted at
+// https://github.com/numpy/numpy), which is licensed under BSD-3-Clause.
+// Original copyright (C) 2005-2025 NumPy Developers.
+// -----------------------------------------------------------------------------
 
 //! `np.argsort` of six float32 values as NumPy 2 on an AVX2 machine orders them: a sorting
 //! network, so equal values do not keep their order. The order depends only on how the six

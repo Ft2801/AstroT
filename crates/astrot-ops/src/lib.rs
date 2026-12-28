@@ -71,6 +71,7 @@ pub mod healpix;
 pub mod hunter;
 pub mod imppg;
 pub mod isophote;
+pub mod lateral;
 pub mod mask;
 pub mod minpack;
 pub mod mosaic;
@@ -93,6 +94,7 @@ pub mod spcc;
 pub mod spcc_gaia;
 pub mod spikes;
 pub mod stars;
+pub mod surface;
 pub mod unwarp;
 
 pub use abe::{AbeOptions, abe, abe_with};

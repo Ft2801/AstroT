@@ -149,6 +149,14 @@ pub enum WindowKind {
     Compare(Box<crate::compare::CompareForm>),
     /// The Export Animation window.
     AnimExport(Box<crate::animexport::AnimForm>),
+    /// The Export for the Web window.
+    WebExport(Box<crate::webexport::WebForm>),
+    /// The panels of the Moon or of the Sun joined in one image.
+    SurfaceMosaic(Box<crate::surfacemosaic::SurfaceForm>),
+    /// The Batch Processing window: the same steps on every image of a folder.
+    Batch(Box<crate::batchwin::BatchForm>),
+    /// The Multi-Night Stacking window: a folder for each night, one stack of all.
+    Nights(Box<crate::nights::NightsForm>),
     /// SPCC Spectral Viewer plotting the selected SED, filter, and sensor QE curves.
     SpectralViewer(Box<crate::spectralview::SpectralViewerState>),
     /// Isophote Viewer plotting the intensity, ellipticity and position-angle profiles of a fit.
@@ -246,7 +254,6 @@ pub struct UiState {
     #[serde(default)]
     pub display_mode_touched: bool,
     pub search: String,
-    pub script_input: String,
     /// Active bottom tab of the Script panel (`ScriptConsoleWidget` South tabs).
     pub script_panel_tab: ScriptPanelTab,
     /// Content of the script console editor.
@@ -257,7 +264,6 @@ pub struct UiState {
     /// `m_statusLabel->setText(QFileInfo(path).fileName())` on Open/Save).
     pub js_status_file: Option<String>,
     pub pixel_info: String,
-    pub status: String,
     /// MDI area size seen in the last frame.
     pub mdi_size: [f32; 2],
     pub next_window_id: u64,
@@ -288,13 +294,11 @@ impl Default for UiState {
             retargeted: Vec::new(),
             display_mode_touched: false,
             search: String::new(),
-            script_input: String::new(),
             script_panel_tab: ScriptPanelTab::Console,
             js_editor: String::new(),
             script_runner_save: None,
             js_status_file: None,
             pixel_info: String::new(),
-            status: String::new(),
             mdi_size: [800.0, 600.0],
             next_window_id: 1,
             console_temp: false,

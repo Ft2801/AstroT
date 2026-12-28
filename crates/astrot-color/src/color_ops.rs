@@ -112,7 +112,7 @@ pub fn remove_pedestal(planes: &mut [&mut [f32]], mode: PedestalMode, per_channe
         let all: Vec<f32> = planes.iter().flat_map(|p| p.iter().copied()).collect();
         vec![pedestal_scalar(&all, mode); planes.len()]
     } else {
-        crate::parx::map_collect(&planes[..], |p| pedestal_scalar(p, mode))
+        crate::parx::tasks(&planes[..], |p| pedestal_scalar(p, mode))
     };
     for (p, &v) in planes.iter_mut().zip(&vals) {
         crate::parx::each_mut(p, |x| {
@@ -143,7 +143,7 @@ fn mean_seq(p: &[f32]) -> f32 {
 
 /// `whitebalance.apply_auto_white_balance` (gray world).
 pub fn white_balance_auto(planes: &mut [&mut [f32]]) {
-    let mut means: Vec<f32> = crate::parx::map_collect(&planes[..], |p| mean_seq(p));
+    let mut means: Vec<f32> = crate::parx::tasks(&planes[..], |p| mean_seq(p));
     let overall = ((means[0] + means[1]) + means[2]) / 3.0;
     crate::parx::each_mut(&mut (means)[..], |m| {
         if *m <= 1e-8 {

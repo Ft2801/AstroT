@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-337 commands.
+340 commands.
 
 ## aavso_batch
 
@@ -149,7 +149,7 @@ Also: `auto_crop`. Needs a loaded image.
 ## autoghs
 
 ```text
-autoghs [-linked] shadows_clipping amount [-b=] [-lp=] [-hp=] [-clipmode=]
+autoghs [-linked] shadows_clipping amount [-b=] [-lp=] [-hp=]
 ```
 
 Generalised hyperbolic stretch whose symmetry point comes from the statistics of the image
@@ -185,6 +185,14 @@ banding_reduction [-amount=1] [-noprotect] [-sigma=3] [-axis=h] [-channels=1,2,3
 Banding Blaster: subtract the row (or column) medians of every channel from the global median
 
 Needs a loaded image.
+
+## batch_process
+
+```text
+batch_process folder {-steps=file | -bundle=name} [-out=folder] [-format=same|fit|xisf|tif|png|jpg] [-bits=16|32] [-suffix=text] [-overwrite]
+```
+
+Run the same steps, from a file or a Function Bundle, on every image of a folder
 
 ## batch_rename
 
@@ -311,7 +319,7 @@ Also: `acv_export`. Needs a loaded image.
 ## catquery
 
 ```text
-catquery [limit_magnitude] [-cat=] [-ra=] [-dec=] [-radius=] [-obscode=] [-out=filename]
+catquery [limit_magnitude] [-cat=] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-obscode=] [-out=filename]
 ```
 
 Query a catalogue around a position and save the result to a CSV file
@@ -736,6 +744,16 @@ exit
 
 Ask the front end to stop, and stop the script on this line
 
+## export_web
+
+```text
+export_web file [-format=jpg|png|webp] [-side=2048] [-quality=90] [-stretch] [-signature=file.png] [-anchor=bottom_right] [-size=20] [-margin=20] [-opacity=100] [-hdr=2] [-hdrfrom=60]
+```
+
+Write the image as a picture for the web: sRGB, reduced, with a signature, without the header
+
+Needs a loaded image.
+
 ## extract
 
 ```text
@@ -769,7 +787,7 @@ Needs a loaded image.
 ## extract_haoiii
 
 ```text
-extract_HaOIII [-resample=]
+extract_HaOIII [-resample=ha|oiii]
 ```
 
 Save Ha_<name> (red samples) and OIII_<name> (green and scaled blue samples, interpolated at red sites) from a CFA image
@@ -938,7 +956,7 @@ Needs a loaded image.
 fmul scalar | fmul -factor=f
 ```
 
-Multiply every pixel by a constant (the old scale_img)
+Multiply every pixel by a constant
 
 Also: `scale_img`. Needs a loaded image.
 
@@ -975,7 +993,7 @@ Needs a loaded image.
 ## gaia_library
 
 ```text
-gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-max=20000]
+gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-nostars] [-max=20000]
 ```
 
 Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations
@@ -1156,7 +1174,7 @@ Needs a loaded image.
 icc_assign profile
 ```
 
-Say what the colours of the image mean (ICC-001)
+Say what the colours of the image mean
 
 Needs a loaded image.
 
@@ -1166,7 +1184,7 @@ Needs a loaded image.
 icc_convert_to profile [intent]
 ```
 
-The checks of the line, the conversion being refused (ICC-002)
+Convert the colours of the image to another profile
 
 Needs a loaded image.
 
@@ -1203,7 +1221,7 @@ Needs a loaded image.
 ## import
 
 ```text
-import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg]
+import name [-from=file.ser|file.avi] [-bayer=auto|none|rggb|bggr|gbrg|grbg] [-16b]
 ```
 
 Import a SER or AVI capture of the working directory as a sequence
@@ -1322,7 +1340,7 @@ Also: `larson_sekanina`. Needs a loaded image.
 light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]
 ```
 
-The light curve of a variable star and its comparison stars (LC-001)
+The light curve of a variable star and its comparison stars
 
 Also: `ninalightcurve`.
 
@@ -1388,7 +1406,7 @@ Live stack the incoming frames
 load filename[.ext]
 ```
 
-Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, JXL, camera RAW)
+Load an image (FITS, XISF, TIFF, PNG, JPEG, WebP, BMP, NetPBM, JXL, camera RAW)
 
 ## load_seq
 
@@ -1459,7 +1477,7 @@ Needs a loaded image.
 ## mask_bitpix
 
 ```text
-mask_bitpix
+mask_bitpix 8|16|32
 ```
 
 Change the storage depth of the mask to 8, 16 or 32 bits
@@ -1879,10 +1897,10 @@ Needs a loaded image.
 ## platesolve
 
 ```text
-platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]
+platesolve [ra,dec] [-force] [-noflip] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-catalog=] [-disto=] [-downscale] [-nocrop] [-nocache] [-noreg] [-localasnet [-blindpos] [-blindres]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]
 ```
 
-Solves the field with ASTAP and writes the solution into the header
+Solves the field with the native solver, ASTAP or a local astrometry.net and writes the solution into the header
 
 Needs a loaded image.
 
@@ -2073,17 +2091,17 @@ Also: `resize_canvas`, `canvas_resize`, `pad`. Needs a loaded image.
 ## rgbalign
 
 ```text
-rgbalign [-global] [-psf] [-dft] [-kombat] [-ref=0|1|2]
+rgbalign [-global] [-psf] [-dft] [-kombat] [-radial] [-ref=0|1|2] [-red=corners,right,up] [-green=corners,right,up] [-blue=corners,right,up]
 ```
 
-Align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match
+Align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral colour of the optics; a channel can then be moved by hand, in pixels at the corners, to the right and up
 
 Also: `align_channels`. Needs a loaded image.
 
 ## rgbcomp
 
 ```text
-rgbcomp red green blue | rgbcomp -r= -g= -b= [-out=file] | rgbcomp -layer=file [-tint=r,g,b] [-weight=w] [-dx=] [-dy=] ... [-out=file]
+rgbcomp red green blue [-out=file] [-nosum] | rgbcomp -r= -g= -b= [-out=file] [-nosum] | rgbcomp -lum=image { rgb_image | red green blue } [-hsl|-hsv|-lab] [-out=file] [-nosum] | rgbcomp -layer=file [-tint=r,g,b] [-weight=w] [-dx=] [-dy=] ... [-out=file]
 ```
 
 Compose RGB from three mono files, or from one to eight tinted, weighted and shifted layers
@@ -2335,7 +2353,7 @@ extract_Ha on every selected image of a sequence (prefix Ha_)
 ## seqextract_haoiii
 
 ```text
-seqextract_HaOIII sequencename [-resample=]
+seqextract_HaOIII sequencename [-resample=ha|oiii]
 ```
 
 extract_HaOIII on every selected image of a sequence (prefixes Ha_ and OIII_)
@@ -2442,7 +2460,7 @@ mtf on every selected image of a sequence (prefix mtf_)
 seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=] [-order=] [-disto=] [-catalog=] [-nocache] [-noflip] [-downscale] [-nocrop] [-blindpos] [-blindres] [-localasnet]
 ```
 
-Solve every frame of a sequence with the ASTAP solver and write its WCS
+Solve every frame of a sequence and write its WCS
 
 ## seqprofile
 
@@ -2463,7 +2481,7 @@ PSF on every frame of a sequence: fit and photometry of one star
 ## seqresample
 
 ```text
-seqresample sequencename { -scale= | -width= | -height= } [-interp=] [-prefix=]
+seqresample sequencename { -scale= | -width= | -height= | -maxdim= } [-interp=] [-prefix=]
 ```
 
 Resample every selected image of a sequence (prefix scaled_, area interpolation by default)
@@ -2833,7 +2851,7 @@ Needs a loaded image.
 ## starnet
 
 ```text
-starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname
+starnet [-method=net|sequence] [-stretch|-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-nostarmask] | starnet seqname
 ```
 
 Star removal: the external StarNet++ engine on the image or on a whole sequence
@@ -2895,6 +2913,16 @@ supernova_scan -ref=<file> [<file> ...] [-search=<file,...>] [-cosmetic] [-noali
 Supernova and Asteroid Hunter: transient and moving objects in the difference of search frames and a reference
 
 Also: `supernova_hunter`, `supernovahunter`.
+
+## surface_mosaic
+
+```text
+surface_mosaic file1 file2 [...] [-out=file] [-bits=16|32] [-reference=0] [-trim=10] [-blend=64] [-nolight] [-nolocal] [-crop]
+```
+
+Join panels of the Moon or of the Sun from the details of the surface, without a plate solution
+
+Also: `surfacemosaic`, `moon_mosaic`, `sun_mosaic`.
 
 ## swap_rb
 
@@ -2962,7 +2990,7 @@ Also: `showtilt`. Needs a loaded image.
 trixel [-p]
 ```
 
-HTM trixel
+List the trixels of the sky that the image shows
 
 Needs a loaded image.
 
@@ -2979,7 +3007,7 @@ Needs a loaded image.
 ## unpurple
 
 ```text
-unpurple [-starmask] [-mod=value] [-thresh=value]
+unpurple [-starmask] [-mod=value | -blue=value] [-thresh=value]
 ```
 
 Reduce purple fringing: pull the blue of purple pixels towards the green (above thresh or in a star mask)
@@ -3160,7 +3188,7 @@ wcs_mosaic_builder file1.fit file2.fit [...] [-out=mosaic.fit] [-reference=0] [-
 
 Combine plate-solved images into one sky-correct mosaic FITS
 
-Also: `mosaic`, `build_mosaic`, `mosaicmaster`, `surfacemosaic`.
+Also: `mosaic`, `build_mosaic`, `mosaicmaster`.
 
 ## whitebalance
 

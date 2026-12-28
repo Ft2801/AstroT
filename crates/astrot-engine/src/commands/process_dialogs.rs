@@ -739,15 +739,17 @@ fn parse_nbn(args: &[String]) -> Result<Value> {
     }))
 }
 
-fn mono_plane(e: &Engine, p: &Value, key: &str, n_ref: &mut Option<(usize, usize)>) -> Result<Vec<f32>> {
+/// The plane of the file `key` names; `n_ref` keeps the size and the header of the first one read,
+/// which the result takes: its astrometric solution, its dates, its optics.
+fn mono_plane(e: &Engine, p: &Value, key: &str, n_ref: &mut Option<(usize, usize, astrot_core::Metadata)>) -> Result<Vec<f32>> {
     let Some(f) = p.get(key).and_then(Value::as_str) else { return Ok(Vec::new()) };
     let img = load_aux(e, f)?;
-    if let Some((w, h)) = *n_ref {
-        if (w, h) != (img.width(), img.height()) {
+    if let Some((w, h, _)) = n_ref {
+        if (*w, *h) != (img.width(), img.height()) {
             return Err(Error::param(key, "image dimensions differ"));
         }
     } else {
-        *n_ref = Some((img.width(), img.height()));
+        *n_ref = Some((img.width(), img.height(), img.meta.clone()));
     }
     Ok(img.plane(0).map(<[f32]>::to_vec).unwrap_or_default())
 }
@@ -761,7 +763,7 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if img.channels() < 2 {
             return Err(Error::unsupported("nb_normalization", "-fromimage needs an image with 2 or 3 channels"));
         }
-        size = Some((img.width(), img.height()));
+        size = Some((img.width(), img.height(), img.meta.clone()));
         let pl = |c: usize| img.plane(c).map(<[f32]>::to_vec).unwrap_or_default();
         (pl(0), pl(1), if img.channels() > 2 { pl(2) } else { Vec::new() })
     } else {
@@ -770,7 +772,7 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let sii = if get_i(p, "scenario", 0) == 3 { Vec::new() } else { mono_plane(e, p, "sii", &mut size)? };
         (ha, oiii, sii)
     };
-    let (w, h) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
+    let (w, h, meta) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
     let np = NbnParams {
         scenario: get_i(p, "scenario", 0) as i32,
         mode: get_i(p, "mode", 1) as i32,
@@ -787,7 +789,10 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
         scnr: get_b(p, "scnr", true),
     };
     let rgb = narrowband::normalize_narrowband(&ha, &oiii, &sii, w * h, &np);
-    let img = Image::from_planar(w, h, 3, rgb.concat())?;
+    let mut img = Image::from_planar(w, h, 3, rgb.concat())?;
+    img.meta = meta;
+    img.meta.source_format = None;
+    img.meta.remove("FILTER");
     e.image = Some(img);
     e.image_path = None;
     Ok(Outcome::msg("Narrowband Normalization done"))
@@ -822,13 +827,13 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
         None => None,
     };
     if let Some(o) = &osc_img {
-        match size {
-            Some(s) if s != (o.width(), o.height()) => return Err(Error::param("osc", "image dimensions differ")),
-            None => size = Some((o.width(), o.height())),
+        match &size {
+            Some((w, h, _)) if (*w, *h) != (o.width(), o.height()) => return Err(Error::param("osc", "image dimensions differ")),
+            None => size = Some((o.width(), o.height(), o.meta.clone())),
             _ => {}
         }
     }
-    let (w, h) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
+    let (w, h, meta) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
     let osc: Vec<&[f32]> = osc_img.as_ref().map(|o| o.planes().take(if o.channels() >= 3 { 3 } else { 1 }).collect()).unwrap_or_default();
     let sp = NbStarsParams {
         ratio: get_f(p, "ratio", 0.3),
@@ -841,7 +846,10 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("nbstars", "Load OSC, or Ha+OIII (SII optional)."));
     }
     let rgb = narrowband::combine_nb_to_rgb_stars(&ha, &oiii, &sii, &osc, w * h, &sp);
-    let img = Image::from_planar(w, h, 3, rgb.concat())?;
+    let mut img = Image::from_planar(w, h, 3, rgb.concat())?;
+    img.meta = meta;
+    img.meta.source_format = None;
+    img.meta.remove("FILTER");
     e.image = Some(img);
     e.image_path = None;
     Ok(Outcome::msg("NB -> RGB Stars done"))
@@ -906,7 +914,7 @@ pub(crate) fn exec_pixel_math(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
     let refs: Vec<Image> = names.iter().map(|f| load_aux(e, f)).collect::<Result<_>>()?;
-    let ref_planes: Vec<Vec<Vec<f32>>> = crate::parx::map_collect(&refs[..], |r| r.planes().map(<[f32]>::to_vec).collect());
+    let ref_planes: Vec<Vec<Vec<f32>>> = crate::parx::tasks(&refs[..], |r| r.planes().map(<[f32]>::to_vec).collect());
     let img_refs: Vec<astrot_expr::expr_ops::ImgRef> = refs
         .iter()
         .zip(&ref_planes)
@@ -918,7 +926,7 @@ pub(crate) fn exec_pixel_math(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
     let inputs = astrot_expr::expr_ops::Inputs {
         refs: &img_refs,
-        mask: mask.as_deref().filter(|m| m.len() == w * h),
+        mask: mask.as_ref().map(|m| &m[..]).filter(|m| m.len() == w * h),
         bottom_up: !img.meta.display_top_down,
     };
     astrot_expr::expr_ops::evaluate(&prog, &mut planes, w, h, &inputs, rescale);
@@ -1652,16 +1660,16 @@ fn exec_create_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
         mask
     };
     let held = mask.iter().filter(|v| **v > 0.5).count();
-    e.mask = Some(mask);
+    e.mask = Some(mask.into());
     e.mask_visible = true;
-    Ok(Outcome::msg(format!("Mask created: {held} of {} pixels held", e.mask.as_ref().map_or(0, Vec::len))))
+    Ok(Outcome::msg(format!("Mask created: {held} of {} pixels held", e.mask.as_ref().map_or(0, |m| m.len()))))
 }
 
 fn get_s(p: &Value, key: &str) -> String {
     p.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-fn mask_of(e: &mut Engine) -> Result<&mut Vec<f32>> {
+fn mask_of(e: &mut Engine) -> Result<&mut astrot_core::Samples> {
     match e.mask.as_mut() {
         Some(m) => Ok(m),
         None => Err(Error::param("mask", "there is no mask, create one first")),
@@ -1950,11 +1958,11 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
     }
     // `static_cast<uchar>(std::clamp(v * 255, 0, 255))`, then `cv::cvtColor(COLOR_RGB2HLS)`.
     let mut rgb8 = vec![0_u8; n * 3];
-    for i in 0..n {
-        for c in 0..3 {
-            rgb8[i * 3 + c] = (planes[c][i] * 255.0).clamp(0.0, 255.0) as u8;
+    crate::parx::chunks_exact_mut_enum(&mut rgb8[..], 3, |i, px| {
+        for (c, v) in px.iter_mut().enumerate() {
+            *v = (planes[c][i] * 255.0).clamp(0.0, 255.0) as u8;
         }
-    }
+    });
     let hls = astrot_cv::hsv::rgb_to_hls_8u(&rgb8, w, h);
     let ranges = hue_ranges(color);
     let mut out = vec![0.0_f32; n];
@@ -1992,7 +2000,7 @@ fn star_mask_at(img: &Image, tw: usize, th: usize) -> Vec<f32> {
         return vec![];
     }
     // The stars of the engine's findstar, with its default settings.
-    let threads = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
+    let threads = astrot_core::host::cores();
     let stars = super::stars::findstar_hq(img, None, &astrot_register::FinderParams::default(), threads);
     astrot_ops::star_mask_hq(&stars, w, h, tw, th)
 }
@@ -2393,7 +2401,7 @@ fn exec_mask_shapes(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     };
     let held = mask.iter().filter(|v| **v > 0.5).count();
-    e.mask = Some(mask);
+    e.mask = Some(mask.into());
     e.mask_visible = true;
     Ok(Outcome::msg(format!("Mask Created and Applied. ({kind_label}: {held} of {} pixels held)", w * h)))
 }
@@ -2459,7 +2467,7 @@ fn exec_mask_select(e: &mut Engine, p: &Value) -> Result<Outcome> {
             },
         ));
     };
-    let (mask, resized) = if mw != w || mh != h { (resize_bilinear(&data, mw, mh, w, h), true) } else { (data, false) };
+    let (mask, resized) = if mw != w || mh != h { (resize_bilinear(&data, mw, mh, w, h).into(), true) } else { (data, false) };
     e.mask = Some(mask);
     e.mask_visible = true;
     // applyMaskAction logs the resize note and the "Mask Applied" line separately.
@@ -2686,7 +2694,7 @@ fn exec_checkpoint_save(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&doc).map_err(|err| Error::param("checkpoint_save", err.to_string()))?);
-    std::fs::write(&project, text).map_err(|err| Error::io(&project, err))?;
+    astrot_core::atomic::save(&project, text).map_err(|err| Error::io(&project, err))?;
     set_project_pref(e, "snapshotDir", &data_dir.to_string_lossy());
     Ok(Outcome::msg(format!("Checkpoint saved: {}", snap_path.display())))
 }
@@ -3099,6 +3107,27 @@ mod tests {
         img
     }
 
+    #[test]
+    fn the_narrowband_images_keep_the_header_of_their_channel() {
+        let dir = scratch("nb_header");
+        let mut ha = Image::filled(8, 8, 1, 0.4).expect("the image is built");
+        ha.meta.set("OBJECT", astrot_core::CardValue::Str("M 42".into()), "");
+        ha.meta.set("FILTER", astrot_core::CardValue::Str("Ha".into()), "");
+        let path = dir.join("ha.fit");
+        astrot_io::save(&path, &ha, &astrot_io::SaveOptions::default()).expect("the channel");
+        let file = path.to_string_lossy();
+        for line in [
+            format!("nb_normalization \"-ha={file}\" \"-oiii={file}\" \"-sii={file}\""),
+            format!("nb_rgb_stars \"-ha={file}\" \"-oiii={file}\""),
+        ] {
+            let mut e = Engine::new();
+            e.exec_line(&line).expect("the command runs");
+            let meta = &e.image().expect("a result").meta;
+            assert!(meta.get_str("OBJECT").is_some() && meta.get_str("FILTER").is_none(), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A 64 pixel frame whose background is a flat grey with a cast of a tenth per channel.
     fn cast_image() -> Image {
         let (w, h) = (64usize, 64usize);
@@ -3460,7 +3489,7 @@ mod mask_gen_tests {
     fn mask_select_round_trip() {
         let mut e = Engine::new();
         e.image = Some(Image::filled(4, 4, 1, 0.5).unwrap());
-        e.mask = Some(vec![1.0, 0.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0, 0.25, 0.75, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0]);
+        e.mask = Some(vec![1.0, 0.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0, 0.25, 0.75, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0].into());
         // The Mask Manager of the interface keeps the mask under its name.
         e.masks.insert("stars".into(), (e.mask.take().unwrap(), 4, 4));
         let out = exec_mask_select(&mut e, &json!({ "name": "stars" })).unwrap();
@@ -3468,7 +3497,7 @@ mod mask_gen_tests {
         assert_eq!(e.mask.as_ref().unwrap()[0], 1.0);
         assert_eq!((e.masks["stars"].1, e.masks["stars"].2), (4, 4));
         // The stored copy is a snapshot: a later current mask does not change it.
-        e.mask = Some(vec![0.0; 16]);
+        e.mask = Some(vec![0.0; 16].into());
         exec_mask_select(&mut e, &json!({ "name": "stars" })).unwrap();
         assert!((e.mask.as_ref().unwrap()[10] - 0.5).abs() < 1e-6);
     }
@@ -3476,7 +3505,7 @@ mod mask_gen_tests {
     #[test]
     fn mask_select_resizes_a_mismatched_mask_like_apply_mask_action() {
         let mut e = Engine::new();
-        e.masks.insert("small".into(), (vec![0.0, 1.0, 1.0, 0.0], 2, 2));
+        e.masks.insert("small".into(), (vec![0.0, 1.0, 1.0, 0.0].into(), 2, 2));
         e.image = Some(Image::filled(4, 4, 1, 0.5).unwrap());
         let out = exec_mask_select(&mut e, &json!({ "name": "small" })).unwrap();
         assert_eq!(out.messages.len(), 2);
@@ -3515,8 +3544,8 @@ mod mask_gen_tests {
     fn masks_lists_the_saved_names_sorted() {
         let mut e = Engine::new();
         assert_eq!(exec_masks(&mut e, &json!({})).unwrap().messages[0], "No saved masks");
-        e.masks.insert("zzz".into(), (vec![], 0, 0));
-        e.masks.insert("aaa".into(), (vec![], 0, 0));
+        e.masks.insert("zzz".into(), (vec![].into(), 0, 0));
+        e.masks.insert("aaa".into(), (vec![].into(), 0, 0));
         let out = exec_masks(&mut e, &json!({})).unwrap();
         assert_eq!(out.messages[0], "Saved masks: aaa, zzz");
         assert_eq!(out.data.unwrap()["masks"][0], json!("aaa"));
@@ -3526,7 +3555,7 @@ mod mask_gen_tests {
     fn mask_select_unknown_name_lists_the_known_ones() {
         let mut e = Engine::new();
         e.image = Some(Image::filled(4, 4, 1, 0.5).unwrap());
-        e.masks.insert("stars".into(), (vec![1.0; 16], 4, 4));
+        e.masks.insert("stars".into(), (vec![1.0; 16].into(), 4, 4));
         let err = exec_mask_select(&mut e, &json!({ "name": "nope" })).unwrap_err();
         assert!(err.to_string().contains("stars"), "{err}");
         assert!(parse_masks(&["extra".to_string()]).is_err());

@@ -15,6 +15,8 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
+// This file is an original work of AstroT.
+// -----------------------------------------------------------------------------
 
 //! The question before Cosmic Clarity downloads its AI runtime and its models: what is
 //! downloaded and how much it weighs on this system, known before anything starts.

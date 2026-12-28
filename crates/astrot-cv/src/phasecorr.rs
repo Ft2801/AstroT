@@ -908,6 +908,58 @@ fn dft_cross_corr(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: u
     (c, m, n)
 }
 
+/// The sums `a(x + d) b(x)` of planes padded with zeros to one common size, for every shift `d`:
+/// the transforms are made once for each plane and used with as many others as needed.
+#[derive(Debug)]
+pub struct Correlator {
+    /// The padded size.
+    pub width: usize,
+    pub height: usize,
+    row: Plan,
+    col: Plan,
+}
+
+impl Correlator {
+    /// For planes whose widths add up to `width` at most, and their heights to `height`: no shift
+    /// wraps onto another one.
+    pub fn new(width: usize, height: usize) -> Self {
+        let (width, height) = (optimal_dft_size(width), optimal_dft_size(height));
+        Self { width, height, row: Plan::new(width), col: Plan::new(height) }
+    }
+
+    /// The transform of a `w` by `h` plane.
+    pub fn forward(&self, src: &[f32], w: usize, h: usize) -> Vec<f32> {
+        let (n, m) = (self.width, self.height);
+        let mut pad = vec![0f32; m * n];
+        for y in 0..h {
+            pad[y * n..y * n + w].copy_from_slice(&src[y * w..(y + 1) * w]);
+        }
+        let mut out = vec![0f32; m * n];
+        dft_real_2d(&pad, n, m, &mut out, &self.row, &self.col);
+        out
+    }
+
+    /// The sums for two transforms: a negative shift is counted from the far edge.
+    pub fn correlate(&self, fa: &[f32], fb: &[f32]) -> Vec<f32> {
+        let (n, m) = (self.width, self.height);
+        let mut c = vec![0f32; m * n];
+        for_each_slot(n, m, |o0, o1| match o1 {
+            None => c[o0] = fa[o0] * fb[o0],
+            Some(o1) => {
+                let (ar, ai, br, bi) = (f64::from(fa[o0]), f64::from(fa[o1]), f64::from(fb[o0]), f64::from(fb[o1]));
+                c[o0] = (ar * br + ai * bi) as f32;
+                c[o1] = (ai * br - ar * bi) as f32;
+            }
+        });
+        idft_ccs_2d(&mut c, n, m, &self.row, &self.col);
+        let k = 1.0 / (n * m) as f32;
+        for v in &mut c {
+            *v *= k;
+        }
+        c
+    }
+}
+
 fn summed_areas_f64(img: &[f32], w: usize, h: usize, need_sum: bool) -> (Vec<f64>, Vec<f64>) {
     let mut sum = if need_sum { vec![0f64; (w + 1) * (h + 1)] } else { Vec::new() };
     let mut sq = vec![0f64; (w + 1) * (h + 1)];

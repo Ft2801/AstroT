@@ -36,7 +36,7 @@ This single guide explains the whole application from the first start to the fin
 ## Recommended Workflow
 Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
 ### 1. From Frames to a Stacked Image
-- **Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Conversion).
+- **Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Convert Images to Sequence).
 - **Calibrate:** subtract the master bias and the master dark and divide by the master flat (Stacking, Preprocessing).
 - **Register:** align every frame on the reference with the stars (Stacking, Registration). Mosaics are registered from their plate solutions.
 - **Stack:** combine the aligned frames with rejection and normalization (Stacking, Stacking). For a mosaic add the overlap normalization and the feathering.
@@ -58,7 +58,7 @@ Follow these steps in order. The order matters: every step prepares the data for
 ## Consoles and Logs
 The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.
 ## Getting Started
-Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, plus common camera RAW formats when the necessary decoder is available.
+Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, WebP, JXL, BMP, NetPBM, plus common camera RAW formats when the necessary decoder is available.
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
 - **Recent files:** the Open and Project menus list the last images and the last projects; Clear List empties the list.
@@ -96,12 +96,19 @@ To work with an existing project:
 - Unsaved Changes: closing the project, opening another one or quitting the application asks whether to save the changes
 - Save and Delete: Save the current project or create a named copy; deleting a project removes its data folder and offers to delete the project files that point to it
 - Closing Project: Use Project > Close Workspace Project to deactivate the current project
+- What a Project Keeps: the images as they are on the screen, with their masks, the steps of their histories and the windows. Saving and opening go on in the background, with their progress in the status bar; a save that fails or is stopped leaves the last version as it was
 ### History Panel
 The History panel, located in the sidebar, shows the complete undo/redo stack for the currently active image window:
 - The topmost entry represents the original unmodified state of the image
 - Each subsequent entry corresponds to a processing operation that has been applied
 - The current state is displayed in bold so you can immediately locate your position in the history
 - **Save as Script...:** saves the steps applied as a JavaScript file; opened in the Script Console, it runs the same tools with the same settings on another image
+- **Compare...:** shows the image before its last step beside the image of now; with an earlier step chosen in the list, that state beside the last one
+- **Buttons of a step:** a click on a step in the list brings the image to it, and the buttons above the list act on it. Change the Settings opens its tool with the settings it had, on the image as it was before that step; Apply asks whether the steps after it are repeated with their settings, go with the change on a new image while this one keeps its history, or are removed. Remove this Step takes it out, and New Image from this State makes a copy
+- A step made by hand, by a script or with another open image cannot be repeated: a change before it can go on a new image or remove the steps after it, and AstroT says which one stops them
+- **Undo the Change of the History:** puts the steps back as they were, until the image changes again and when the memory has room for both versions
+- **Large images:** when the steps fill the memory, the older ones go to temporary files on the disk and Undo still reaches them. At least 10 GB of the disk always stay free: without room there either, a notice appears before the oldest steps are removed
+- **Apply to a Folder...:** opens Batch Processing with the steps applied, to run them on every image of a folder
 @tool checkpoint_save
 @tool jsonmetadata
 ## Navigation Controls
@@ -110,6 +117,8 @@ The History panel, located in the sidebar, shows the complete undo/redo stack fo
 - **Fit to Window:** Press Ctrl+0
 - **1:1 Zoom:** Click the 1:1 button for 100% zoom
 - **Undo/Redo:** Ctrl+Z / Ctrl+Shift+Z
+- **Preview of a tool:** the mouse wheel zooms, a drag moves the image and a double click fits it; the bar under the preview has -, +, Fit, 1:1 and the current zoom
+- **Values of a tool:** move the slider, type the number in its box or change it with the arrows
 - **Right click on an image:** fit to screen, 100% zoom, copy of the view to the clipboard, save, Rotate & Crop and Compare Images
 - **Status bar:** the size, the channels and the depth of the active image, then the pixel under the pointer; while something runs, its progress and the Stop button
 - **Favorites and Recent Tools:** at the top of the Process menu. The star that appears at the end of a row puts the tool among the favorites, or takes it away
@@ -134,7 +143,7 @@ Tip: Toggle RGB Link to stretch channels independently or together.
 Enable in Settings for smoother gradients and reduced banding in auto-stretched previews. Uses high-precision floating-point calculations instead of 16-bit histogram binning. Burn Display follows the same setting in every mode, inversion and false color included.
 ## Stretch Tools
 ### Auto Stretch (Statistical)
-Automatically stretches the image based on statistical analysis. Ideal for quick previews.
+Brightens a linear image, still dark after the stack, by bringing its background to the level you choose. It is the simplest way to start: leave the values as they are, then change only the target median. Keep the channels linked when the colors are already calibrated.
 ### GHS (Generalized Hyperbolic Stretch)
 Advanced stretch tool with full control:
 - **D (Stretch):** Controls stretch intensity (0-10)
@@ -143,11 +152,11 @@ Advanced stretch tool with full control:
 - **LP/HP (Protection):** Protect shadows/highlights from clipping
 - **BP (Black Point):** Set black clipping level
 ### Curves Transformation
-Adjust tonal curves for each RGB channel independently or together.
+Changes brightness and contrast with a curve you draw over the histogram. Click to add a point and drag it: up brightens those tones, down darkens them. A gentle S shape adds contrast. Use it on an image already stretched.
 ### Histogram Transformation
-Manual histogram stretch with shadows, midtones, and highlights controls.
+Brightens the image by hand with three sliders under the histogram. Move the midtones to the left first, to bring out the faint parts, then bring the shadows close to the start of the peak without cutting into it. Leave the highlights at 1 to protect the stars.
 ### ArcSinh Stretch
-Specialized stretch that preserves star colors while increasing contrast.
+Brightens a linear image and keeps the ratio between the colors, so that the stars do not turn white. Raise the stretch factor until the faint parts show, then raise the black point a little to darken the sky.
 ### Star Stretch
 Specialized tool to stretch stars while preserving their color and size:
 - **Stretch Amount:** Controls the non-linear expansion of stars.
@@ -176,7 +185,7 @@ Visualizes the color distribution of stars after Photometric Color Calibration:
 - Opens with Show Star Colour Distribution in the Photometric Color Calibration window, once a calibration is done
 - Useful for verifying calibration accuracy
 ### SCNR (Selective Color Noise Reduction)
-Removes green color cast common in OSC/DSLR images.
+Removes the green cast that color cameras often leave in the sky and in the nebulae: almost nothing in the sky is really green. Use it after the color calibration, and lower the amount if the image turns magenta.
 ### SPCC (Spectrophotometric Color Calibration)
 Scientific color calibration based on spectral response curves and stellar photometry:
 - Uses spectral database data (filters, sensors, SED curves) for physically grounded calibration
@@ -184,7 +193,7 @@ Scientific color calibration based on spectral response curves and stellar photo
 - Before the calibration, the stars of the image are compared with the catalogue: when the plate solution does not fit them, the tool stops and offers to solve the image again
 - Supports model fitting and optional chromatic gradient correction
 ### Saturation
-Adjust color saturation with protection for highlights and shadows.
+Makes the colors stronger or weaker, all together or only around the hue you choose. Work on a stretched image and in small steps; keep the background factor low, so that the noise of the sky does not become colored.
 ### Workspace Color Management
 Workspace-level color management keeps display and processing behavior consistent across tools and sessions.
 ### Catalog Background Extraction (CBE)
@@ -223,7 +232,7 @@ BlurXTerminator, StarXTerminator and NoiseXTerminator run through the RCAstro co
 Activate each license once with RCAstro itself (rc-astro license in a terminal): AstroT never asks for license codes. In Settings, set the executable if it is not found automatically and use the license status buttons to check the activation.
 RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.
 ### Aberration Remover (RAR)
-Corrects residual optical aberrations of the stars, such as coma and astigmatism, with an ONNX model.
+Makes round again the stars that the optics have deformed, such as the ones stretched by coma or astigmatism in the corners, with an AI model. Use it on linear data, before the sharpening. The model is downloaded the first time.
 ## Image Pipeline
 The image pipeline moves from preprocessing to stacking in this order: Conversion -> Calibration -> Registration -> Stacking.
 ### Image Conversion
@@ -278,10 +287,12 @@ Advanced Stacking Options:
 - **Quality Filters:** leaves out of the stack the frames with a FWHM, a background, a roundness or a number of stars outside the bounds you set
 - **Percentile Clipping:** rejects the pixels too far from the median in proportion to it, for small stacks
 - **Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale
+- **Suggest the Scale:** with Drizzle on, chooses the scale from the size of the stars, the number of the frames and the dithering, and says why in the console
 - **Warnings before the start:** the settings that would spoil the result with the frames there are, each with a button that corrects it. They can be turned off in Settings, Stacking defaults.
 - **Add Sequence:** stacks the registered frames of other nights together with the ones of the folder, in one run; the Acquisition Summary counts them all
 - **Open Result:** brings the stacked image to the front. The window is reduced to its title bar; the arrow in the bar opens it again.
 - **Acquisition Summary:** when the stack ends, a text to copy with the frames, the total integration by filter and by night, the gain and the sensor temperature
+- **If you go on:** the Acquisition Summary also says how much the noise would drop with more hours under the same sky
 - **Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.
 Stacking Workflow:
 - Load Registered Images: Select the aligned image sequence
@@ -291,6 +302,11 @@ Stacking Workflow:
 - Configure Normalization: Select normalization method for frame scaling
 - Execute Stack: Combine and output final integrated image
 Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N>10, sigma clipping with sigma=2.5 works well
+### Multi-Night Stacking
+Stacks the frames of several nights, each calibrated with its own darks, flats and bias.
+- **Add Night:** the folder of a night, with the folders lights, darks, flats and bias inside, or a folder that holds all the nights; single frames or masters. The folders can also be dragged on the window, several at once
+- **Shared frames:** a folder with the darks, bias or flats for the nights that have none of their own
+- Every night is registered on the first one, then all the frames go in one stack; the nights must share the filter and the camera
 ### Planet Stacking
 Stacks a planetary, lunar or solar video with multiple alignment points: the best frames of the sequence are aligned piece by piece and combined.
 - **Frames:** the frames of the sequence, with their quality.
@@ -299,6 +315,7 @@ Stacks a planetary, lunar or solar video with multiple alignment points: the bes
 - **Rotation:** the rotation of the disc during the capture, corrected before stacking.
 - **Show Alignment Points:** shows the points on the first frame, to check them before the stack.
 - **Open Result:** brings the stacked image to the front. The window is reduced to its title bar; the arrow in the bar opens it again.
+- **Dark and flat before the stack:** optional; a master, or a film of darks and of flats, calibrates every frame before the stack
 ### Live Stacking
 Stacks the frames of a watched folder while they are captured: every new frame is calibrated, registered on the first one and added to the running stack.
 - **Folder:** the folder the capture software writes into; a frame is read only once it has been written completely.
@@ -332,14 +349,14 @@ Fits the levels of images linearly. Useful before combining separate channels in
 - **This image to a reference, over a range of levels:** a line is fitted between the two images using only the levels from Low to High, so that stars and empty sky can be left out
 - **This mono image to a reference, by the median:** the medians of the two images are made equal
 ### Star Recomposition
-Blends starless and star-only images with adjustable parameters.
+Puts the stars back on an image from which they were removed. Open the starless image, choose the one with only the stars, and brighten them as much as you like: only the stars are stretched here, so that they can stay small and colored over a bright nebula.
 ### Image Blending
 Advanced tool to blend two images (Base and Top) with common layer-blending modes and range masking:
 - **Supported Modes:** Normal, Multiply, Screen, Overlay, Add, Subtract, Difference, Soft Light, Hard Light.
 - **Range Masking:** Control the range of pixels from the top image that are applied using Low/High range and feathering.
 - **Channel Choice:** Select specific channels (R, G, B, or All) when blending a monochrome image onto a color one.
 ### Debayer
-Converts RAW Bayer pattern images to full color.
+Turns the raw frame of a color camera, which looks like a grey checkerboard, into a color image. Leave the pattern on automatic: change it only if the colors come out wrong. Frames to be calibrated with darks and flats must be debayered after the calibration.
 ### Extract Luminance
 Extracts the luminance (brightness) channel from an RGB image into a separate grayscale window. Useful for processing the L channel independently before recombining.
 ### Recombine Luminance
@@ -360,7 +377,9 @@ Enhances narrowband details by subtracting broadband continuum/star light:
 Aligns multiple open images to a reference using star registration:
 - Ideal for aligning separate narrowband or RGB channel exposures
 - Supports translation, rotation, and scale correction
-- Second mode: aligns the R, G and B channels of one colour image on a reference channel
+- **The channels of one color image:** the second choice of the window. It lines up red, green and blue of a single image on the reference channel, which does not move; green suits most images
+- **Method:** Shift and rotation for channels taken at different times or with a different framing; Lateral color of the optics when the stars have red and blue edges that grow towards the corners, best used before cropping
+- **Show Preview:** opens the four corners of the color image before and after the alignment. If red or blue is still off, the sliders of Adjust by Hand move that channel at the corners, sideways or up and down, and the corners follow at once. Align then writes the image the preview shows
 ### NB to RGB Stars
 Blends narrowband star channels with RGB star data:
 - Load Ha, OIII, and SII narrowband star channels
@@ -393,7 +412,7 @@ Decomposes the image into multiple wavelet layers for local editing:
 - Preview individual layers or the final recomposed result
 - Send the result to a new image or apply it to the current one
 ### Star Halo Removal
-Tool to detect and subtract halos around bright stars, improving image clarity and preventing halo overlaps.
+Weakens the glow that filters and optics leave around the bright stars. Start from the lowest level and raise it until the halo fades: too much leaves dark rings. Say whether the image is still linear.
 ### Morphology
 Applies morphological operations (Erosion, Dilation, Opening, Closing, Gradient, Top Hat, Black Hat) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
 @tool deconv
@@ -427,6 +446,7 @@ Identifies the exact sky coordinates of your image:
 - Adds WCS (World Coordinate System) metadata
 - Required for PCC and annotation tools
 - The native solver matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale (read from the header when present)
+- Object names can be typed in any way: m42, M 42 and Messier 42, or ngc7000 and NGC 7000, are the same object
 - ASTAP, when installed, solves offline with its own star database, also without a known centre
 ### Image Annotator
 Manual + automatic annotation system for scientific overlays and presentation exports:
@@ -455,6 +475,13 @@ Assembles multiple plate-solved images into a single seamless mosaic:
 @tool derotate
 @tool planet_wavelets
 @tool solar_process
+### Lunar & Solar Mosaic
+Joins the panels of the Moon or of the Sun into one image, without a plate solution:
+- Use panels already stacked and processed, at the same scale, that overlap by a tenth at least: the open images are listed by themselves, and Add Files... adds others
+- The panels are aligned from craters, sunspots and the other details of the surface; the ones with no details in common are left out and marked in the list
+- Follow the seeing bends the panels by the small shifts left by the air, so that the details meet at the seams
+- Match the brightness of the panels evens out their exposure, and Blend sets how wide the fade across the seams is
+- The preview shows the mosaic and the borders of the panels; Create Mosaic makes it at full size as a new image
 @tool planetproj
 ## Utilities
 ### Pixel Math
@@ -470,7 +497,7 @@ Crop and rotate the image with precision:
 ### Image Binning
 Reduce image dimensions by combining adjacent pixels:
 - Improves signal-to-noise ratio by coherent data aggregation
-- Supported binning factors: 2x2 and 3x3
+- Supported binning factors: 2x2, 3x3 and 4x4
 - Useful for reducing file size while preserving essential data integrity
 - Ideal for preprocessing undersampled or noisy data
 ### Image Upscale
@@ -489,7 +516,7 @@ Batch converts camera RAW files to FITS format:
 - Supports common camera RAW formats
 - Preserves capture metadata in FITS headers
 ### FITS Header Editor
-View and edit FITS header metadata.
+Shows the header of the image, the list of data written by the camera and by the programs, and lets you change it. Click a row to bring it into the fields at the top, change it and press Set, or type a new entry there; the image keeps its header until Save Changes.
 ### FITS Bundle Export
 Writes several images into one multi-extension FITS file:
 - One cube of frames, or one image extension per frame
@@ -514,6 +541,20 @@ Writes a list of frames as an animated GIF, APNG or WebP, for the Sun, the Moon,
 - **Longest side:** the size of the frames in pixels, 0 for the size of the first frame; a frame of another shape is stretched to the size of the first one.
 - **Frames per second, Loop and Format:** how fast the frames follow each other, whether the animation starts again at the end, and the kind of file.
 - The frames play in the window before they are written; Export asks where to save them.
+### Export for the Web
+Writes the open image as a picture for a site, a forum or a phone, in sRGB.
+- **Preset:** the usual sizes, and the presets you save with a name.
+- **Longest side:** the size of the picture in pixels, 0 for the size of the image; an image is never enlarged.
+- **AutoStretch:** for an image still linear, which would come out dark.
+- **Signature:** a PNG with a transparent background, with its position, width, margin and opacity.
+- **HDR photo:** a JPEG whose stars and cores shine more on the phones and screens that can show it, from the chosen level up; every other screen shows the normal picture. A site or an app that compresses the photo again may drop the HDR part.
+- The preview shows the file as it will be written, with its size. The data of the header, such as the place of the observatory, is not written.
+### Batch Processing
+Runs the same steps on every image of a folder and saves the results in another folder.
+- **Steps:** the history of an open image, or a Function Bundle; a step without its tick is left out. A step that needs another open image, or whose settings are not in the history, cannot be repeated and says so.
+- **Folder and Save in:** the images to process and where the results go; the originals are never changed.
+- **Format, Bit depth and Add to the name:** how each result is saved; a camera file becomes FITS when the format is the same as the original.
+- An image that cannot be processed is reported in the console and the others go on.
 ### Bundles and Workflows
 Saves sequences of commands and groups of images, and runs them in one go.
 - **Function Bundles:** named lists of commands with their settings, typed as command lines or taken from the history of the active image.
@@ -537,8 +578,10 @@ The View menu arranges the image windows and adds what helps to read them:
 ### Compare Images
 Shows two open images on one canvas, with the same zoom, pan and stretch.
 - **Image A / Image B:** the two images; Swap A/B exchanges them.
+- **Step:** when an image has a history, the state to compare: the image of now, the initial state or any step in between.
 - **Mode:** Swipe shows A left of a line you drag and B right of it; Side by side shows them in two halves that move together; Difference shows |A - B|.
 - **Stretch:** Linear, or the AutoStretch of A applied to B and to the difference too, so that both are read the same way.
+- **AutoStretch of each image:** gives A and B a stretch of their own, to compare an image before and after a stretch.
 - **Zoom:** -, Fit, 1:1 and +; the mouse wheel zooms on the cursor and a drag pans.
 - An image B of another size is shown scaled to the size of A.
 ### PDF Viewer
@@ -609,18 +652,20 @@ Write and run custom processing scripts (.atsf):
 - Ctrl - | Zoom out
 - F1 | Help
 - Ctrl+W | Close the active window; an image with unsaved changes asks first
+- Enter | Apply the active tool
+- Esc | Close the active tool, or stop it while it runs
 - Ctrl+K | Search
 - While typing in a text field, Ctrl+Z, Ctrl+W and the zoom keys act on the text, not on the image
 ## Tips & Best Practices
 - Always work on a copy of your original data
 - Use Undo frequently - every operation is reversible
-- Each image keeps up to 10 undo steps, fewer for very large images, so the history never fills the memory
+- Each image keeps up to 10 undo steps; when they fill the memory, the older ones go to temporary files on the disk, deleted when the image or AstroT is closed
 - Images created by a tool have no file yet: closing them, or AstroT, asks whether to keep them
 - For best results, stretch AFTER background removal
 - Enable RGB Link for color images to maintain color balance
 - Check the Console panel for processing messages
 ## Commands of the Scripts
-Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log.
+Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log. A word that the command does not know stops the script with an error.
 - `cd <path>`: Change the working directory
 - `load <file>`: Load an image
 - `save <file>`: Save the current image, at the depth chosen with set16bits or set32bits
@@ -633,6 +678,7 @@ Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] 
 - `seqapplyreg <seq> [-framing=max]`: Write the aligned frames of a registered sequence
 - `stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stack a sequence
 - `rgbcomp <r> <g> <b> [-out=<name>]`: Create a color image from three mono images
+- `rgbcomp -lum=<l> <r> <g> <b> [-hsl|-hsv|-lab] [-nosum] [-out=<name>]`: The same with a luminance image
 - `pm "<expression>"`: Run a PixelMath formula
 - `rotate <angle>`, `resample <factor>`, `crop [x y w h]`: Geometric transformations
 - `fmul <value>`, `offset <value>`, `neg`: Basic pixel operations

@@ -338,7 +338,10 @@ pub fn hand_over(package: &Path) -> Result<HandOver, String> {
         && let Some(current) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
     {
         let staged = current.with_extension("new");
-        std::fs::copy(package, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        std::fs::copy(package, &staged).map_err(|e| {
+            let _ = std::fs::remove_file(&staged);
+            format!("{}: {e}", staged.display())
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

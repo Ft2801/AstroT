@@ -309,7 +309,7 @@ impl Lut {
 
 /// `np.mean(img, axis=2)` of an interleaved RGB image.
 fn mean3(img: &[f32]) -> Vec<f32> {
-    img.as_chunks::<3>().0.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect()
+    crate::parx::map_collect(img.as_chunks::<3>().0, |p| (p[0] + p[1] + p[2]) / 3.0)
 }
 
 fn expit(x: f32) -> f32 {
@@ -321,47 +321,44 @@ fn luminance_mask(img: &[f32], (lum_min, lum_max, feather): (f64, f64, f64)) -> 
     let lum = mean3(img);
     let (lo, hi) = (lum_min as f32, lum_max as f32);
     if feather < 1e-6 {
-        return lum.iter().map(|l| if *l >= lo && *l <= hi { 1.0 } else { 0.0 }).collect();
+        return crate::parx::map_collect(&lum, |l| if *l >= lo && *l <= hi { 1.0 } else { 0.0 });
     }
     let f = feather as f32;
-    lum.iter()
-        .map(|l| {
-            let mut m = 1.0f32;
-            if lum_min > 0.0 {
-                m = m.min(expit(2.5 * ((l - lo) / f)));
-            }
-            if lum_max < 1.0 {
-                m = m.min(expit(2.5 * ((hi - l) / f)));
-            }
-            m.clamp(0.0, 1.0)
-        })
-        .collect()
+    crate::parx::map_collect(&lum, |l| {
+        let mut m = 1.0f32;
+        if lum_min > 0.0 {
+            m = m.min(expit(2.5 * ((l - lo) / f)));
+        }
+        if lum_max < 1.0 {
+            m = m.min(expit(2.5 * ((hi - l) / f)));
+        }
+        m.clamp(0.0, 1.0)
+    })
 }
 
 /// The Lab lightness / colour planes of an interleaved RGB image (OpenCV `COLOR_RGB2Lab`).
 fn to_lab(img: &[f32]) -> Vec<f32> {
     let n = img.len() / 3;
     let mut bgr = vec![0f32; img.len()];
-    for i in 0..n {
-        bgr[i * 3] = img[i * 3 + 2];
-        bgr[i * 3 + 1] = img[i * 3 + 1];
-        bgr[i * 3 + 2] = img[i * 3];
-    }
+    crate::parx::chunks_mut_enum(&mut bgr, 3, |i, px| {
+        px[0] = img[i * 3 + 2];
+        px[1] = img[i * 3 + 1];
+        px[2] = img[i * 3];
+    });
     let mut lab = vec![0f32; img.len()];
     astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, n);
     lab
 }
 
 fn from_lab(lab: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let n = lab.len() / 3;
     let mut bgr = vec![0f32; lab.len()];
     astrot_cv::lab::lab_to_bgr_32f_rows(lab, &mut bgr, w, h);
     let mut out = vec![0f32; lab.len()];
-    for i in 0..n {
-        out[i * 3] = bgr[i * 3 + 2].clamp(0.0, 1.0);
-        out[i * 3 + 1] = bgr[i * 3 + 1].clamp(0.0, 1.0);
-        out[i * 3 + 2] = bgr[i * 3].clamp(0.0, 1.0);
-    }
+    crate::parx::chunks_mut_enum(&mut out, 3, |i, px| {
+        px[0] = bgr[i * 3 + 2].clamp(0.0, 1.0);
+        px[1] = bgr[i * 3 + 1].clamp(0.0, 1.0);
+        px[2] = bgr[i * 3].clamp(0.0, 1.0);
+    });
     out
 }
 
@@ -388,16 +385,16 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
     let mask_of = |img: &[f32], s: &Stage| s.range.map(|r| luminance_mask(img, r));
     if let Some(s) = stage(&p.rgbk, &p.range_rgbk)? {
         let mask = mask_of(img, &s);
-        for (i, v) in img.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut img[..], |i, v| {
             *v = s.lut.blend(*v, mask.as_ref().map(|m| m[i / 3])).clamp(0.0, 1.0);
-        }
+        });
     }
     for (c, (pts, range)) in [(&p.r, &p.range_r), (&p.g, &p.range_g), (&p.b, &p.range_b)].into_iter().enumerate() {
         if let Some(s) = stage(pts, range)? {
             let mask = mask_of(img, &s);
-            for i in 0..n {
-                img[i * 3 + c] = s.lut.blend(img[i * 3 + c], mask.as_ref().map(|m| m[i]));
-            }
+            crate::parx::chunks_mut_enum(&mut img[..n * 3], 3, |i, px| {
+                px[c] = s.lut.blend(px[c], mask.as_ref().map(|m| m[i]));
+            });
         }
     }
     crate::parx::each_mut(&mut img[..], |v| {
@@ -406,18 +403,17 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
     if let Some(s) = stage(&p.l, &p.range_l)? {
         let mask = mask_of(img, &s);
         let mut lab = to_lab(img);
-        for i in 0..n {
-            let l = lab[i * 3] / 100.0;
-            lab[i * 3] = s.lut.blend(l, mask.as_ref().map(|m| m[i])).clamp(0.0, 1.0) * 100.0;
-        }
+        crate::parx::chunks_mut_enum(&mut lab[..n * 3], 3, |i, px| {
+            px[0] = s.lut.blend(px[0] / 100.0, mask.as_ref().map(|m| m[i])).clamp(0.0, 1.0) * 100.0;
+        });
         img.copy_from_slice(&from_lab(&lab, w, h));
     }
     if let Some(s) = stage(&p.s, &p.range_s)? {
         let mask = mask_of(img, &s);
         let mut hsv = astrot_cv::ocv::rgb_to_hsv_f32(img, w, h);
-        for i in 0..n {
-            hsv[i * 3 + 1] = s.lut.blend(hsv[i * 3 + 1], mask.as_ref().map(|m| m[i])).clamp(0.0, 1.0);
-        }
+        crate::parx::chunks_mut_enum(&mut hsv[..n * 3], 3, |i, px| {
+            px[1] = s.lut.blend(px[1], mask.as_ref().map(|m| m[i])).clamp(0.0, 1.0);
+        });
         let rgb = astrot_cv::ocv::hsv_to_rgb_f32(&hsv);
         for (o, v) in img.iter_mut().zip(rgb) {
             *o = v.clamp(0.0, 1.0);
@@ -426,15 +422,15 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
     if let Some(s) = stage(&p.c, &p.range_c)? {
         let mask = mask_of(img, &s);
         let mut lab = to_lab(img);
-        for i in 0..n {
-            let (a, b) = (lab[i * 3 + 1], lab[i * 3 + 2]);
+        crate::parx::chunks_mut_enum(&mut lab[..n * 3], 3, |i, px| {
+            let (a, b) = (px[1], px[2]);
             let chroma = (a * a + b * b).sqrt();
             let c_norm = (chroma / 128.0).clamp(0.0, 1.0);
             let c_new = s.lut.blend(c_norm, mask.as_ref().map(|m| m[i])) * 128.0;
             let mul = if chroma == 0.0 { 1.0 } else { c_new / chroma };
-            lab[i * 3 + 1] = a * mul;
-            lab[i * 3 + 2] = b * mul;
-        }
+            px[1] = a * mul;
+            px[2] = b * mul;
+        });
         img.copy_from_slice(&from_lab(&lab, w, h));
     }
     Ok(())
