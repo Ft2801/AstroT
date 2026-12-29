@@ -222,7 +222,7 @@ const BY_KEY: &[(&str, &str)] = &[
     ("to", "800,200"),
     ("trix", "120"),
     ("value", "530"),
-    ("version", "1.3.0"),
+    ("version", "1.3.1"),
     ("white_ref", "G2V"),
     ("x", "distance"),
 ];

@@ -260,60 +260,36 @@ class FftwBuildSettings(unittest.TestCase):
         platform.system() == "Linux" and shutil.which("cc") and shutil.which("patchelf"),
         "Linux, C compiler and patchelf required",
     )
-    def test_linux_fftw_relocation_uses_only_origin_and_loads_threads(self):
+    def test_linux_fftw_relocation_uses_only_origin(self):
         with tempfile.TemporaryDirectory(prefix="astrot-fftw-relocate-") as tmp:
             root = Path(tmp)
             lib = root / "old"
             lib.mkdir()
             (root / "main.c").write_text("int fixture_main(void) { return 123; }\n", encoding="utf-8")
-            (root / "threads.c").write_text(
-                "extern int fixture_main(void); int fixture_threads(void) { return fixture_main(); }\n",
-                encoding="utf-8",
-            )
+            library = lib / "libfftw3f.so.3"
             subprocess.run(
                 [
                     "cc",
                     "-fPIC",
                     "-shared",
                     "-Wl,-soname,libfftw3f.so.3",
-                    "-o",
-                    str(lib / "libfftw3f.so.3"),
-                    str(root / "main.c"),
-                ],
-                check=True,
-            )
-            subprocess.run(
-                [
-                    "cc",
-                    "-fPIC",
-                    "-shared",
-                    "-Wl,-soname,libfftw3f_threads.so.3",
                     "-Wl,-rpath,/old/build/path",
                     "-o",
-                    str(lib / "libfftw3f_threads.so.3"),
-                    str(root / "threads.c"),
-                    "-L",
-                    str(lib),
-                    "-l:libfftw3f.so.3",
+                    str(library),
+                    str(root / "main.c"),
                 ],
                 check=True,
             )
             helper = ROOT / "packaging/scripts/relocate_fftw_linux.sh"
             subprocess.run(["bash", str(helper), str(lib)], check=True)
-            for path in lib.glob("*.so.3"):
-                self.assertEqual(
-                    subprocess.check_output(["patchelf", "--print-rpath", str(path)], text=True).strip(), "$ORIGIN"
-                )
+            self.assertEqual(
+                subprocess.check_output(["patchelf", "--print-rpath", str(library)], text=True).strip(), "$ORIGIN"
+            )
             moved = root / "relocated"
             lib.rename(moved)
-            env = os.environ.copy()
-            env.pop("LD_LIBRARY_PATH", None)
-            env.pop("LD_PRELOAD", None)
-            code = "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert lib.fixture_threads() == 123"
-            subprocess.run(
-                [sys.executable, "-I", "-B", "-c", code, str(moved / "libfftw3f_threads.so.3")], env=env, check=True
-            )
-            (moved / "libfftw3f_threads.so.3").unlink()
+            code = "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert lib.fixture_main() == 123"
+            subprocess.run([sys.executable, "-I", "-B", "-c", code, str(moved / "libfftw3f.so.3")], check=True)
+            (moved / "libfftw3f.so.3").unlink()
             missing = subprocess.run(["bash", str(helper), str(moved)], capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("is missing", missing.stderr)
@@ -334,7 +310,6 @@ class PackagingFixtures(unittest.TestCase):
             self.make_file(f"target/{TARGET}/dist/{name}", "#!/bin/sh\nexit 0\n", executable=True)
         self.make_file("deps/python/bin/python3", "#!/bin/sh\nexit 0\n", executable=True)
         self.make_file(f"deps/fftw/{TARGET}/lib/libfftw3f.so.3", "fake FFTW")
-        self.make_file(f"deps/fftw/{TARGET}/lib/libfftw3f_threads.so.3", "fake threads")
         self.make_file(f"deps/fftw/{TARGET}/licenses/fftw/COPYING", "fixture licence")
         self.data = self.root / "verified data cache"
         self.make_file("verified data cache/spcc-database/curve.json", "{}")

@@ -135,14 +135,16 @@ impl Bayer {
 /// from the header, row order from `ROWORDER` with top-down as fallback, offsets from
 /// `XBAYROFF`/`YBAYROFF`). `None` when the image has no Bayer pattern (X-Trans included).
 pub fn validated_bayer(img: &Image) -> Option<Bayer> {
-    let mut p = Bayer::parse(img.meta.get_str("BAYERPAT")?.trim_end())?;
-    let bottom_up = img.meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP");
-    if bottom_up {
-        p = p.flipped(img.height());
+    bayer_of_header(&img.meta, img.height())
+}
+
+/// [`validated_bayer`] from the header of a frame `height` rows high.
+pub(super) fn bayer_of_header(meta: &astrot_core::Metadata, height: usize) -> Option<Bayer> {
+    let mut p = Bayer::parse(meta.get_str("BAYERPAT")?.trim_end())?;
+    if meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP") {
+        p = p.flipped(height);
     }
-    let xoff = img.meta.get_i64("XBAYROFF").unwrap_or(0);
-    let yoff = img.meta.get_i64("YBAYROFF").unwrap_or(0);
-    Some(p.offset(xoff, yoff))
+    Some(p.offset(meta.get_i64("XBAYROFF").unwrap_or(0), meta.get_i64("YBAYROFF").unwrap_or(0)))
 }
 
 /// The Bayer pattern of a mosaic whose pixels were moved (a flip, a quarter turn, a crop):
@@ -180,7 +182,12 @@ pub enum Samples {
 fn plan_rows(img: &Image, c: usize) -> Vec<f32> {
     let (w, h) = (img.width(), img.height());
     let d = &img.data()[c * w * h..(c + 1) * w * h];
-    if img.meta.display_top_down { d.chunks_exact(w).rev().flatten().copied().collect() } else { d.to_vec() }
+    if !img.meta.display_top_down || w == 0 {
+        return d.to_vec();
+    }
+    let mut rows = vec![0.0f32; w * h];
+    crate::parx::chunks_exact_mut_enum(&mut rows, w, |y, row| row.copy_from_slice(&d[(h - 1 - y) * w..][..w]));
+    rows
 }
 
 /// The samples of plane `c` as the engine holds them: WORDs for 8 and 16-bit data that is still
@@ -210,20 +217,20 @@ pub fn set_plan_plane(img: &mut Image, c: usize, s: &Samples) {
     if plane.len() != w * h || w == 0 {
         return;
     }
-    let vals: Vec<f32> = match s {
-        Samples::Words(v) => crate::parx::map_collect(&v[..], |&x| f32::from(x) / scale),
-        Samples::Floats(v) => v.clone(),
+    let len = match s {
+        Samples::Words(v) => v.len(),
+        Samples::Floats(v) => v.len(),
     };
-    if vals.len() != w * h {
+    if len != w * h {
         return;
     }
-    if top_down {
-        for (dst, src) in plane.chunks_exact_mut(w).zip(vals.chunks_exact(w).rev()) {
-            dst.copy_from_slice(src);
+    crate::parx::chunks_exact_mut_enum(plane, w, |y, row| {
+        let from = if top_down { h - 1 - y } else { y } * w;
+        match s {
+            Samples::Words(v) => row.iter_mut().zip(&v[from..from + w]).for_each(|(d, &x)| *d = f32::from(x) / scale),
+            Samples::Floats(v) => row.copy_from_slice(&v[from..from + w]),
         }
-    } else {
-        plane.copy_from_slice(&vals);
-    }
+    });
 }
 
 /// The samples of a mono image as the engine holds them (plane 0, see [`plane`]).

@@ -128,10 +128,8 @@ fn median(v: &[f32]) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
-    let mut t = v.to_vec();
-    let mid = t.len() / 2;
-    t.select_nth_unstable_by(mid, f32::total_cmp);
-    t[mid]
+    let [middle] = crate::parx::rank::total(v, [v.len() / 2]);
+    middle
 }
 
 fn channel(rgb: &[f32], c: usize) -> Vec<f32> {
@@ -155,7 +153,7 @@ fn channel_mad(rgb: &[f32], c: usize) -> f32 {
 /// `extractMono` then `normalizeIfNeeded`: the red plane, integer range data back to [0, 1].
 fn mono_of(img: &Image) -> Vec<f32> {
     let mut v = img.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
-    let mx = v.iter().copied().fold(f32::MIN, f32::max);
+    let mx = crate::parx::extremes(&v).1;
     if mx > 1.5 {
         let scale = if mx > 60000.0 { 65535.0 } else { 255.0 };
         crate::parx::each_mut(&mut v[..], |x| *x /= scale);
@@ -295,7 +293,7 @@ fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, thresh
     let identity = ([1.0_f32; 3], [0.0_f32; 3]);
     let green = channel(rgb, 1);
     let img = Image::from_planar(w, h, 1, green.clone())?;
-    let st = image_statistics(&img, 0, None, STATS_BASIC, e.max_threads())?.0;
+    let st = image_statistics(&img, 0, None, STATS_BASIC)?.0;
     let Some(st) = st else { return Ok((0, identity.0, identity.1)) };
     let mut sf = e.starfinder;
     sf.sigma = threshold;

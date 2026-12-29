@@ -26,7 +26,7 @@ use std::borrow::Cow;
 
 use astrot_color::screen;
 use astrot_core::Image;
-use astrot_stretch::display::{self, DisplayImage, DisplayOptions};
+use astrot_stretch::display::{self, DisplayImage, DisplayOptions, Viewer};
 
 type PreviewLut = [[u8; 256]; 3];
 
@@ -77,12 +77,102 @@ pub(crate) fn render_view(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
     drawn
 }
 
+/// The view of a frame worked out once: any part of it is then drawn with the colours it has in the
+/// whole, as [`render_view`] draws it.
+pub(crate) struct View {
+    viewer: Viewer,
+    inverted: bool,
+    /// The tables of a script read the numbers of the image: what they draw is translated.
+    tables: bool,
+    lut: Option<PreviewLut>,
+}
+
+impl View {
+    pub(crate) fn new(img: &Image, opt: &DisplayOptions, tables: Option<&[Vec<u8>]>, lut: Option<PreviewLut>) -> Self {
+        let viewer = match tables {
+            Some(_) => Viewer::new(img, opt, tables),
+            None => Viewer::new(&on_screen(img), opt, None),
+        };
+        Self { viewer, inverted: opt.inverted, tables: tables.is_some(), lut }
+    }
+
+    /// One pixel every `step` of the part `region` of `img`, tinted by `mask` when it has its size.
+    pub(crate) fn part(&self, img: &Image, mask: Option<&[f32]>, region: [usize; 4], step: usize) -> DisplayImage {
+        let [left, top, w, h] = region;
+        let (iw, ih) = (img.width(), img.height());
+        let mut drawn = if self.tables || !differs(img) {
+            self.viewer.draw(img, region, step)
+        } else {
+            // the pixels to draw alone are translated
+            let (ow, oh) = (w / step, h / step);
+            let mut data = vec![0f32; ow * oh * img.channels()];
+            if !data.is_empty() {
+                crate::parx::chunks_mut_enum(&mut data[..], ow, |i, row| {
+                    let plane = img.plane(i / oh).unwrap_or(&[]);
+                    let line = (top + i % oh * step).min(ih - 1) * iw;
+                    row.iter_mut().enumerate().for_each(|(x, v)| *v = plane[line + (left + x * step).min(iw - 1)]);
+                });
+                screen::translate(&mut data, img.channels(), img.meta.icc_profile.as_deref().unwrap_or_default());
+            }
+            match Image::from_planar(ow, oh, img.channels(), data) {
+                Ok(part) => self.viewer.draw(&part, [0, 0, ow, oh], 1),
+                Err(_) => self.viewer.draw(img, region, step),
+            }
+        };
+        if self.tables
+            && let Some(screen) = img.meta.icc_profile.as_deref().and_then(|p| screen::of(p, img.channels()))
+        {
+            screen.apply(&mut drawn.rgba, self.inverted);
+        }
+        if let Some(lut) = &self.lut {
+            crate::app::apply_preview_lut(&mut drawn.rgba, lut);
+        }
+        if let Some(mask) = mask.filter(|m| m.len() == iw * ih && iw * ih > 0) {
+            let at = |x: usize, y: usize| mask[(top + y * step).min(ih - 1) * iw + (left + x * step).min(iw - 1)];
+            crate::mdi::mask_overlay(&mut drawn.rgba, drawn.width, at);
+        }
+        drawn
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use astrot_stretch::display::DisplayMode;
 
     use super::*;
+
+    /// A part of a view is, pixel by pixel, that part of the whole view.
+    #[test]
+    fn a_part_is_drawn_as_the_whole() {
+        let (w, h) = (97, 61);
+        let data = (0..w * h * 3).map(|i| (i * 7919 % 1009) as f32 / 1009.0).collect();
+        let mut img = Image::from_planar(w, h, 3, data).unwrap();
+        let mask: Vec<f32> = (0..w * h).map(|i| (i % 5) as f32 / 4.0).collect();
+        for profile in [None, astrot_color::icc::default_bytes("prophoto", 3)] {
+            img.meta.icc_profile = profile;
+            for (mode, hd) in [(DisplayMode::AutoStretch, true), (DisplayMode::AutoStretch, false), (DisplayMode::Histogram, false)] {
+                let opt = DisplayOptions { mode, hd, max_width: 0, max_height: 0, ..DisplayOptions::default() };
+                let whole = render_view(&img, &opt, None, None);
+                let view = View::new(&img, &opt, None, None);
+                for (region, step) in [([0, 0, w, h], 1), ([13, 7, 40, 30], 1), ([12, 9, 87, 54], 3)] {
+                    let part = view.part(&img, None, region, step);
+                    let tinted = view.part(&img, Some(&mask), region, step);
+                    assert_eq!((part.width, part.height), (region[2] / step, region[3] / step));
+                    for y in 0..part.height {
+                        for x in 0..part.width {
+                            let (sx, sy) = ((region[0] + x * step).min(w - 1), (region[1] + y * step).min(h - 1));
+                            let (a, b) = ((y * part.width + x) * 4, (sy * w + sx) * 4);
+                            assert_eq!(part.rgba[a..a + 4], whole.rgba[b..b + 4], "{mode:?} {region:?} {x} {y}");
+                            if mask[sy * w + sx] >= 1.0 {
+                                assert_eq!(tinted.rgba[a..a + 3], [255, 0, 0]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// An image and its copies in the other profiles look the same, stretched or not.
     #[test]

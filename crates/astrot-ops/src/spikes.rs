@@ -33,7 +33,7 @@ const LUMA_B: f32 = 0.0722;
 pub const DEFAULT_PLACED_STAR: f32 = 20.0;
 
 /// One detected star.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpikeStar {
     pub x: f32,
     pub y: f32,

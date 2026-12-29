@@ -264,12 +264,12 @@ fn planet_centroid_and_area(ch: &[f32], w: usize, h: usize) -> Option<(f64, f64,
     let ks = astrot_cv::smooth::kernel_size(1.2, true);
     astrot_cv::smooth::gaussian_blur_8u_ksize(&scaled, &mut blurred, w, h, ks, 1.2);
     let (_, bw) = astrot_cv::ocv::threshold_otsu_u8(&blurred);
-    let bwf: Vec<f32> = bw.iter().map(|&v| f32::from(v)).collect();
+    let bwf: Vec<f32> = crate::parx::map_collect(&bw[..], |&v| f32::from(v));
     let mut open = vec![0.0f32; w * h];
     astrot_cv::morph::morphology_ex_32f(&bwf, &mut open, w, h, 1, 2, 7, 1);
     let mut closed = vec![0.0f32; w * h];
     astrot_cv::morph::morphology_ex_32f(&open, &mut closed, w, h, 1, 3, 7, 2);
-    let mask: Mask = closed.iter().map(|&v| v > 0.0).collect();
+    let mask: Mask = crate::parx::map_collect(&closed[..], |&v| v > 0.0);
     let comps = astrot_cv::ocv::connected_components_stats_8(&mask, w, h);
     let mut best: Option<&astrot_cv::ocv::Component> = None;
     for c in &comps {
@@ -293,10 +293,10 @@ fn remap_rgb(src: &Rgb, mx: &[f32], my: &[f32], w: usize, h: usize, interp: Inte
 
 /// `cv2.remap(mask_u8, ..., INTER_NEAREST) > 127`.
 fn remap_mask(m: &[bool], sw: usize, sh: usize, mx: &[f32], my: &[f32], w: usize, h: usize) -> Mask {
-    let src: Vec<f32> = m.iter().map(|&b| if b { 255.0 } else { 0.0 }).collect();
+    let src: Vec<f32> = crate::parx::map_collect(m, |&b| if b { 255.0 } else { 0.0 });
     let mut out = vec![0.0f32; w * h];
     remap(&src, sw, sh, 1, &mut out, w, h, mx, my, Interpolation::Nearest, Border::Constant(0.0));
-    out.iter().map(|&v| v > 127.0).collect()
+    crate::parx::map_collect(&out[..], |&v| v > 127.0)
 }
 
 /// `cv2.moments(mask, binaryImage=True)` centroid.
@@ -737,21 +737,21 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (w, h) = (img.width(), img.height());
     let mut rgb = Rgb::zeros(w, h);
-    for c in 0..3 {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "planetproj".into(), message: format!("channel {c} missing") })?;
-        for (k, &v) in plane.iter().enumerate() {
-            rgb.d[k * 3 + c] = v;
+    let plane = |c: usize| img.plane(c).ok_or_else(|| Error::Internal { op: "planetproj".into(), message: format!("channel {c} missing") });
+    let (red, green, blue) = (plane(0)?, plane(1)?, plane(2)?);
+    crate::parx::chunks_mut_enum(&mut rgb.d, w * 3, |y, row| {
+        let line = y * w..(y + 1) * w;
+        let samples = red[line.clone()].iter().zip(&green[line.clone()]).zip(&blue[line]);
+        for (out, ((r, g), b)) in row.as_chunks_mut::<3>().0.iter_mut().zip(samples) {
+            *out = [*r, *g, *b];
         }
-    }
+    });
     let (cx, cy, r) = match p.disk {
         Some(d) => d,
-        None => {
-            let green: Vec<f32> = rgb.d.as_chunks::<3>().0.iter().map(|q| q[1]).collect();
-            match planet_centroid_and_area(&green, w, h) {
-                Some((cx, cy, area)) => (cx, cy, 32.0f64.max((area / std::f64::consts::PI).sqrt())),
-                None => (0.5 * (w as f64 - 1.0), 0.5 * (h as f64 - 1.0), 0.25 * (w.min(h) as f64)),
-            }
-        }
+        None => match planet_centroid_and_area(green, w, h) {
+            Some((cx, cy, area)) => (cx, cy, 32.0f64.max((area / std::f64::consts::PI).sqrt())),
+            None => (0.5 * (w as f64 - 1.0), 0.5 * (h as f64 - 1.0), 0.25 * (w.min(h) as f64)),
+        },
     };
     let (out, ow, oh, what) = if p.kind == Kind::Pseudo {
         let (l, r8) = pseudo_pair(&rgb, &p);

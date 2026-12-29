@@ -43,13 +43,10 @@ pub fn np_median(v: &[f32]) -> f32 {
     if n == 0 {
         return f32::NAN;
     }
-    let mut t = v.to_vec();
-    let (_, hi, _) = t.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b));
-    let hi = *hi;
+    let [lo, hi] = crate::parx::rank::total(v, [(n - 1) / 2, n / 2]);
     if n % 2 == 1 {
         return hi;
     }
-    let lo = t[..n / 2].iter().copied().fold(f32::NEG_INFINITY, f32::max);
     (lo + hi) / 2.0
 }
 
@@ -83,7 +80,7 @@ pub fn robust_sigma_lower_half(flat: &[f32]) -> f64 {
 fn blackpoint(flat: &[f32], sigma: f64) -> (f64, f64) {
     let med = f64::from(np_median(flat));
     let noise = robust_sigma_lower_half(flat);
-    let mn = f64::from(flat.iter().copied().fold(f32::INFINITY, f32::min));
+    let mn = f64::from(crate::parx::extremes(flat).0);
     let bp = (med - sigma * noise).max(mn).min(0.99);
     (bp, med)
 }
@@ -129,7 +126,7 @@ pub fn stretch_color(planes: &[&[f32]], target: f64, linked: bool, sigma: f64) -
         .map(|p| {
             // `_blackpoint_and_median_per_channel`: stored in float32 arrays
             let noise = robust_sigma_lower_half(p);
-            let mn = f64::from(p.iter().copied().fold(f32::INFINITY, f32::min));
+            let mn = f64::from(crate::parx::extremes(p).0);
             let med = np_median(p);
             let bp = (f64::from(med) - sigma * noise).max(mn).min(0.99) as f32;
             // `np.maximum(1.0 - bp3, 1e-12)` and `(med3 - bp3) / denom3`, in single precision

@@ -24,9 +24,7 @@ set -euo pipefail
 
 DIR="${1:?usage: bash relocate_fftw_linux.sh <library directory>}"
 command -v patchelf >/dev/null 2>&1 || { echo "error: patchelf is required for relocatable Linux FFTW" >&2; exit 1; }
-for name in libfftw3f.so.3 libfftw3f_threads.so.3; do
-    path="${DIR}/${name}"
-    [ -f "$path" ] || { echo "error: ${path} is missing" >&2; exit 1; }
-    patchelf --set-rpath "\$ORIGIN" "$path"
-    [ "$(patchelf --print-rpath "$path")" = "\$ORIGIN" ] || { echo "error: invalid FFTW runpath in ${path}" >&2; exit 1; }
-done
+path="${DIR}/libfftw3f.so.3"
+[ -f "$path" ] || { echo "error: ${path} is missing" >&2; exit 1; }
+patchelf --set-rpath "\$ORIGIN" "$path"
+[ "$(patchelf --print-rpath "$path")" = "\$ORIGIN" ] || { echo "error: invalid FFTW runpath in ${path}" >&2; exit 1; }

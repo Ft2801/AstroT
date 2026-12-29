@@ -596,7 +596,7 @@ fn exec_mask_from_stars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let layer = if mono { 0 } else { 1 };
     let channels = channels_of(e)?;
     let data = channels.get(layer).cloned().unwrap_or_default();
-    let (st, _) = image_statistics(e.image()?, layer as i32, None, STATS_BASIC, e.max_threads())?;
+    let (st, _) = image_statistics(e.image()?, layer as i32, None, STATS_BASIC)?;
     let st = st.ok_or_else(|| Error::param("mask_from_stars", "Star detection failed"))?;
     let lay = astrot_register::Layer {
         data: &data,

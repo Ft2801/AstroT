@@ -299,6 +299,24 @@ impl Sequence {
         }
     }
 
+    /// The header of frame `i` as [`Self::load_image`] gives it and its size (width, height, channels):
+    /// the pixels are read only where the format keeps no header apart.
+    pub fn frame_header(&self, i: usize) -> Result<(astrot_core::Metadata, [usize; 3])> {
+        let fits = match (self.seq_type, self.image_path(i)) {
+            (SeqType::Regular, Some(path)) if astrot_io::detect(&path) == Some(astrot_io::FileFormat::Fits) => Some((path, 0)),
+            (SeqType::FitSeq, Some(path)) => Some((path, i)),
+            _ => None,
+        };
+        if let Some(reader) = fits.and_then(|(path, index)| astrot_fits::FitsImageReader::open_image_index(path, index).ok()) {
+            let mut meta = reader.metadata();
+            meta.history.clear();
+            return Ok((meta, [reader.width(), reader.height(), reader.channels()]));
+        }
+        let image = self.load_image(i)?;
+        let size = [image.width(), image.height(), image.channels()];
+        Ok((image.meta, size))
+    }
+
     /// The header of frame `i` alone, wherever the sequence keeps its frames.
     pub fn frame_metadata(&self, i: usize) -> Result<astrot_core::Metadata> {
         let path =

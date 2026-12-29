@@ -438,13 +438,13 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
 
 /// `CurvesCore.normalize_input` of a floating point frame.
 fn normalize_input(data: &mut [f32]) {
-    let mn = data.iter().copied().fold(f32::INFINITY, f32::min);
+    let mn = crate::parx::extremes(data).0;
     if f64::from(mn) < 0.0 {
         crate::parx::each_mut(&mut data[..], |v| {
             *v = v.max(0.0);
         });
     }
-    let mx = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mx = crate::parx::extremes(data).1;
     if f64::from(mx) > 1.0 + 1e-4 {
         let p = f64::from(super::np::percentile32(data, 99.99));
         if p > 0.0 {

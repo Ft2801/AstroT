@@ -90,25 +90,20 @@ fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, 
         grid = degree + 1;
     }
     let (step_x, step_y) = (w as f32 / grid as f32, h as f32 / grid as f32);
-    let mut points = Vec::with_capacity((grid * grid) as usize);
-    for gy in 0..grid {
-        for gx in 0..grid {
-            let (cx, cy) = ((step_x * (gx as f32 + 0.5)) as i32, (step_y * (gy as f32 + 0.5)) as i32);
-            let cell = (
-                (step_x * gx as f32) as i32,
-                (step_y * gy as f32) as i32,
-                ((step_x * (gx + 1) as f32) as i32 - 1).clamp(0, w as i32 - 1),
-                ((step_y * (gy + 1) as f32) as i32 - 1).clamp(0, h as i32 - 1),
-            );
-            let p = find_dimmest_in(data, w, h, cx, cy, patch, cell);
-            let (px, py) = (p.0 as usize, p.1 as usize);
-            if !allowed.is_empty() && px < w && py < h && !allowed[py * w + px] {
-                continue;
-            }
-            points.push(p);
-        }
-    }
-    points
+    let found = crate::parx::task_range((grid * grid) as usize, |cell| {
+        let (gx, gy) = (cell as i32 % grid, cell as i32 / grid);
+        let (cx, cy) = ((step_x * (gx as f32 + 0.5)) as i32, (step_y * (gy as f32 + 0.5)) as i32);
+        let cell = (
+            (step_x * gx as f32) as i32,
+            (step_y * gy as f32) as i32,
+            ((step_x * (gx + 1) as f32) as i32 - 1).clamp(0, w as i32 - 1),
+            ((step_y * (gy + 1) as f32) as i32 - 1).clamp(0, h as i32 - 1),
+        );
+        let p = find_dimmest_in(data, w, h, cx, cy, patch, cell);
+        let (px, py) = (p.0 as usize, p.1 as usize);
+        (allowed.is_empty() || px >= w || py >= h || allowed[py * w + px]).then_some(p)
+    });
+    found.into_iter().flatten().collect()
 }
 
 /// `ABEDialog::generateModel` when no sample survives: a uniform grid of
@@ -133,51 +128,43 @@ fn rbf_kernel(r2: f32) -> f32 {
     (r2 + 1.0).sqrt()
 }
 
-/// The centres and weights of the radial model: `AbeMath::RbfModel`.
+/// The centres of the radial model and the weights of each channel: `AbeMath::RbfModel`.
 #[derive(Default)]
 struct RbfModel {
     centres: Vec<(f32, f32)>,
-    weights: Vec<f32>,
+    weights: Vec<Vec<f32>>,
 }
 
 /// Most centres the radial model solves for: the dense system grows with the cube of their
 /// number, so a denser sample grid is thinned evenly to this many.
 const MAX_RBF_CENTRES: usize = 1024;
 
-/// `AbeMath::fitRbf`: the weights of the multiquadric through the samples, `smooth` added
-/// to the diagonal. A singular system gives no model.
-fn fit_rbf(samples: &[(f32, f32, f32)], smooth: f32) -> RbfModel {
-    let step = samples.len().div_ceil(MAX_RBF_CENTRES).max(1);
-    let used: Vec<(f32, f32, f32)> = samples.iter().step_by(step).copied().collect();
-    let n = used.len();
+/// `AbeMath::fitRbf`: the weights of the multiquadric through the samples, `smooth` added to the
+/// diagonal. The channels share the samples, so the system is worked out once for all of them. A
+/// singular system gives no model.
+fn fit_rbf(points: &[(f32, f32)], values: &[Vec<f32>], smooth: f32) -> RbfModel {
+    let step = points.len().div_ceil(MAX_RBF_CENTRES).max(1);
+    let centres: Vec<(f32, f32)> = points.iter().step_by(step).copied().collect();
+    let n = centres.len();
     if n == 0 {
         return RbfModel::default();
     }
     let mut a = vec![0.0_f64; n * n];
-    let b: Vec<f64> = crate::parx::map_collect(&used[..], |s| f64::from(s.2));
-    crate::parx::chunks_mut_enum(&mut (a)[..], n, |i, row_out| {
-        if i >= n {
-            return;
-        }
-        for j in 0..n {
-            let (dx, dy) = (used[i].0 - used[j].0, used[i].1 - used[j].1);
+    crate::parx::chunks_mut_enum(&mut a[..], n, |i, row_out| {
+        for (j, out) in row_out.iter_mut().enumerate() {
+            let (dx, dy) = (centres[i].0 - centres[j].0, centres[i].1 - centres[j].1);
             let mut v = f64::from(rbf_kernel(dx * dx + dy * dy));
             if i == j {
                 v += f64::from(smooth);
             }
-            row_out[j] = v;
+            *out = v;
         }
     });
-    let mut w = Vec::new();
-    if !solve_linear(n, &mut a, &mut w, &b) {
+    let b: Vec<Vec<f64>> = values.iter().map(|v| v.iter().step_by(step).map(|v| f64::from(*v)).collect()).collect();
+    let Some(weights) = solve_linear(n, &a, &b) else {
         return RbfModel::default();
-    }
-    RbfModel { centres: crate::parx::map_collect(&used[..], |s| (s.0, s.1)), weights: crate::parx::map_collect(&w[..], |v| *v as f32) }
-}
-
-/// `AbeMath::evalRbf`.
-fn eval_rbf(x: f32, y: f32, model: &RbfModel) -> f32 {
-    model.centres.iter().zip(&model.weights).map(|(c, w)| w * rbf_kernel((x - c.0) * (x - c.0) + (y - c.1) * (y - c.1))).sum()
+    };
+    RbfModel { centres, weights: weights.iter().map(|w| w.iter().map(|v| *v as f32).collect()).collect() }
 }
 
 /// The odd-even rule of `QPolygonF::containsPoint(p, Qt::OddEvenFill)`.
@@ -234,16 +221,10 @@ fn poly_terms(x: f32, y: f32, degree: i32) -> Vec<f32> {
     terms
 }
 
-/// Gaussian elimination with partial pivoting over the augmented matrix: the reference
-/// `AbeMath::solveLinear`. `A` is destroyed and `x` receives the solution.
-fn solve_linear(n: usize, a: &mut [f64], x: &mut Vec<f64>, b: &[f64]) -> bool {
-    let mut m = vec![vec![0.0_f64; n + 1]; n];
-    for i in 0..n {
-        for j in 0..n {
-            m[i][j] = a[i * n + j];
-        }
-        m[i][n] = b[i];
-    }
+/// Gaussian elimination with partial pivoting over the matrix augmented by every known term of `b`:
+/// the reference `AbeMath::solveLinear`, one solution for each of them.
+fn solve_linear(n: usize, a: &[f64], b: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let mut m: Vec<Vec<f64>> = (0..n).map(|i| a[i * n..(i + 1) * n].iter().copied().chain(b.iter().map(|b| b[i])).collect()).collect();
     for i in 0..n {
         let mut pivot = i;
         for j in i + 1..n {
@@ -253,32 +234,34 @@ fn solve_linear(n: usize, a: &mut [f64], x: &mut Vec<f64>, b: &[f64]) -> bool {
         }
         m.swap(i, pivot);
         if m[i][i].abs() < 1e-9 {
-            return false;
+            return None;
         }
         // The pivot row is read while the rows below it change, so it is taken aside first.
         let pivot_row = m[i].clone();
         for row in m.iter_mut().skip(i + 1) {
             let factor = row[i] / pivot_row[i];
-            for (k, cell) in row.iter_mut().enumerate().skip(i) {
-                *cell -= factor * pivot_row[k];
+            for (cell, p) in row[i..].iter_mut().zip(&pivot_row[i..]) {
+                *cell -= factor * p;
             }
         }
     }
-    x.clear();
-    x.resize(n, 0.0);
-    for i in (0..n).rev() {
-        let mut sum = 0.0_f64;
-        for j in i + 1..n {
-            sum += m[i][j] * x[j];
+    let solution = |c: usize| {
+        let mut x = vec![0.0_f64; n];
+        for i in (0..n).rev() {
+            let mut sum = 0.0_f64;
+            for j in i + 1..n {
+                sum += m[i][j] * x[j];
+            }
+            x[i] = (m[i][n + c] - sum) / m[i][i];
         }
-        x[i] = (m[i][n] - sum) / m[i][i];
-    }
-    true
+        x
+    };
+    Some((0..b.len()).map(solution).collect())
 }
 
 /// The coefficients of the surface fitted by least squares over the samples: the reference
 /// `AbeMath::fitPolynomial`. The coordinates are normalised over the whole grid, the same frame
-/// `eval_polynomial` reads them in, and a singular system reports `None` so that the caller can
+/// [`Powers`] reads them in, and a singular system reports `None` so that the caller can
 /// fit a lower degree instead of collapsing the background to a constant.
 fn fit_polynomial(samples: &[(f32, f32, f32)], degree: i32, dw: usize, dh: usize) -> Option<Vec<f32>> {
     let terms = ((degree + 1) * (degree + 2) / 2) as usize;
@@ -287,7 +270,7 @@ fn fit_polynomial(samples: &[(f32, f32, f32)], degree: i32, dw: usize, dh: usize
         return None;
     }
     // The coordinates are normalised over the whole grid, which is the same mapping
-    // `eval_polynomial` is later called with: normalising by the extent of the samples alone
+    // the surface is later evaluated with: normalising by the extent of the samples alone
     // would fit the model in one frame of reference and evaluate it in another.
     let range_x = if dw > 1 { (dw - 1) as f32 } else { 1.0 };
     let range_y = if dh > 1 { (dh - 1) as f32 } else { 1.0 };
@@ -303,24 +286,43 @@ fn fit_polynomial(samples: &[(f32, f32, f32)], degree: i32, dw: usize, dh: usize
             atb[i] += f64::from(vars[i]) * f64::from(s.2);
         }
     }
-    let mut coeffs = Vec::new();
-    if !solve_linear(terms, &mut ata, &mut coeffs, &atb) {
-        return None;
-    }
-    Some(crate::parx::map_collect(&coeffs[..], |v| *v as f32))
+    Some(solve_linear(terms, &ata, &[atb])?[0].iter().map(|v| *v as f32).collect())
 }
 
-/// `AbeMath::evalPolynomial`: the sum of the terms, in single precision.
-fn eval_polynomial(x: f32, y: f32, coeffs: &[f32], degree: i32) -> f32 {
-    if coeffs.is_empty() {
-        return 0.0;
+/// The powers of a coordinate over an axis of `n` samples, from zero to a degree: every term of
+/// [`poly_terms`] is the product of two of them.
+struct Powers {
+    n: usize,
+    range: f32,
+    of: Vec<f64>,
+}
+
+impl Powers {
+    fn new(n: usize, degree: i32) -> Self {
+        let range = if n > 1 { (n - 1) as f32 } else { 1.0 };
+        let of = (0..=degree.max(0)).flat_map(|p| (0..n).map(move |i| f64::from(i as f32 / range).powf(f64::from(p)))).collect();
+        Self { n, range, of }
     }
-    let vars = poly_terms(x, y, degree);
-    let mut sum = 0.0_f32;
-    for (v, k) in vars.iter().zip(coeffs) {
-        sum += *v * *k;
+
+    fn at(&self, power: i32) -> &[f64] {
+        &self.of[power as usize * self.n..][..self.n]
     }
-    sum
+}
+
+/// The degree of a surface from its coefficients, which a singular system may have lowered.
+fn degree_of(coeffs: &[f32]) -> i32 {
+    (0..).find(|d| (d + 1) * (d + 2) / 2 >= coeffs.len() as i32).unwrap_or(0)
+}
+
+/// `AbeMath::evalPolynomial` on a row: the sum of the terms, in single precision.
+fn eval_polynomial(xs: &Powers, ys: &Powers, y: usize, coeffs: &[f32], row: &mut [f32]) {
+    let degree = degree_of(coeffs);
+    row.fill(0.0);
+    let terms = (0..=degree).flat_map(|i| (0..=degree - i).map(move |j| (i, j)));
+    for ((i, j), k) in terms.zip(coeffs) {
+        let y = ys.at(j)[y];
+        row.iter_mut().zip(xs.at(i)).for_each(|(v, x)| *v += (x * y) as f32 * k);
+    }
 }
 
 /// Automatic Background Extraction on interleaved data with the polynomial alone, the image
@@ -398,62 +400,98 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
     if points.is_empty() {
         return false;
     }
-    let nx_den = if dw > 1 { (dw - 1) as f32 } else { 1.0 };
-    let ny_den = if dh > 1 { (dh - 1) as f32 } else { 1.0 };
-    let mut total_bg = vec![0.0_f32; w * h * channels];
-    let mut bg_mins = vec![f32::MAX; channels];
-    for c in 0..channels {
-        let ch: Vec<f32> = crate::parx::collect_range(dw * dh, |i| small[i * channels + c]);
-        let mut samples_z: Vec<(f32, f32, f32)> =
-            crate::parx::tasks(&points[..], |p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch)));
-        // A singular system is degraded one degree at a time rather than replaced by a constant:
-        // a constant background subtracts to nothing and would silently leave the gradient in.
-        let coeffs = (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples_z, d, dw, dh)).unwrap_or_default();
+    let values: Vec<Vec<f32>> = (0..channels)
+        .map(|c| {
+            let ch: Vec<f32> = crate::parx::collect_range(dw * dh, |i| small[i * channels + c]);
+            crate::parx::tasks(&points[..], |p| median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch))
+        })
+        .collect();
+    drop(small);
+    // A singular system is degraded one degree at a time rather than replaced by a constant:
+    // a constant background subtracts to nothing and would silently leave the gradient in.
+    let surfaces: Vec<Vec<f32>> = values
+        .iter()
+        .map(|v| {
+            let samples: Vec<(f32, f32, f32)> = points.iter().zip(v).map(|(p, v)| (p.0, p.1, *v)).collect();
+            (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples, d, dw, dh)).unwrap_or_default()
+        })
+        .collect();
+    let (xs, ys) = (Powers::new(dw, degree), Powers::new(dh, degree));
+    let model = if rbf {
         // The radial model fits what the polynomial leaves, so the large scale is fitted once.
-        if rbf && degree > 0 {
-            for s in &mut samples_z {
-                s.2 -= eval_polynomial(s.0 / nx_den, s.1 / ny_den, &coeffs, degree);
+        let left = |(v, coeffs): (&Vec<f32>, &Vec<f32>)| -> Vec<f32> {
+            let surface = |p: &(f32, f32)| {
+                let terms = poly_terms(p.0 / xs.range, p.1 / ys.range, degree_of(coeffs));
+                terms.iter().zip(coeffs).fold(0.0_f32, |sum, (t, k)| sum + t * k)
+            };
+            points.iter().zip(v).map(|(p, v)| v - surface(p)).collect()
+        };
+        fit_rbf(&points, &values.iter().zip(&surfaces).map(left).collect::<Vec<_>>(), smooth)
+    } else {
+        RbfModel::default()
+    };
+    // The model of every channel on the small grid, one row of each after the other.
+    let mut small_bg = vec![0.0_f32; dw * dh * channels];
+    crate::parx::chunks_mut_enum(&mut small_bg[..], dw * channels, |y, rows| {
+        for (row, coeffs) in rows.chunks_exact_mut(dw).zip(&surfaces) {
+            eval_polynomial(&xs, &ys, y, coeffs, row);
+        }
+        if model.centres.is_empty() {
+            return;
+        }
+        // `AbeMath::evalRbf`: the kernel of a centre is the same for all the channels.
+        let mut kernel = vec![0.0_f32; dw];
+        let mut sums = vec![-0.0_f32; rows.len()];
+        for (j, centre) in model.centres.iter().enumerate() {
+            let dy = y as f32 - centre.1;
+            for (x, k) in kernel.iter_mut().enumerate() {
+                let dx = x as f32 - centre.0;
+                *k = rbf_kernel(dx * dx + dy * dy);
+            }
+            for (sum, w) in sums.chunks_exact_mut(dw).zip(&model.weights) {
+                sum.iter_mut().zip(&kernel).for_each(|(s, k)| *s += w[j] * k);
             }
         }
-        let model = if rbf { fit_rbf(&samples_z, smooth) } else { RbfModel::default() };
-        let mut small_bg = vec![0.0_f32; dw * dh];
-        crate::parx::chunks_mut_enum(&mut (small_bg)[..], dw, |y, row| {
-            let iy = y as f32;
-            let yn = iy / ny_den;
-            for (x, v) in row.iter_mut().enumerate() {
-                let ix = x as f32;
-                if degree > 0 {
-                    *v += eval_polynomial(ix / nx_den, yn, &coeffs, degree);
-                }
-                if rbf {
-                    *v += eval_rbf(ix, iy, &model);
-                }
-            }
-        });
-        let mut ch_min = f32::MAX;
-        crate::parx::simd(|| {
-            for y in 0..h {
+        rows.iter_mut().zip(&sums).for_each(|(v, s)| *v += s);
+    });
+    // Where each column of the image falls on the small grid.
+    let columns: Vec<(usize, usize, f32)> = (0..w)
+        .map(|x| {
+            let sx = x as f32 / ds as f32;
+            let x0 = (sx as usize).min(dw - 1);
+            (x0, (x0 + 1).min(dw - 1), sx - x0 as f32)
+        })
+        .collect();
+    let mut total_bg = vec![0.0_f32; w * h * channels];
+    let mins: Vec<Vec<f32>> = {
+        use rayon::prelude::*;
+        let row_of = |(y, row): (usize, &mut [f32])| {
+            crate::parx::simd(|| {
                 let sy = y as f32 / ds as f32;
                 let y0 = (sy as usize).min(dh - 1);
                 let y1 = (y0 + 1).min(dh - 1);
                 let fy = sy - y0 as f32;
-                for x in 0..w {
-                    let sx = x as f32 / ds as f32;
-                    let x0 = (sx as usize).min(dw - 1);
-                    let x1 = (x0 + 1).min(dw - 1);
-                    let fx = sx - x0 as f32;
-                    let t = small_bg[y0 * dw + x0] * (1.0 - fx) + small_bg[y0 * dw + x1] * fx;
-                    let b = small_bg[y1 * dw + x0] * (1.0 - fx) + small_bg[y1 * dw + x1] * fx;
-                    let val = t * (1.0 - fy) + b * fy;
-                    total_bg[(y * w + x) * channels + c] = val;
-                    if val < ch_min {
-                        ch_min = val;
+                let mut mins = vec![f32::MAX; channels];
+                for (c, min) in mins.iter_mut().enumerate() {
+                    let of = |y: usize| &small_bg[(y * channels + c) * dw..][..dw];
+                    let (above, below) = (of(y0), of(y1));
+                    for (out, &(x0, x1, fx)) in row.iter_mut().skip(c).step_by(channels).zip(&columns) {
+                        let t = above[x0] * (1.0 - fx) + above[x1] * fx;
+                        let b = below[x0] * (1.0 - fx) + below[x1] * fx;
+                        let val = t * (1.0 - fy) + b * fy;
+                        *out = val;
+                        if val < *min {
+                            *min = val;
+                        }
                     }
                 }
-            }
-        });
-        bg_mins[c] = ch_min;
-    }
+                mins
+            })
+        };
+        total_bg.par_chunks_mut((w * channels).max(1)).enumerate().map(row_of).collect()
+    };
+    let bg_mins: Vec<f32> =
+        (0..channels).map(|c| mins.iter().map(|m| m[c]).fold(f32::MAX, |min, v| if v < min { v } else { min })).collect();
     if show_background {
         data.copy_from_slice(&total_bg);
         return true;

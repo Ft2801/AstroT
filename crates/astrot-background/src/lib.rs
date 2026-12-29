@@ -96,11 +96,30 @@ impl Dither {
         Dither { state: seed | 1 }
     }
 
-    fn next_u32(&mut self) -> u32 {
-        let mut x = self.state;
+    /// The state after `x`.
+    fn step(mut x: u64) -> u64 {
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
+        x
+    }
+
+    /// The generator as each of the next `rows` rows of `w` numbers finds it, itself moved past
+    /// them all: the rows can then be drawn in any order. A step only mixes the bits of the state, so
+    /// `w` of them at once are the exclusive or of what they make of every bit that is set.
+    fn rows(&mut self, w: usize, rows: usize) -> Vec<Dither> {
+        let row: [u64; 64] = std::array::from_fn(|bit| (0..w).fold(1u64 << bit, |x, _| Self::step(x)));
+        (0..rows)
+            .map(|_| {
+                let start = self.clone();
+                self.state = (0..64).filter(|bit| start.state >> bit & 1 == 1).fold(0, |x, bit| x ^ row[bit]);
+                start
+            })
+            .collect()
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        let x = Self::step(self.state);
         self.state = x;
         (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32
     }
@@ -143,45 +162,28 @@ pub fn luminance(p: &Planes, w: usize, h: usize) -> Vec<f32> {
 }
 
 /// `convert_fits_to_img`: channel `c` of the upside-down image in double, optionally dithered.
-pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, mut dither: Option<&mut Dither>) -> Vec<f64> {
+pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, dither: Option<&mut Dither>) -> Vec<f64> {
+    let noise = dither.map(|d| d.rows(w, h));
     let mut out = vec![0f64; w * h];
-    let invnorm = 1.0f64 / 65535.0;
-    if dither.is_none() {
-        crate::parx::chunks_mut_enum(&mut out, w.max(1), |y, drow| {
-            let in_row = (h - y - 1) * w;
-            match p {
-                Planes::Words(d) => {
-                    let srow = &d[c][in_row..in_row + w];
-                    for x in 0..w {
-                        drow[x] = f64::from(srow[x]) * invnorm;
-                    }
-                }
-                Planes::Floats(d) => {
-                    let srow = &d[c][in_row..in_row + w];
-                    for x in 0..w {
-                        drow[x] = f64::from(srow[x]);
-                    }
-                }
-            }
-        });
-    } else {
-        crate::parx::simd(|| {
-            for y in 0..h {
-                let in_row = (h - y - 1) * w;
-                for x in 0..w {
-                    let mut v = match p {
-                        Planes::Words(d) => f64::from(d[c][in_row + x]) * invnorm,
-                        Planes::Floats(d) => f64::from(d[c][in_row + x]),
-                    };
-                    if let Some(r) = dither.as_deref_mut() {
-                        v += r.offset();
-                    }
-                    out[y * w + x] = v;
-                }
-            }
-        });
-    }
+    crate::parx::chunks_mut_enum(&mut out, w.max(1), |y, row| {
+        read_row(p, c, (h - y - 1) * w, row);
+        if let Some(noise) = &noise {
+            let mut noise = noise[y].clone();
+            row.iter_mut().for_each(|v| *v += noise.offset());
+        }
+    });
     out
+}
+
+/// The samples of channel `c` from index `from` on, in `[0, 1]`.
+fn read_row(p: &Planes, c: usize, from: usize, row: &mut [f64]) {
+    match p {
+        Planes::Words(d) => {
+            let invnorm = 1.0f64 / 65535.0;
+            row.iter_mut().zip(&d[c][from..]).for_each(|(v, &x)| *v = f64::from(x) * invnorm);
+        }
+        Planes::Floats(d) => row.iter_mut().zip(&d[c][from..]).for_each(|(v, &x)| *v = f64::from(x)),
+    }
 }
 
 /// `convert_img_to_fits`: the upside-down double image back into channel `c` (float cast, or
@@ -226,15 +228,15 @@ fn get_sample(buf: &[f32], xx: i32, yy: i32, w: usize, h: usize) -> Option<Sampl
     Some(Sample { x: xx, y: yy, median: [m, 0.0, 0.0] })
 }
 
-/// `get_sample_median` on a double channel image (the box is zero-padded to 625 values).
-fn get_sample_median(buf: &[f64], xx: i32, yy: i32, w: usize, h: usize) -> f64 {
+/// `get_sample_median` on channel `c` in double (the box is zero-padded to 625 values).
+fn get_sample_median(p: &Planes, c: usize, xx: i32, yy: i32, w: usize, h: usize) -> f64 {
     let radius = (SAMPLE_SIZE / 2) as i32;
     let mut data = vec![0f64; SAMPLE_SIZE * SAMPLE_SIZE];
     let mut n = 0usize;
     for y in yy - radius..=yy + radius {
         for x in xx - radius..=xx + radius {
             if y >= 0 && (y as usize) < h && x >= 0 && (x as usize) < w {
-                data[n] = buf[x as usize + y as usize * w];
+                read_row(p, c, x as usize + (h - 1 - y as usize) * w, &mut data[n..=n]);
                 n += 1;
             }
         }
@@ -338,12 +340,11 @@ pub fn samples_at_positions(p: &Planes, w: usize, h: usize, positions: &[(i32, i
     Ok(list)
 }
 
-/// `update_median_samples`: the box medians of every channel, from the double channel images.
+/// `update_median_samples`: the box medians of every channel.
 pub fn update_median_samples(samples: &mut [Sample], p: &Planes, w: usize, h: usize) {
     for c in 0..p.channels().min(3) {
-        let data = channel_image(p, w, h, c, None);
         crate::parx::each_task(samples, |s| {
-            s.median[c] = get_sample_median(&data, s.x, s.y, w, h);
+            s.median[c] = get_sample_median(p, c, s.x, s.y, w, h);
         });
     }
 }
@@ -371,6 +372,7 @@ fn nb_params(degree: u8) -> usize {
 }
 
 /// `poly_1` .. `poly_4`, with the engine's term order and grouping.
+#[inline(always)]
 fn poly(c: &[f64], degree: u8, x: f64, y: f64) -> f64 {
     match degree {
         1 => c[0] + c[1] * x + c[2] * y,
@@ -406,8 +408,8 @@ fn poly(c: &[f64], degree: u8, x: f64, y: f64) -> f64 {
 }
 
 /// `computeBackground_Polynom`: least-squares polynomial through the box medians of channel
-/// `c`, evaluated at every pixel of the upside-down frame.
-pub fn polynomial_background(samples: &[Sample], c: usize, w: usize, h: usize, degree: u8) -> Result<Vec<f64>, String> {
+/// `c`.
+fn polynomial_background(samples: &[Sample], c: usize, degree: u8) -> Result<Surface, String> {
     let n = samples.len();
     // A frame whose grid is too small for the requested degree is fitted with the largest surface
     // its samples still determine, down to the constant level of the sky: the samples it can hold
@@ -423,7 +425,7 @@ pub fn polynomial_background(samples: &[Sample], c: usize, w: usize, h: usize, d
             return Err("There are not enough background samples. The background to be extracted cannot be computed.".into());
         }
         let level = sum / usable as f64;
-        return Ok(vec![level; w * h]);
+        return Ok(Surface::Level(level));
     }
     let np = nb_params(degree);
     let mut j = Matrix::zeros(n, np);
@@ -463,21 +465,42 @@ pub fn polynomial_background(samples: &[Sample], c: usize, w: usize, h: usize, d
         k += 1;
     }
     let coef = astrot_gsl::multifit::wlinear(&j, &wv, &yv).map_err(|e| format!("GSL multifit error: {e}"))?;
-    let mut bg = vec![0f64; w * h];
-    crate::parx::chunks_mut_enum(&mut (bg)[..], w, |i, row_out| {
-        if i >= h {
-            return;
-        }
-        for jx in 0..w {
-            row_out[jx] = poly(&coef, degree, jx as f64, i as f64);
-        }
-    });
-    Ok(bg)
+    Ok(Surface::Polynomial(coef, degree))
 }
 
-/// `computeBackground_RBF`: thin-plate spline through the box medians of channel `c` on a grid
-/// reduced 4 times, upscaled bilinearly (`cvResizeArray`).
-pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothing: f64) -> Result<Vec<f64>, String> {
+/// The background of one channel, over the upside-down frame.
+enum Surface {
+    Level(f64),
+    /// The coefficients and the degree.
+    Polynomial(Vec<f64>, u8),
+    /// A value for every pixel.
+    Pixels(Vec<f64>),
+}
+
+impl Surface {
+    /// The background along row `y`.
+    fn row(&self, y: usize, out: &mut [f64]) {
+        #[inline(always)]
+        fn fill(out: &mut [f64], value: impl Fn(f64) -> f64) {
+            out.iter_mut().enumerate().for_each(|(x, v)| *v = value(x as f64));
+        }
+        let from = y * out.len();
+        let y = y as f64;
+        match self {
+            Self::Level(level) => out.fill(*level),
+            Self::Polynomial(c, 1) => fill(out, |x| poly(c, 1, x, y)),
+            Self::Polynomial(c, 2) => fill(out, |x| poly(c, 2, x, y)),
+            Self::Polynomial(c, 3) => fill(out, |x| poly(c, 3, x, y)),
+            Self::Polynomial(c, _) => fill(out, |x| poly(c, 4, x, y)),
+            Self::Pixels(values) => out.copy_from_slice(&values[from..from + out.len()]),
+        }
+    }
+}
+
+/// `computeBackground_RBF`: thin-plate spline through the box medians of every channel on a grid
+/// reduced 4 times, which [`rbf_background`] brings to the size of the frame. The channels differ
+/// in the medians only, so the distances are worked out once for all of them.
+fn rbf_surfaces(samples: &[Sample], channels: usize, w: usize, h: usize, smoothing: f64) -> Result<Vec<Vec<f64>>, String> {
     let n = samples.len();
     let ws = round_to_int((w / 4) as f64);
     let hs = round_to_int((h / 4) as f64);
@@ -487,14 +510,13 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
     let (ws, hs) = (ws as usize, hs as usize);
     let x_scaling = hs as f64 / h as f64;
     let y_scaling = ws as f64 / w as f64;
-    let list: Vec<[f64; 3]> =
-        crate::parx::map_collect(samples, |s| [(f64::from(s.x) * x_scaling).round(), (f64::from(s.y) * y_scaling).round(), s.median[c]]);
+    let list: Vec<[f64; 2]> =
+        crate::parx::map_collect(samples, |s| [(f64::from(s.x) * x_scaling).round(), (f64::from(s.y) * y_scaling).round()]);
     // A thin plate spline carries an affine part beside the kernels, with the three orthogonal
     // conditions that keep the weights off the plane: without it the surface can only bend, so a
     // gradient is not in its span and a small sample set is extrapolated into wild values.
     let (c0, cx, cy) = (n, n + 1, n + 2);
     let mut kmat = Matrix::zeros(n + 3, n + 3);
-    let mut f = vec![0f64; n + 3];
     let mut mean = 0.0f64;
     for i in 0..n {
         let (xi, yi) = (list[i][0], list[i][1]);
@@ -504,7 +526,6 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
         kmat.set(c0, i, 1.0);
         kmat.set(cx, i, xi);
         kmat.set(cy, i, yi);
-        f[i] = list[i][2];
         for jj in 0..n {
             let (dx, dy) = (xi - list[jj][0], yi - list[jj][1]);
             let distance = dx * dx + dy * dy;
@@ -524,47 +545,76 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
         kmat.set(r, c, 0.0);
     }
     let lu = astrot_gsl::lu::decomp(kmat);
-    let coef = astrot_gsl::lu::solve(&lu, &f).map_err(|e| format!("Error in RBF algorithm: {e}"))?;
-    let ixy: Vec<(i32, i32)> = crate::parx::map_collect(&list[..], |l| (l[0] as i32, l[1] as i32));
-    let mut scaled = vec![0f64; ws * hs];
-    {
-        crate::parx::chunks_mut_enum_init(
-            &mut scaled[..],
-            ws,
-            || vec![0f64; n + 3],
-            |i, row, a| {
-                for (jx, out) in row.iter_mut().enumerate() {
-                    for (k, &(lx, ly)) in ixy.iter().enumerate() {
-                        // The kernel of the thin plate is a function of the distance, so it is read
-                        // from the distance. Looking it up in a table indexed by the offsets of the
-                        // scaled grid only covered one quadrant, and every point farther than the
-                        // width of that grid from its sample silently got a kernel of zero.
-                        let (dx, dy) = (jx as f64 - f64::from(lx), i as f64 - f64::from(ly));
-                        let distance = dx * dx + dy * dy;
-                        a[k] = if distance <= 1e-5 { 0.0 } else { distance * distance.ln() * 0.5 };
-                    }
-                    a[c0] = 1.0;
-                    a[cx] = jx as f64;
-                    a[cy] = i as f64;
-                    let mut sum = 0.0f64;
-                    for (ak, &ck) in a.iter_mut().zip(&coef) {
-                        *ak *= ck;
-                        sum += *ak;
-                    }
-                    *out = sum;
+    let solve = |c: usize| {
+        let medians: Vec<f64> = samples.iter().map(|s| s.median[c]).chain([0.0; 3]).collect();
+        astrot_gsl::lu::solve(&lu, &medians).map_err(|e| format!("Error in RBF algorithm: {e}"))
+    };
+    let coef = (0..channels).map(solve).collect::<Result<Vec<_>, _>>()?;
+    // the points of a row are worked out side by side, their terms added in the order of the samples
+    const LANES: usize = 8;
+    let row_of = |i: usize| {
+        let mut row = vec![0f64; channels * ws];
+        for first in (0..ws).step_by(LANES) {
+            let mut sums = [[0f64; LANES]; 3];
+            for (k, [lx, ly]) in list.iter().enumerate() {
+                let dy = i as f64 - ly;
+                let kernel: [f64; LANES] = std::array::from_fn(|l| {
+                    let dx = (first + l) as f64 - lx;
+                    let distance = dx * dx + dy * dy;
+                    if distance <= 1e-5 { 0.0 } else { distance * astrot_par::weight::ln64(distance.max(1.0)) * 0.5 }
+                });
+                for (sum, coef) in sums.iter_mut().zip(&coef) {
+                    sum.iter_mut().zip(&kernel).for_each(|(s, a)| *s += a * coef[k]);
                 }
-            },
-        );
-    }
-    Ok(astrot_cv::resize::resize_linear_f64(&scaled, ws, hs, w, h))
+            }
+            for ((row, sum), coef) in row.chunks_exact_mut(ws).zip(&sums).zip(&coef) {
+                for (l, (out, sum)) in row[first..].iter_mut().zip(sum).enumerate() {
+                    *out = sum + coef[c0] + (first + l) as f64 * coef[cx] + i as f64 * coef[cy];
+                }
+            }
+        }
+        row
+    };
+    let rows = crate::parx::task_range(hs, |i| crate::parx::simd(|| row_of(i)));
+    Ok((0..channels).map(|c| rows.iter().flat_map(|r| &r[c * ws..(c + 1) * ws]).copied().collect()).collect())
 }
 
-/// `remove_gradient` with `BACKGROUND_CORRECTION_SUBTRACT`.
-pub fn subtract(img: &mut [f64], bg: &[f64], mean: f64) {
-    crate::parx::each_mut_zip(&mut (img)[..], bg, |v, &b| {
-        *v -= b;
-        *v += mean;
-    });
+/// The background of a channel from its reduced surface, upscaled bilinearly (`cvResizeArray`).
+fn rbf_background(surface: &[f64], w: usize, h: usize) -> Vec<f64> {
+    astrot_cv::resize::resize_linear_f64(surface, w / 4, h / 4, w, h)
+}
+
+/// `remove_gradient` with `BACKGROUND_CORRECTION_SUBTRACT` on channel `c`: in double, a row at a time,
+/// what [`channel_image`] and [`store_channel`] do with the whole of it.
+fn subtract(p: &mut Planes, w: usize, h: usize, c: usize, bg: &Surface, mean: f64, dither: Option<&mut Dither>) {
+    if w == 0 {
+        return;
+    }
+    let noise = dither.map(|d| d.rows(w, h));
+    // The rows of the background and of the noise run from the last one of the plane.
+    let corrected = |from: usize, level: &dyn Fn(&mut [f64]), row: &mut [f64]| {
+        let y = h - 1 - from;
+        level(row);
+        if let Some(noise) = &noise {
+            let mut noise = noise[y].clone();
+            row[..w].iter_mut().for_each(|v| *v += noise.offset());
+        }
+        let (v, b) = row.split_at_mut(w);
+        bg.row(y, b);
+        v.iter_mut().zip(&*b).for_each(|(v, &b)| *v = *v - b + mean);
+    };
+    let buffer = || vec![0f64; 2 * w];
+    match p {
+        Planes::Words(d) => crate::parx::chunks_exact_mut_enum_init(&mut d[c][..w * h], w, buffer, |y, out, row| {
+            let invnorm = 1.0f64 / 65535.0;
+            corrected(y, &|v| v.iter_mut().zip(&*out).for_each(|(v, &x)| *v = f64::from(x) * invnorm), row);
+            out.iter_mut().zip(&*row).for_each(|(o, &v)| *o = round_to_word(v * 65535.0));
+        }),
+        Planes::Floats(d) => crate::parx::chunks_exact_mut_enum_init(&mut d[c][..w * h], w, buffer, |y, out, row| {
+            corrected(y, &|v| v.iter_mut().zip(&*out).for_each(|(v, &x)| *v = f64::from(x)), row);
+            out.iter_mut().zip(&*row).for_each(|(o, &v)| *o = v as f32);
+        }),
+    }
 }
 
 /// Name of channel `c` in the log (`channel_number_to_name`, or `monochrome`).
@@ -595,17 +645,19 @@ pub fn apply(
 ) -> Result<(), String> {
     let nch = p.channels();
     let mean = background_mean(samples, nch);
+    let surfaces = match model {
+        Model::Rbf(s) => rbf_surfaces(samples, nch.min(3), w, h, s)?,
+        Model::Polynomial(_) => Vec::new(),
+    };
     for c in 0..nch {
         let bg = match model {
-            Model::Polynomial(d) => polynomial_background(samples, c, w, h, d)?,
-            Model::Rbf(s) => rbf_background(samples, c, w, h, s)?,
+            Model::Polynomial(d) => polynomial_background(samples, c, d)?,
+            Model::Rbf(_) => Surface::Pixels(rbf_background(&surfaces[c], w, h)),
         };
         if log_channels {
             messages.push(format!("Background extraction from {} channel.", channel_name(c, nch)));
         }
-        let mut img = channel_image(p, w, h, c, dither.as_deref_mut());
-        subtract(&mut img, &bg, mean);
-        store_channel(&img, p, w, h, c);
+        subtract(p, w, h, c, &bg, mean, dither.as_deref_mut());
     }
     Ok(())
 }
@@ -632,6 +684,19 @@ mod tests {
 
     fn gradient(w: usize, h: usize) -> Vec<f32> {
         (0..w * h).map(|i| 0.1 + 0.0004 * (i % w) as f32 + 0.0002 * (i / w) as f32).collect()
+    }
+
+    /// The numbers of the dithering are those of a single run over the pixels, in their order.
+    #[test]
+    fn the_rows_of_the_dithering_follow_each_other() {
+        let (w, h) = (37, 11);
+        let (mut serial, mut by_rows) = (Dither::new(77), Dither::new(77));
+        for mut row in by_rows.rows(w, h) {
+            for _ in 0..w {
+                assert_eq!(row.next_u32(), serial.next_u32());
+            }
+        }
+        assert_eq!(by_rows.state, serial.state);
     }
 
     #[test]

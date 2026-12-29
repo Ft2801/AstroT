@@ -145,11 +145,10 @@ pub fn cache_satisfies(st: &ImStats, option: u32) -> bool {
 
 // ------------------------------------------------------------------------- threading
 
-/// the engine `limit_threading`: `threads` capped so that every thread gets at least
-/// `min_iterations` iterations (at least one thread).
-pub fn limit_threading(threads: usize, min_iterations: usize, total: usize) -> usize {
-    let max_chunks = (total / min_iterations.max(1)).max(1);
-    if max_chunks < threads { max_chunks } else { threads.max(1) }
+/// The shares a sum over `n` samples is made in, each of at least 150000: as many on every
+/// computer, because the last digits of a sum follow the way it is divided.
+pub fn shares(n: usize) -> usize {
+    (n / 150_000).clamp(1, 48)
 }
 
 /// Iterations of thread `tid` in an OpenMP `schedule(static)` loop of `n` iterations on
@@ -432,12 +431,12 @@ pub fn absdev_m_u16(data: &[u16], m: f64) -> f64 {
 }
 
 /// `stats_ushort_bwmv` with the engine's thread budget (see the module notes).
-pub fn bwmv_u16_threads(data: &[u16], mad: f64, median: f64, threads: usize) -> f64 {
+pub fn bwmv_u16(data: &[u16], mad: f64, median: f64) -> f64 {
     let n = data.len();
     if mad.is_nan() || mad <= 0.0 {
         return 0.0;
     }
-    let nthr = limit_threading(threads, 150_000, n);
+    let nthr = shares(n);
     let (mut up, mut down) = (0.0f64, 0.0f64);
     for tid in 0..nthr {
         let (mut pu, mut pd) = (0.0f64, 0.0f64);
@@ -592,15 +591,7 @@ fn nonnull_u16(data: &[u16], ngood: usize) -> Vec<u16> {
 /// buffer with `ny = 1`). `cached` holds what the engine already knows (only missing fields are
 /// computed); `depth` is the image (or sequence) `BITPIX` class. `None` when the engine returns
 /// NULL (no samples, no non-null pixel, IKSS failure).
-pub fn stats_float(
-    data: &[f32],
-    nx: usize,
-    ny: usize,
-    option: u32,
-    cached: Option<ImStats>,
-    depth: Depth,
-    threads: usize,
-) -> Option<ImStats> {
+pub fn stats_float(data: &[f32], nx: usize, ny: usize, option: u32, cached: Option<ImStats>, depth: Depth) -> Option<ImStats> {
     let (mut st, range) = stats_first_pass(data, nx, ny, option, cached, depth)?;
     let data = &data[..nx * ny];
     let ngood = usize::try_from(st.ngoodpix).ok()?;
@@ -613,10 +604,10 @@ pub fn stats_float(
     } else {
         std::borrow::Cow::Borrowed(&data[..ngood.min(data.len())])
     };
-    stats_robust(&mut st, &good, range, option, threads);
+    stats_robust(&mut st, &good, range, option);
     if wants_ikss(&st, option) {
         let nv = st.norm_value;
-        let (loc, scale) = robust::ikss_lite_from(&good, (st.median / nv) as f32, (st.mad / nv) as f32, threads)?;
+        let (loc, scale) = robust::ikss_lite_from(&good, (st.median / nv) as f32, (st.mad / nv) as f32)?;
         st.location = loc * nv;
         st.scale = scale * nv;
     }
@@ -625,15 +616,7 @@ pub fn stats_float(
 
 /// [`stats_float`] of samples no longer needed: they are reordered and overwritten in place
 /// instead of being copied, with the same results.
-pub fn stats_float_in_place(
-    data: &mut [f32],
-    nx: usize,
-    ny: usize,
-    option: u32,
-    cached: Option<ImStats>,
-    depth: Depth,
-    threads: usize,
-) -> Option<ImStats> {
+pub fn stats_float_in_place(data: &mut [f32], nx: usize, ny: usize, option: u32, cached: Option<ImStats>, depth: Depth) -> Option<ImStats> {
     let (mut st, range) = stats_first_pass(data, nx, ny, option, cached, depth)?;
     let data = &mut data[..nx * ny];
     let ngood = usize::try_from(st.ngoodpix).ok()?.min(data.len());
@@ -649,10 +632,10 @@ pub fn stats_float_in_place(
         data[k..ngood].fill(0.0);
     }
     let good = if wants_median(option) && st.total == st.ngoodpix { data } else { &mut data[..ngood] };
-    stats_robust(&mut st, good, range, option, threads);
+    stats_robust(&mut st, good, range, option);
     if wants_ikss(&st, option) {
         let nv = st.norm_value;
-        let (loc, scale) = robust::ikss_lite_in_place(good, (st.median / nv) as f32, (st.mad / nv) as f32, threads)?;
+        let (loc, scale) = robust::ikss_lite_in_place(good, (st.median / nv) as f32, (st.mad / nv) as f32)?;
         st.location = loc * nv;
         st.scale = scale * nv;
     }
@@ -719,7 +702,7 @@ fn stats_first_pass(
 }
 
 /// The statistics computed on the non-null samples, before IKSS.
-fn stats_robust(st: &mut ImStats, good: &[f32], range: Option<(f32, f32)>, option: u32, threads: usize) {
+fn stats_robust(st: &mut ImStats, good: &[f32], range: Option<(f32, f32)>, option: u32) {
     let nv = st.norm_value;
     if wants_median(option) && is_null(st.median) {
         // Without zeros nor NaN the extremes found above are those the median histogram needs.
@@ -735,22 +718,14 @@ fn stats_robust(st: &mut ImStats, good: &[f32], range: Option<(f32, f32)>, optio
         st.mad = robust::mad_f32(good, st.median / nv) * nv;
     }
     if option & STATS_BWMV != 0 && is_null(st.sqrtbwmv) {
-        let bwmv = robust::bwmv_f32_threads(good, (st.mad / nv) as f32, (st.median / nv) as f32, threads);
+        let bwmv = robust::bwmv_f32(good, (st.mad / nv) as f32, (st.median / nv) as f32);
         st.sqrtbwmv = bwmv.sqrt() * nv;
     }
 }
 
 /// `statistics_internal_ushort` on WORD samples (see [`stats_float`]). Values stay in ADU;
 /// `depth` selects `normValue` (255 for 8-bit data, 65535 otherwise), used by IKSS only.
-pub fn stats_ushort(
-    data: &[u16],
-    nx: usize,
-    ny: usize,
-    option: u32,
-    cached: Option<ImStats>,
-    depth: Depth,
-    threads: usize,
-) -> Option<ImStats> {
+pub fn stats_ushort(data: &[u16], nx: usize, ny: usize, option: u32, cached: Option<ImStats>, depth: Depth) -> Option<ImStats> {
     let mut st = cached.unwrap_or_default();
     let total = nx.checked_mul(ny)?;
     st.total = total as i64;
@@ -793,7 +768,7 @@ pub fn stats_ushort(
         st.mad = f64::from(robust::mad_u16(&good, st.median));
     }
     if option & STATS_BWMV != 0 && is_null(st.sqrtbwmv) {
-        st.sqrtbwmv = bwmv_u16_threads(&good, st.mad, st.median, threads).sqrt();
+        st.sqrtbwmv = bwmv_u16(&good, st.mad, st.median).sqrt();
     }
     if option & STATS_IKSS != 0 && (is_null(st.location) || is_null(st.scale)) {
         let norm = if depth == Depth::Byte { 255.0 } else { 65535.0 };
@@ -801,7 +776,7 @@ pub fn stats_ushort(
         let mut newdata: Vec<f32> = good.iter().map(|&v| f32::from(v) * inv).collect();
         let med = (st.median as f32) * inv;
         let mad = (st.mad as f32) * inv;
-        let (loc, scale) = robust::ikss_lite_threads(&mut newdata, med, mad, threads)?;
+        let (loc, scale) = robust::ikss_lite(&mut newdata, med, mad)?;
         st.location = loc * norm;
         st.scale = scale * norm;
     }
@@ -821,9 +796,7 @@ mod tests {
         assert_eq!(static_chunk(6, 4, 1), 2..4);
         assert_eq!(static_chunk(6, 4, 2), 4..5);
         assert_eq!(static_chunk(6, 4, 3), 5..6);
-        assert_eq!(limit_threading(2, 150_000, 299_999), 1);
-        assert_eq!(limit_threading(2, 150_000, 300_000), 2);
-        assert_eq!(limit_threading(8, 150_000, 10), 1);
+        assert_eq!([10, 299_999, 300_000, 26_000_000].map(shares), [1, 1, 2, 48]);
     }
 
     #[test]
@@ -864,7 +837,7 @@ mod tests {
     #[test]
     fn stats_float_fills_only_missing_fields() {
         let data: Vec<f32> = (0..64).map(|i| 0.1 + (i % 7) as f32 * 0.01 + (i / 8) as f32 * 0.001).collect();
-        let st = stats_float(&data, 8, 8, STATS_MAIN, None, Depth::Float, 1).unwrap();
+        let st = stats_float(&data, 8, 8, STATS_MAIN, None, Depth::Float).unwrap();
         assert_eq!(st.total, 64);
         assert_eq!(st.ngoodpix, 64);
         assert!(st.min <= st.median && st.median <= st.max);
@@ -874,9 +847,9 @@ mod tests {
         assert!(!cache_satisfies(&st, STATS_NORM));
         let mut cached = st;
         cached.mean = 42.0;
-        let again = stats_float(&data, 8, 8, STATS_MAIN, Some(cached), Depth::Float, 1).unwrap();
+        let again = stats_float(&data, 8, 8, STATS_MAIN, Some(cached), Depth::Float).unwrap();
         assert_eq!(again.mean, 42.0, "a cached field is kept");
-        let norm = stats_float(&data, 8, 8, STATS_NORM, Some(st), Depth::Float, 1).unwrap();
+        let norm = stats_float(&data, 8, 8, STATS_NORM, Some(st), Depth::Float).unwrap();
         assert!(!is_null(norm.location) && !is_null(norm.scale));
     }
 
@@ -884,7 +857,7 @@ mod tests {
     fn stats_ushort_excludes_zeros_and_keeps_adu() {
         let mut data: Vec<u16> = (0..100).map(|i| 1000 + (i * 37 % 101) as u16).collect();
         data[3] = 0;
-        let st = stats_ushort(&data, 10, 10, STATS_MAIN | STATS_IKSS, None, Depth::Ushort, 1).unwrap();
+        let st = stats_ushort(&data, 10, 10, STATS_MAIN | STATS_IKSS, None, Depth::Ushort).unwrap();
         assert_eq!(st.total, 100);
         assert_eq!(st.ngoodpix, 99);
         assert_eq!(st.min, 0.0, "min/max run on every sample");

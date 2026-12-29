@@ -209,7 +209,7 @@ fn load_operand(e: &Engine, name: &str) -> Result<Operand> {
 
 /// `parse_image_functions` for channel `c`: returns the expression with the statistics
 /// functions replaced by their values.
-fn image_functions(expr: &str, c: usize, loaded: Option<&Image>, vars: &[(String, &Image)], threads: usize) -> Result<String> {
+fn image_functions(expr: &str, c: usize, loaded: Option<&Image>, vars: &[(String, &Image)]) -> Result<String> {
     let mut result = expr.to_string();
     while let Some((start, open, close)) = first_call(&result) {
         let function = result[start..open].to_string();
@@ -230,7 +230,7 @@ fn image_functions(expr: &str, c: usize, loaded: Option<&Image>, vars: &[(String
         };
         let (mut w, mut h) = (0.0, 0.0);
         if let Some(img) = target {
-            match statistics::image_statistics(img, c as i32, None, STATS_MAIN, threads)? {
+            match statistics::image_statistics(img, c as i32, None, STATS_MAIN)? {
                 (Some(s), _) => st = s,
                 (None, _) => return Ok(result),
             }
@@ -434,11 +434,9 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     renamed.retain(|c| !matches!(c, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r'));
     let var_names: Vec<String> = (1..=operands.len()).map(|j| format!("var_{j}")).collect();
 
-    let threads = e.max_threads();
     let gfit = if has_gfit { e.image.as_ref() } else { None };
     let stats_vars: Vec<(String, &Image)> = var_names.iter().cloned().zip(operands.iter().map(|o| &o.image)).collect();
-    let exprs: Vec<String> =
-        (0..channels).map(|c| image_functions(&renamed, c, e.image.as_ref(), &stats_vars, threads)).collect::<Result<_>>()?;
+    let exprs: Vec<String> = (0..channels).map(|c| image_functions(&renamed, c, e.image.as_ref(), &stats_vars)).collect::<Result<_>>()?;
     let used: Vec<bool> = crate::parx::map_collect(&var_names[..], |n| exprs.iter().any(|x| x.contains(n.as_str())));
     let mut lookup: Vec<&str> = var_names.iter().map(String::as_str).collect();
     if has_gfit {

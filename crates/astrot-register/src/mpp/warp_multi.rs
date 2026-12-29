@@ -33,7 +33,6 @@ use super::config::MppConfig;
 use super::shift::{FrameOffset, MppShifts};
 use super::stack::{ApQualities, dc_gray_planes, dc_signal_floor, dc_signal_ramp_f32};
 use super::warp_stack::{DerotMapProvider, WarpStackResult, stack_float_to_uint16};
-use rayon::prelude::*;
 
 /// Down-weight floor for foreshortened (near-limb) samples (as the warp engine).
 const DEROT_MU_FLOOR: f32 = 0.2;
@@ -110,7 +109,6 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     intersection: [i32; 4],
     cfg: &MppConfig,
     included: Option<&[u8]>,
-    max_threads: usize,
     derot: Option<DerotMapProvider>,
 ) -> Vec<WarpStackResult> {
     let k_n = apqs.len();
@@ -206,7 +204,6 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         0.0
     };
     let work: Vec<usize> = (0..n).filter(|&f| included.is_none_or(|inc| f >= inc.len() || inc[f] != 0)).collect();
-    let nt = max_threads.max(1);
     let trust_failed = cfg.alignment_points_smooth_radius > 0.0;
     let px = d_y * d_x;
     // The taps of the coarse grid on the canvas: cubic for the field, linear for the weights.
@@ -706,21 +703,18 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     };
 
     let mut total: Vec<ShareSums> = (0..k_n).map(|_| ShareSums::new(px, c_ch)).collect();
-    if nt <= 1 || work.len() < 4 {
+    if work.len() < 4 {
         total = worker(&work);
     } else {
-        // Worker t takes the frames t, t + nt, t + 2 nt, ...: the cost of a frame follows the
-        // seeing along the capture, so contiguous blocks leave some workers with the costly
-        // stretches; a fixed stride keeps the sums deterministic.
-        let lanes: Vec<Vec<usize>> = (0..nt).map(|t| work.iter().skip(t).step_by(nt).copied().collect()).collect();
-        let parts: Vec<Vec<ShareSums>> = lanes.par_iter().map(|l| worker(l)).collect();
-        crate::parx::simd(|| {
-            for part in parts {
-                for (t, p) in total.iter_mut().zip(&part) {
-                    t.add(p);
-                }
-            }
-        });
+        // Share t takes the frames t, t + n, t + 2 n, ...: the cost of a frame follows the seeing
+        // along the capture, so contiguous blocks leave some shares with the costly stretches.
+        let n = super::stack::SHARES;
+        let shares: Vec<Vec<usize>> = (0..n).map(|t| work.iter().skip(t).step_by(n).copied().collect()).collect();
+        super::stack::in_shares(
+            &shares,
+            |frames| worker(frames),
+            |part| crate::parx::simd(|| total.iter_mut().zip(&part).for_each(|(t, p)| t.add(p))),
+        );
     }
 
     total

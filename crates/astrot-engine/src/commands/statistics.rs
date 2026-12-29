@@ -45,13 +45,7 @@ use crate::{Engine, Outcome, Selection};
 /// `layer >= 0` is a plane, `layer < 0` the CFA filter `-layer - 1` of a mono image. Returns
 /// the statistics (`None` when the engine's call returns NULL) and the message the engine logs when the
 /// CFA buffer cannot be built.
-pub(crate) fn image_statistics(
-    img: &Image,
-    layer: i32,
-    sel: Option<Selection>,
-    option: u32,
-    threads: usize,
-) -> Result<(Option<ImStats>, Option<String>)> {
+pub(crate) fn image_statistics(img: &Image, layer: i32, sel: Option<Selection>, option: u32) -> Result<(Option<ImStats>, Option<String>)> {
     let (rx, ry) = (img.width(), img.height());
     let sel = sel.filter(|s| s.w > 0 && s.h > 0);
     if let Some(s) = sel
@@ -98,14 +92,14 @@ pub(crate) fn image_statistics(
             if layer < 0 && sel.is_some() && d.is_empty() {
                 return Ok((None, Some(format!("Failed to compute CFA statistics for channel {}", -layer - 1))));
             }
-            imstats::stats_float(&d, nx, ny, option, None, depth, threads)
+            imstats::stats_float(&d, nx, ny, option, None, depth)
         }
         Samples::Words(v) => {
             let (d, nx, ny) = pick!(v);
             if layer < 0 && sel.is_some() && d.is_empty() {
                 return Ok((None, Some(format!("Failed to compute CFA statistics for channel {}", -layer - 1))));
             }
-            imstats::stats_ushort(&d, nx, ny, option, None, depth, threads)
+            imstats::stats_ushort(&d, nx, ny, option, None, depth)
         }
     };
     Ok((st, None))
@@ -285,12 +279,11 @@ fn exec_stat(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let main = nb == argidx + 1 && words[argidx - 1] == "main";
     let ushort = is_ushort(img);
-    let threads = e.max_threads();
     let mut out = Outcome::default();
     let mut rows = Vec::new();
     for layer in 0..nplane {
         let super_layer = if cfa_mode { -(layer as i32) - 1 } else { layer as i32 };
-        let (st, msg) = image_statistics(img, super_layer, e.selection, STATS_MAIN, threads)?;
+        let (st, msg) = image_statistics(img, super_layer, e.selection, STATS_MAIN)?;
         if let Some(m) = msg {
             out.messages.push(m);
         }
@@ -344,7 +337,6 @@ fn exec_stat(e: &mut Engine, p: &Value) -> Result<Outcome> {
 /// there is one.
 fn exec_bg(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image()?;
-    let threads = e.max_threads();
     let mut msgs = Vec::new();
     cfa_warning(img, &mut msgs);
     let ushort = is_ushort(img);
@@ -363,7 +355,7 @@ fn exec_bg(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     };
     let mut vals = Vec::new();
     for c in 0..img.channels() {
-        let (st, _) = image_statistics(img, c as i32, e.selection, STATS_BASIC, threads)?;
+        let (st, _) = image_statistics(img, c as i32, e.selection, STATS_BASIC)?;
         let bg = match st {
             Some(s) => s.median,
             None => {
@@ -386,14 +378,13 @@ fn exec_bg(e: &mut Engine, _p: &Value) -> Result<Outcome> {
 /// selection).
 fn exec_bgnoise(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image()?;
-    let threads = e.max_threads();
     let mut msgs = Vec::new();
     cfa_warning(img, &mut msgs);
     msgs.push("Noise standard deviation: calculating...".to_string());
     let ushort = is_ushort(img);
     let mut vals = Vec::new();
     for c in 0..img.channels() {
-        let (st, _) = image_statistics(img, c as i32, None, STATS_SIGMEAN, threads)?;
+        let (st, _) = image_statistics(img, c as i32, None, STATS_SIGMEAN)?;
         let Some(s) = st else {
             msgs.push("Error: statistics computation failed.".into());
             return Ok(Outcome { messages: msgs, data: None });
@@ -613,7 +604,7 @@ fn exec_seqstat(e: &mut Engine, v: &Value) -> Result<Outcome> {
                                 .flatten()
                                 .is_some_and(|c| imstats::cache_satisfies(&c, option));
                         let super_layer = if is_cfa { -(layer as i32) - 1 } else { layer as i32 };
-                        (!cached).then(|| image_statistics(&img, super_layer, sel, option, 1))
+                        (!cached).then(|| image_statistics(&img, super_layer, sel, option))
                     })
                     .collect();
                 (img.channels(), is_cfa, stats)

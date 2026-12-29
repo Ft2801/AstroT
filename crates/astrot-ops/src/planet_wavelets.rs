@@ -38,7 +38,7 @@
 
 use astrot_core::{Error, Image, Result};
 
-use crate::fft::{Complex, fft2, ifft2};
+use crate::fftwf::{C32, RealPlane};
 
 /// The noise reduction mode: `N1` the lightest, `X1` the adaptive smoothing, `X2` the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,65 +311,53 @@ fn shift(v: &[f32], w: usize, h: usize, dx: f64, dy: f64) -> Vec<f32> {
     out
 }
 
-/// The spectrum of one plane mirrored on its right and bottom side, so that the transform sees no
-/// jump at the edges of the frame (a jump there would ring along the borders).
-fn spectrum(v: &[f32], w: usize, h: usize) -> Vec<Complex> {
-    let (pw, ph) = (2 * w, 2 * h);
-    let mut data = vec![Complex::default(); pw * ph];
-    crate::parx::chunks_mut_enum(&mut data[..], pw, |y, row| {
-        let sy = if y < h { y } else { 2 * h - 1 - y };
-        for (x, c) in row.iter_mut().enumerate() {
-            let sx = if x < w { x } else { 2 * w - 1 - x };
-            *c = Complex::new(f64::from(v[sy * w + sx]), 0.0);
-        }
+/// A plane mirrored on its right and bottom side, so that the transform sees no jump at the edges of
+/// the frame (a jump there would ring along the borders).
+fn mirrored(v: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0f32; 4 * w * h];
+    crate::parx::chunks_mut_enum(&mut out[..], 2 * w, |y, row| {
+        let line = &v[if y < h { y } else { 2 * h - 1 - y } * w..][..w];
+        let (left, right) = row.split_at_mut(w);
+        left.copy_from_slice(line);
+        right.iter_mut().zip(line.iter().rev()).for_each(|(o, v)| *o = *v);
     });
-    fft2(&mut data, pw, ph);
-    data
+    out
 }
 
 /// The gains of the settings on the mirrored frame of `w` x `h`, on the quarter `x <= w`,
-/// `y <= h` of the spectrum (`w + 1` per row): the frequency of a column past the middle is minus
-/// the one of its mirror column, so both have the same radius and the same gain. The zero
+/// `y <= h` of the spectrum (`h + 1` per column): the frequency of a row past the middle is minus
+/// the one of its mirror row, so both have the same radius and the same gain. The zero
 /// frequency keeps the Wiener factor alone.
-fn gains(p: &PlanetWavelets, w: usize, h: usize) -> Vec<f64> {
+fn gains(p: &PlanetWavelets, w: usize, h: usize) -> Vec<f32> {
     let (pw, ph) = (2 * w, 2 * h);
-    let mut g = vec![0f64; (w + 1) * (h + 1)];
+    let mut g = vec![0f32; (w + 1) * (h + 1)];
     let dc = wiener_gain(p, 0.0);
-    crate::parx::chunks_mut_enum(&mut g[..], w + 1, |y, row| {
-        let fy = y as f64 / ph as f64;
-        for (x, v) in row.iter_mut().enumerate() {
-            let fx = x as f64 / pw as f64;
-            *v = if x == 0 && y == 0 { dc } else { response(p, (fx * fx + fy * fy).sqrt()) };
+    crate::parx::chunks_mut_enum(&mut g[..], h + 1, |x, column| {
+        let fx = x as f64 / pw as f64;
+        for (y, v) in column.iter_mut().enumerate() {
+            let fy = y as f64 / ph as f64;
+            *v = if x == 0 && y == 0 { dc } else { response(p, (fx * fx + fy * fy).sqrt()) } as f32;
         }
     });
     g
 }
 
-/// A spectrum of [`spectrum`] multiplied by the gains of [`gains`] and brought back to the
-/// `w` x `h` plane; with `sharp`, also the plane those other gains give. The plane is real and the
-/// gains are even, so each result is real: the second one travels in the imaginary part of the
-/// same transform, which costs neither time nor memory.
-fn filtered(mut data: Vec<Complex>, g: &[f64], sharp: Option<&[f64]>, w: usize, h: usize) -> (Vec<f32>, Option<Vec<f32>>) {
+/// The `w` x `h` plane that [`mirrored`] made four times as large, its spectrum multiplied by the gains
+/// of [`gains`].
+fn filtered(plane: &RealPlane, mirrored: &[f32], g: &[f32], w: usize, h: usize) -> Vec<f32> {
     let (pw, ph) = (2 * w, 2 * h);
-    crate::parx::chunks_mut_enum(&mut data[..], pw, |y, row| {
-        let gy = if y <= h { y } else { ph - y };
-        let line = gy * (w + 1)..(gy + 1) * (w + 1);
-        let (g, sharp) = (&g[line.clone()], sharp.map(|s| &s[line]));
-        for (x, c) in row.iter_mut().enumerate() {
-            let at = if x <= w { x } else { pw - x };
-            let (k, i) = (g[at], sharp.map_or(0.0, |s| s[at]));
-            *c = Complex::new(c.re * k - c.im * i, c.im * k + c.re * i);
-        }
+    let (from, to): (Vec<usize>, Vec<usize>) = ((0..ph).collect(), (0..h).collect());
+    let mut wide = vec![0f32; pw * h];
+    plane.filter_rows(mirrored, &from, &mut wide, &to, |x, column| {
+        let g = &g[x * (h + 1)..][..h + 1];
+        let (above, below) = column.split_at_mut(h + 1);
+        let by = |(v, g): (&mut C32, &f32)| *v = C32::new(v.re * g, v.im * g);
+        above.iter_mut().zip(g).for_each(by);
+        below.iter_mut().zip(g[1..h].iter().rev()).for_each(by);
     });
-    ifft2(&mut data, pw, ph);
-    let part = |of: fn(&Complex) -> f64| {
-        let mut out = vec![0f32; w * h];
-        crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
-            row.iter_mut().zip(&data[y * pw..]).for_each(|(o, c)| *o = of(c) as f32);
-        });
-        out
-    };
-    (part(|c| c.re), sharp.map(|_| part(|c| c.im)))
+    let mut out = vec![0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| row.copy_from_slice(&wide[y * pw..][..w]));
+    out
 }
 
 /// Apply the settings to `img`, every channel; the result is clipped to `[0, 1]`.
@@ -390,28 +378,27 @@ pub fn apply(img: &mut Image, p: &PlanetWavelets) -> Result<()> {
         })
         .collect();
     if p.align_rgb && cn == 3 {
-        let green = planes[1].clone();
-        for c in [0usize, 2] {
-            let (dx, dy, _) = astrot_cv::phasecorr::phase_correlate(&green, &planes[c], w, h, None);
+        let shifts = astrot_cv::phasecorr::phase_correlate_each(&planes[1], &[&planes[0], &planes[2]], w, h, None);
+        for (c, (dx, dy, _)) in [0usize, 2].into_iter().zip(shifts) {
             if dx.abs() < 8.0 && dy.abs() < 8.0 {
                 planes[c] = shift(&planes[c], w, h, dx, dy);
             }
         }
     }
-    // One forward transform per plane serves both filters of the adaptive noise reduction, and
-    // the gains of each filter are computed once for all the planes.
+    // The gains of each filter are worked out once for all the planes.
     let adaptive = p.noise_mode == NoiseMode::X1 && p.noise > 0.0;
     let g = gains(p, w, h);
     let g_sharp = adaptive.then(|| gains(&PlanetWavelets { noise: 0.0, ..p.clone() }, w, h));
+    let transform = RealPlane::new(2 * w, 2 * h);
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(cn);
     let mut removed: Vec<Vec<f32>> = Vec::new();
     for plane in &mut planes {
-        // the plane has given its spectrum: its memory goes back before the transforms
-        let spec = spectrum(&std::mem::take(plane), w, h);
-        let (smooth, full) = filtered(spec, &g, g_sharp.as_deref(), w, h);
-        if let Some(mut detail) = full {
+        let large = mirrored(&std::mem::take(plane), w, h);
+        let smooth = filtered(&transform, &large, &g, w, h);
+        if let Some(g) = &g_sharp {
             // The sharpened plane without the noise reduction, and the detail it takes away.
-            crate::parx::each_mut_enum(&mut detail[..], |i, v| *v -= smooth[i]);
+            let mut detail = filtered(&transform, &large, g, w, h);
+            crate::parx::each_mut_zip(&mut detail[..], &smooth[..], |v, s| *v -= s);
             removed.push(detail);
         }
         out.push(smooth);

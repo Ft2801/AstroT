@@ -47,11 +47,16 @@ pub struct RejectionParams {
     pub xf: Vec<f32>,
     pub m_x: f32,
     pub m_dx2: f32,
+    /// The places [`sort_side`] compares, one pair after the other.
+    pairs: Vec<(usize, usize)>,
 }
 
 impl RejectionParams {
     pub fn new(rejection: Rejection, sig: [f32; 2], nb_frames: usize) -> Self {
-        let mut p = Self { rejection, sig, nb_frames, critical: Vec::new(), xf: Vec::new(), m_x: 0.0, m_dx2: 0.0 };
+        let mut p = Self { rejection, sig, nb_frames, critical: Vec::new(), xf: Vec::new(), m_x: 0.0, m_dx2: 0.0, pairs: Vec::new() };
+        if matches!(rejection, Rejection::Gesdt | Rejection::LinearFit) && (2..=MAX_SORTED_SIDE).contains(&nb_frames) {
+            p.pairs = sorting_pairs(nb_frames);
+        }
         match rejection {
             Rejection::Gesdt => p.critical = gesdt_critical_values(nb_frames, sig),
             Rejection::LinearFit => {
@@ -215,8 +220,62 @@ fn grubbs_stat_f(stack: &[f32]) -> (f32, usize) {
     (max_dev / sd, idx)
 }
 
+/// The Winsorized clipping of the `n` samples of `stack`, those kept left in front: how many they
+/// are. `first` is the deviation and the median of the first pass, when they are known already.
+#[inline(always)]
+fn winsorized_f32(
+    p: &RejectionParams,
+    stack: &mut [f32],
+    rejected: &mut [i32],
+    w_stack: &mut [f32],
+    mut n: usize,
+    mut first: Option<(f32, f32)>,
+    crej: &mut [i32; 2],
+) -> usize {
+    let (siglow, sighigh) = (p.sig[0], p.sig[1]);
+    let mut r: i64 = 0;
+    for _ in 0..MAX_LOOPS {
+        let (sigma, medianf) = first.take().unwrap_or_else(|| {
+            let mut sigma = sd_f32(&stack[..n]).0;
+            let medianf = quickmedian_f32(&mut stack[..n]) as f32;
+            w_stack[..n].copy_from_slice(&stack[..n]);
+            for _ in 0..MAX_LOOPS {
+                let m0 = medianf - 1.5 * sigma;
+                let m1 = medianf + 1.5 * sigma;
+                for w in &mut w_stack[..n] {
+                    let lo = if m0 > *w { m0 } else { *w };
+                    *w = if m1 < lo { m1 } else { lo };
+                }
+                let sigma0 = sigma;
+                sigma = 1.134 * sd_f32(&w_stack[..n]).0;
+                if (sigma - sigma0).abs() <= sigma0 * 0.0005 {
+                    break;
+                }
+            }
+            (sigma, medianf)
+        });
+        for frame in 0..n {
+            if n as i64 - r <= 4 {
+                rejected[frame] = 0;
+            } else {
+                rejected[frame] = sigma_clipping_f(stack[frame], sigma, siglow, sighigh, medianf, crej);
+                if rejected[frame] != 0 {
+                    r += 1;
+                }
+            }
+        }
+        let output = compact(stack, rejected, n);
+        let changed = n != output;
+        n = output;
+        if !(changed && n > 3) {
+            break;
+        }
+    }
+    n
+}
+
 /// `apply_rejection_float`: returns the number of kept pixels, now in `sc.stack[..kept]`.
-#[inline]
+#[inline(always)]
 pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: Option<&[f32]>, crej: &mut [i32; 2]) -> usize {
     let nb_frames = p.nb_frames;
     let (siglow, sighigh) = (p.sig[0], p.sig[1]);
@@ -313,43 +372,7 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
                 }
             }
         }
-        Rejection::Winsorized => {
-            let w_stack = &mut sc.w_stack;
-            for _ in 0..MAX_LOOPS {
-                let mut sigma = sd_f32(&stack[..n]).0;
-                let medianf = quickmedian_f32(&mut stack[..n]) as f32;
-                w_stack[..n].copy_from_slice(&stack[..n]);
-                for _ in 0..MAX_LOOPS {
-                    let m0 = medianf - 1.5 * sigma;
-                    let m1 = medianf + 1.5 * sigma;
-                    for w in &mut w_stack[..n] {
-                        let lo = if m0 > *w { m0 } else { *w };
-                        *w = if m1 < lo { m1 } else { lo };
-                    }
-                    let sigma0 = sigma;
-                    sigma = 1.134 * sd_f32(&w_stack[..n]).0;
-                    if (sigma - sigma0).abs() <= sigma0 * 0.0005 {
-                        break;
-                    }
-                }
-                for frame in 0..n {
-                    if n as i64 - r <= 4 {
-                        rejected[frame] = 0;
-                    } else {
-                        rejected[frame] = sigma_clipping_f(stack[frame], sigma, siglow, sighigh, medianf, crej);
-                        if rejected[frame] != 0 {
-                            r += 1;
-                        }
-                    }
-                }
-                let output = compact(stack, rejected, n);
-                let changed = n != output;
-                n = output;
-                if !(changed && n > 3) {
-                    break;
-                }
-            }
-        }
+        Rejection::Winsorized => n = winsorized_f32(p, stack, rejected, &mut sc.w_stack, n, None, crej),
         Rejection::LinearFit => {
             for _ in 0..MAX_LOOPS {
                 quicksort(&mut stack[..n]);
@@ -423,9 +446,272 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
     n
 }
 
+/// The most frames whose samples are put in order side by side.
+const MAX_SORTED_SIDE: usize = 128;
+
+/// The comparisons that put `n` samples in order whatever they are: the merge exchange of Batcher.
+fn sorting_pairs(n: usize) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let top = n.next_power_of_two() / 2;
+    let mut p = top;
+    while p > 0 {
+        let (mut q, mut r, mut d) = (top, 0, p);
+        loop {
+            pairs.extend((0..n - d).filter(|i| i & p == r).map(|i| (i, i + d)));
+            if q == p {
+                break;
+            }
+            (d, q, r) = (q - p, q / 2, p);
+        }
+        p /= 2;
+    }
+    pairs
+}
+
+/// The columns of `rows` in ascending order, those with a NaN excepted.
+#[inline(always)]
+fn sort_side(rows: &mut [[f32; SIDE]], pairs: &[(usize, usize)]) {
+    for &(i, j) in pairs {
+        let (a, b) = (rows[i], rows[j]);
+        for x in 0..SIDE {
+            rows[i][x] = if b[x] < a[x] { b[x] } else { a[x] };
+            rows[j][x] = if b[x] < a[x] { a[x] } else { b[x] };
+        }
+    }
+}
+
+/// The first pass of the clipping about a line of the ordered samples `sorted` of [`SIDE`] pixels:
+/// the pixels that keep them all.
+#[inline(always)]
+fn kept_by_the_line(p: &RejectionParams, sorted: &[[f32; SIDE]]) -> [bool; SIDE] {
+    let n = sorted.len();
+    if n <= 4 {
+        return [true; SIDE];
+    }
+    // `fit_linear`, column by column
+    let mut m_y = sorted[0];
+    for (row, by) in sorted.iter().zip(&p.xf).skip(1) {
+        m_y.iter_mut().zip(row).for_each(|(m, y)| *m += (y - *m) * by);
+    }
+    let mut m_dxdy = [0.0f32; SIDE];
+    let mut dx = -p.m_x;
+    for (row, by) in sorted.iter().zip(&p.xf) {
+        for x in 0..SIDE {
+            m_dxdy[x] += (dx * (row[x] - m_y[x]) - m_dxdy[x]) * by;
+        }
+        dx += 1.0;
+    }
+    let slope = m_dxdy.map(|v| v * p.m_dx2);
+    let start: [f32; SIDE] = std::array::from_fn(|x| m_y[x] - p.m_x * slope[x]);
+    let mut sigma = [0.0f32; SIDE];
+    for (i, row) in sorted.iter().enumerate() {
+        for x in 0..SIDE {
+            sigma[x] += (row[x] - (slope[x] * i as f32 + start[x])).abs();
+        }
+    }
+    let limits = p.sig.map(|s| sigma.map(|sigma| sigma / n as f32 * s));
+    let mut kept = [true; SIDE];
+    for (i, row) in sorted.iter().enumerate() {
+        let i = i as f32;
+        for x in 0..SIDE {
+            kept[x] &= !((slope[x] * i + start[x] - row[x] > limits[0][x]) | (row[x] - slope[x] * i - start[x] > limits[1][x]));
+        }
+    }
+    kept
+}
+
+/// The pixels combined side by side by [`mean_and_reject_side_f32`].
+pub const SIDE: usize = 16;
+
+/// The deviation of each of the columns of `rows`, as [`sd_f32`] works out one: the sums are in
+/// double precision, where the samples of a column add up the same in any order.
+#[inline(always)]
+fn sd_side(rows: &[[f32; SIDE]]) -> [f32; SIDE] {
+    let n = rows.len() as f64;
+    let mut acc = [0.0f64; SIDE];
+    for row in rows {
+        acc.iter_mut().zip(row).for_each(|(a, v)| *a += f64::from(*v));
+    }
+    let mean = acc.map(|a| (a / n) as f32);
+    acc = [0.0; SIDE];
+    for row in rows {
+        for ((a, v), mean) in acc.iter_mut().zip(row).zip(&mean) {
+            let d = v - mean;
+            *a += f64::from(d * d);
+        }
+    }
+    acc.map(|a| ((a / (n - 1.0)) as f32).sqrt())
+}
+
+/// [`mean_and_reject_f32`] of [`SIDE`] pixels at once, a row of `rows` for each frame. The
+/// deviations are measured side by side; a column that loses a sample, or that has an empty one,
+/// goes on by itself. `work` and `columns` are scratch.
+#[inline(always)]
+pub fn mean_and_reject_side_f32(
+    p: &RejectionParams,
+    sc: &mut Scratch<f32>,
+    rows: &[[f32; SIDE]],
+    work: &mut Vec<[f32; SIDE]>,
+    columns: &mut Vec<f32>,
+    weights: Option<&[f64]>,
+    crej: &mut [[i32; 2]; SIDE],
+) -> [f64; SIDE] {
+    let n = p.nb_frames;
+    *crej = [[0; 2]; SIDE];
+    let measured = if n >= 2 && matches!(p.rejection, Rejection::Winsorized | Rejection::Sigma | Rejection::SigMedian) {
+        measure_side(p, rows, work, columns, weights)
+    } else if !p.pairs.is_empty() {
+        order_side(p, rows, work, weights)
+    } else {
+        Side::default()
+    };
+    let Side { whole, kept, ordered, median, sigma, sum, norm } = measured;
+    std::array::from_fn(|x| {
+        if kept[x] && (weights.is_none() || (norm != 0.0 && sum[x] != 0.0)) {
+            return sum[x] / norm;
+        }
+        if whole[x] && weights.is_none() && p.rejection == Rejection::Winsorized {
+            let stack = &mut columns[x * n..(x + 1) * n];
+            let first = Some((sigma[x], median[x]));
+            let kept = winsorized_f32(p, stack, &mut sc.rejected, &mut sc.w_stack, n, first, &mut crej[x]);
+            return stack[..kept].iter().fold(0.0, |sum, v| sum + f64::from(*v)) / kept as f64;
+        }
+        // The one place that takes a pixel by itself, so that it is compiled with this function.
+        let from = if ordered[x] && weights.is_none() { &work[..] } else { rows };
+        sc.stack.iter_mut().zip(from).for_each(|(s, row)| *s = row[x]);
+        mean_and_reject_f32(p, sc, weights, None, None, &mut crej[x])
+    })
+}
+
+/// What [`measure_side`] and [`order_side`] find of [`SIDE`] pixels: those without empty samples,
+/// those that keep them all, those whose samples are in order in the scratch, the median and the deviation of the first pass, the weighted sums and the sum of the weights.
+#[derive(Default)]
+struct Side {
+    whole: [bool; SIDE],
+    kept: [bool; SIDE],
+    ordered: [bool; SIDE],
+    median: [f32; SIDE],
+    sigma: [f32; SIDE],
+    sum: [f64; SIDE],
+    norm: f64,
+}
+
+/// The first pass of the clipping of [`SIDE`] pixels, side by side.
+#[inline(always)]
+fn measure_side(
+    p: &RejectionParams,
+    rows: &[[f32; SIDE]],
+    work: &mut Vec<[f32; SIDE]>,
+    columns: &mut Vec<f32>,
+    weights: Option<&[f64]>,
+) -> Side {
+    let n = rows.len();
+    let mut whole = [true; SIDE];
+    for row in rows {
+        whole.iter_mut().zip(row).for_each(|(w, v)| *w &= *v != 0.0 && v.is_finite());
+    }
+    // the median leaves the samples of a column in the order the next passes take them
+    columns.resize(n * SIDE, 0.0);
+    for (f, row) in rows.iter().enumerate() {
+        row.iter().enumerate().for_each(|(x, v)| columns[x * n + f] = *v);
+    }
+    let mut median = [0.0f32; SIDE];
+    for ((median, column), whole) in median.iter_mut().zip(columns.chunks_exact_mut(n)).zip(&mut whole) {
+        if *whole {
+            let m = quickmedian_f32(column);
+            *median = m as f32;
+            *whole = m != 0.0;
+        }
+    }
+    let mut sigma = sd_side(rows);
+    if p.rejection == Rejection::Winsorized {
+        work.clear();
+        work.extend_from_slice(rows);
+        let mut settled = whole.map(|w| !w);
+        for _ in 0..MAX_LOOPS {
+            let (mut low, mut high) = ([0.0f32; SIDE], [0.0f32; SIDE]);
+            for x in 0..SIDE {
+                (low[x], high[x]) = (median[x] - 1.5 * sigma[x], median[x] + 1.5 * sigma[x]);
+            }
+            for row in work.iter_mut() {
+                for ((w, m0), m1) in row.iter_mut().zip(&low).zip(&high) {
+                    let lo = if *m0 > *w { *m0 } else { *w };
+                    *w = if *m1 < lo { *m1 } else { lo };
+                }
+            }
+            let next = sd_side(work);
+            for x in 0..SIDE {
+                if !settled[x] {
+                    let before = sigma[x];
+                    sigma[x] = 1.134 * next[x];
+                    settled[x] = (sigma[x] - before).abs() <= before * 0.0005;
+                }
+            }
+            if settled.iter().all(|s| *s) {
+                break;
+            }
+        }
+    }
+    // up to four samples nothing is taken away
+    let mut kept = whole;
+    if n > 4 || p.rejection == Rejection::SigMedian {
+        let limits: [[f32; SIDE]; 2] = p.sig.map(|s| sigma.map(|sigma| sigma * s));
+        for row in rows {
+            for x in 0..SIDE {
+                kept[x] &= !((median[x] - row[x] > limits[0][x]) | (row[x] - median[x] > limits[1][x]));
+            }
+        }
+    }
+    let (sum, norm) = sum_side(rows, weights);
+    Side { whole, kept, ordered: [false; SIDE], median, sigma, sum, norm }
+}
+
+/// The samples of [`SIDE`] pixels put in order in `work`, and the first pass of the clipping about a line.
+#[inline(always)]
+fn order_side(p: &RejectionParams, rows: &[[f32; SIDE]], work: &mut Vec<[f32; SIDE]>, weights: Option<&[f64]>) -> Side {
+    let (mut whole, mut ordered) = ([true; SIDE], [true; SIDE]);
+    for row in rows {
+        for x in 0..SIDE {
+            ordered[x] &= row[x].is_finite();
+            whole[x] &= row[x] != 0.0;
+        }
+    }
+    work.clear();
+    work.extend_from_slice(rows);
+    sort_side(work, &p.pairs);
+    if p.rejection != Rejection::LinearFit {
+        return Side { ordered, ..Side::default() };
+    }
+    let line = kept_by_the_line(p, work);
+    let kept = std::array::from_fn(|x| whole[x] && ordered[x] && line[x]);
+    let (sum, norm) = sum_side(if weights.is_some() { rows } else { &work[..] }, weights);
+    Side { whole, kept, ordered, sum, norm, ..Side::default() }
+}
+
+/// The sum of each column of `rows`, each row by its weight, and the sum of the weights.
+#[inline(always)]
+fn sum_side(rows: &[[f32; SIDE]], weights: Option<&[f64]>) -> ([f64; SIDE], f64) {
+    let (mut sum, mut norm) = ([0.0f64; SIDE], 0.0f64);
+    match weights {
+        Some(weights) => {
+            for (row, weight) in rows.iter().zip(weights) {
+                sum.iter_mut().zip(row).for_each(|(s, v)| *s += f64::from(*v) * weight);
+                norm += weight;
+            }
+        }
+        None => {
+            for row in rows {
+                sum.iter_mut().zip(row).for_each(|(s, v)| *s += f64::from(*v));
+            }
+            norm = rows.len() as f64;
+        }
+    }
+    (sum, norm)
+}
+
 /// `mean_and_reject` for float data. `weights` is the per-frame weight row of the layer
 /// when weighting is active.
-#[inline]
+#[inline(always)]
 pub fn mean_and_reject_f32(
     p: &RejectionParams,
     sc: &mut Scratch<f32>,
@@ -825,6 +1111,51 @@ mod tests {
         let mut c = [0, 0];
         let m = mean_and_reject_f32(&p, &mut sc, None, None, None, &mut c);
         (m, c)
+    }
+
+    /// Sixteen pixels at once give, bit for bit, what each one gives by itself.
+    #[test]
+    fn the_pixels_side_by_side_are_those_combined_one_by_one() {
+        let mut seed = 5u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for rejection in [
+            Rejection::Winsorized,
+            Rejection::Sigma,
+            Rejection::SigMedian,
+            Rejection::Mad,
+            Rejection::LinearFit,
+            Rejection::Gesdt,
+            Rejection::None,
+        ] {
+            for n in [2usize, 3, 4, 5, 6, 8, 9, 10, 12, 15, 24, 41, 100] {
+                let p = RejectionParams::new(rejection, if rejection == Rejection::Gesdt { [0.3, 0.05] } else { [2.5, 2.2] }, n);
+                let mut sc = Scratch::<f32>::new(n);
+                let given: Vec<f64> = (0..n).map(|f| 0.5 + f as f64 / n as f64).collect();
+                let (mut work, mut columns) = (Vec::new(), Vec::new());
+                for round in 0..60 {
+                    let mut rows = vec![[0.0f32; SIDE]; n];
+                    for v in rows.iter_mut().flatten() {
+                        let noise = (next() + next() + next() + next() - 2.0) * 0.01;
+                        let odd = next();
+                        *v = if odd < 0.01 { 0.0 } else { 0.1 + noise + f32::from(odd > 0.98) * next() };
+                    }
+                    for weights in [None, Some(&given[..])] {
+                        let mut got_rejected = [[0; 2]; SIDE];
+                        let got = mean_and_reject_side_f32(&p, &mut sc, &rows, &mut work, &mut columns, weights, &mut got_rejected);
+                        for x in 0..SIDE {
+                            sc.stack.iter_mut().zip(&rows).for_each(|(s, row)| *s = row[x]);
+                            let mut rejected = [0; 2];
+                            let want = mean_and_reject_f32(&p, &mut sc, weights, None, None, &mut rejected);
+                            assert_eq!((got[x] as f32).to_bits(), (want as f32).to_bits(), "{rejection:?} {n} {round} {x}");
+                            assert_eq!(got_rejected[x], rejected, "{rejection:?} {n} {round} {x}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

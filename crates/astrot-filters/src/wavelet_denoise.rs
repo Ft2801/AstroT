@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use crate::parx::taps;
 use crate::wavelets::{self, TO_PAVE_BSPLINE, TO_PAVE_LINEAR};
 
 /// `WD_MAX_PLAN`: the largest number of planes the per-scale factors are computed for.
@@ -142,17 +143,14 @@ pub fn noise_factors(kind: i32, nbr_plan: usize) -> Option<Vec<f64>> {
     Some(e)
 }
 
-/// `quickmedian_float`'s result for an ascending slice: the middle sample, or the mean of the two
-/// middle samples for an even length.
-fn median_sorted(v: &[f32]) -> f64 {
+/// `quickmedian_float`: the middle sample, or the mean of the two middle samples for an even length.
+fn median_of(v: &[f32]) -> f64 {
     let n = v.len();
     if n == 0 {
-        0.0
-    } else if n % 2 == 1 {
-        f64::from(v[n / 2])
-    } else {
-        (f64::from(v[n / 2 - 1]) + f64::from(v[n / 2])) / 2.0
+        return 0.0;
     }
+    let [lo, hi] = crate::parx::rank::total(v, [(n - 1) / 2, n / 2]);
+    if n % 2 == 1 { f64::from(hi) } else { (f64::from(lo) + f64::from(hi)) / 2.0 }
 }
 
 /// `wavelet_mad_sigma_float`: `1.4826 * median(|x - median(x)|)` of a coefficient band. The band
@@ -161,12 +159,9 @@ pub fn mad_sigma(band: &[f32]) -> Option<f64> {
     if band.is_empty() {
         return Some(0.0);
     }
-    let mut buf = band.to_vec();
-    crate::parx::sort_total(&mut buf[..]);
-    let median = median_sorted(&buf) as f32;
-    let mut dev: Vec<f32> = crate::parx::map_collect(band, |&v| (v - median).abs());
-    crate::parx::sort_total(&mut dev[..]);
-    Some(median_sorted(&dev) * MAD_TO_SIGMA)
+    let median = median_of(band) as f32;
+    let dev: Vec<f32> = crate::parx::map_collect(band, |&v| (v - median).abs());
+    Some(median_of(&dev) * MAD_TO_SIGMA)
 }
 
 /// `wavelet_estimate_noise_float`: the global noise sigma from the finest detail plane and that
@@ -234,16 +229,11 @@ pub fn box_mean_sq(src: &[f32], dst: &mut [f32], tmp: &mut [f32], nl: usize, nc:
     let norm = 1.0 / f64::from(2 * r + 1).powi(2);
     let clampi = |v: i64, hi: i64| v.clamp(0, hi) as usize;
 
-    crate::parx::chunks_mut_enum(&mut tmp[..nl * nc], nc, |y, out| {
-        let row = &src[y * nc..(y + 1) * nc];
-        for x in 0..nc {
-            let mut sum = 0.0f64;
-            for dx in -r..=r {
-                let v = f64::from(row[clampi(x as i64 + i64::from(dx), nc as i64 - 1)]);
-                sum += v * v;
-            }
-            out[x] = sum as f32;
-        }
+    let square = |v: f32| f64::from(v) * f64::from(v);
+    let along: Vec<((), usize)> = (1..=2 * r as usize).map(|o| ((), o)).collect();
+    crate::parx::chunks_mut_enum_init(&mut tmp[..nl * nc], nc, Vec::new, |y, out, line: &mut Vec<f64>| {
+        taps::extend(line, &src[y * nc..(y + 1) * nc], r as usize, |i| clampi(i, nc as i64 - 1), square);
+        taps::sums(line, out, 0, &along, |v| 0.0 + v, |a, (), v| a + v, |a| a as f32);
     });
 
     let band_elems = WD_BOX_BAND_ROWS * nc;

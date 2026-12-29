@@ -26,7 +26,6 @@ use super::ap::MppAps;
 use super::config::MppConfig;
 use super::shift::{FrameOffset, MppShifts};
 use super::stack::{ApQualities, dc_gray_planes, dc_signal_floor, dc_signal_ramp_f32};
-use rayon::prelude::*;
 
 /// Down-weight floor for foreshortened (near-limb) samples.
 const DEROT_MU_FLOOR: f32 = 0.2;
@@ -88,7 +87,6 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     intersection: [i32; 4],
     cfg: &MppConfig,
     included: Option<&[u8]>,
-    max_threads: usize,
     derot: Option<DerotMapProvider>,
 ) -> WarpStackResult {
     let mut out = WarpStackResult::default();
@@ -207,12 +205,6 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     }
 
     let work: Vec<usize> = (0..n).filter(|&f| included.is_none_or(|inc| f >= inc.len() || inc[f] != 0)).collect();
-
-    // Accumulators (serial merge; the frame loop parallelises with per-thread
-    // buffers and a final reduction with fixed frame order inside a thread's
-    // slice - like the OpenMP version. To keep bit-identical results to the
-    // single-thread path we run serially when max_threads == 1).
-    let nt = max_threads.max(1);
 
     // The taps of the coarse grid on the canvas: linear for the weights, cubic for the field.
     let (xt_c, yt_c) = (astrot_cv::ocv::ResizeTaps::new(gx_n, d_x, true), astrot_cv::ocv::ResizeTaps::new(gy_n, d_y, true));
@@ -554,31 +546,25 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     let mut bgc = vec![0f32; d_y * d_x * c_ch];
     let mut wsum = vec![0f32; d_y * d_x];
     let mut bgw = vec![0f32; d_y * d_x];
-    if nt <= 1 || work.len() < 4 {
+    if work.len() < 4 {
         let (a, b, w, bw) = worker(&work);
         acc = a;
         bgc = b;
         wsum = w;
         bgw = bw;
     } else {
-        let chunk = work.len().div_ceil(nt).max(1);
-        let parts: Vec<WorkerSums> = work.par_chunks(chunk).map(worker).collect();
-        crate::parx::simd(|| {
-            for (a, b, w, bw) in parts {
-                for (d, &s) in acc.iter_mut().zip(a.iter()) {
-                    *d += s;
-                }
-                for (d, &s) in bgc.iter_mut().zip(b.iter()) {
-                    *d += s;
-                }
-                for (d, &s) in wsum.iter_mut().zip(w.iter()) {
-                    *d += s;
-                }
-                for (d, &s) in bgw.iter_mut().zip(bw.iter()) {
-                    *d += s;
-                }
-            }
-        });
+        let shares: Vec<&[usize]> = work.chunks(work.len().div_ceil(super::stack::SHARES)).collect();
+        super::stack::in_shares(
+            &shares,
+            |frames| worker(frames),
+            |(a, b, w, bw)| {
+                let plus = |to: &mut [f32], from: &[f32]| crate::parx::each_mut_zip(to, from, |d, &s| *d += s);
+                plus(&mut acc, &a);
+                plus(&mut bgc, &b);
+                plus(&mut wsum, &w);
+                plus(&mut bgw, &bw);
+            },
+        );
     }
 
     // Compose acc / wsum, then the PSS soft background blend.

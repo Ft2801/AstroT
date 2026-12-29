@@ -84,42 +84,84 @@ pub fn image_crop_params(pos_x: i32, pos_y: i32, sel_w: i32, sel_h: i32, full_w:
     rect
 }
 
-/// OpenCV `matchTemplate(CV_32F, TM_CCORR_NORMED)`: float pattern over a float image.
-/// OpenCV matches the template against `image` one pixel at a time; `result` holds
-/// `im.W - tpl.W + 1` columns and `im.H - tpl.H + 1` rows.
+/// OpenCV `matchTemplate(CV_32F, TM_CCORR_NORMED)` of a pattern over an image, both of 8 bits: a row
+/// of `im.W - tpl.W + 1` places for each of the `im.H - tpl.H + 1` rows.
 ///
-/// The cross-correlation numerator and both energies are accumulated in double precision -
-/// the same order OpenCV's scalar fallback `crossCorr` uses when SIMD is disabled - which
-/// makes this bit-stable and machine independent.
-fn match_template_ccorr_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize, result: &mut [f64]) {
-    let rw = w + 1 - tw;
-    let rh = h + 1 - th;
-    let mut tpl_denum = 0f64;
-    for &t in tpl {
-        tpl_denum += f64::from(t) * f64::from(t);
+/// The correlation and the energies are sums of whole numbers, exact in double precision whatever the
+/// order: they are those of OpenCV's scalar `crossCorr`, the same on every machine.
+fn match_template_ccorr_normed(img: &[u8], w: usize, h: usize, tpl: &[u8], tw: usize, th: usize) -> Vec<f64> {
+    /// Up to this many samples the pattern is laid on each place in turn.
+    const FEW: usize = 200;
+    let (rw, rh) = (w + 1 - tw, h + 1 - th);
+    let mut result = vec![0f64; rw * rh];
+    let energy = |v: &u8| u64::from(*v) * u64::from(*v);
+    let tpl_denum = (tpl.iter().map(energy).sum::<u64>() as f64).sqrt();
+    let score = |num: f64, energy: u64| (num / (tpl_denum * (energy as f64).sqrt() + f64::EPSILON)).clamp(-1.0, 1.0);
+    if tw * th <= FEW {
+        crate::parx::chunks_mut_enum(&mut result[..], rw, |y, row_out| {
+            for (x, out) in row_out.iter_mut().enumerate() {
+                let (mut num, mut denum) = (0u64, 0u64);
+                for (yy, line) in tpl.chunks_exact(tw).enumerate() {
+                    let row = &img[(y + yy) * w + x..][..tw];
+                    num += row.iter().zip(line).map(|(v, t)| u64::from(*v) * u64::from(*t)).sum::<u64>();
+                    denum += row.iter().map(energy).sum::<u64>();
+                }
+                *out = score(num as f64, denum);
+            }
+        });
+        return result;
     }
-    tpl_denum = tpl_denum.sqrt();
-    crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
-        if y >= rh {
-            return;
-        }
-        for x in 0..rw {
-            let mut num = 0f64;
-            let mut denum = 0f64;
-            for yy in 0..th {
-                let row = (y + yy) * w + x;
-                let trow = yy * tw;
-                for xx in 0..tw {
-                    let v = f64::from(img[row + xx]);
-                    num += v * f64::from(tpl[trow + xx]);
-                    denum += v * v;
+    // Larger ones are correlated through their spectra, a square of the image at a time and two squares
+    // in each transform, one in each part of the complex samples. The sums are whole: rounding gives
+    // them back exactly.
+    let n = (2 * tw.max(th)).next_power_of_two().max(256);
+    let mut pattern = vec![Complex::new(0.0, 0.0); n * n];
+    for (row, line) in pattern.chunks_exact_mut(n).zip(tpl.chunks_exact(tw)) {
+        row.iter_mut().zip(line).for_each(|(c, v)| c.re = f64::from(*v));
+    }
+    fft2(&mut pattern, n, n);
+    let (sx, sy) = (n + 1 - tw, n + 1 - th);
+    let squares: Vec<(usize, usize)> = (0..rh).step_by(sy).flat_map(|y| (0..rw).step_by(sx).map(move |x| (x, y))).collect();
+    let mut data = vec![Complex::new(0.0, 0.0); n * n];
+    let mut sums = vec![0u64; (n + 1) * (n + 1)];
+    // The part of the image a row of a square lies on.
+    let line = |(x0, y0): (usize, usize), y: usize| if y0 + y < h { &img[(y0 + y) * w + x0..][..n.min(w - x0)] } else { &[] };
+    for pair in squares.chunks(2) {
+        crate::parx::chunks_mut_enum(&mut data[..], n, |y, row| {
+            row.fill(Complex::new(0.0, 0.0));
+            row.iter_mut().zip(line(pair[0], y)).for_each(|(c, v)| c.re = f64::from(*v));
+            if let Some(second) = pair.get(1) {
+                row.iter_mut().zip(line(*second, y)).for_each(|(c, v)| c.im = f64::from(*v));
+            }
+        });
+        fft2(&mut data, n, n);
+        crate::parx::each_mut_zip(&mut data[..], &pattern[..], |c, t| *c = *c * t.conj());
+        ifft2(&mut data, n, n);
+        for (k, &(x0, y0)) in pair.iter().enumerate() {
+            // The energy of the image above and before each sample of the square.
+            for y in 0..n {
+                let (above, below) = sums.split_at_mut((y + 1) * (n + 1));
+                let above = &above[y * (n + 1)..];
+                let from = line((x0, y0), y);
+                let mut sum = 0u64;
+                for x in 0..n {
+                    sum += from.get(x).map_or(0, energy);
+                    below[x + 1] = above[x + 1] + sum;
                 }
             }
-            let mut r = num / (tpl_denum * denum.sqrt() + f64::EPSILON);
-            r = r.clamp(-1.0, 1.0);
-            row_out[x] = r;
+            let (data, sums) = (&data[..], &sums[..]);
+            let (high, wide) = (sy.min(rh - y0), sx.min(rw - x0));
+            crate::parx::chunks_mut_enum(&mut result[y0 * rw..(y0 + high) * rw], rw, |y, row| {
+                let (top, bottom) = (&sums[y * (n + 1)..][..n + 1], &sums[(y + th) * (n + 1)..][..n + 1]);
+                for (x, out) in row[x0..x0 + wide].iter_mut().enumerate() {
+                    let c = data[y * n + x];
+                    let num = if k == 0 { c.re } else { c.im };
+                    *out = score(num.round().max(0.0) + 0.0, bottom[x + tw] + top[x] - top[x + tw] - bottom[x]);
+                }
+            });
         }
-    });
+    }
+    result
 }
 
 /// OpenCV `minMaxLoc` on a `CV_64F` (promoted) correlation surface.
@@ -214,7 +256,6 @@ pub fn kombat_find_template(
     ref_align: Option<(i32, i32)>,
     percent_moved: f64,
 ) -> Option<(i32, i32, f64)> {
-    let tpl_f: Vec<f32> = crate::parx::map_collect(tpl_u8, |&v| f32::from(v));
     let (cw, ch, off_x, off_y) = match ref_align {
         Some((dx, dy)) if percent_moved > 0.0 => {
             let r = image_crop_params(dx, dy, tw as i32, th as i32, w as i32, h as i32, percent_moved);
@@ -226,20 +267,16 @@ pub fn kombat_find_template(
         }
         _ => (w, h, 0, 0),
     };
-    let mut im = vec![0f32; cw * ch];
+    let mut im = vec![0u8; cw * ch];
     crate::parx::chunks_mut_enum(&mut (im)[..], cw, |y, row_out| {
         if y >= ch {
             return;
         }
         let src = (y + off_y) * w + off_x;
-        for x in 0..cw {
-            row_out[x] = img_u8[src + x] as f32;
-        }
+        row_out.copy_from_slice(&img_u8[src..src + cw]);
     });
     let rw = cw + 1 - tw;
-    let rh = ch + 1 - th;
-    let mut result = vec![0f64; rw * rh];
-    match_template_ccorr_normed(&im, cw, ch, &tpl_f, tw, th, &mut result);
+    let result = match_template_ccorr_normed(&im, cw, ch, tpl_u8, tw, th);
     let (max_val, max_i) = min_max_loc(&result);
     if max_val < KOMBAT_CORR_LIMIT {
         return None;
@@ -268,6 +305,39 @@ mod tests {
     // ---- register_shift_dft ----------------------------------------------------------
     // The FFT shift sign convention: `cur = ref shifted by (+dx,+dy)` -> the DFT returns
     // (+dx,+dy) so the caller must SUBTRACT the shift to bring cur back on ref.
+    /// The search through the spectra gives, bit for bit, the scores of the pattern laid on every place.
+    #[test]
+    fn the_scores_of_a_pattern_are_those_of_the_plain_sums() {
+        let (w, h) = (531, 397);
+        let mut seed = 11u32;
+        let mut img: Vec<u8> = (0..w * h)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        img[..w * 90].fill(255);
+        img[w * 100..w * 180].fill(0);
+        for (tw, th) in [(7, 9), (15, 14), (64, 40), (33, 130), (531, 3), (300, 397), (531, 397)] {
+            let tpl: Vec<u8> = (0..th).flat_map(|y| img[(h - th + y) * w + (w - tw) / 2..][..tw].to_vec()).collect();
+            let got = match_template_ccorr_normed(&img, w, h, &tpl, tw, th);
+            let (rw, rh) = (w + 1 - tw, h + 1 - th);
+            assert_eq!(got.len(), rw * rh);
+            let of = |v: u8| f64::from(v);
+            let norm = tpl.iter().map(|t| of(*t) * of(*t)).sum::<f64>().sqrt();
+            for (i, got) in got.iter().enumerate().step_by((rw * rh / 300).max(1)) {
+                let (mut num, mut energy) = (0.0f64, 0.0f64);
+                for (k, t) in tpl.iter().enumerate() {
+                    let v = of(img[(i / rw + k / tw) * w + i % rw + k % tw]);
+                    num += v * of(*t);
+                    energy += v * v;
+                }
+                let want = (num / (norm * energy.sqrt() + f64::EPSILON)).clamp(-1.0, 1.0);
+                assert_eq!(got.to_bits(), want.to_bits(), "{tw}x{th} {i}: {got} {want}");
+            }
+        }
+    }
+
     #[test]
     fn shift_dft_recovers_integer_shifts() {
         let (w, h) = (128usize, 96usize);

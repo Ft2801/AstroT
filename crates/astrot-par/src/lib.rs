@@ -29,7 +29,11 @@
 //! change: Rust never fuses a multiply and an add on its own and the vectorizer keeps the order of
 //! every sum, so the wider code computes the same numbers as the baseline one.
 
+pub mod middle;
+pub mod rank;
 pub mod stop;
+pub mod taps;
+pub mod weight;
 
 use multiversion::multiversion;
 use rayon::prelude::*;
@@ -323,6 +327,10 @@ pub fn mid_pair_total(v: &mut [f32]) -> Option<(f32, f32)> {
     if n == 0 {
         return None;
     }
+    if n >= 1 << 17 {
+        let [lo, hi] = rank::total(v, [(n - 1) / 2, n / 2]);
+        return Some((lo, hi));
+    }
     let (left, m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
     let hi = *m;
     let lo = if n.is_multiple_of(2) { left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi) } else { hi };
@@ -363,16 +371,19 @@ pub fn sort_stable<T: Send>(v: &mut [T], cmp: impl Fn(&T, &T) -> std::cmp::Order
     }
 }
 
-/// `(0..n).map(f).collect::<Vec<_>>()`, in order.
-pub fn collect_range<U: Send>(n: usize, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
-    stop::point();
-    if n < MIN_LEN { (0..n).map(f).collect() } else { (0..n).into_par_iter().with_min_len(BLOCK).map(f).collect() }
+/// `(0..n).map(f).collect::<Vec<_>>()`, in order. The values are written over a buffer of the empty
+/// ones, so that the loop runs through the kernels as the others do.
+pub fn collect_range<U: Send + Clone + Default>(n: usize, f: impl Fn(usize) -> U + Sync + Send) -> Vec<U> {
+    let mut out = vec![U::default(); n];
+    each_mut_enum(&mut out, |i, v| *v = f(i));
+    out
 }
 
 /// `s.iter().map(f).collect::<Vec<_>>()`, in order.
-pub fn map_collect<T: Sync, U: Send>(s: &[T], f: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
-    stop::point();
-    if s.len() < MIN_LEN { s.iter().map(f).collect() } else { s.par_iter().with_min_len(BLOCK).map(f).collect() }
+pub fn map_collect<T: Sync, U: Send + Clone + Default>(s: &[T], f: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
+    let mut out = vec![U::default(); s.len()];
+    each_mut_zip(&mut out, s, |v, x| *v = f(x));
+    out
 }
 
 /// [`collect_range`] for a few long pieces of work (a plane, a frame, a line): each one goes to a
@@ -481,6 +492,28 @@ pub fn histogram<T: Sync>(s: &[T], bins: usize, bin: impl Fn(&T) -> Option<usize
         )
 }
 
+/// The smallest and the largest sample, those that are not numbers left out: infinity and its opposite
+/// when there is none.
+pub fn extremes(s: &[f32]) -> (f32, f32) {
+    stop::point();
+    let none = (f32::INFINITY, f32::NEG_INFINITY);
+    let wider = |(lo, hi): (f32, f32), (a, b): (f32, f32)| (lo.min(a), hi.max(b));
+    let of = |part: &[f32]| {
+        simd(|| {
+            let (blocks, rest) = part.as_chunks::<16>();
+            let (mut lo, mut hi) = ([none.0; 16], [none.1; 16]);
+            for block in blocks {
+                for ((lo, hi), v) in lo.iter_mut().zip(&mut hi).zip(block) {
+                    *lo = if *v < *lo { *v } else { *lo };
+                    *hi = if *v > *hi { *v } else { *hi };
+                }
+            }
+            lo.into_iter().zip(hi).chain(rest.iter().map(|v| (*v, *v))).fold(none, wider)
+        })
+    };
+    if s.len() < MIN_LEN { of(s) } else { s.par_chunks(BLOCK).map(of).reduce(|| none, wider) }
+}
+
 /// How many samples `pred` holds for, counted on every core.
 pub fn count<T: Sync>(s: &[T], pred: impl Fn(&T) -> bool + Sync + Send) -> usize {
     stop::point();
@@ -502,6 +535,17 @@ pub fn cmp_nan_last<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extremes_leave_out_what_is_not_a_number() {
+        assert_eq!(extremes(&[]), (f32::INFINITY, f32::NEG_INFINITY));
+        for n in [3usize, 40, 200_003] {
+            let mut v: Vec<f32> = (0..n).map(|i| (i * 7919 % 10_007) as f32).collect();
+            v[n / 2] = f32::NAN;
+            (v[0], v[n - 1]) = (-3.0, 2e6);
+            assert_eq!(extremes(&v), (-3.0, 2e6));
+        }
+    }
 
     #[test]
     fn the_middle_pair_by_selection_is_the_one_of_the_sorted_buffer() {

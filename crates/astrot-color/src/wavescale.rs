@@ -41,6 +41,8 @@
 
 use astrot_stats::platform;
 
+use crate::parx::taps;
+
 /// `ImageBuffer.cpp`: the B3 spline kernel `[1, 4, 6, 4, 1] / 16`.
 pub const B3: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
 
@@ -96,47 +98,31 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
         return src[..n].to_vec();
     }
     let center = kernel.len() / 2;
-    let (outer, len) = match axis {
-        Axis::X => (h, w),
-        Axis::Y => (w, h),
-    };
-    let _ = outer;
-    // Every output sample is its own sum over the taps, in the order of the kernel: the output
-    // rows run on every core and the result is the one of the plain loops.
-    let mut out = vec![0f32; n];
-    crate::parx::chunks_mut_enum(&mut out[..], w, |row, line| {
-        for (col, slot) in line.iter_mut().enumerate() {
-            // `o` runs across the pass, `i` along it.
-            let (o, i) = match axis {
-                Axis::X => (row, col),
-                Axis::Y => (col, row),
-            };
-            let at = |k: usize| -> usize {
-                let off = (k as i64 - center as i64) * step as i64;
-                let idx = conv.index(i as i64 + off, len);
-                match axis {
-                    Axis::X => o * w + idx,
-                    Axis::Y => idx * w + o,
-                }
-            };
-            *slot = match conv {
-                Convolution::Native => {
-                    let mut sum = 0f32;
-                    for (k, kf) in kernel.iter().enumerate() {
-                        sum += src[at(k)] * *kf;
-                    }
-                    sum
-                }
-                Convolution::Scipy => {
-                    let mut sum = 0f64;
-                    for (k, kf) in kernel.iter().enumerate() {
-                        sum += f64::from(src[at(k)]) * f64::from(*kf);
-                    }
-                    sum as f32
-                }
-            };
+    let margin = center * step;
+    let rest: Vec<(f32, usize)> = kernel.iter().copied().enumerate().skip(1).map(|(k, kf)| (kf, k * step)).collect();
+    let k0 = kernel[0];
+    // Every sample adds its own taps in the order of the kernel: the result is the one of the plain loops.
+    let sums = |src: &[f32], out: &mut [f32], at: usize, rest: &[(f32, usize)]| match conv {
+        Convolution::Native => taps::sums(src, out, at, rest, |v| 0.0 + v * k0, |a, kf, v| a + v * kf, |a| a),
+        Convolution::Scipy => {
+            let first = |v| 0.0 + f64::from(v) * f64::from(k0);
+            taps::sums(src, out, at, rest, first, |a, kf, v| a + f64::from(v) * f64::from(kf), |a| a as f32);
         }
-    });
+    };
+    let mut out = vec![0f32; n];
+    match axis {
+        Axis::X => crate::parx::chunks_mut_enum_init(&mut out[..], w, Vec::new, |y, row, line: &mut Vec<f32>| {
+            // the kernel reaches `margin` samples before and, with an odd number of taps, after
+            taps::extend(line, &src[y * w..(y + 1) * w], margin, |i| conv.index(i, w), |v| v);
+            sums(line, row, 0, &rest);
+        }),
+        Axis::Y => taps::strips(&mut out[..], w, kernel.len(), 4, Vec::new, |y, x0, part, down: &mut Vec<(f32, usize)>| {
+            let row = |k: usize| conv.index(y as i64 + (k * step) as i64 - margin as i64, h) * w + x0;
+            down.clear();
+            down.extend(kernel.iter().enumerate().skip(1).map(|(k, &kf)| (kf, row(k))));
+            sums(src, part, row(0), down);
+        }),
+    }
     out
 }
 
@@ -256,13 +242,11 @@ pub fn median(d: &[f32]) -> f32 {
     if d.is_empty() {
         return 0.0;
     }
-    let mut v = d.to_vec();
-    let n = v.len();
-    let hi = *v.select_nth_unstable_by(n / 2, f32_cmp).1;
+    let n = d.len();
+    let [lo, hi] = crate::parx::rank::nan_last(d, [(n - 1) / 2, n / 2]);
     if n % 2 == 1 {
         return hi;
     }
-    let lo = *v.select_nth_unstable_by(n / 2 - 1, f32_cmp).1;
     (hi + lo) * 0.5
 }
 

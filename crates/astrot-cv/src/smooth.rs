@@ -27,6 +27,8 @@
 // NVIDIA Corporation, Itseez Inc. and contributors.
 // -----------------------------------------------------------------------------
 
+use crate::parx::{middle, taps};
+
 pub fn gaussian_kernel(n: usize, sigma: f64) -> Vec<f32> {
     kernel_f64(n, sigma).iter().map(|v| *v as f32).collect()
 }
@@ -136,26 +138,18 @@ pub fn gaussian_blur_8u_ksize(src: &[u8], dst: &mut [u8], width: usize, height: 
     }
     let k = gaussian_kernel_fixed8(kw, sigma);
     let half = kw / 2;
+    let along: Vec<(u32, usize)> = k.iter().copied().enumerate().skip(1).map(|(j, tap)| (tap, j)).collect();
     let mut buf = vec![0_u32; src.len()];
-    crate::parx::chunks_mut_enum(&mut buf[..], width, |y, out| {
-        let row = &src[y * width..y * width + width];
-        for (i, out_at) in out.iter_mut().enumerate() {
-            let mut s = 0_u32;
-            for (j, tap) in k.iter().enumerate() {
-                s += tap * u32::from(row[reflect101(i as i64 + j as i64 - half as i64, width)]);
-            }
-            *out_at = s.min(u32::from(u16::MAX));
-        }
+    crate::parx::chunks_mut_enum_init(&mut buf[..], width, Vec::new, |y, out, line: &mut Vec<u32>| {
+        taps::extend(line, &src[y * width..y * width + width], half, |i| reflect101(i, width), u32::from);
+        taps::sums(line, out, 0, &along, |v| k[0] * v, |s, tap, v| s + tap * v, |s| s.min(u32::from(u16::MAX)));
     });
-    crate::parx::chunks_mut_enum(dst, width, |y, out| {
-        for (i, out_at) in out.iter_mut().enumerate() {
-            let mut acc = 0_u64;
-            for (j, tap) in k.iter().enumerate() {
-                let r = reflect101(y as i64 + j as i64 - half as i64, height);
-                acc += u64::from(*tap) * u64::from(buf[r * width + i]);
-            }
-            *out_at = ((acc + (1 << 15)) >> 16).min(255) as u8;
-        }
+    // a tap stays below 2^9 and a row sum below 2^16: the sums of the columns fit in 32 bits
+    taps::strips(dst, width, kw, 4, Vec::new, |y, x0, out, down: &mut Vec<(u32, usize)>| {
+        let row = |j: usize| reflect101(y as i64 + j as i64 - half as i64, height) * width + x0;
+        down.clear();
+        down.extend(along.iter().map(|&(tap, j)| (tap, row(j))));
+        taps::sums(&buf, out, row(0), down, |v| k[0] * v, |s, tap, v| s + tap * v, |s| ((s + (1 << 15)) >> 16).min(255) as u8);
     });
 }
 
@@ -217,26 +211,21 @@ pub fn median_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize
         return;
     }
     let radius = (ksize / 2) as isize;
-    // The rows are independent: each worker reuses its own window buffer across rows.
-    crate::parx::chunks_mut_enum_init(
-        &mut dst[..width * height],
-        width,
-        || Vec::with_capacity(ksize * ksize),
-        |y, row, window| {
-            for (x, out) in row.iter_mut().enumerate() {
-                window.clear();
-                for dy in -radius..=radius {
-                    let yy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
-                    for dx in -radius..=radius {
-                        let xx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
-                        window.push(src[yy * width + xx]);
-                    }
-                }
-                let mid = window.len() / 2;
-                *out = *window.select_nth_unstable_by(mid, f32::total_cmp).1;
-            }
-        },
-    );
+    // the window by itself, the nearest edge sample standing for those outside the plane
+    let alone = |x: usize, y: usize| {
+        let mut window = Vec::with_capacity(ksize * ksize);
+        for dy in -radius..=radius {
+            let yy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
+            window.extend((-radius..=radius).map(|dx| src[yy * width + (x as isize + dx).clamp(0, width as isize - 1) as usize]));
+        }
+        let mid = window.len() / 2;
+        *window.select_nth_unstable_by(mid, f32::total_cmp).1
+    };
+    if ksize <= middle::WIDEST {
+        middle::medians(src, dst, width, ksize, middle::key_of, |m, _| middle::of_key(m), alone);
+    } else {
+        crate::parx::chunks_mut_enum(dst, width, |y, row| row.iter_mut().enumerate().for_each(|(x, o)| *o = alone(x, y)));
+    }
 }
 
 /// The median of a wide window: the samples on 65536 levels between the least and the greatest of
@@ -304,162 +293,213 @@ pub fn median_blur_32f_wide(src: &[f32], dst: &mut [f32], width: usize, height: 
     );
 }
 
-/// OpenCV's CPU `CV_32F` bilateral filter for interleaved one- or three-channel data. Three-channel
-/// images use the source's L1 colour distance; the image border is `BORDER_REFLECT_101`.
-#[allow(clippy::too_many_arguments)]
-pub fn bilateral_32f_interleaved(
-    src: &[f32],
-    dst: &mut [f32],
-    width: usize,
-    height: usize,
-    channels: usize,
-    d: usize,
-    sigma_color: f64,
-    sigma_space: f64,
-) {
-    assert!(channels == 1 || channels == 3);
-    assert_eq!(src.len(), width * height * channels);
-    assert_eq!(dst.len(), src.len());
-    if src.is_empty() {
-        return;
-    }
+/// OpenCV's CPU `CV_32F` bilateral filter of one or three planes, given in the order its interleaved
+/// channels have. Three planes use the source's L1 colour distance; the image border is
+/// `BORDER_REFLECT_101`.
+pub fn bilateral_32f(planes: &[&[f32]], width: usize, height: usize, d: usize, sigma_color: f64, sigma_space: f64) -> Vec<Vec<f32>> {
+    let mut out: Vec<Vec<f32>> = planes.iter().map(|p| vec![0.0_f32; p.len()]).collect();
     let mut min_v = f32::INFINITY;
     let mut max_v = f32::NEG_INFINITY;
-    for &v in src {
-        min_v = min_v.min(v);
-        max_v = max_v.max(v);
+    for (low, high) in crate::parx::tasks(planes, |p| p.iter().fold((min_v, max_v), |(l, h), v| (l.min(*v), h.max(*v)))) {
+        min_v = min_v.min(low);
+        max_v = max_v.max(high);
     }
-    if (f64::from(max_v) - f64::from(min_v)).abs() < f64::from(f32::EPSILON) {
-        dst.copy_from_slice(src);
-        return;
-    }
-
     // A sigma of exactly zero makes the filter the identity (cv 4.12 measured behaviour:
     // `cv2.bilateralFilter(x, d, 0, 0)` returns `x`; if either sigma is zero every spatial or
     // colour weight vanishes). A tolerance of zero of the engine frequency separation reaches it.
-    if sigma_color == 0.0 || sigma_space == 0.0 {
-        dst.copy_from_slice(src);
-        return;
+    if (f64::from(max_v) - f64::from(min_v)).abs() < f64::from(f32::EPSILON) || sigma_color == 0.0 || sigma_space == 0.0 {
+        return planes.iter().map(|p| p.to_vec()).collect();
     }
     let gauss_color_coeff = -0.5 / (sigma_color * sigma_color);
     let gauss_space_coeff = -0.5 / (sigma_space * sigma_space);
     let radius = if d == 0 { (sigma_space * 1.5).round_ties_even() as i64 } else { (d / 2) as i64 }.max(1);
-    let bins = 4096 * channels;
-    let len = ((f64::from(max_v) - f64::from(min_v)) as f32) * channels as f32;
+    let bins = 4096 * planes.len();
+    let len = ((f64::from(max_v) - f64::from(min_v)) as f32) * planes.len() as f32;
     let scale_index = bins as f32 / len;
-    let mut exp_lut = vec![0.0_f32; bins + 2];
-    crate::parx::each_mut_enum(&mut (exp_lut)[..], |i, slot| {
+    let weight = |i: usize| {
         let val = i as f32 / scale_index;
-        *slot = (f64::from(val) * f64::from(val) * gauss_color_coeff).exp() as f32;
-    });
-
-    let (mut space_w, mut offsets): (Vec<f32>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+        (f64::from(val) * f64::from(val) * gauss_color_coeff).exp() as f32
+    };
+    let mut b =
+        Bilateral { width, height, bins, scale_index, table: (0..=bins).map(|i| [weight(i), weight(i + 1)]).collect(), near: Vec::new() };
     for dy in -radius..=radius {
         for dx in -radius..=radius {
             let r = ((dy * dy + dx * dx) as f64).sqrt();
-            if r > radius as f64 || (dy == 0 && dx == 0) {
-                continue;
+            if r <= radius as f64 && (dy, dx) != (0, 0) {
+                b.near.push(((r * r * gauss_space_coeff).exp() as f32, dy, dx));
             }
-            space_w.push((r * r * gauss_space_coeff).exp() as f32);
-            offsets.push((dy, dx));
+        }
+    }
+    match (planes, &mut out[..]) {
+        ([src], [o]) => {
+            crate::parx::chunks_mut_enum_init(o, width.max(1), Vec::new, |y, row, at| b.row([*src], [row], y, radius as usize, at));
+        }
+        ([p, q, r], [x, y, z]) => {
+            crate::parx::chunks_mut_enum3(x, y, z, width.max(1), |at, x, y, z| {
+                b.row([*p, *q, *r], [x, y, z], at, radius as usize, &mut Vec::new());
+            });
+        }
+        _ => debug_assert!(false, "one plane or three"),
+    }
+    out
+}
+
+/// What the rows of a bilateral filter share.
+struct Bilateral {
+    width: usize,
+    height: usize,
+    bins: usize,
+    scale_index: f32,
+    /// The weight of a colour distance and that of the next one.
+    table: Vec<[f32; 2]>,
+    /// The neighbours, each with its weight, its row and its column from the sample.
+    near: Vec<(f32, i64, i64)>,
+}
+
+impl Bilateral {
+    /// The samples of a row worked out side by side.
+    const LANES: usize = 16;
+
+    /// The place of a colour distance in the table and how far it is from it.
+    #[inline(always)]
+    fn place(&self, alpha: f32) -> (usize, f32) {
+        let idx = (alpha as i32).max(0);
+        ((idx as usize).min(self.bins), alpha - idx as f32)
+    }
+
+    /// `BilateralFilter_32f_Invoker` of an AVX2 build: the neighbours go in groups of four, then one
+    /// by one. Over the vector body of the row (whole blocks of eight pixels) every neighbour is
+    /// folded in with fused multiply-adds; over the last `width % 8` pixels a group of four is
+    /// weighed with 128-bit lanes and added through `v_reduce_sum` ((a0 + a2) + (a1 + a3)), and the
+    /// neighbours left over take the scalar loop, unfused. The colour distance adds the channels in
+    /// the order they are given: the callers hand them as their reference interleaves them for
+    /// OpenCV (BGR for a colour image).
+    #[inline(always)]
+    fn row<const C: usize>(&self, src: [&[f32]; C], mut out: [&mut [f32]; C], y: usize, radius: usize, rows: &mut Vec<usize>) {
+        let (width, body) = (self.width, self.width / 8 * 8);
+        rows.clear();
+        rows.extend(self.near.iter().map(|&(_, dy, _)| reflect101(y as i64 + dy, self.height) * width));
+        let first = radius.min(body);
+        let blocks = body.min(width.saturating_sub(radius)).saturating_sub(first) / Self::LANES;
+        for x in (0..first).chain(first + blocks * Self::LANES..width) {
+            let of = self.alone(&src, y * width + x, x, x < body, rows);
+            out.iter_mut().zip(of).for_each(|(o, v)| o[x] = v);
+        }
+        for block in 0..blocks {
+            let x = first + block * Self::LANES;
+            let of = self.together(&src, y * width + x, x, rows);
+            out.iter_mut().zip(of).for_each(|(o, v)| o[x..x + Self::LANES].copy_from_slice(&v));
         }
     }
 
-    // `BilateralFilter_32f_Invoker` of an AVX2 build: the neighbours go in groups of four, then one
-    // by one. Over the vector body of the row (whole blocks of eight pixels) every neighbour is
-    // folded in with fused multiply-adds; over the last `width % 8` pixels a group of four is
-    // weighed with 128-bit lanes and added through `v_reduce_sum` ((a0 + a2) + (a1 + a3)), and the
-    // neighbours left over take the scalar loop, unfused. The colour distance adds the channels in
-    // the order they are given: the callers interleave them as their reference hands them to
-    // OpenCV (BGR for a colour image).
-    let maxk = offsets.len();
-    let groups = maxk / 4 * 4;
-    let body = width / 8 * 8;
-    let reduce = |v: [f32; 4]| (v[0] + v[2]) + (v[1] + v[3]);
-    crate::parx::chunks_mut_enum(&mut dst[..], (width * channels).max(1), |y, out| {
-        let alpha_of = |base: usize, n: usize| -> f32 {
-            if channels == 1 {
-                (src[n] - src[base]).abs() * scale_index
-            } else {
-                let first = (src[n] - src[base]).abs();
-                let second = (src[n + 1] - src[base + 1]).abs();
-                let third = (src[n + 2] - src[base + 2]).abs();
-                ((first + second) + third) * scale_index
-            }
+    /// The samples from `base` on, all their neighbours in the image.
+    #[inline(always)]
+    fn together<const C: usize>(&self, src: &[&[f32]; C], base: usize, x: usize, rows: &[usize]) -> [[f32; Self::LANES]; C] {
+        const N: usize = Bilateral::LANES;
+        let lanes = |s: &[f32], at: usize| -> [f32; N] {
+            let mut v = [0.0_f32; N];
+            v.copy_from_slice(&s[at..at + N]);
+            v
         };
-        // The vector form of the colour weight: `muladd(lut[idx + 1], a, lut[idx] * (1 - a))`.
-        let fused_weight = |alpha: f32, kw: f32| -> f32 {
-            let idx = (alpha as i32).max(0) as usize;
-            let a = alpha - idx as f32;
-            let i = idx.min(bins);
-            kw * exp_lut[i + 1].mul_add(a, exp_lut[i] * (1.0 - a))
-        };
-        let fma = |a: f32, b: f32, c: f32| a.mul_add(b, c);
-        for x in 0..width {
-            let base = (y * width + x) * channels;
-            let neighbour = |k: usize| {
-                let (dy, dx) = offsets[k];
-                (reflect101(y as i64 + dy, height) * width + reflect101(x as i64 + dx, width)) * channels
-            };
-            let mut sum = [0.0_f32; 3];
-            let mut wsum = 0.0_f32;
-            let in_body = x < body;
-            let mut k = 0;
-            while k < groups {
-                if in_body {
-                    for kk in k..k + 4 {
-                        let n = neighbour(kk);
-                        let w = fused_weight(alpha_of(base, n), space_w[kk]);
-                        wsum += w;
-                        for c in 0..channels {
-                            sum[c] = fma(src[n + c], w, sum[c]);
-                        }
-                    }
-                } else {
-                    let mut ws = [0.0_f32; 4];
-                    let mut ns = [0_usize; 4];
-                    for q in 0..4 {
-                        ns[q] = neighbour(k + q);
-                        ws[q] = fused_weight(alpha_of(base, ns[q]), space_w[k + q]);
-                    }
-                    wsum += reduce(ws);
-                    for c in 0..channels {
-                        sum[c] += reduce([src[ns[0] + c] * ws[0], src[ns[1] + c] * ws[1], src[ns[2] + c] * ws[2], src[ns[3] + c] * ws[3]]);
-                    }
+        let centre: [[f32; N]; C] = std::array::from_fn(|c| lanes(src[c], base));
+        let mut sum = [[0.0_f32; N]; C];
+        let mut wsum = [0.0_f32; N];
+        for (&(kw, _, dx), &row) in self.near.iter().zip(rows) {
+            let at = (row + x).wrapping_add_signed(dx as isize);
+            let near: [[f32; N]; C] = std::array::from_fn(|c| lanes(src[c], at));
+            let mut alpha = [0.0_f32; N];
+            for (i, a) in alpha.iter_mut().enumerate() {
+                let mut far = (near[0][i] - centre[0][i]).abs();
+                for c in 1..C {
+                    far += (near[c][i] - centre[c][i]).abs();
                 }
-                k += 4;
+                *a = far * self.scale_index;
             }
-            for kk in groups..maxk {
-                let n = neighbour(kk);
-                let alpha = alpha_of(base, n);
-                if in_body {
-                    let w = fused_weight(alpha, space_w[kk]);
-                    wsum += w;
-                    for c in 0..channels {
-                        sum[c] = fma(src[n + c], w, sum[c]);
-                    }
-                } else {
-                    // `expLUT[idx] + alpha * (expLUT[idx + 1] - expLUT[idx])`, unfused.
-                    let idx = (alpha.floor() as usize).min(bins);
-                    let a = alpha - idx as f32;
-                    let w = space_w[kk] * (exp_lut[idx] + a * (exp_lut[idx + 1] - exp_lut[idx]));
-                    wsum += w;
-                    for c in 0..channels {
-                        sum[c] += src[n + c] * w;
-                    }
-                }
+            let mut place = [0_i32; N];
+            let mut part = [0.0_f32; N];
+            for ((p, a), &alpha) in place.iter_mut().zip(&mut part).zip(&alpha) {
+                let idx = (alpha as i32).max(0);
+                *a = alpha - idx as f32;
+                *p = idx.min(self.bins as i32);
             }
-            if channels == 1 {
-                out[x] = (sum[0] + src[base]) / (wsum + 1.0);
-            } else {
-                // Three channels multiply by the reciprocal of the weight.
-                let inv = 1.0 / (wsum + 1.0);
-                for c in 0..channels {
-                    out[x * channels + c] = (sum[c] + src[base + c]) * inv;
+            let (mut low, mut high) = ([0.0_f32; N], [0.0_f32; N]);
+            for ((l, h), &p) in low.iter_mut().zip(&mut high).zip(&place) {
+                [*l, *h] = self.table[p as usize];
+            }
+            let mut w = [0.0_f32; N];
+            for (i, w) in w.iter_mut().enumerate() {
+                *w = kw * high[i].mul_add(part[i], low[i] * (1.0 - part[i]));
+            }
+            wsum.iter_mut().zip(&w).for_each(|(s, w)| *s += w);
+            for (sum, near) in sum.iter_mut().zip(&near) {
+                for ((s, v), w) in sum.iter_mut().zip(near).zip(&w) {
+                    *s = v.mul_add(*w, *s);
                 }
             }
         }
-    });
+        for (sum, centre) in sum.iter_mut().zip(&centre) {
+            for ((s, v), w) in sum.iter_mut().zip(centre).zip(&wsum) {
+                *s = Self::end::<C>(*s + v, *w);
+            }
+        }
+        sum
+    }
+
+    /// The sum over the weights: three channels multiply by the reciprocal of the weight.
+    #[inline(always)]
+    fn end<const C: usize>(sum: f32, wsum: f32) -> f32 {
+        if C == 1 { sum / (wsum + 1.0) } else { sum * (1.0 / (wsum + 1.0)) }
+    }
+
+    /// The sample at `base`, in the vector body of the row or after it.
+    #[inline(always)]
+    fn alone<const C: usize>(&self, src: &[&[f32]; C], base: usize, x: usize, in_body: bool, rows: &[usize]) -> [f32; C] {
+        let neighbour = |k: usize| rows[k] + reflect101(x as i64 + self.near[k].2, self.width);
+        let alpha_of = |n: usize| {
+            let mut far = (src[0][n] - src[0][base]).abs();
+            for s in &src[1..] {
+                far += (s[n] - s[base]).abs();
+            }
+            far * self.scale_index
+        };
+        // The vector form of the colour weight: `muladd(lut[idx + 1], a, lut[idx] * (1 - a))`.
+        let fused_weight = |k: usize, n: usize| {
+            let (i, a) = self.place(alpha_of(n));
+            let [low, high] = self.table[i];
+            self.near[k].0 * high.mul_add(a, low * (1.0 - a))
+        };
+        let mut sum = [0.0_f32; C];
+        let mut wsum = 0.0_f32;
+        let (maxk, groups) = (self.near.len(), self.near.len() / 4 * 4);
+        if in_body {
+            for k in 0..maxk {
+                let n = neighbour(k);
+                let w = fused_weight(k, n);
+                wsum += w;
+                sum.iter_mut().zip(src).for_each(|(s, v)| *s = v[n].mul_add(w, *s));
+            }
+        } else {
+            let reduce = |v: [f32; 4]| (v[0] + v[2]) + (v[1] + v[3]);
+            for k in (0..groups).step_by(4) {
+                let ns: [usize; 4] = std::array::from_fn(|q| neighbour(k + q));
+                let ws: [f32; 4] = std::array::from_fn(|q| fused_weight(k + q, ns[q]));
+                wsum += reduce(ws);
+                for (s, v) in sum.iter_mut().zip(src) {
+                    *s += reduce(std::array::from_fn(|q| v[ns[q]] * ws[q]));
+                }
+            }
+            for k in groups..maxk {
+                // `expLUT[idx] + alpha * (expLUT[idx + 1] - expLUT[idx])`, unfused.
+                let n = neighbour(k);
+                let (i, a) = self.place(alpha_of(n));
+                let [low, high] = self.table[i];
+                let w = self.near[k].0 * (low + a * (high - low));
+                wsum += w;
+                sum.iter_mut().zip(src).for_each(|(s, v)| *s += v[n] * w);
+            }
+        }
+        std::array::from_fn(|c| Self::end::<C>(sum[c] + src[c][base], wsum))
+    }
 }
 
 /// One separable pass over the columns of `buf` and one over the rows of `src`, `CV_32F` in and
@@ -751,41 +791,20 @@ pub fn gaussian_blur_plane_16u(src: &[u16], dst: &mut [u16], width: usize, heigh
         dst.copy_from_slice(src);
         return;
     }
-    let kx = gaussian_kernel_fixed(kw, sigma);
-    let ky = if kh == kw { kx.clone() } else { gaussian_kernel_fixed(kh, sigma) };
-    let (halfx, halfy) = (kw / 2, kh / 2);
     let _ = (channels, channel);
-
-    let mut buf = vec![0_u32; src.len()];
-
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let row = &src[y * width..y * width + width];
-            let out = &mut buf[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut s = 0_u32;
-                for (j, tap) in kx.iter().enumerate().take(kw) {
-                    let p = row[reflect101(i as i64 + j as i64 - halfx as i64, width)];
-                    s = s.saturating_add(tap.saturating_mul(u32::from(p)));
-                }
-                (*out_at) = s;
-            });
-        }
-    });
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let out = &mut dst[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut acc = 0_u64;
-                for (j, tap) in ky.iter().enumerate().take(kh) {
-                    let r = reflect101(y as i64 + j as i64 - halfy as i64, height);
-                    acc = acc.saturating_add(u64::from(*tap) * u64::from(buf[r * width + i]));
-                }
-                let v = acc.saturating_add(1_u64 << 31) >> 32;
-                (*out_at) = v.min(u64::from(u16::MAX)) as u16;
-            });
-        }
-    });
+    if kw == kh {
+        return gaussian_blur_16u_ksize(src, dst, width, height, kw, sigma);
+    }
+    // a single row or a single column: one pass
+    let n = width.max(height);
+    let k = gaussian_kernel_fixed(kw.max(kh), sigma);
+    let half = k.len() / 2;
+    for (i, o) in dst.iter_mut().enumerate() {
+        let sum: u64 =
+            k.iter().enumerate().map(|(j, tap)| u64::from(*tap) * u64::from(src[reflect101(i as i64 + j as i64 - half as i64, n)])).sum();
+        // the pass left out has the single tap 1.0, sixteen fractional bits
+        *o = (((sum << 16) + (1_u64 << 31)) >> 32).min(u64::from(u16::MAX)) as u16;
+    }
 }
 
 /// The whole `cvUnsharpFilter`: blur the plane, then blend it back into the source as
@@ -808,12 +827,7 @@ pub fn unsharp_plane_32f(
     // `addWeighted(src, 1 + amount, blur, -amount, 0)` on `CV_32F`: the scaled planes are
     // summed in double precision and the result is rounded to single once, not fused.
     let (alpha, beta) = (1.0_f64 + amount, -amount);
-    use rayon::prelude::*;
-    dst.par_iter_mut().zip(src.par_iter()).for_each(|(d, s)| {
-        crate::parx::simd(|| {
-            *d = (f64::from(*s) * alpha + f64::from(*d) * beta) as f32;
-        })
-    });
+    crate::parx::each_mut_zip(dst, src, |d, s| *d = (f64::from(*s) * alpha + f64::from(*d) * beta) as f32);
 }
 
 /// The same filter for sixteen-bit samples. The blend is done in single precision, rounded half to
@@ -834,11 +848,10 @@ pub fn unsharp_plane_16u(
         return;
     }
     let (alpha, beta) = ((1.0_f64 + amount) as f32, (-amount) as f32);
-    let blurred = dst.to_vec();
-    for ((d, s), b) in dst.iter_mut().zip(src).zip(&blurred) {
-        let v = f32::mul_add(f32::from(*s), alpha, beta * f32::from(*b));
+    crate::parx::each_mut_zip(dst, src, |d, s| {
+        let v = f32::mul_add(f32::from(*s), alpha, beta * f32::from(*d));
         *d = (v.round_ties_even() as i64).clamp(0, i64::from(u16::MAX)) as u16;
-    }
+    });
 }
 
 /// OpenCV walks a row in up to four shapes of loop: a vector body of eight or sixteen lanes, an
@@ -882,31 +895,73 @@ fn row_pass_shaped(
     if width == 0 {
         return;
     }
-    crate::parx::chunks_mut_enum(&mut buf[..width * height], width, |y, out| {
-        let row = &src[y * width..y * width + width];
-        for (i, out_at) in out[..width].iter_mut().enumerate() {
-            let fused = i * channels + channel < unrolled;
-            let centre = row[reflect101(i as i64, width)];
-            (*out_at) = if kw == 5 {
-                let inner = row[reflect101(i as i64 + 1, width)] + row[reflect101(i as i64 - 1, width)];
-                let outer = row[reflect101(i as i64 + 2, width)] + row[reflect101(i as i64 - 2, width)];
-                if fused {
-                    // `SymmRowSmallVec_32f`: the inner pair, the centre fused on it, the outer pair.
-                    f32::mul_add(k[4], outer, f32::mul_add(k[2], centre, inner * k[3]))
-                } else {
-                    centre * k[2] + inner * k[3] + outer * k[4]
+    // the samples of this channel before the tail
+    let fused = unrolled.saturating_sub(channel).div_ceil(channels).min(width);
+    row_filter(src, &mut buf[..width * height], width, half, k, fused, |i| reflect101(i, width));
+}
+
+/// One pass over the rows with the taps `k`, the samples outside the row taken where `index` says:
+/// the first `fused` samples with fused multiply-adds, the others without. Three and five taps take
+/// the symmetric forms (`SymmRowSmallVec_32f`): the inner pair, the centre on it, the outer pair.
+fn row_filter(
+    src: &[f32],
+    buf: &mut [f32],
+    width: usize,
+    half: usize,
+    k: &[f32],
+    fused: usize,
+    index: impl Fn(i64) -> usize + Sync + Send,
+) {
+    let along: Vec<(f32, usize)> = k.iter().copied().enumerate().skip(1).map(|(j, kj)| (kj, j)).collect();
+    crate::parx::chunks_mut_enum_init(buf, width, Vec::new, |y, out, line: &mut Vec<f32>| {
+        taps::extend(line, &src[y * width..y * width + width], half, &index, |v| v);
+        let (body, tail) = out.split_at_mut(fused);
+        match k.len() {
+            3 => {
+                row_of_3(line, body, k[1], k[2], f32::mul_add);
+                row_of_3(&line[fused..], tail, k[1], k[2], |a, b, c| a * b + c);
+            }
+            5 => {
+                row_of_5(line, body, [k[2], k[3], k[4]]);
+                for (o, l) in tail.iter_mut().zip(line[fused..].windows(5)) {
+                    *o = l[2] * k[2] + (l[3] + l[1]) * k[3] + (l[4] + l[0]) * k[4];
                 }
-            } else if kw == 3 {
-                let inner = row[reflect101(i as i64 + 1, width)] + row[reflect101(i as i64 - 1, width)];
-                if fused { f32::mul_add(k[1], centre, inner * k[2]) } else { centre * k[1] + inner * k[2] }
-            } else {
-                let mut s = k[0] * row[reflect101(i as i64 - half as i64, width)];
-                for (j, kj) in k.iter().enumerate().skip(1) {
-                    let x = row[reflect101(i as i64 + j as i64 - half as i64, width)];
-                    s = if fused { f32::mul_add(*kj, x, s) } else { s + *kj * x };
-                }
-                s
-            };
+            }
+            _ => {
+                taps::sums(line, body, 0, &along, |v| k[0] * v, |s, kj, v| f32::mul_add(kj, v, s), |s| s);
+                taps::sums(&line[fused..], tail, 0, &along, |v| k[0] * v, |s, kj, v| s + kj * v, |s| s);
+            }
+        }
+    });
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn row_of_3(line: &[f32], out: &mut [f32], centre: f32, side: f32, add: impl Fn(f32, f32, f32) -> f32) {
+    for (o, l) in out.iter_mut().zip(line.windows(3)) {
+        *o = add(centre, l[1], (l[2] + l[0]) * side);
+    }
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn row_of_5(line: &[f32], out: &mut [f32], k: [f32; 3]) {
+    for (o, l) in out.iter_mut().zip(line.windows(5)) {
+        *o = f32::mul_add(k[2], l[4] + l[0], f32::mul_add(k[0], l[2], (l[3] + l[1]) * k[1]));
+    }
+}
+
+/// The columns of a symmetric filter: the centre first, then the pairs outwards, the rows outside
+/// the picture taken where `index` says. The first `fused` samples of a row fuse their multiply-adds.
+fn column_filter(buf: &[f32], dst: &mut [f32], width: usize, k: &[f32], fused: usize, index: impl Fn(i64) -> usize + Sync + Send) {
+    let half = k.len() / 2;
+    taps::strips(dst, width, k.len(), 4, Vec::new, |y, x0, out, down: &mut Vec<(f32, usize, usize)>| {
+        let row = |d: i64| index(y as i64 + d) * width + x0;
+        down.clear();
+        down.extend((1..=half).map(|j| (k[half + j], row(j as i64), row(-(j as i64)))));
+        let (body, tail) = out.split_at_mut(fused.saturating_sub(x0).min(out.len()));
+        let (first, at, n) = (|v| k[half] * v, row(0), body.len());
+        taps::pairs(buf, body, at, down, first, |s, kj, up, down| f32::mul_add(kj, up + down, s), |s| s);
+        if !tail.is_empty() {
+            taps::pairs(&buf[n..], tail, at, down, first, |s, kj, up, down| s + kj * (up + down), |s| s);
         }
     });
 }
@@ -915,38 +970,21 @@ fn row_pass_shaped(
 /// row filter, every shape of loop this one falls back to is fused too, so the whole column is
 /// computed the same way whatever the width.
 fn column_pass(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f32]) {
-    let (kh, half) = (k.len(), k.len() / 2);
-    if kh == 1 {
+    if k.len() == 1 {
         dst.copy_from_slice(buf);
         return;
     }
     if width == 0 {
         return;
     }
-    crate::parx::chunks_mut_enum_init(&mut dst[..width * height], width, Vec::new, |y, out, rows: &mut Vec<(usize, usize)>| {
-        // the reflected rows of the taps depend on the output row only
-        let c = reflect101(y as i64, height) * width;
-        rows.clear();
-        rows.extend((1..=half).map(|j| (reflect101(y as i64 + j as i64, height) * width, reflect101(y as i64 - j as i64, height) * width)));
-        for (i, out_at) in out[..width].iter_mut().enumerate() {
-            let centre = buf[c + i];
-            let mut s = k[half] * centre;
-            for (j, &(u, d)) in rows.iter().enumerate() {
-                let up = buf[u + i];
-                let down = buf[d + i];
-                s = f32::mul_add(k[half + j + 1], up + down, s);
-            }
-            *out_at = s;
-        }
-    });
+    column_filter(buf, &mut dst[..width * height], width, k, width, |i| reflect101(i, height));
 }
 
 /// [`column_pass`] for one plane of an interleaved image: the vector body of eight lanes runs over
 /// the samples of the interleaved row and fuses its multiply-adds, the scalar tail at the end of
 /// the row (the last `width * channels % 8` samples) does not.
 fn column_pass_plane(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f32], channels: usize, channel: usize) {
-    let (kh, half) = (k.len(), k.len() / 2);
-    if kh == 1 {
+    if k.len() == 1 {
         dst.copy_from_slice(buf);
         return;
     }
@@ -954,25 +992,8 @@ fn column_pass_plane(buf: &[f32], dst: &mut [f32], width: usize, height: usize, 
         return;
     }
     let samples = width * channels;
-    let vec_end = samples - samples % 8;
-    crate::parx::chunks_mut_enum_init(&mut dst[..width * height], width, Vec::new, |y, out, rows: &mut Vec<(usize, usize)>| {
-        // the reflected rows of the taps depend on the output row only
-        let c = reflect101(y as i64, height) * width;
-        rows.clear();
-        rows.extend((1..=half).map(|j| (reflect101(y as i64 + j as i64, height) * width, reflect101(y as i64 - j as i64, height) * width)));
-        for (i, out_at) in out[..width].iter_mut().enumerate() {
-            let fused = i * channels + channel < vec_end;
-            let centre = buf[c + i];
-            let mut s = k[half] * centre;
-            for (j, &(u, d)) in rows.iter().enumerate() {
-                let up = buf[u + i];
-                let down = buf[d + i];
-                let kj = k[half + j + 1];
-                s = if fused { f32::mul_add(kj, up + down, s) } else { s + kj * (up + down) };
-            }
-            *out_at = s;
-        }
-    });
+    let fused = (samples - samples % 8).saturating_sub(channel).div_ceil(channels).min(width);
+    column_filter(buf, &mut dst[..width * height], width, k, fused, |i| reflect101(i, height));
 }
 
 /// `borderInterpolate(p, len, BORDER_REFLECT)`: the edge pixel is repeated (`cba|abc|cba`).
@@ -1014,43 +1035,26 @@ pub fn sep_filter_32f_border(src: &[f32], width: usize, height: usize, k: &[f32]
         SepBorder::Reflect => reflect(p, n),
         SepBorder::Replicate => p.clamp(0, n as i64 - 1) as usize,
     };
-    let (kn, half) = (k.len(), k.len() / 2);
-    let vec_end = width - width % 8;
+    let half = k.len() / 2;
+    let fused = width - width % 8;
     let mut tmp = vec![0f32; src.len()];
     if width == 0 || height == 0 {
         return tmp;
     }
-    crate::parx::chunks_mut_enum(&mut tmp[..width * height], width, |y, out| {
-        let row = &src[y * width..(y + 1) * width];
-        let at = |i: usize, d: i64| row[border(i as i64 + d, width)];
-        for (i, o) in out.iter_mut().enumerate() {
-            let fused = i < vec_end;
-            *o = if kn == 5 {
-                let (c, inner, outer) = (at(i, 0), at(i, 1) + at(i, -1), at(i, 2) + at(i, -2));
-                if fused { f32::mul_add(k[4], outer, f32::mul_add(k[2], c, inner * k[3])) } else { c * k[2] + inner * k[3] + outer * k[4] }
-            } else {
-                let mut s = k[0] * at(i, -(half as i64));
-                for (j, kj) in k.iter().enumerate().skip(1) {
-                    let x = at(i, j as i64 - half as i64);
-                    s = if fused { f32::mul_add(*kj, x, s) } else { s + *kj * x };
-                }
-                s
-            };
-        }
-    });
+    if k.len() == 3 {
+        // three taps go through the general row filter, one after the other
+        let along = [(k[1], 1), (k[2], 2)];
+        crate::parx::chunks_mut_enum_init(&mut tmp[..width * height], width, Vec::new, |y, out, line: &mut Vec<f32>| {
+            taps::extend(line, &src[y * width..(y + 1) * width], half, |i| border(i, width), |v| v);
+            let (body, tail) = out.split_at_mut(fused);
+            taps::sums(line, body, 0, &along, |v| k[0] * v, |s, kj, v| f32::mul_add(kj, v, s), |s| s);
+            taps::sums(&line[fused..], tail, 0, &along, |v| k[0] * v, |s, kj, v| s + kj * v, |s| s);
+        });
+    } else {
+        row_filter(src, &mut tmp[..width * height], width, half, k, fused, |i| border(i, width));
+    }
     let mut out = vec![0f32; src.len()];
-    crate::parx::chunks_mut_enum(&mut out[..width * height], width, |y, row| {
-        for (i, o) in row.iter_mut().enumerate() {
-            let fused = i < vec_end;
-            let g = |d: i64| tmp[border(y as i64 + d, height) * width + i];
-            let mut s = k[half] * g(0);
-            for j in 1..=half {
-                let pair = g(j as i64) + g(-(j as i64));
-                s = if fused { f32::mul_add(k[half + j], pair, s) } else { s + k[half + j] * pair };
-            }
-            *o = s;
-        }
-    });
+    column_filter(&tmp, &mut out[..width * height], width, k, fused, |i| border(i, height));
     out
 }
 
@@ -1058,47 +1062,81 @@ pub fn sep_filter_32f_border(src: &[f32], width: usize, height: usize, k: &[f32]
 /// the rows and of the columns in double precision (`RowSum` / `ColumnSum`), scaled once.
 pub fn box_blur_32f_reflect(src: &[f32], width: usize, height: usize, k: usize) -> Vec<f32> {
     let r = k / 2;
-    let rows: Vec<Vec<f64>> = (0..height + 2 * r)
-        .map(|yy| {
-            let y = reflect(yy as i64 - r as i64, height);
-            let line = &src[y * width..(y + 1) * width];
-            let ext = |x: usize| f64::from(line[reflect(x as i64 - r as i64, width)]);
-            let mut out = vec![0f64; width];
-            let mut s = 0.0f64;
-            for i in 0..k {
-                s += ext(i);
-            }
-            out[0] = s;
-            for i in 0..width.saturating_sub(1) {
-                s += ext(i + k) - ext(i);
-                out[i + 1] = s;
-            }
-            out
-        })
-        .collect();
-    let scale = 1.0 / (k * k) as f64;
-    let mut sum = vec![0f64; width];
-    for row in rows.iter().take(k - 1) {
-        for (a, b) in sum.iter_mut().zip(row) {
-            *a += *b;
+    let rows: Vec<Vec<f64>> = crate::parx::task_range(height, |y| {
+        let line = &src[y * width..(y + 1) * width];
+        let ext = |x: usize| f64::from(line[reflect(x as i64 - r as i64, width)]);
+        let mut out = vec![0f64; width];
+        let mut s = 0.0f64;
+        for i in 0..k {
+            s += ext(i);
         }
-    }
+        out[0] = s;
+        for i in 0..width.saturating_sub(1) {
+            s += ext(i + k) - ext(i);
+            out[i + 1] = s;
+        }
+        out
+    });
+    let row = |yy: usize| &rows[reflect(yy as i64 - r as i64, height)];
+    let scale = 1.0 / (k * k) as f64;
     let mut out = vec![0f32; src.len()];
-    crate::parx::simd(|| {
-        for y in 0..height {
-            for i in 0..width {
-                let s0 = sum[i] + rows[y + k - 1][i];
-                out[y * width + i] = (s0 * scale) as f32;
-                sum[i] = s0 - rows[y][i];
+    taps::columns(&mut out[..width * height], width, |x0, part| {
+        let x1 = x0 + part.first().map_or(0, |p| p.len());
+        let mut sum = vec![0f64; x1 - x0];
+        for yy in 0..k - 1 {
+            for (a, b) in sum.iter_mut().zip(&row(yy)[x0..x1]) {
+                *a += *b;
             }
+        }
+        for (y, o) in part.iter_mut().enumerate() {
+            slide_row(&mut sum, &row(y + k - 1)[x0..x1], &row(y)[x0..x1], o, scale);
         }
     });
     out
 }
 
+/// One channel of interleaved data through the taps `k` along the rows, then along the columns: the
+/// border sample repeated outside, the sums in single precision from the first tap to the last.
+pub fn separable_clamped(src: &[f32], w: usize, h: usize, channels: usize, channel: usize, k: &[f32]) -> Vec<f32> {
+    let mut rows = vec![0.0f32; w * h];
+    let Some((&k0, rest)) = k.split_first() else { return rows };
+    if w == 0 || h == 0 {
+        return rows;
+    }
+    let half = k.len() / 2;
+    let sums = |src: &[f32], out: &mut [f32], at: usize, rest: &[(f32, usize)]| {
+        taps::sums(src, out, at, rest, |v| 0.0 + v * k0, |a, k, v| a + v * k, |a| a);
+    };
+    let along: Vec<(f32, usize)> = rest.iter().enumerate().map(|(j, &k)| (k, j + 1)).collect();
+    crate::parx::chunks_mut_enum_init(&mut rows, w, Vec::new, |y, out, line: &mut Vec<f32>| {
+        let row = &src[y * w * channels..(y + 1) * w * channels];
+        line.clear();
+        line.extend((0..w + 2 * half).map(|i| row[i.saturating_sub(half).min(w - 1) * channels + channel]));
+        sums(line, out, 0, &along);
+    });
+    let mut dst = vec![0.0f32; w * h];
+    taps::strips(&mut dst, w, k.len(), 4, Vec::new, |y, x0, out, down: &mut Vec<(f32, usize)>| {
+        let at = |j: usize| (y + j).saturating_sub(half).min(h - 1) * w + x0;
+        down.clear();
+        down.extend(rest.iter().enumerate().map(|(j, &k)| (k, at(j + 1))));
+        sums(&rows, out, at(0), down);
+    });
+    dst
+}
+
+/// One step down of the running sums of the columns: the row that enters, the mean, the row that leaves.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+pub(crate) fn slide_row(sum: &mut [f64], incoming: &[f64], outgoing: &[f64], out: &mut [f32], scale: f64) {
+    for (((s, i), o), v) in sum.iter_mut().zip(incoming).zip(outgoing).zip(out) {
+        *s += i;
+        *v = (*s * scale) as f32;
+        *s -= o;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{bilateral_32f_interleaved, gaussian_kernel, kernel_size, median_blur_32f, reflect101};
+    use super::{Bilateral, bilateral_32f, gaussian_kernel, kernel_size, median_blur_32f, reflect101};
 
     #[test]
     fn the_wide_median_is_the_median() {
@@ -1198,14 +1236,35 @@ mod tests {
     }
 
     #[test]
-    fn bilateral_interleaved_preserves_a_flat_rgb_surface_with_zero_sigma() {
-        let mut src = Vec::new();
-        for _ in 0..12 {
-            src.extend([0.25_f32, 0.5, 0.75]);
+    fn a_bilateral_filter_with_zero_sigma_leaves_the_planes_alone() {
+        let planes = [0.25_f32, 0.5, 0.75].map(|v| (0..12).map(|i| v + i as f32).collect::<Vec<_>>());
+        assert_eq!(bilateral_32f(&[&planes[0], &planes[1], &planes[2]], 4, 3, 5, 0.0, 0.0), planes);
+    }
+
+    #[test]
+    fn the_samples_side_by_side_are_those_taken_one_by_one() {
+        let (w, h) = (75usize, 23usize);
+        let plane = |k: usize| (0..w * h).map(|i| (((i * k) % 1009) as f32 / 1009.0).powi(2)).collect::<Vec<f32>>();
+        let planes = [plane(7919), plane(104_729), plane(1_299_709)];
+        let b = Bilateral {
+            width: w,
+            height: h,
+            bins: 12288,
+            scale_index: 4096.0,
+            table: (0..=12288).map(|i| [(-(i as f32) / 900.0).exp(), (-(i as f32 + 1.0) / 900.0).exp()]).collect(),
+            near: (0..11).map(|k| (1.0 / (1.0 + k as f32), k % 5 - 2, k % 4 - 2)).collect(),
+        };
+        let src = [&planes[0][..], &planes[1], &planes[2]];
+        let mut rows = Vec::new();
+        for y in 0..h {
+            let mut out = [vec![0.0f32; w], vec![0.0; w], vec![0.0; w]];
+            let [p, q, r] = &mut out;
+            b.row(src, [p, q, r], y, 2, &mut rows);
+            for x in 0..w {
+                let one = b.alone(&src, y * w + x, x, x < w / 8 * 8, &rows);
+                assert!((0..3).all(|c| out[c][x].to_bits() == one[c].to_bits()), "{x} {y}");
+            }
         }
-        let mut dst = vec![0.0_f32; src.len()];
-        bilateral_32f_interleaved(&src, &mut dst, 4, 3, 3, 5, 0.0, 0.0);
-        assert!(dst.iter().zip(&src).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]

@@ -152,6 +152,51 @@ pub fn stack_one_dim_weight(patch_low: i32, patch_high: i32, box_center: i32, ex
     w
 }
 
+/// The shares the frames are summed in, each one by itself before they are added up. Their number
+/// does not follow the cores, because the order of the sums shows in the last digit; it is a multiple
+/// of the usual numbers of cores, so that they all finish together.
+pub(crate) const SHARES: usize = 48;
+
+/// `sum` of every share, a core taking the next one as soon as it is free, handed to `add` in order.
+pub(crate) fn in_shares<T: Sync, U: Send>(shares: &[T], sum: impl Fn(&T) -> U + Sync + Send, add: impl FnMut(U) + Send) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    struct Done<U> {
+        waiting: std::collections::BTreeMap<usize, U>,
+        next: usize,
+        adding: bool,
+    }
+    let done = Mutex::new(Done { waiting: std::collections::BTreeMap::new(), next: 0, adding: false });
+    let state = || done.lock().unwrap_or_else(PoisonError::into_inner);
+    let (add, taken) = (Mutex::new(add), AtomicUsize::new(0));
+    let stop = astrot_core::stop::token();
+    let cores = rayon::current_num_threads().clamp(1, shares.len().max(1));
+    crate::parx::task_range(cores, |_| {
+        loop {
+            stop.point();
+            let i = taken.fetch_add(1, Ordering::Relaxed);
+            let Some(share) = shares.get(i) else { break };
+            let part = sum(share);
+            let mut now = state();
+            now.waiting.insert(i, part);
+            // one core at a time adds, and goes on with what the others leave meanwhile
+            if now.adding {
+                continue;
+            }
+            now.adding = true;
+            loop {
+                let at = now.next;
+                let Some(part) = now.waiting.remove(&at) else { break };
+                now.next += 1;
+                drop(now);
+                add.lock().unwrap_or_else(PoisonError::into_inner)(part);
+                now = state();
+            }
+            now.adding = false;
+        }
+    });
+}
+
 /// `RemapBorder`: cumulative maximum clipped extent per border.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RemapBorder {
@@ -1269,8 +1314,7 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         })
     };
 
-    let nt = rayon::current_num_threads().max(1);
-    if nt <= 1 || work.len() < 4 {
+    if work.len() < 4 {
         let (bufs, bg, brd) = worker(&work);
         out.state.stacking_buffers = bufs;
         if holes {
@@ -1278,26 +1322,29 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         }
         out.border = brd;
     } else {
-        let chunk = work.len().div_ceil(nt).max(1);
-        let parts: Vec<(Vec<Vec<f32>>, Vec<f32>, RemapBorder)> = work.par_chunks(chunk).map(worker).collect();
-        crate::parx::simd(|| {
-            for (bufs, bg, brd) in parts {
-                for (dst, src) in out.state.stacking_buffers.iter_mut().zip(bufs.iter()) {
-                    for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                        *d += s;
+        let shares: Vec<&[usize]> = work.chunks(work.len().div_ceil(SHARES)).collect();
+        in_shares(
+            &shares,
+            |frames| worker(frames),
+            |(bufs, bg, brd)| {
+                crate::parx::simd(|| {
+                    for (dst, src) in out.state.stacking_buffers.iter_mut().zip(bufs.iter()) {
+                        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                            *d += s;
+                        }
                     }
-                }
-                if holes {
-                    for (d, &s) in out.state.averaged_background.iter_mut().zip(bg.iter()) {
-                        *d += s;
+                    if holes {
+                        for (d, &s) in out.state.averaged_background.iter_mut().zip(bg.iter()) {
+                            *d += s;
+                        }
                     }
-                }
+                });
                 out.border.y_low = out.border.y_low.max(brd.y_low);
                 out.border.y_high = out.border.y_high.max(brd.y_high);
                 out.border.x_low = out.border.x_low.max(brd.x_low);
                 out.border.x_high = out.border.x_high.max(brd.x_high);
-            }
-        });
+            },
+        );
     }
 
     if holes {
@@ -1877,6 +1924,29 @@ pub fn stack_merge_alignment_point_buffers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shares are the same, and are added in the same order, with any number of cores.
+    #[test]
+    fn the_shares_are_added_in_order_with_any_cores() {
+        let frames: Vec<f32> = (0..SHARES).map(|i| 1.0 / (3 + 7 * i) as f32).collect();
+        let total = || {
+            let (mut sum, mut order) = (0f32, Vec::new());
+            in_shares(
+                &frames,
+                |f| *f,
+                |f| {
+                    sum += f;
+                    order.push(f);
+                },
+            );
+            (sum.to_bits(), order)
+        };
+        let whole = total();
+        assert_eq!(whole.1, frames);
+        for cores in [1, 2, 5] {
+            assert_eq!(astrot_core::host::with_cores(cores, total), whole, "{cores} cores");
+        }
+    }
 
     #[test]
     fn blit_add_places_shifted_background_patch_at_destination_rect() {

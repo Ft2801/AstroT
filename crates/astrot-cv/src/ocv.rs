@@ -1182,11 +1182,11 @@ pub fn rgb_to_ycrcb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     let (c0, c1, c2, c3, c4, delta) = (0.299f32, 0.587f32, 0.114f32, 0.713f32, 0.564f32, 0.5f32);
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    crate::parx::simd(|| {
-        for y in 0..height {
-            for x in 0..width {
-                let i = (y * width + x) * 3;
-                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+    crate::parx::chunks_mut_enum(&mut out[..], (width * 3).max(1), |y, row| {
+        if y < height {
+            let line = &src[y * width * 3..][..width * 3];
+            for (x, (out, src)) in row.as_chunks_mut::<3>().0.iter_mut().zip(line.as_chunks::<3>().0).enumerate() {
+                let (r, g, b) = (src[0], src[1], src[2]);
                 let (yy, cr, cb) = if x < vec_end {
                     let yy = fma(r, c0, fma(g, c1, b * c2));
                     (yy, fma(r - yy, c3, delta), fma(b - yy, c4, delta))
@@ -1194,9 +1194,9 @@ pub fn rgb_to_ycrcb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
                     let yy = r * c0 + g * c1 + b * c2;
                     (yy, (r - yy) * c3 + delta, (b - yy) * c4 + delta)
                 };
-                out[i] = yy;
-                out[i + 1] = cr;
-                out[i + 2] = cb;
+                out[0] = yy;
+                out[1] = cr;
+                out[2] = cb;
             }
         }
     });
@@ -1210,19 +1210,19 @@ pub fn ycrcb_to_rgb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     let (c0, c1, c2, c3, delta) = (1.403f32, -0.714f32, -0.344f32, 1.773f32, 0.5f32);
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    crate::parx::simd(|| {
-        for y in 0..height {
-            for x in 0..width {
-                let i = (y * width + x) * 3;
-                let (yy, cr, cb) = (src[i], src[i + 1] - delta, src[i + 2] - delta);
+    crate::parx::chunks_mut_enum(&mut out[..], (width * 3).max(1), |y, row| {
+        if y < height {
+            let line = &src[y * width * 3..][..width * 3];
+            for (x, (out, src)) in row.as_chunks_mut::<3>().0.iter_mut().zip(line.as_chunks::<3>().0).enumerate() {
+                let (yy, cr, cb) = (src[0], src[1] - delta, src[2] - delta);
                 let (r, g, b) = if x < vec_end {
                     (fma(cr, c0, yy), fma(cr, c1, fma(cb, c2, yy)), fma(cb, c3, yy))
                 } else {
                     (yy + cr * c0, yy + cb * c2 + cr * c1, yy + cb * c3)
                 };
-                out[i] = r;
-                out[i + 1] = g;
-                out[i + 2] = b;
+                out[0] = r;
+                out[1] = g;
+                out[2] = b;
             }
         }
     });

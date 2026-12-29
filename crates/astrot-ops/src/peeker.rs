@@ -102,7 +102,7 @@ pub struct Displacement {
 }
 
 /// One bar of a histogram: the left edge and the count.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Bin {
     pub left: f64,
     pub right: f64,

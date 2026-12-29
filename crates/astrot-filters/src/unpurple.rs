@@ -117,7 +117,7 @@ pub fn unpurple_u16(r: &[u16], g: &[u16], b: &mut [u16], mask: Option<&[bool]>, 
 
 /// Star used by [`binary_star_mask`]: position as the engine's `psf_star` (`ypos` from the top of
 /// the display) and the FWHM in pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MaskStar {
     /// `xpos`.
     pub xpos: f64,

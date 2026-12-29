@@ -612,28 +612,18 @@ const CLAMPING_FACTOR: f32 = 0.98;
 /// `tmp1 = (out < CLAMPING_FACTOR * guide); dilate(tmp1, 3x3 ellipse); guide.copyTo(out, tmp1)`
 /// on interleaved data: OpenCV compares channel-wise and dilates each channel plane.
 fn dering_interleaved(out: &mut [f32], guide: &[f32], w: usize, h: usize, cn: usize, depth: CvDepth) {
-    let thr: Vec<f32> = guide
-        .iter()
-        .map(|&g| {
-            let t = g * CLAMPING_FACTOR;
-            if depth == CvDepth::U16 { sat_u16(t) } else { t }
-        })
-        .collect();
-    let mask: Vec<bool> = out.iter().zip(&thr).map(|(&o, &t)| o < t).collect();
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                for c in 0..cn {
-                    let i = (y * w + x) * cn + c;
-                    let hit = mask[i]
-                        || (x > 0 && mask[i - cn])
-                        || (x + 1 < w && mask[i + cn])
-                        || (y > 0 && mask[i - w * cn])
-                        || (y + 1 < h && mask[i + w * cn]);
-                    if hit {
-                        out[i] = guide[i];
-                    }
-                }
+    let mut mask = vec![false; out.len()];
+    crate::parx::each_mut_enum(&mut mask[..], |i, m| {
+        let t = guide[i] * CLAMPING_FACTOR;
+        *m = out[i] < if depth == CvDepth::U16 { sat_u16(t) } else { t };
+    });
+    let wide = w * cn;
+    crate::parx::chunks_mut_enum(&mut out[..wide * h], wide.max(1), |y, row| {
+        let line = |y: usize| &mask[y * wide..][..wide];
+        let (at, above, below) = (line(y), line(y.saturating_sub(1)), line((y + 1).min(h - 1)));
+        for (i, v) in row.iter_mut().enumerate() {
+            if at[i] || above[i] || below[i] || (i >= cn && at[i - cn]) || (i + cn < wide && at[i + cn]) {
+                *v = guide[y * wide + i];
             }
         }
     });

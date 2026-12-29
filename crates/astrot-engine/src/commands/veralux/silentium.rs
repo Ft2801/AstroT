@@ -416,7 +416,7 @@ fn star_mask(list: &(usize, Vec<ListStar>), w: usize, h: usize) -> Option<Vec<f3
 fn fwhm_map(list: Option<&(usize, Vec<ListStar>)>, w: usize, h: usize) -> FwhmMap {
     let Some(list) = list else { return FwhmMap::Uniform };
     let Some(mask) = star_mask(list, w, h) else { return FwhmMap::Uniform };
-    if mask.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1 || list.1.is_empty() {
+    if crate::parx::extremes(&mask).1 < 0.1 || list.1.is_empty() {
         return FwhmMap::Uniform;
     }
     // Every pixel takes the smallest candidate of all the stars, `fwhm w + 0.1 (1 - w)` with
@@ -729,7 +729,7 @@ pub fn silentium(img: &Image, p: &SilentiumParams, list_text: Option<&str>) -> R
     let rgb: Vec<Vec<f32>> = if planes.len() == 3 { planes } else { vec![planes[0].clone(); 3] };
     let list = list_text.map(read_list);
     let mut mask = if p.use_stars { list.as_ref().and_then(|l| star_mask(l, w, h)) } else { None };
-    if p.auto_starless && mask.as_ref().is_some_and(|m| m.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1) {
+    if p.auto_starless && mask.as_ref().is_some_and(|m| crate::parx::extremes(m).1 < 0.1) {
         mask = None;
     }
     let out = apply_noise_reduction(&rgb, w, h, p, mask.as_deref(), list.as_ref());

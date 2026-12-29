@@ -23,6 +23,8 @@
 //! `scipy.ndimage` filters as SciPy computes them on float32 planes: the line is copied to a
 //! double buffer, the weights are doubles, the result of each pass is stored in single precision.
 
+use crate::parx::taps;
+
 /// The index of sample `i` of a line of `n` samples extended with SciPy's `reflect` mode
 /// (`d c b a | a b c d | d c b a`).
 pub fn reflect_index(i: i64, n: usize) -> usize {
@@ -56,40 +58,42 @@ pub fn correlate1d_reflect(src: &[f32], w: usize, h: usize, weights: &[f64], axi
     let size1 = weights.len() / 2;
     let size2 = weights.len() - size1 - 1;
     let symmetric = size1 == size2 && (1..=size1).all(|k| weights[size1 - k] == weights[size1 + k]);
-    let (len, lines) = if axis == 0 { (h, w) } else { (w, h) };
     let mut out = vec![0f32; w * h];
-    let lines_out: Vec<Vec<f32>> = crate::parx::task_range(lines, |l| {
-        let at = |i: usize| if axis == 0 { src[i * w + l] } else { src[l * w + i] };
-        let buf: Vec<f64> = (-(size1 as i64)..(len + size2) as i64).map(|i| f64::from(at(reflect_index(i, len)))).collect();
-        (0..len)
-            .map(|x| {
-                let c = x + size1;
-                if symmetric {
-                    let mut t = buf[c] * weights[size1];
-                    for k in (1..=size1).rev() {
-                        t += (buf[c - k] + buf[c + k]) * weights[size1 - k];
-                    }
-                    t as f32
-                } else {
-                    let mut t = 0f64;
-                    for (k, wk) in weights.iter().enumerate() {
-                        t += buf[x + k] * wk;
-                    }
-                    t as f32
-                }
-            })
-            .collect()
-    });
-    crate::parx::chunks_mut_enum(&mut out, w, |y, row| {
-        if axis == 0 {
-            for (v, line) in row.iter_mut().zip(&lines_out) {
-                *v = line[y];
-            }
+    let d = f64::from;
+    // The taps of the output samples from `x` on, `at(j)` being where the tap `j` starts to read.
+    let sums = |src: &[f32], out: &mut [f32], at: &dyn Fn(usize) -> usize, list: &mut Taps| {
+        if symmetric {
+            let centre = weights[size1];
+            list.pairs.clear();
+            list.pairs.extend((1..=size1).rev().map(|k| (weights[size1 - k], at(size1 - k), at(size1 + k))));
+            taps::pairs(src, out, at(size1), &list.pairs, |v| d(v) * centre, |t, wk, a, b| t + (d(a) + d(b)) * wk, |t| t as f32);
         } else {
-            row.copy_from_slice(&lines_out[y]);
+            list.single.clear();
+            list.single.extend(weights.iter().enumerate().skip(1).map(|(k, &wk)| (wk, at(k))));
+            taps::sums(src, out, at(0), &list.single, |v| 0.0 + d(v) * weights[0], |t, wk, v| t + d(v) * wk, |t| t as f32);
         }
-    });
+    };
+    if axis == 0 {
+        taps::strips(&mut out, w, weights.len(), 4, Taps::default, |y, x0, part, list| {
+            sums(src, part, &|j| reflect_index(y as i64 + j as i64 - size1 as i64, h) * w + x0, list);
+        });
+    } else {
+        crate::parx::chunks_mut_enum_init(&mut out, w, Taps::default, |y, row, list| {
+            let mut line = std::mem::take(&mut list.line);
+            taps::extend(&mut line, &src[y * w..(y + 1) * w], size1.max(size2), |i| reflect_index(i, w), |v| v);
+            sums(&line, row, &|j| j + size1.max(size2) - size1, list);
+            list.line = line;
+        });
+    }
     out
+}
+
+/// What a thread keeps between the rows of [`correlate1d_reflect`].
+#[derive(Default)]
+struct Taps {
+    line: Vec<f32>,
+    single: Vec<(f64, usize)>,
+    pairs: Vec<(f64, usize, usize)>,
 }
 
 /// `scipy.ndimage.gaussian_filter(plane, sigma, mode='reflect', truncate=4.0)` of a float32

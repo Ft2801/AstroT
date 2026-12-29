@@ -137,7 +137,7 @@ pub type SeqStats = astrot_stats::imstats::ImStats;
 pub const NULL_OVERLAP_STAT: f32 = -999999.0;
 
 /// `overlap_stats_t`: the statistics of the common area of two frames, on one layer. They live in
-/// the `O` lines of the sequence file, in single precision and at the precision of `%g`.
+/// the `O` lines of the sequence file, in single precision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlapStats {
     /// Frames of the pair (-1: no data yet).
@@ -182,6 +182,12 @@ impl Default for OverlapStats {
 /// `get_ijth_pair_index`.
 pub fn pair_index(number: i32, i: i32, j: i32) -> usize {
     (i64::from(i) * (2 * i64::from(number) - i64::from(i) - 1) / 2 + i64::from(j) - i64::from(i) - 1) as usize
+}
+
+/// The shortest text that gives this very number, in its precision, when the file is read back:
+/// what is worked out from a sequence just measured is then what comes from its file.
+fn exact<T: Copy + std::fmt::Debug + Into<f64>>(v: T) -> String {
+    if v.into().is_finite() { format!("{v:?}").trim_end_matches(".0").to_string() } else { fmt_g(v.into()) }
 }
 
 fn parse_overlap_line(rest: &str) -> Option<OverlapStats> {
@@ -543,6 +549,7 @@ impl Sequence {
                         return Err(perr(line));
                     }
                     let f = |i: usize| toks[i].parse::<f64>().map_err(|_| perr(line));
+                    let single = |i: usize| toks[i].parse::<f32>().map_err(|_| perr(line));
                     let mut h = [0.0f64; 9];
                     for (k, hk) in h.iter_mut().enumerate() {
                         *hk = f(7 + k)?;
@@ -552,16 +559,16 @@ impl Sequence {
                         if toks.len() < 19 || toks[16] != "P" {
                             return Err(perr(line));
                         }
-                        (f(17)? as f32, f(18)? as f32)
+                        (single(17)?, single(18)?)
                     } else {
                         (0.0, 0.0)
                     };
                     let r = RegParam {
-                        fwhm: f(0)? as f32,
-                        weighted_fwhm: f(1)? as f32,
-                        roundness: f(2)? as f32,
+                        fwhm: single(0)?,
+                        weighted_fwhm: single(1)?,
+                        roundness: single(2)?,
                         quality: f(3)?,
-                        background_lvl: f(4)? as f32,
+                        background_lvl: single(4)?,
                         number_of_stars: toks[5].parse().map_err(|_| perr(line))?,
                         h,
                         psf_flux,
@@ -735,20 +742,20 @@ impl Sequence {
             }
             if let Some(Some(regs)) = self.regparam.get(layer) {
                 for r in regs {
-                    let h: Vec<String> = crate::parx::map_collect(&r.h[..], |v| fmt_g(*v));
+                    let h: Vec<String> = crate::parx::map_collect(&r.h[..], |v| exact(*v));
                     let _ = writeln!(
                         o,
                         "R{} {} {} {} {} {} {} H {} P {} {}",
                         layer,
-                        fmt_g(f64::from(r.fwhm)),
-                        fmt_g(f64::from(r.weighted_fwhm)),
-                        fmt_g(f64::from(r.roundness)),
-                        fmt_g(r.quality),
-                        fmt_g(f64::from(r.background_lvl)),
+                        exact(r.fwhm),
+                        exact(r.weighted_fwhm),
+                        exact(r.roundness),
+                        exact(r.quality),
+                        exact(r.background_lvl),
                         r.number_of_stars,
                         h.join(" "),
-                        fmt_g(f64::from(r.psf_flux)),
-                        fmt_g(f64::from(r.psf_mean_flux))
+                        exact(r.psf_flux),
+                        exact(r.psf_mean_flux)
                     );
                 }
             }
@@ -762,18 +769,18 @@ impl Sequence {
                         i,
                         st.total,
                         st.ngoodpix,
-                        fmt_g(st.mean),
-                        fmt_g(st.median),
-                        fmt_g(st.sigma),
-                        fmt_g(st.avg_dev),
-                        fmt_g(st.mad),
-                        fmt_g(st.sqrtbwmv),
-                        fmt_g(st.location),
-                        fmt_g(st.scale),
-                        fmt_g(st.min),
-                        fmt_g(st.max),
-                        fmt_g(st.norm_value),
-                        fmt_g(st.bgnoise)
+                        exact(st.mean),
+                        exact(st.median),
+                        exact(st.sigma),
+                        exact(st.avg_dev),
+                        exact(st.mad),
+                        exact(st.sqrtbwmv),
+                        exact(st.location),
+                        exact(st.scale),
+                        exact(st.min),
+                        exact(st.max),
+                        exact(st.norm_value),
+                        exact(st.bgnoise)
                     );
                 }
             }
@@ -784,7 +791,7 @@ impl Sequence {
         }
         for (layer, stats) in self.ostats.iter().enumerate() {
             for st in stats.iter().filter(|st| st.i != -1) {
-                let g = |v: f32| fmt_g(f64::from(v));
+                let g = exact::<f32>;
                 let _ = writeln!(
                     o,
                     "O{layer} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
@@ -920,6 +927,41 @@ impl Sequence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is read back from the file is, digit by digit, what was measured.
+    #[test]
+    fn the_measures_come_back_with_all_their_digits() {
+        let mut s = Sequence::new_regular(std::path::PathBuf::from("."), "exact".to_string(), 1, 2, 1);
+        s.nb_layers = 1;
+        let third = |k: i32| 10f64.powi(k) / 3.0;
+        let stats = SeqStats {
+            total: 90,
+            ngoodpix: 81,
+            mean: third(0),
+            median: third(-9),
+            sigma: third(5),
+            mad: third(20),
+            location: 0.1 + 0.2,
+            scale: -third(-3),
+            min: 0.0,
+            max: 65535.0,
+            norm_value: 1.0,
+            ..SeqStats::default()
+        };
+        let reg = RegParam {
+            fwhm: 2.0f32 / 3.0,
+            weighted_fwhm: 1e-7f32 / 3.0,
+            quality: third(-2),
+            h: [1.0 + 1e-13, third(-7), third(3), -third(-7), 1.0, -third(2), third(-12), 0.0, 1.0],
+            ..RegParam::default()
+        };
+        s.stats = vec![vec![Some(stats), None]];
+        s.regparam = vec![Some(vec![reg, RegParam::default()])];
+        let back = Sequence::parse(&s.to_text(), ".".into()).unwrap();
+        assert_eq!(back.stats[0][0], Some(stats));
+        let read = back.regparam[0].as_ref().unwrap()[0];
+        assert_eq!((read.h, read.quality, read.fwhm, read.weighted_fwhm), (reg.h, reg.quality, reg.fwhm, reg.weighted_fwhm));
+    }
 
     #[test]
     fn disto_lines_round_trip() {

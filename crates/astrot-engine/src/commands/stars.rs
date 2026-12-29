@@ -78,7 +78,7 @@ pub(super) fn measure_image_fwhm(e: &Engine, img: &Image, layer: usize) -> Resul
 pub(super) fn measure_image_fwhm_stars(e: &Engine, img: &Image, layer: usize) -> Result<(f32, usize)> {
     let layer = layer.min(img.channels().saturating_sub(1));
     let (data, ushort) = layer_samples(img, layer);
-    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC, e.max_threads())?;
+    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC)?;
     let Some(st) = st else {
         return Ok((0.0, 0));
     };
@@ -134,7 +134,12 @@ fn parse_findstar(args: &[String]) -> Result<Value> {
 
 /// `fit_is_cfa`: a mono image whose Bayer pattern starts with R, G or B.
 pub(crate) fn is_cfa(img: &Image) -> bool {
-    img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some_and(|b| matches!(b.trim_start().chars().next(), Some('R' | 'G' | 'B')))
+    is_cfa_header(&img.meta, img.channels())
+}
+
+/// [`is_cfa`] from the header of a frame.
+pub(crate) fn is_cfa_header(meta: &astrot_core::Metadata, channels: usize) -> bool {
+    channels == 1 && meta.get_str("BAYERPAT").is_some_and(|b| matches!(b.trim_start().chars().next(), Some('R' | 'G' | 'B')))
 }
 
 /// `interpolate_nongreen` on the engine samples (memory order): every non-green pixel but the last
@@ -211,22 +216,17 @@ pub(crate) fn image_from_layer(img: &Image, data: &[f32], ushort: bool) -> Resul
 /// star mask, `synthstar`). Returns the stars and the log lines the engine prints.
 pub(crate) fn peaker_stars(e: &Engine, img: &Image, layer: usize) -> Result<(Vec<astrot_register::PsfStar>, Vec<String>)> {
     let finder = e.starfinder;
-    peaker_stars_with(e, img, layer, &finder)
+    peaker_stars_with(img, layer, &finder)
 }
 
 /// [`peaker_stars`] with an explicit star-finder parameter set: the reference stats
 /// panel calls the detection with `StarFinderParams` defaults (radius 3,
 /// maxRoundness 1.5), not with the user preferences of `setfindstar`.
-pub(crate) fn peaker_stars_with(
-    e: &Engine,
-    img: &Image,
-    layer: usize,
-    finder: &FinderParams,
-) -> Result<(Vec<astrot_register::PsfStar>, Vec<String>)> {
+pub(crate) fn peaker_stars_with(img: &Image, layer: usize, finder: &FinderParams) -> Result<(Vec<astrot_register::PsfStar>, Vec<String>)> {
     let layer = layer.min(img.channels().saturating_sub(1));
     let mut messages = vec![format!("Findstar: processing for channel {layer}...")];
     let (data, ushort) = layer_samples(img, layer);
-    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC, e.max_threads())?;
+    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC)?;
     let Some(st) = st else {
         messages.push("Error: statistics computation failed.".into());
         return Ok((Vec::new(), messages));
@@ -254,10 +254,10 @@ pub(crate) fn peaker_stars_with(
 /// that draw masks, halos or spikes read: the centre in the rows of the planes, the half width at
 /// half maximum, the amplitude above the background, and the colour of the pixel at the centre.
 /// `layer` is the channel searched (`None`: green on a colour frame, the frame itself in mono).
-pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderParams, threads: usize) -> Vec<astrot_ops::HqStar> {
+pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderParams) -> Vec<astrot_ops::HqStar> {
     let (w, c) = (img.width(), img.channels());
     let planes: Vec<&[f32]> = img.planes().collect();
-    findstar_fits(img, layer, finder, threads)
+    findstar_fits(img, layer, finder)
         .iter()
         .map(|(x, y, s)| {
             let (px, py) = ((x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(img.height() - 1));
@@ -278,19 +278,14 @@ pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderPara
 /// The stars of the engine's `findstar` on `layer` of `img` (`None`: green on a colour frame) with
 /// their fitted profile, each with its centre in the rows of the planes (from the top, from the
 /// pixel centre).
-pub(crate) fn findstar_fits(
-    img: &Image,
-    layer: Option<usize>,
-    finder: &FinderParams,
-    threads: usize,
-) -> Vec<(f32, f32, astrot_register::PsfStar)> {
+pub(crate) fn findstar_fits(img: &Image, layer: Option<usize>, finder: &FinderParams) -> Vec<(f32, f32, astrot_register::PsfStar)> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if w == 0 || h == 0 || c == 0 {
         return Vec::new();
     }
     let layer = layer.unwrap_or(if c >= 3 { 1 } else { 0 }).min(c - 1);
     let (data, ushort) = layer_samples(img, layer);
-    let Ok((Some(st), _)) = image_statistics(img, layer as i32, None, STATS_BASIC, threads.max(1)) else {
+    let Ok((Some(st), _)) = image_statistics(img, layer as i32, None, STATS_BASIC) else {
         return Vec::new();
     };
     let lay = Layer {
@@ -414,7 +409,7 @@ pub(crate) fn detect_frame_equatorial(
 }
 
 /// The statistics a sequence already holds for a frame (`seq->stats`, read back from the `M`
-/// lines of the `.seq` with their six digits) and the factor `compute_threshold` turns them into
+/// lines of the `.seq`) and the factor `compute_threshold` turns them into
 /// the units of the frame with (`normvalue`: 1 for a float sequence, `1 / 65535` for the float
 /// frame of a 16-bit one).
 #[derive(Debug, Clone, Copy)]
@@ -423,9 +418,27 @@ pub(crate) struct CachedStats {
     pub norm_value: f64,
 }
 
+/// The samples the stars of a layer are searched on, whether they are words, and, for a CFA frame
+/// whose green has been interpolated, the image made of them.
+fn detection_samples(img: &Image, layer: usize) -> Result<(Vec<f32>, bool, Option<Image>)> {
+    let (mut data, ushort) = layer_samples(img, layer);
+    let Some(bayer) = is_cfa(img).then(|| cfa::validated_bayer(img)).flatten() else { return Ok((data, ushort, None)) };
+    interpolate_nongreen(&mut data, img.width(), img.height(), bayer.compiled(), ushort);
+    let green = image_from_layer(img, &data, ushort)?;
+    Ok((data, ushort, Some(green)))
+}
+
+/// The statistics a star detection on `layer` measures.
+pub(crate) fn detection_statistics(img: &Image, layer: usize) -> Result<Option<astrot_stats::imstats::ImStats>> {
+    Ok(match detection_samples(img, layer)?.2 {
+        Some(green) => image_statistics(&green, 0, None, STATS_BASIC)?.0,
+        None => image_statistics(img, layer as i32, None, STATS_BASIC)?.0,
+    })
+}
+
 /// The detection of a sequence frame: `statistics(seq, index, ...)` takes the cached fields as
 /// they are and computes only the missing ones, so the threshold and the background guess of
-/// the fits come from the rounded values of a `.seq` written by an earlier run.
+/// the fits come from the values a `.seq` kept of an earlier run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn detect_frame_cached(
     e: &Engine,
@@ -437,17 +450,10 @@ pub(crate) fn detect_frame_cached(
     eq: Option<&Equatorial>,
     cached: Option<CachedStats>,
 ) -> Result<FrameStars> {
-    let threads = e.max_threads();
     let mut messages = Vec::new();
-    let (mut data, ushort) = layer_samples(img, layer);
-
     let depth = cfa::plan_depth(img);
-    let mut work_img: Option<Image> = None;
-    if is_cfa(img)
-        && let Some(b) = cfa::validated_bayer(img)
-    {
-        interpolate_nongreen(&mut data, img.width(), img.height(), b.compiled(), ushort);
-        work_img = Some(image_from_layer(img, &data, ushort)?);
+    let (data, ushort, work_img) = detection_samples(img, layer)?;
+    if work_img.is_some() {
         messages.push("Undebayered CFA image. Detection is done on green pixels only, using interpolation".into());
     }
     let stat_img = work_img.as_ref().unwrap_or(img);
@@ -460,7 +466,7 @@ pub(crate) fn detect_frame_cached(
     let (st, from_cache) = if let Some(c) = full {
         (c.stats, Some(c.norm_value))
     } else {
-        let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC, threads)?;
+        let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC)?;
         let Some(mut st) = st else {
             messages.push("Error: statistics computation failed.".into());
             return Ok(FrameStars { stars: Vec::new(), messages, stats: None });
@@ -478,7 +484,7 @@ pub(crate) fn detect_frame_cached(
                 mean: if have(c.stats.mean) { c.stats.mean } else { k(st.mean) },
                 sigma: if have(c.stats.sigma) { c.stats.sigma } else { k(st.sigma) },
                 norm_value: if have(c.stats.norm_value) { c.stats.norm_value } else { st.norm_value * back },
-                ..c.stats
+                ..if c.stats.total < 0 { st } else { c.stats }
             };
             nv = Some(c.norm_value);
         }
@@ -535,15 +541,14 @@ pub(crate) fn detect_frame_cached(
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
         }
-        let text = astrot_register::star_list_text(&stars, &sf, max_stars, layer, e.photometry.offset);
+        let text = astrot_register::star_list_text(&stars, &sf, max_stars, layer, e.photometry.offset, true);
         astrot_core::textfile::write(dest, &text).map_err(|err| Error::io(dest, err))?;
     }
     Ok(FrameStars { stars, messages, stats: Some(st) })
 }
 
 /// `check_star_list`: the stars of a cached `.lst` file written with the same detection
-/// parameters (and at least `max_stars` stars, same layer), parsed from the printed values as
-/// the engine parses them; `None` when the file cannot be used.
+/// parameters (the same `max_stars`, same layer), parsed from the printed values; `None` when the file cannot be used.
 pub(crate) fn read_star_list(
     path: &std::path::Path,
     sf: &FinderParams,
@@ -599,7 +604,7 @@ pub(crate) fn read_star_list(
                 && got[3] == f64::from(i32::from(sf.relax_checks))
                 && got[4] == profile
                 && got[5] == sf.min_beta
-                && got[6] >= max_stars as f64
+                && got[6] == max_stars as f64
                 && got[7] == layer as f64
                 && got[8] == sf.min_a
                 && got[9] == sf.max_a
@@ -620,7 +625,7 @@ pub(crate) fn read_star_list(
         }
         let f = |i: usize| num(t.get(i).copied());
         let star = astrot_register::PsfStar {
-            profile: Profile::Gaussian,
+            profile: if t[15] == "Moffat" { Profile::Moffat } else { Profile::Gaussian },
             b: f(2)?,
             a: f(3)?,
             x0: 0.0,
@@ -661,7 +666,6 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
             layer = l;
         }
     }
-    let threads = e.max_threads();
     let (mut data, ushort) = layer_samples(img, layer);
     let depth = cfa::plan_depth(img);
     let mut work_img: Option<Image> = None;
@@ -675,7 +679,7 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let stat_img = work_img.as_ref().unwrap_or(img);
     let stat_layer = if work_img.is_some() { 0 } else { layer };
     messages.push(format!("Findstar: processing for channel {layer}..."));
-    let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC, threads)?;
+    let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC)?;
     let Some(st) = st else {
         messages.push("Error: statistics computation failed.".into());
         return Ok(Outcome { messages, data: None });
@@ -744,7 +748,7 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
         }
-        let text = astrot_register::star_list_text(&stars, &sf, p.maxstars, layer, e.photometry.offset);
+        let text = astrot_register::star_list_text(&stars, &sf, p.maxstars, layer, e.photometry.offset, false);
         astrot_core::textfile::write(&dest, &text).map_err(|err| Error::io(&dest, err))?;
     }
     let list: Vec<Value> = stars
@@ -788,7 +792,7 @@ fn exec_star_analysis(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let c = img.channels();
     let target = if p.channel < 0 { if c >= 3 { 1 } else { 0 } } else { (p.channel as usize).min(c - 1) };
     // The stars of the engine's findstar on the chosen channel.
-    let stars = findstar_hq(img, (p.channel >= 0).then_some(target), &e.starfinder, e.max_threads());
+    let stars = findstar_hq(img, (p.channel >= 0).then_some(target), &e.starfinder);
     let mut messages = vec![format!("Star Analysis: {} stars detected on channel #{}", stars.len(), target)];
     if p.list {
         for (i, s) in stars.iter().enumerate() {
@@ -1270,7 +1274,7 @@ pub(crate) fn psf_minimisation(
     phot_set: &PhotConfig,
     messages: &mut Vec<String>,
 ) -> Result<(Option<PsfFit>, PsfError)> {
-    let (st, _) = image_statistics(img, layer as i32, Some(sel), STATS_BASIC, e.max_threads())?;
+    let (st, _) = image_statistics(img, layer as i32, Some(sel), STATS_BASIC)?;
     let Some(st) = st else {
         messages.push("Error: statistics computation failed.".into());
         return Ok((None, PsfError::InvalidImage));
@@ -1723,8 +1727,7 @@ fn exec_seqpsf(e: &mut Engine, v: &Value) -> Result<Outcome> {
         // `-wcs=ra,dec`: the star given in equatorial coordinates, placed through the plate
         // solution of the first frame (`parse_star_position_arg`).
         if area.is_none() && arg.starts_with("-wcs=") {
-            let first = seq.load_image(0)?;
-            let wcs = astrot_core::wcs::Wcs::from_meta(&first.meta);
+            let wcs = astrot_core::wcs::Wcs::from_meta(&seq.frame_header(0)?.0);
             let outer = phot_prefs(e).outer;
             let found = super::lightcurve::star_area(arg, seq.rx as i64, seq.ry as i64, outer, wcs.as_ref(), &mut star_messages)
                 .map_err(|err| Error::param("seqpsf", err.to_string()))?;
@@ -2117,7 +2120,7 @@ fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let layer = if channels == 3 { 1 } else { 0 };
     let depth = cfa::plan_depth(img);
     let (mut plane, _) = layer_samples(img, layer);
-    let st = image_statistics(img, layer as i32, None, STATS_BASIC, e.max_threads())?.0;
+    let st = image_statistics(img, layer as i32, None, STATS_BASIC)?.0;
     let Some(st) = st else { return Err(Error::param("ssr", "statistics computation failed")) };
     e.stars.clear();
     let finder = e.starfinder;
@@ -2947,6 +2950,23 @@ mod psf_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The stars read back from the list of a frame are those found on it, digit by digit, and a
+    /// list searched with other limits is not taken.
+    #[test]
+    fn the_cached_stars_are_those_that_were_found() {
+        let list = std::env::temp_dir().join(format!("astrot_exact_{}.lst", std::process::id()));
+        let e = crate::Engine::new();
+        let found = detect_frame(&e, &star_image(1), 0, 50, Some(&list)).expect("the detection").stars;
+        assert!(!found.is_empty());
+        let read = read_star_list(&list, &e.starfinder, 50, 0).expect("the list");
+        let of = |s: &[astrot_register::PsfStar]| -> Vec<_> {
+            s.iter().map(|s| (s.xpos, s.ypos, s.a, s.b, s.fwhmx, s.fwhmy, s.angle, s.rmse, s.mag)).collect()
+        };
+        assert_eq!(of(&read), of(&found));
+        assert!(read_star_list(&list, &e.starfinder, 20, 0).is_none());
+        let _ = std::fs::remove_file(&list);
+    }
+
     /// A plate solved frame writes the sky position of every star in its list; a frame without a
     /// solution writes the invalid marker of the reference.
     #[test]
@@ -3115,7 +3135,7 @@ mod findstar_hq_tests {
         }
         let data: Vec<f32> = planes.concat();
         let img = astrot_core::Image::from_planar(w, h, 3, data).expect("image");
-        let stars = super::findstar_hq(&img, None, &astrot_register::FinderParams::default(), 2);
+        let stars = super::findstar_hq(&img, None, &astrot_register::FinderParams::default());
         assert_eq!(stars.len(), 1, "{stars:?}");
         let s = stars[0];
         assert!((s.x - cx).abs() < 0.3 && (s.y - cy).abs() < 0.3, "centre {} {}", s.x, s.y);
@@ -3181,7 +3201,7 @@ mod findstar_tools_tests {
     #[test]
     fn star_analysis_finds_every_star_where_it_is() {
         let (img, drawn) = field();
-        let found = super::findstar_hq(&img, None, &astrot_register::FinderParams::default(), 2);
+        let found = super::findstar_hq(&img, None, &astrot_register::FinderParams::default());
         assert_eq!(found.len(), drawn.len(), "{found:?}");
         for (x, y) in drawn {
             assert!(found.iter().any(|s| (s.x - x).abs() < 0.5 && (s.y - y).abs() < 0.5), "missing star at {x},{y}");

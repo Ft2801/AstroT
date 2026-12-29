@@ -233,16 +233,13 @@ fn without_stars(valid: &[bool], peaks: &[f64], limit: f64, (gw, gh): (usize, us
 fn channel_gradient(
     target: &[f32],
     (w, h): (usize, usize),
-    reference: &[f32],
-    size: (usize, usize),
+    sky: &[Option<(f64, f64)>],
+    (cell, (gw, gh)): (usize, (usize, usize)),
     opts: CbeOptions,
 ) -> Result<(Vec<f32>, CbeMatch)> {
-    let cell = w.max(h).div_ceil(CELLS).max(1);
-    let (gw, gh) = (w.div_ceil(cell), h.div_ceil(cell));
     let n = gw * gh;
     let image = cells(target, (w, h), (w, h), cell, (gw, gh));
-    let sky = cells(reference, size, (w, h), cell, (gw, gh));
-    let mut valid: Vec<bool> = image.iter().zip(&sky).map(|(a, b)| a.is_some() && b.is_some()).collect();
+    let mut valid: Vec<bool> = image.iter().zip(sky).map(|(a, b)| a.is_some() && b.is_some()).collect();
     if valid.iter().filter(|v| **v).count() < (n / 10).max(TERMS) {
         return Err(Error::param("reference", "The reference does not cover this field: choose another survey."));
     }
@@ -250,7 +247,7 @@ fn channel_gradient(
         let fill = median(values.iter().zip(&valid).filter(|(_, ok)| **ok).filter_map(|(v, _)| v.map(|v| v.0)).collect());
         Grid { w: gw, h: gh, v: values.iter().zip(&valid).map(|(v, ok)| if *ok { v.map_or(fill, |v| v.0) } else { fill }).collect() }
     };
-    let (d, r) = (known(&image), known(&sky));
+    let (d, r) = (known(&image), known(sky));
 
     if opts.protect_stars {
         let peaks: Vec<f64> = image.iter().map(|c| c.map_or(0.0, |c| c.1 - c.0)).collect();
@@ -358,10 +355,6 @@ fn channel_gradient(
     Ok((out, CbeMatch { scale, correlation }))
 }
 
-fn channel(img: &Image, c: usize) -> Vec<f32> {
-    img.plane(c).map(<[f32]>::to_vec).unwrap_or_else(|| vec![0.0; img.pixel_count()])
-}
-
 /// The gradient of every channel of `target` against `reference`, an image of the same field of
 /// any size; a reference with one channel serves them all.
 pub fn compute_gradient_map(target: &Image, reference: &Image, opts: CbeOptions) -> Result<(Image, Vec<CbeMatch>)> {
@@ -369,9 +362,12 @@ pub fn compute_gradient_map(target: &Image, reference: &Image, opts: CbeOptions)
     let size = (reference.width(), reference.height());
     let mut data = Vec::with_capacity(w * h * channels);
     let mut found = Vec::with_capacity(channels);
-    for c in 0..channels {
-        let r = channel(reference, c.min(reference.channels() - 1));
-        let (gradient, m) = channel_gradient(&channel(target, c), (w, h), &r, size, opts)?;
+    let cell = w.max(h).div_ceil(CELLS).max(1);
+    let grid = (w.div_ceil(cell), h.div_ceil(cell));
+    let skies: Vec<_> = reference.planes().take(channels).map(|r| cells(r, size, (w, h), cell, grid)).collect();
+    for (plane, c) in target.planes().zip(0..) {
+        let sky = &skies[skies.len().saturating_sub(1).min(c)];
+        let (gradient, m) = channel_gradient(plane, (w, h), sky, (cell, grid), opts)?;
         data.extend(gradient);
         found.push(m);
     }
@@ -420,46 +416,48 @@ pub fn align_reference_to_target(
     }
     let (step_x, step_y) = (tw as f64 / w as f64, th as f64 / h as f64);
     let (rw, rh, rc) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::task_range(rc, |c| channel(reference, c));
-    let mut data = vec![0.0f32; w * h * rc];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let ty = y as f64 * step_y;
-            for x in 0..w {
-                let tx = x as f64 * step_x;
-                // The dialog works with zero based pixels; the solutions of this port are one based.
-                let Some([ra, dec]) = target_wcs.pixel_to_world([tx + 1.0, ty + 1.0]) else {
-                    continue;
-                };
-                let Some([px, py]) = reference_wcs.world_to_pixel(ra, dec) else {
-                    continue;
-                };
-                // Zero based, as the arrays are. The round trip through the tangent plane lands a
-                // hair outside the first row or column for pixels that sit exactly on the edge of the
-                // cutout, so a landing point within a billionth of a pixel is pulled back in.
-                const EPS: f64 = 1e-9;
-                let (mut px, mut py) = (px - 1.0, py - 1.0);
-                if px < 0.0 && px > -EPS {
-                    px = 0.0;
-                }
-                if py < 0.0 && py > -EPS {
-                    py = 0.0;
-                }
-                let (ix, iy) = (px.floor(), py.floor());
-                if !(ix >= 0.0 && ix < (rw as f64 - 1.0) && iy >= 0.0 && iy < (rh as f64 - 1.0)) {
-                    continue;
-                }
-                let (ix, iy) = (ix as usize, iy as usize);
-                let (fx, fy) = (px - ix as f64, py - iy as f64);
-                let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
-                for (c, plane) in planes.iter().enumerate() {
-                    let (v00, v10, v01, v11) =
-                        (plane[iy * rw + ix], plane[iy * rw + ix + 1], plane[(iy + 1) * rw + ix], plane[(iy + 1) * rw + ix + 1]);
-                    data[c * w * h + y * w + x] = v00 * w00 as f32 + v10 * w10 as f32 + v01 * w01 as f32 + v11 * w11 as f32;
-                }
+    let planes: Vec<&[f32]> = reference.planes().collect();
+    // A row of every plane, one after the other: the place in the reference is the same for all.
+    let mut rows = vec![0.0f32; w * h * rc];
+    crate::parx::chunks_mut_enum(&mut rows[..], (w * rc).max(1), |y, row| {
+        let ty = y as f64 * step_y;
+        for x in 0..w {
+            let tx = x as f64 * step_x;
+            // The dialog works with zero based pixels; the solutions of this port are one based.
+            let Some([ra, dec]) = target_wcs.pixel_to_world([tx + 1.0, ty + 1.0]) else {
+                continue;
+            };
+            let Some([px, py]) = reference_wcs.world_to_pixel(ra, dec) else {
+                continue;
+            };
+            // Zero based, as the arrays are. The round trip through the tangent plane lands a
+            // hair outside the first row or column for pixels that sit exactly on the edge of the
+            // cutout, so a landing point within a billionth of a pixel is pulled back in.
+            const EPS: f64 = 1e-9;
+            let (mut px, mut py) = (px - 1.0, py - 1.0);
+            if px < 0.0 && px > -EPS {
+                px = 0.0;
+            }
+            if py < 0.0 && py > -EPS {
+                py = 0.0;
+            }
+            let (ix, iy) = (px.floor(), py.floor());
+            if !(ix >= 0.0 && ix < (rw as f64 - 1.0) && iy >= 0.0 && iy < (rh as f64 - 1.0)) {
+                continue;
+            }
+            let (ix, iy) = (ix as usize, iy as usize);
+            let (fx, fy) = (px - ix as f64, py - iy as f64);
+            let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+            for (c, plane) in planes.iter().enumerate() {
+                let (v00, v10, v01, v11) =
+                    (plane[iy * rw + ix], plane[iy * rw + ix + 1], plane[(iy + 1) * rw + ix], plane[(iy + 1) * rw + ix + 1]);
+                row[c * w + x] = v00 * w00 as f32 + v10 * w10 as f32 + v01 * w01 as f32 + v11 * w11 as f32;
             }
         }
     });
+    let mut data = vec![0.0f32; w * h * rc];
+    crate::parx::chunks_mut_enum(&mut data[..], w.max(1), |i, row| row.copy_from_slice(&rows[(i % h * rc + i / h) * w..][..w]));
+    drop(rows);
     let mut out = Image::from_planar(w, h, rc, data)?;
     out.meta = target.meta.clone();
     Ok(out)
@@ -474,7 +472,7 @@ pub fn align_reference_to_target(
 /// crops nothing, and the preview of a padded cutout passes 2.0.
 pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg: f64, padding: f64) -> Result<Image> {
     let (w, h, c) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::task_range(c, |ch| channel(reference, ch));
+    let planes: Vec<&[f32]> = reference.planes().collect();
     let mut flipped = vec![0.0f32; w * h * c];
     for (ch, plane) in planes.iter().enumerate() {
         crate::parx::chunks_exact_mut_enum(&mut flipped[ch * w * h..(ch + 1) * w * h], w, |y, row| {

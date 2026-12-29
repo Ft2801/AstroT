@@ -663,7 +663,7 @@ pub(super) struct Frame {
 
 /// [`read_frame`] for a frame that is only searched for stars and warped: when the image already
 /// holds the samples in the engine's order, the planes stay empty instead of being a second copy.
-fn read_frame_once(seq: &Sequence, i: usize) -> Result<Frame> {
+pub(super) fn read_frame_once(seq: &Sequence, i: usize) -> Result<Frame> {
     let src = seq.load_plan_image(i)?;
     let floats = src.meta.plan_float || !matches!(src.meta.source_format, Some(SampleFormat::U8 | SampleFormat::U16 | SampleFormat::I16));
     if floats && !src.meta.display_top_down {
@@ -782,19 +782,17 @@ fn scaled_stats(st: SeqStats, norm: f64) -> SeqStats {
     }
 }
 
+/// Whether the star list `cache` was written after the image it belongs to.
+pub(super) fn list_is_newer(cache: &std::path::Path, image: &std::path::Path) -> bool {
+    let time = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    time(cache).zip(time(image)).is_some_and(|(list, image)| list >= image)
+}
+
 /// The cached star list of frame `i` (`findstar_image_worker`): used when it is newer than the
-/// image (30 s margin) and was written with the current parameters.
+/// image and was written with the current parameters.
 fn cached_stars(e: &Engine, seq: &Sequence, i: usize, layer: usize, max_stars: usize, messages: &mut Vec<String>) -> Option<Vec<PsfStar>> {
     let c = star_list_path(e, seq, i)?;
-    let img_path = seq.image_path(i)?;
-    let newer = match (std::fs::metadata(&c).and_then(|m| m.modified()), std::fs::metadata(&img_path).and_then(|m| m.modified())) {
-        (Ok(tc), Ok(ti)) => {
-            let secs = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-            secs(tc) >= secs(ti) - 30
-        }
-        _ => false,
-    };
-    if !newer {
+    if !list_is_newer(&c, &seq.image_path(i)?) {
         return None;
     }
     let stars = super::stars::read_star_list(&c, &e.starfinder, max_stars, layer)?;
@@ -829,7 +827,7 @@ fn detect_and_store(
         held,
     )?;
     messages.extend(det.messages);
-    store_stats(seq, layer, i, seq_units(det.stats, stats_norm, held.is_some()));
+    store_stats(seq, layer, i, det.stats);
     Ok(det.stars)
 }
 
@@ -879,24 +877,17 @@ pub(super) fn frame_stars_pure(
         held,
     )?;
     messages.extend(det.messages);
-    Ok((det.stars, seq_units(det.stats, stats_norm, held.is_some())))
+    Ok((det.stars, det.stats))
 }
 
 /// `seq->stats[layer][i]` when the sequence holds it, with the `normvalue` of
-/// `compute_threshold` (the frame is float, the sequence integer: `1 / 65535`).
+/// `compute_threshold` (the frame is float, the sequence integer: `1 / 65535`). With such a frame
+/// the statistics still to be measured take the units of the sequence too, so that the threshold
+/// is the one read back from its file at the next detection.
 fn seq_cached_stats(seq: &Sequence, layer: usize, i: usize, stats_norm: Option<f64>) -> Option<crate::commands::stars::CachedStats> {
-    let st = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| *s)?;
-    Some(crate::commands::stars::CachedStats { stats: st, norm_value: stats_norm.map_or(1.0, |n| 1.0 / n) })
-}
-
-/// The statistics a detection gives back, in the units the sequence keeps: the cached ones are
-/// already there, fresh ones of a float frame of an integer sequence are scaled.
-fn seq_units(st: Option<SeqStats>, stats_norm: Option<f64>, held: bool) -> Option<SeqStats> {
-    match (st, stats_norm) {
-        (st, _) if held => st,
-        (Some(st), Some(n)) => Some(scaled_stats(st, n)),
-        (st, _) => st,
-    }
+    let held = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| *s);
+    let stats = held.or_else(|| stats_norm.map(|n| SeqStats { norm_value: n, ..SeqStats::default() }))?;
+    Some(crate::commands::stars::CachedStats { stats, norm_value: stats_norm.map_or(1.0, |n| 1.0 / n) })
 }
 
 /// `findstar_image_worker`: the cached star list of frame `i` when it is valid, a fresh
@@ -929,7 +920,6 @@ fn zero_reg() -> RegParam {
 /// ones of the sequence); the computed statistics are returned to be cached as the reference
 /// caches them. 0 when there is none.
 fn psf_noise(
-    e: &Engine,
     seq: &Sequence,
     i: usize,
     img: Option<&Image>,
@@ -945,8 +935,8 @@ fn psf_noise(
         return (st.bgnoise, None);
     }
     let Some(img) = img.filter(|im| layer < im.channels()) else { return (0.0, None) };
-    match crate::commands::statistics::image_statistics(img, layer as i32, None, astrot_stats::imstats::STATS_BASIC, e.max_threads()) {
-        Ok((Some(st), _)) => {
+    match crate::commands::stars::detection_statistics(img, layer) {
+        Ok(Some(st)) => {
             let st = match stats_norm {
                 Some(n) => scaled_stats(st, n),
                 None => st,
@@ -955,11 +945,6 @@ fn psf_noise(
         }
         _ => (0.0, None),
     }
-}
-
-/// Stars of a CFA frame read from the cache: they were found on its interpolated green.
-fn found_from_cfa_cache(img: &Image, from_cache: bool) -> bool {
-    from_cache && crate::commands::stars::is_cfa(img)
 }
 
 /// Structured JSON of the GUI Registration form (`Stacking/Registration...`,
@@ -1252,7 +1237,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         RegParam { roundness: fy / fx, fwhm: fx, weighted_fwhm: fx, background_lvl: b, number_of_stars: fitted as i32, ..zero_reg() };
     if !extref_active {
         // reference_psf_terms: the reference matched with itself
-        let (noise, computed) = psf_noise(e, &seq, reference, Some(&ref_native), layer, None, None);
+        let (noise, computed) = psf_noise(&seq, reference, Some(&ref_native), layer, None, None);
         store_stats(&mut seq, layer, reference, computed);
         let (pf, pm) = astrot_register::psfweight::reference_psf_terms(noise);
         regdata[reference].psf_flux = pf;
@@ -1317,10 +1302,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let norm = if fr.was_ushort && !force16 { Some(if seq.bitpix == 8 { 255.0 } else { 65535.0 }) } else { None };
             let mut stars = {
                 let (found, st) = frame_stars_pure(e, seq, i, &fr.img, layer, o.max_stars, !o.no_starlist, norm, &mut messages)?;
-                // store_noise: stars of a CFA frame taken from the cache were found on its
-                // interpolated green, so only cached statistics serve there
-                let frame = (!found_from_cfa_cache(&fr.img, st.is_none())).then_some(&fr.img);
-                let (noise, computed) = psf_noise(e, seq, i, frame, layer, st, norm);
+                let (noise, computed) = psf_noise(seq, i, Some(&fr.img), layer, st, norm);
                 frame_noise = noise;
                 stats = st.or(computed);
                 astrot_core::live::flush(&mut messages);
@@ -1608,6 +1590,9 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Ok(Outcome { messages, data: out2.data });
     }
 
+    // the input sequence keeps the reference its frames were aligned on, so that the same
+    // registration asked again gives the same frames
+    seq.reference_image = reference as i32;
     if let Some(stars) = live_keep {
         e.live_reg = Some(crate::LiveRegHook { refstars: Some(stars), no_output: live_no_output });
     }
@@ -1643,10 +1628,6 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let _ = std::fs::remove_file(e.cwd.join(format!("{rname}.seq")));
     rseq.write()?;
 
-    // register_thread_func: the input sequence gets its reference and is saved
-    if seq.reference_image == -1 {
-        seq.reference_image = seq.find_refimage() as i32;
-    }
     // regargs->seq->distoparam[layer] (global.c:447, writeseqfile below)
     if let Some(ds) = &disto_setup {
         seq.set_distoparam(layer, Some(ds.param.clone()));
@@ -2017,12 +1998,11 @@ fn register_two_pass(
                 astrot_core::live::flush(&mut log);
                 // findstar_image_read_hook: the frame is read for the noise of the PSF weighting
                 // when the sequence does not hold its statistics
-                let (noise, computed) = match psf_noise(e_shared, seq_shared, i, None, layer, None, None) {
+                let (noise, computed) = match psf_noise(seq_shared, i, None, layer, None, None) {
                     (n, _) if n > 0.0 => (n, None),
                     _ => {
                         let img = seq_shared.load_plan_image(i)?;
-                        let frame = (!found_from_cfa_cache(&img, true)).then_some(&img);
-                        psf_noise(e_shared, seq_shared, i, frame, layer, None, None)
+                        psf_noise(seq_shared, i, Some(&img), layer, None, None)
                     }
                 };
                 return Ok((stars, computed, noise, log));
@@ -2038,7 +2018,7 @@ fn register_two_pass(
             )?;
             log.extend(det.messages);
             astrot_core::live::flush(&mut log);
-            let (noise, computed) = psf_noise(e_shared, seq_shared, i, Some(&img), layer, det.stats, None);
+            let (noise, computed) = psf_noise(seq_shared, i, Some(&img), layer, det.stats, None);
             Ok((det.stars, det.stats.or(computed), noise, log))
         })
     };
@@ -2815,6 +2795,36 @@ mod tests {
         assert!(delta > 0.005, "two-pass distortion changes the matched Hs (delta {delta})");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// The same registration asked twice, the second time with the lists of stars and the measures
+    /// the first one left, writes the same frames.
+    #[test]
+    fn a_registration_asked_again_writes_the_same_frames() {
+        for two_pass in [false, true] {
+            let dir = std::env::temp_dir().join(format!("astrot_regagain_{two_pass}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut e = build_sip_sequence(&dir, 96, 96, true);
+            let mut words = vec!["s".to_string(), "-minpairs=4".to_string()];
+            words.extend(two_pass.then(|| "-2pass".to_string()));
+            let mut run = || {
+                exec_register(&mut e, &parse_register(&words).unwrap()).expect("register");
+                let seq = load_sequence(&e, "s").unwrap();
+                let frames: Vec<Vec<f32>> = (1..=seq.number)
+                    .filter_map(|i| astrot_io::load(&dir.join(format!("r_s_{i:05}.fit"))).ok())
+                    .map(|img| img.data().to_vec())
+                    .collect();
+                (seq.reference_image, seq.regparam, frames)
+            };
+            let first = run();
+            assert!(two_pass || (first.0 == 0 && first.2.len() > 1), "{} {}", first.0, first.2.len());
+            // as text, where the measures a frame has not are equal too
+            let second = run();
+            assert_eq!(format!("{:?}", (first.0, &first.1)), format!("{:?}", (second.0, &second.1)), "two passes {two_pass}");
+            assert!(first.2 == second.2, "two passes {two_pass}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

@@ -665,13 +665,43 @@ fn ccs_idft(p: &Plan, data: &mut [f32]) {
     }
 }
 
-/// `cv::dft(src, dst, DFT_REAL_OUTPUT)`: rows then columns, in the packed layout of the library.
-pub fn dft_real_2d(src: &[f32], w: usize, h: usize, dst: &mut [f32], row: &Plan, col: &Plan) {
-    crate::parx::simd(|| {
-        for y in 0..h {
-            real_dft(row, &src[y * w..(y + 1) * w], &mut dst[y * w..(y + 1) * w]);
+/// The transform of the complex columns of a packed plane, those between the first one and the last
+/// one of an even width, each held by two columns of samples.
+fn complex_columns(data: &mut [f32], w: usize, h: usize, sub: &Sub<'_>) {
+    /// The columns gathered in one walk down the plane.
+    const TOGETHER: usize = 8;
+    let count = w.saturating_sub(1) / 2;
+    if count == 0 || h == 0 {
+        return;
+    }
+    let mut columns = vec![C::default(); count * h];
+    let plane = &*data;
+    crate::parx::chunks_mut_enum_init(
+        &mut columns[..],
+        TOGETHER * h,
+        || vec![C::default(); TOGETHER * h],
+        |i, part, gathered| {
+            let n = part.len() / h;
+            for (y, line) in plane.chunks_exact(w).take(h).enumerate() {
+                for k in 0..n {
+                    let x = 1 + 2 * (i * TOGETHER + k);
+                    gathered[k * h + y] = C { re: line[x], im: line[x + 1] };
+                }
+            }
+            part.chunks_exact_mut(h).zip(gathered.chunks_exact(h)).for_each(|(to, from)| dft(sub, from, to));
+        },
+    );
+    crate::parx::chunks_mut_enum(&mut data[..w * h], w, |y, line| {
+        for (k, pair) in line[1..].as_chunks_mut::<2>().0.iter_mut().take(count).enumerate() {
+            let v = columns[k * h + y];
+            (pair[0], pair[1]) = (v.re, v.im);
         }
     });
+}
+
+/// `cv::dft(src, dst, DFT_REAL_OUTPUT)`: rows then columns, in the packed layout of the library.
+pub fn dft_real_2d(src: &[f32], w: usize, h: usize, dst: &mut [f32], row: &Plan, col: &Plan) {
+    crate::parx::chunks_mut_enum(&mut dst[..w * h], w.max(1), |y, line| real_dft(row, &src[y * w..(y + 1) * w], line));
     let sub = col.complex(false);
     let even = w & 1 == 0;
     let mut b0 = vec![C::default(); h];
@@ -702,18 +732,7 @@ pub fn dft_real_2d(src: &[f32], w: usize, h: usize, dst: &mut [f32], row: &Plan,
     });
     dft(&sub, &b0, &mut d0);
     pack(&d0, 0, dst);
-    let mut x = 1;
-    while x + 1 < w {
-        for y in 0..h {
-            b0[y] = C { re: dst[y * w + x], im: dst[y * w + x + 1] };
-        }
-        dft(&sub, &b0, &mut d0);
-        for y in 0..h {
-            dst[y * w + x] = d0[y].re;
-            dst[y * w + x + 1] = d0[y].im;
-        }
-        x += 2;
-    }
+    complex_columns(dst, w, h, &sub);
 }
 
 /// `cv::idft(data, data)` of a packed spectrum, without scaling: columns then rows.
@@ -752,23 +771,8 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
         }
         row_out[0] = d[y].re;
     });
-    let mut x = 1;
-    while x + 1 < w {
-        for y in 0..h {
-            b[y] = C { re: data[y * w + x], im: data[y * w + x + 1] };
-        }
-        dft(&sub, &b, &mut d);
-        for y in 0..h {
-            data[y * w + x] = d[y].re;
-            data[y * w + x + 1] = d[y].im;
-        }
-        x += 2;
-    }
-    crate::parx::simd(|| {
-        for y in 0..h {
-            ccs_idft(row, &mut data[y * w..(y + 1) * w]);
-        }
-    });
+    complex_columns(data, w, h, &sub);
+    crate::parx::chunks_mut(&mut data[..w * h], w.max(1), |line| ccs_idft(row, line));
 }
 
 /// Runs `f` on the slots of a packed spectrum, in the order of `mulSpectrums` and `divSpectrums`:
@@ -801,6 +805,11 @@ fn for_each_slot(w: usize, h: usize, mut f: impl FnMut(usize, Option<usize>)) {
 
 /// `cv::phaseCorrelate(a, b, window, &response)`: returns `(dx, dy, response)`.
 pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<&[f32]>) -> (f64, f64, f64) {
+    phase_correlate_each(a, &[b], w, h, window)[0]
+}
+
+/// [`phase_correlate`] of `a` with each of `others`: the spectrum of `a` is worked out once.
+pub fn phase_correlate_each(a: &[f32], others: &[&[f32]], w: usize, h: usize, window: Option<&[f32]>) -> Vec<(f64, f64, f64)> {
     let m = optimal_dft_size(h);
     let n = optimal_dft_size(w);
     let pad = |src: &[f32]| -> Vec<f32> {
@@ -812,19 +821,23 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
         });
         out
     };
-    let (mut p1, mut p2) = (pad(a), pad(b));
-    if let Some(window) = window {
-        let pw = pad(window);
-        for ((x, y), z) in p1.iter_mut().zip(p2.iter_mut()).zip(pw.iter()) {
-            *x *= *z;
-            *y *= *z;
-        }
-    }
+    let window = window.map(pad);
     let (row, col) = (Plan::new(n), Plan::new(m));
-    let mut f1 = vec![0f32; m * n];
-    let mut f2 = vec![0f32; m * n];
-    dft_real_2d(&p1, n, m, &mut f1, &row, &col);
-    dft_real_2d(&p2, n, m, &mut f2, &row, &col);
+    let spectrum = |src: &[f32]| -> Vec<f32> {
+        let mut plane = pad(src);
+        if let Some(window) = &window {
+            plane.iter_mut().zip(window).for_each(|(x, z)| *x *= *z);
+        }
+        let mut out = vec![0f32; m * n];
+        dft_real_2d(&plane, n, m, &mut out, &row, &col);
+        out
+    };
+    let f1 = spectrum(a);
+    others.iter().map(|b| peak_of(&f1, &spectrum(b), (n, m), &row, &col)).collect()
+}
+
+/// The peak of the phase correlation of two spectra of `(n, m)` samples.
+fn peak_of(f1: &[f32], f2: &[f32], (n, m): (usize, usize), row: &Plan, col: &Plan) -> (f64, f64, f64) {
     // mulSpectrums(FFT1, FFT2, P, 0, conjB = true)
     let mut c = vec![0f32; m * n];
     for_each_slot(n, m, |o0, o1| match o1 {
@@ -845,7 +858,7 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
             c[o1] = (pi * mag / denom) as f32;
         }
     });
-    idft_ccs_2d(&mut c, n, m, &row, &col);
+    idft_ccs_2d(&mut c, n, m, row, col);
     // fftShift
     let (xm, ym) = (n >> 1, m >> 1);
     let mut shifted = vec![0f32; m * n];
@@ -963,22 +976,26 @@ impl Correlator {
 fn summed_areas_f64(img: &[f32], w: usize, h: usize, need_sum: bool) -> (Vec<f64>, Vec<f64>) {
     let mut sum = if need_sum { vec![0f64; (w + 1) * (h + 1)] } else { Vec::new() };
     let mut sq = vec![0f64; (w + 1) * (h + 1)];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let (mut rs, mut rq) = (0f64, 0f64);
-            for x in 0..w {
-                let v = f64::from(img[y * w + x]);
-                rs += v;
-                rq += v * v;
-                let idx = (y + 1) * (w + 1) + x + 1;
-                let up_idx = y * (w + 1) + x + 1;
-                if need_sum {
-                    sum[idx] = sum[up_idx] + rs;
-                }
-                sq[idx] = sq[up_idx] + rq;
+    // The sums along each row, then down the columns.
+    let areas = |table: &mut [f64], of: &(dyn Fn(f64) -> f64 + Sync)| {
+        crate::parx::chunks_mut_enum(&mut table[w + 1..], w + 1, |y, row| {
+            let mut sum = 0f64;
+            for (slot, v) in row[1..].iter_mut().zip(&img[y * w..][..w]) {
+                sum += of(f64::from(*v));
+                *slot = sum;
             }
-        }
-    });
+        });
+        crate::parx::taps::columns(table, w + 1, |_, rows| {
+            for y in 2..rows.len() {
+                let (above, below) = rows.split_at_mut(y);
+                below[0].iter_mut().zip(&*above[y - 1]).for_each(|(v, up)| *v += up);
+            }
+        });
+    };
+    if need_sum {
+        areas(&mut sum, &|v| v);
+    }
+    areas(&mut sq, &|v| v * v);
     (sum, sq)
 }
 

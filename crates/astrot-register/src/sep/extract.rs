@@ -1006,6 +1006,18 @@ fn clean(list: &ObjList, beta: f64) -> Vec<bool> {
 
 // ------------------------------------------------------------------------------------ extract
 
+/// How many of the next samples of a line are neither over the threshold nor marked by the line above:
+/// outside an object they change nothing.
+fn quiet(line: &[f32], marker: &[u8], thresh: f32) -> usize {
+    const LANES: usize = 32;
+    crate::parx::simd(|| {
+        let busy = |(v, m): (&f32, &u8)| (*v > thresh) | (*m != 0);
+        let blocks = line.as_chunks::<LANES>().0.iter().zip(marker.as_chunks::<LANES>().0);
+        let still = blocks.take_while(|(v, m)| !v.iter().zip(*m).fold(false, |any, at| any | busy(at))).count() * LANES;
+        still + line[still..].iter().zip(&marker[still..]).take_while(|at| !busy(*at)).count()
+    })
+}
+
 /// `sep_extract` on a float image (row-major, `w` by `h`): `thresh` is absolute without noise
 /// and in units of the noise with it, as `sep.extract(data, thresh, err=...)` reads it.
 pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, opt: &ExtractOptions) -> Result<Vec<Source>, ExtractError> {
@@ -1086,7 +1098,11 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
             scan
         };
         let trunflag = if yl == 0 || yl == h - 1 { OBJ_TRUNC } else { 0 };
-        for xl in 0..=w {
+        let mut xl = 0i64;
+        while xl <= w {
+            if cs == Status::NonObject {
+                xl += quiet(&cd[xl as usize..columns], &marker[xl as usize..], thresh) as i64;
+            }
             let cdnew = if xl == w { -FBIG } else { cd[xl as usize] };
             let newmarker = marker[xl as usize];
             marker[xl as usize] = 0;
@@ -1216,6 +1232,7 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
                     co -= 1;
                 }
             }
+            xl += 1;
         }
     }
     separate(&mut pending, (w, h), opt, &mut finalobj, fields)?;

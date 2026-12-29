@@ -27,8 +27,6 @@
 // Itseez Inc. and contributors.
 // -----------------------------------------------------------------------------
 
-use rayon::prelude::*;
-
 /// Dimensions of a channel-planar float image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NlbImageSize {
@@ -170,9 +168,13 @@ pub fn initialize_nlb_parameters(sigma: f32, size: NlbImageSize, use_area1: bool
 /// one row, first pixel gets EPSILON), values below zero become EPSILON. Port note: the
 /// reference `error` counter is sticky once set (every later pixel is "repaired"), the
 /// loop reproduces that literally.
-pub fn sanitize(input: &[f32], size: NlbImageSize) -> Vec<f32> {
+pub fn sanitize(out: &mut [f32], size: NlbImageSize) {
     const EPSILON: f32 = 1.0e-29;
-    let mut out = input.to_vec();
+    // without a sample to repair each one stands by itself
+    if crate::parx::count(out, |v| !v.is_finite()) == 0 {
+        crate::parx::each_mut(out, |v| *v = if *v < 0.0 { EPSILON } else { *v });
+        return;
+    }
     let mut error = false;
     for i in 0..out.len() {
         let x = i % size.width;
@@ -192,7 +194,6 @@ pub fn sanitize(input: &[f32], size: NlbImageSize) -> Vec<f32> {
             out[i] = EPSILON.max(out[i]);
         }
     }
-    out
 }
 
 /// `transformColorSpace` of Utilities.cpp: no-op for mono; RGB<->YUV (orthonormal) and
@@ -202,52 +203,48 @@ pub fn transform_color_space(im: &mut [f32], size: NlbImageSize, forward: bool) 
         return;
     }
     let wh = size.wh();
-    let chnls = size.channels;
-    let mut tmp = vec![0.0f32; wh * chnls];
-    if forward {
-        if chnls == 3 {
-            let (red, green, blue) = (0usize, wh, wh * 2);
-            let a = 1.0f32 / 3.0f32.sqrt();
-            let b = 1.0f32 / 2.0f32.sqrt();
-            let c = 2.0 * a * 2.0f32.sqrt();
-            for k in 0..wh {
-                tmp[k + red] = a * (im[k + red] + im[k + green] + im[k + blue]);
-                tmp[k + green] = b * (im[k + red] - im[k + blue]);
-                tmp[k + blue] = c * (0.25 * im[k + red] - 0.5 * im[k + green] + 0.25 * im[k + blue]);
-            }
-        } else {
-            let (gr, rr, bb, gb) = (0usize, wh, wh * 2, wh * 3);
-            let a = 0.5f32;
-            let b = 1.0f32 / 2.0f32.sqrt();
-            for k in 0..wh {
-                tmp[k + gr] = a * (im[k + gr] + im[k + rr] + im[k + bb] + im[k + gb]);
-                tmp[k + rr] = b * (im[k + rr] - im[k + bb]);
-                tmp[k + bb] = a * (-im[k + gr] + im[k + rr] + im[k + bb] - im[k + gb]);
-                tmp[k + gb] = b * (-im[k + gr] + im[k + gb]);
-            }
-        }
-    } else if chnls == 3 {
-        let (red, green, blue) = (0usize, wh, wh * 2);
+    let (first, rest) = im.split_at_mut(wh);
+    let (second, rest) = rest.split_at_mut(wh);
+    if size.channels == 3 {
         let a = 1.0f32 / 3.0f32.sqrt();
         let b = 1.0f32 / 2.0f32.sqrt();
-        let c = a / b;
-        for k in 0..wh {
-            tmp[k + red] = a * im[k + red] + b * im[k + green] + c * 0.5 * im[k + blue];
-            tmp[k + green] = a * im[k + red] - c * im[k + blue];
-            tmp[k + blue] = a * im[k + red] - b * im[k + green] + c * 0.5 * im[k + blue];
+        if forward {
+            let c = 2.0 * a * 2.0f32.sqrt();
+            crate::parx::each_mut_enum3(first, second, rest, |_, x, y, z| {
+                let (red, green, blue) = (*x, *y, *z);
+                *x = a * (red + green + blue);
+                *y = b * (red - blue);
+                *z = c * (0.25 * red - 0.5 * green + 0.25 * blue);
+            });
+        } else {
+            let c = a / b;
+            crate::parx::each_mut_enum3(first, second, rest, |_, x, y, z| {
+                let (l, u, v) = (*x, *y, *z);
+                *x = a * l + b * u + c * 0.5 * v;
+                *y = a * l - c * v;
+                *z = a * l - b * u + c * 0.5 * v;
+            });
         }
-    } else {
-        let (gr, rr, bb, gb) = (0usize, wh, wh * 2, wh * 3);
-        let a = 0.5f32;
-        let b = 1.0f32 / 2.0f32.sqrt();
-        for k in 0..wh {
-            tmp[k + gr] = a * im[k + gr] - a * im[k + bb] - b * im[k + gb];
-            tmp[k + rr] = a * im[k + gr] + b * im[k + rr] + a * im[k + bb];
-            tmp[k + bb] = a * im[k + gr] - b * im[k + rr] + a * im[k + bb];
-            tmp[k + gb] = a * im[k + gr] - a * im[k + bb] + b * im[k + gb];
+        return;
+    }
+    let (third, fourth) = rest.split_at_mut(wh);
+    let a = 0.5f32;
+    let b = 1.0f32 / 2.0f32.sqrt();
+    let planes = first.iter_mut().zip(second).zip(third).zip(fourth);
+    for (((gr, rr), bb), gb) in planes {
+        let (p, q, r, s) = (*gr, *rr, *bb, *gb);
+        if forward {
+            *gr = a * (p + q + r + s);
+            *rr = b * (q - r);
+            *bb = a * (-p + q + r - s);
+            *gb = b * (-p + s);
+        } else {
+            *gr = a * p - a * r - b * s;
+            *rr = a * p + b * q + a * r;
+            *bb = a * p - b * q + a * r;
+            *gb = a * p - a * r + b * s;
         }
     }
-    im.copy_from_slice(&tmp);
 }
 
 /// `determineFactor` of Utilities.cpp: n = a*b with a,b as close as possible, a >= b.
@@ -268,38 +265,6 @@ fn determine_factor(n: usize) -> (usize, usize) {
     (a, b2)
 }
 
-/// `addBoundary` of LibImages.cpp: mirror on the right and on the bottom only (the
-/// target starts at the origin, so the top-left pixels keep their own values).
-fn add_boundary(src: &[f32], src_size: NlbImageSize, dst_size: NlbImageSize) -> Vec<f32> {
-    let (width, height, chnls) = (src_size.width, src_size.height, src_size.channels);
-    let (w, h) = (dst_size.width, dst_size.height);
-    let mut out = vec![0.0f32; chnls * h * w];
-    for c in 0..chnls {
-        let dc1 = c * width * height;
-        let dc2 = c * w * h;
-        crate::parx::simd(|| {
-            for i in 0..height {
-                for j in 0..width {
-                    out[dc2 + i * w + j] = src[dc1 + i * width + j];
-                }
-            }
-        });
-        crate::parx::simd(|| {
-            for i in 0..height {
-                for j in width..w {
-                    out[dc2 + i * w + j] = out[dc2 + i * w + mirrored(j, width)];
-                }
-            }
-        });
-        for i in height..h {
-            for j in 0..w {
-                out[dc2 + i * w + j] = out[dc2 + mirrored(i, height) * w + j];
-            }
-        }
-    }
-    out
-}
-
 /// Position `i` past the end of a side of `n` samples, mirrored back into it; a border wider than
 /// the side is mirrored as many times as it takes.
 fn mirrored(i: usize, n: usize) -> usize {
@@ -307,302 +272,403 @@ fn mirrored(i: usize, n: usize) -> usize {
     if k < n { k } else { 2 * n - k - 1 }
 }
 
-/// `removeBoundary` of LibImages.cpp.
-fn remove_boundary(src: &[f32], dst_size: NlbImageSize, src_size: NlbImageSize) -> Vec<f32> {
-    let (width, height, chnls) = (dst_size.width, dst_size.height, dst_size.channels);
-    let (w, h) = (src_size.width, src_size.height);
-    let mut out = vec![0.0f32; chnls * height * width];
-    let mut k = 0;
-    for c in 0..chnls {
-        let dc = c * w * h;
-        crate::parx::simd(|| {
-            for i in 0..height {
-                for j in 0..width {
-                    out[k] = src[dc + i * w + j];
-                    k += 1;
+/// The place of every sample of the parts of a side of `n` samples: the side is filled up to a whole
+/// number of parts (mirrored past its end, `addBoundary` of LibImages.cpp), a mirrored border of
+/// `boundary` samples goes around it (`symetrizeImage`) and every part takes its own with the border
+/// (`subDivide`). A sample past a border wider than the side has no place: it is zero.
+fn parts_of(n: usize, parts: usize, boundary: usize) -> (Vec<Vec<Option<usize>>>, usize) {
+    let long = (n as f32 / parts as f32).ceil() as usize;
+    let whole = long * parts + 2 * boundary;
+    let mut place = vec![None; whole];
+    for i in 0..long * parts {
+        place[boundary + i] = Some(if i < n { i } else { mirrored(i, n) });
+    }
+    for i in 0..boundary {
+        place[i] = place[2 * boundary - i - 1];
+        place[whole - i - 1] = place[whole - 2 * boundary + i];
+    }
+    ((0..parts).map(|p| place[p * long..][..long + 2 * boundary].to_vec()).collect(), long)
+}
+
+/// The parts an image is worked out in, `nb` of them, each with the samples around it.
+struct Parts {
+    rows: Vec<Vec<Option<usize>>>,
+    columns: Vec<Vec<Option<usize>>>,
+    /// The size of a part without the samples around it.
+    long: (usize, usize),
+    boundary: usize,
+    image: NlbImageSize,
+}
+
+impl Parts {
+    fn new(image: NlbImageSize, boundary: usize, nb: usize) -> Self {
+        let (across, down) = determine_factor(nb);
+        let (columns, wide) = parts_of(image.width, across, boundary);
+        let (rows, high) = parts_of(image.height, down, boundary);
+        Self { rows, columns, long: (wide, high), boundary, image }
+    }
+
+    /// The size of a part with the samples around it.
+    fn size(&self) -> NlbImageSize {
+        let (wide, high) = self.long;
+        NlbImageSize { width: wide + 2 * self.boundary, height: high + 2 * self.boundary, channels: self.image.channels }
+    }
+
+    /// The part `n` of `im`.
+    fn cut(&self, im: &[f32], n: usize) -> Vec<f32> {
+        let (rows, columns) = (&self.rows[n / self.columns.len()], &self.columns[n % self.columns.len()]);
+        let mut out = Vec::with_capacity(self.size().whc());
+        for plane in im.chunks_exact(self.image.wh()) {
+            for y in rows {
+                match y.map(|y| &plane[y * self.image.width..][..self.image.width]) {
+                    Some(row) => out.extend(columns.iter().map(|x| x.map_or(0.0, |x| row[x]))),
+                    None => out.resize(out.len() + columns.len(), 0.0),
                 }
+            }
+        }
+        out
+    }
+
+    /// Runs `work` over every part, as many at once as there are cores, and puts their middles back
+    /// together (`subBuild`).
+    fn run(&self, work: impl Fn(usize) -> Vec<f32> + Sync + Send) -> Vec<f32> {
+        let (size, (wide, high), b) = (self.size(), self.long, self.boundary);
+        let done = crate::parx::task_range(self.rows.len() * self.columns.len(), |n| {
+            let part = work(n);
+            let mut middle = Vec::with_capacity(wide * high * size.channels);
+            for plane in part.chunks_exact(size.wh()) {
+                for row in plane.chunks_exact(size.width).skip(b).take(high) {
+                    middle.extend_from_slice(&row[b..b + wide]);
+                }
+            }
+            middle
+        });
+        let NlbImageSize { width, height, .. } = self.image;
+        let mut out = vec![0.0f32; self.image.whc()];
+        crate::parx::chunks_mut_enum(&mut out, width, |r, row| {
+            let (c, y) = (r / height, r % height);
+            for (q, row) in row.chunks_mut(wide).enumerate() {
+                let part = &done[y / high * self.columns.len() + q];
+                row.copy_from_slice(&part[(c * high + y % high) * wide..][..row.len()]);
             }
         });
+        out
     }
-    out
-}
-
-/// `symetrizeImage(..., forward=true)` of LibImages.cpp: add a mirrored border of size
-/// `border` on all four sides, in the exact loop order of the reference.
-fn symetrize_forward(src: &[f32], size: NlbImageSize, border: usize) -> (Vec<f32>, NlbImageSize) {
-    let w1 = size.width;
-    let h1 = size.height;
-    let w2 = w1 + 2 * border;
-    let h2 = h1 + 2 * border;
-    let chnls = size.channels;
-    let mut out = vec![0.0f32; chnls * w2 * h2];
-    for c in 0..chnls {
-        // Center
-        let mut dc1 = c * w1 * h1;
-        let base_dc2 = c * w2 * h2 + border * (w2 + 1);
-        for i in 0..h1 {
-            for j in 0..w1 {
-                out[base_dc2 + i * w2 + j] = src[dc1];
-                dc1 += 1;
-            }
-        }
-        // Top and bottom
-        let row0 = c * w2 * h2 + border;
-        for dc2 in row0..(row0 + w1) {
-            for i in 0..border {
-                out[dc2 + i * w2] = out[dc2 + (2 * border - i - 1) * w2];
-                out[dc2 + (h2 - i - 1) * w2] = out[dc2 + (h2 - 2 * border + i) * w2];
-            }
-        }
-        // Right and left
-        let dc2 = c * w2 * h2;
-        for i in 0..h2 {
-            let di = dc2 + i * w2;
-            for j in 0..border {
-                out[di + j] = out[di + 2 * border - j - 1];
-                out[di + w2 - j - 1] = out[di + w2 - 2 * border + j];
-            }
-        }
-    }
-    (out, NlbImageSize { width: w2, height: h2, channels: chnls })
-}
-
-/// `subDivide` of LibImages.cpp: split into `nb` sub-images (a power of two is expected
-/// by the reference but not required), each expanded by `boundary` on every side.
-fn sub_divide(im: &[f32], size: NlbImageSize, boundary: usize, nb: usize) -> (Vec<Vec<f32>>, NlbImageSize) {
-    let (n_w, n_h) = determine_factor(nb);
-    let w_tmp = (size.width as f32 / n_w as f32).ceil() as usize;
-    let h_tmp = (size.height as f32 / n_h as f32).ceil() as usize;
-    let tmp_size = NlbImageSize { width: n_w * w_tmp, height: n_h * h_tmp, channels: size.channels };
-    let im_tmp = add_boundary(im, size, tmp_size);
-    let (im_sym, sym_size) = symetrize_forward(&im_tmp, tmp_size, boundary);
-    let sub_size = NlbImageSize { width: w_tmp + 2 * boundary, height: h_tmp + 2 * boundary, channels: size.channels };
-    let mut subs = Vec::with_capacity(nb);
-    let mut n = 0;
-    for p in 0..n_h {
-        for q in 0..n_w {
-            n += 1;
-            let _ = n;
-            let mut sub = vec![0.0f32; sub_size.whc()];
-            let mut k = 0;
-            for c in 0..size.channels {
-                let dc = c * sym_size.wh() + p * h_tmp * sym_size.width + w_tmp * q;
-                for i in 0..sub_size.height {
-                    for j in 0..sub_size.width {
-                        sub[k] = im_sym[dc + i * sym_size.width + j];
-                        k += 1;
-                    }
-                }
-            }
-            subs.push(sub);
-        }
-    }
-    (subs, sub_size)
-}
-
-/// `subBuild` of LibImages.cpp.
-fn sub_build(subs: &[Vec<f32>], out_size: NlbImageSize, sub_size: NlbImageSize, boundary: usize) -> Vec<f32> {
-    let (n_w, n_h) = determine_factor(subs.len());
-    let h_tmp = sub_size.height - 2 * boundary;
-    let w_tmp = sub_size.width - 2 * boundary;
-    let tmp_size = NlbImageSize { width: w_tmp * n_w, height: h_tmp * n_h, channels: out_size.channels };
-    let mut im_tmp = vec![0.0f32; tmp_size.whc()];
-    let mut n = 0;
-    for p in 0..n_h {
-        for q in 0..n_w {
-            for c in 0..out_size.channels {
-                let dc = c * tmp_size.wh() + p * h_tmp * tmp_size.width + q * w_tmp;
-                let dc_s = c * sub_size.wh() + boundary * sub_size.width + boundary;
-                for i in 0..h_tmp {
-                    for j in 0..w_tmp {
-                        im_tmp[dc + i * tmp_size.width + j] = subs[n][dc_s + i * sub_size.width + j];
-                    }
-                }
-            }
-            n += 1;
-        }
-    }
-    remove_boundary(&im_tmp, out_size, tmp_size)
 }
 
 // ----------------------------------------------------------------------------
 // LibMatrix.cpp
+//
+// The matrices are kept by rows of a whole number of blocks of LANES samples: every sum runs in the
+// order of the reference, several of them side by side.
 // ----------------------------------------------------------------------------
 
-/// `transposeMatrix`: in-place transpose of a row-major square matrix.
-pub fn transpose_matrix(mat: &mut [f32], n: usize) {
-    for i in 0..n.saturating_sub(1) {
-        let p0 = i * (n + 1) + 1;
-        let q0 = i * (n + 1) + n;
-        let (mut p, mut q) = (p0, q0);
-        for _ in 0..(n - 1 - i) {
-            mat.swap(p, q);
-            p += 1;
-            q += n;
-        }
-    }
+/// The sums worked out side by side.
+const LANES: usize = 32;
+
+/// The samples a row of `n` takes.
+const fn stride_of(n: usize) -> usize {
+    n.next_multiple_of(LANES)
 }
 
-/// `inverseMatrix`: Cholesky-based inversion of a symmetric positive definite matrix,
-/// in place, in the exact operation order of the ccmath-derived reference.
-/// Returns `false` when a non-positive pivot is found (`EXIT_FAILURE`).
-pub fn inverse_matrix(mat: &mut [f32], n: usize) -> bool {
+/// The block of samples of `s` from `at` on.
+#[inline(always)]
+fn lanes(s: &[f32], at: usize) -> &[f32] {
+    &s[at..at + LANES]
+}
+
+/// `inverseMatrix`: the inverse of a symmetric positive definite matrix `n` x `n` in place, through
+/// its Cholesky factors, in the operation order of the ccmath-derived reference. Only the part above
+/// the diagonal is read. Returns `false` when a pivot is not positive (`EXIT_FAILURE`).
+#[inline(always)]
+fn inverse_matrix(mat: &mut [f32], n: usize, scratch: &mut Vec<f32>) -> bool {
+    let stride = stride_of(n);
+    scratch.clear();
+    scratch.resize((n + 2) * stride, 0.0);
+    let (turned, rest) = scratch.split_at_mut(n * stride);
+    let (sum, inverse) = rest.split_at_mut(stride);
+    // the factor, its transpose in the rows
     for j in 0..n {
-        let p = j * n + j;
-        let mut acc = mat[p];
-        for &m in &mat[(j * n)..p] {
-            acc -= m * m;
+        let (above, own) = mat.split_at_mut(j * stride);
+        let own = &mut own[..stride];
+        let mut pivot = own[j];
+        for r in 0..j {
+            pivot -= above[r * stride + j] * above[r * stride + j];
         }
-        mat[p] = acc;
-        if mat[p] <= 0.0 {
+        if pivot <= 0.0 {
             return false;
         }
-        mat[p] = mat[p].sqrt();
-        for k in (j + 1)..n {
-            let q = p + (k - j) * n;
-            let mut z = 0.0f32;
-            let mut r = j * n;
-            let mut s = k * n;
-            while r < p {
-                z += mat[r] * mat[s];
-                r += 1;
-                s += 1;
+        let pivot = pivot.sqrt();
+        inverse[j] = 1.0 / pivot;
+        let from = (j + 1) / LANES * LANES;
+        for at in (from..stride).step_by(LANES) {
+            let mut z = [0.0f32; LANES];
+            for r in 0..j {
+                let k = above[r * stride + j];
+                z.iter_mut().zip(lanes(above, r * stride + at)).for_each(|(z, v)| *z += k * v);
             }
-            mat[q] -= z;
-            mat[q] /= mat[p];
+            for (v, z) in own[at..at + LANES].iter_mut().zip(&z) {
+                *v = (*v - z) / pivot;
+            }
+        }
+        own[j] = pivot;
+    }
+    // the inverse of the factor, a row at a time
+    for i in 0..n {
+        sum.fill(0.0);
+        for m in i..n {
+            let v = if m == i { inverse[i] } else { sum[m] * inverse[m] };
+            let row = &mat[m * stride..(m + 1) * stride];
+            let from = (m + 1) / LANES * LANES;
+            for (s, u) in sum[from..].iter_mut().zip(&row[from..]) {
+                *s -= v * u;
+            }
+            turned[m * stride + i] = v;
+        }
+        for m in i..n {
+            mat[i * stride + m] = turned[m * stride + i];
         }
     }
-    transpose_matrix(mat, n);
-    for j in 0..n {
-        let p = j * n + j;
-        mat[p] = 1.0 / mat[p];
-        let mut q = j;
-        let mut t = 0usize;
-        while q < p {
-            let mut z = 0.0f32;
-            let mut s = q;
-            let mut r = t;
-            while s < p {
-                z -= mat[s] * mat[r];
-                s += n;
-                r += 1;
+    // the product of the inverse of the factor and its transpose
+    for i in 0..n {
+        sum.fill(0.0);
+        for k in i..n {
+            let v = mat[i * stride + k];
+            let to = (k + 1).next_multiple_of(LANES);
+            for (s, t) in sum[..to].iter_mut().zip(&turned[k * stride..]) {
+                *s += v * t;
             }
-            mat[q] = z * mat[p];
-            t += n + 1;
-            q += n;
         }
+        mat[i * stride + i..i * stride + n].copy_from_slice(&sum[i..n]);
     }
-    for j in 0..n {
-        let p = j * n + j;
-        let mut q = j;
-        let mut t = p - j;
-        while q <= p {
-            let mut z = 0.0f32;
-            let mut k = j;
-            let mut r = p;
-            let mut s = q;
-            while k < n {
-                z += mat[r] * mat[s];
-                k += 1;
-                r += 1;
-                s += 1;
-            }
-            mat[t] = z;
-            mat[q] = z;
-            q += n;
-            t += 1;
+    for i in 0..n {
+        for j in 0..i {
+            mat[i * stride + j] = mat[j * stride + i];
         }
     }
     true
 }
 
-/// `covarianceMatrix` of LibMatrix.cpp.
-#[inline]
-fn covariance_matrix(patches: &[f32], cov: &mut [f32], nb: usize, patch_n: usize) {
-    let coef = 1.0f32 / nb as f32;
-    for i in 0..patch_n {
-        let row_i = &patches[i * nb..(i + 1) * nb];
-        for j in 0..=i {
-            let row_j = &patches[j * nb..(j + 1) * nb];
-            let mut val = 0.0f32;
-            for k in 0..nb {
-                val += row_i[k] * row_j[k];
+/// `covarianceMatrix` of LibMatrix.cpp for the patches of `group`, one a row: the part above the
+/// diagonal.
+#[inline(always)]
+fn covariance_matrix(group: &[f32], cov: &mut [f32], n: usize) {
+    let stride = stride_of(n);
+    let coef = 1.0f32 / (group.len() / stride) as f32;
+    for i in 0..n {
+        for at in (i / LANES * LANES..stride).step_by(LANES) {
+            let mut sum = [0.0f32; LANES];
+            for patch in group.chunks_exact(stride) {
+                let v = patch[i];
+                sum.iter_mut().zip(lanes(patch, at)).for_each(|(s, p)| *s += v * p);
             }
-            let c = val * coef;
-            cov[i * patch_n + j] = c;
-            cov[i + j * patch_n] = c;
+            for (c, s) in cov[i * stride + at..][..LANES].iter_mut().zip(&sum) {
+                *c = s * coef;
+            }
         }
     }
 }
 
-/// `productMatrix` of LibMatrix.cpp: out = A * B with column-wise inner structure.
-#[inline]
-fn product_matrix(out: &mut [f32], a: &[f32], b: &[f32], q0: &mut [f32], n: usize, m: usize, l: usize) {
-    for i in 0..l {
-        for k in 0..m {
-            q0[k] = b[i + k * l];
-        }
-        for j in 0..n {
-            let a_row = &a[j * m..(j + 1) * m];
-            let mut z = 0.0f32;
-            for k in 0..m {
-                z += a_row[k] * q0[k];
+/// `centerData`: the mean of the patches, taken away from each of them.
+#[inline(always)]
+fn center_data(group: &mut [f32], mean: &mut [f32]) {
+    let stride = mean.len();
+    let inv = 1.0f32 / (group.len() / stride) as f32;
+    mean.fill(0.0);
+    for patch in group.chunks_exact(stride) {
+        mean.iter_mut().zip(patch).for_each(|(m, v)| *m += v);
+    }
+    mean.iter_mut().for_each(|m| *m *= inv);
+    for patch in group.chunks_exact_mut(stride) {
+        patch.iter_mut().zip(&*mean).for_each(|(v, m)| *v -= m);
+    }
+}
+
+/// The estimate of the patches of `noisy` (their mean taken away): each one less `diag` times its
+/// product with the symmetric matrix `inverse` (`productMatrix`), and the mean put back.
+#[inline(always)]
+fn estimate(noisy: &mut [f32], inverse: &[f32], mean: &[f32], n: usize, diag: f32) {
+    let stride = stride_of(n);
+    let mut product = [0.0f32; 256];
+    for patch in noisy.chunks_exact_mut(stride) {
+        for at in (0..stride).step_by(LANES) {
+            let mut sum = [0.0f32; LANES];
+            for (k, v) in patch[..n].iter().enumerate() {
+                sum.iter_mut().zip(lanes(inverse, k * stride + at)).for_each(|(s, m)| *s += m * v);
             }
-            out[j * l + i] = z;
+            product[at..at + LANES].copy_from_slice(&sum);
+        }
+        for ((v, p), m) in patch.iter_mut().zip(&product).zip(mean) {
+            *v = (*v - diag * p) + m;
         }
     }
 }
 
 // ----------------------------------------------------------------------------
-// Utilities.cpp helpers
+// NlBayes.cpp processing
+//
+// The patches of a group lie one a row, its samples channel after channel, each row of a whole number
+// of blocks of LANES samples.
 // ----------------------------------------------------------------------------
 
-/// `centerData`: subtract per-column means of a (rows x cols) patch-set matrix.
-#[inline]
-fn center_data(group: &mut [f32], baricenter: &mut [f32], rows: usize, cols: usize) {
-    let inv = 1.0f32 / rows as f32;
-    for j in 0..cols {
-        let col = &mut group[j * rows..(j + 1) * rows];
-        let mut sum = 0.0f32;
-        for &v in col.iter() {
-            sum += v;
+/// What the groups of a part are worked out in.
+struct Groups {
+    mean: Vec<f32>,
+    matrix: Vec<f32>,
+    scratch: Vec<f32>,
+    flat: Vec<f32>,
+}
+
+impl Groups {
+    /// For patches of `n` samples.
+    fn new(n: usize) -> Self {
+        let stride = stride_of(n);
+        Self { mean: vec![0.0; stride], matrix: vec![0.0; n * stride], scratch: Vec::new(), flat: Vec::new() }
+    }
+
+    /// `computeBayesEstimateStep1` for one channel: the covariance of the centred patches, inverted,
+    /// takes their noise away.
+    #[inline(always)]
+    fn first_estimate(&mut self, group: &mut [f32], n: usize, diag: f32) {
+        let stride = stride_of(n);
+        center_data(group, &mut self.mean);
+        covariance_matrix(group, &mut self.matrix, n);
+        // A channel that holds next to nothing beside the noise is flat: a mono frame with a tint
+        // has such a colour channel, whose rounding the inverse would blow up. It stays as it is.
+        let trace: f32 = (0..n).map(|k| self.matrix[k * stride + k]).sum();
+        if trace > diag * n as f32 * 1.0e-6 && inverse_matrix(&mut self.matrix, n, &mut self.scratch) {
+            estimate(group, &self.matrix, &self.mean, n, diag);
+        } else {
+            put_back(group, &self.mean);
         }
-        let mean = sum * inv;
-        baricenter[j] = mean;
-        for v in col.iter_mut() {
-            *v -= mean;
+    }
+
+    /// `computeBayesEstimateStep2`: the covariance of the first estimate takes the noise away from the
+    /// patches. The result lands in `basic`.
+    #[inline(always)]
+    fn second_estimate(&mut self, noisy: &mut [f32], basic: &mut [f32], n: usize, diag: f32) {
+        let stride = stride_of(n);
+        center_data(basic, &mut self.mean);
+        center_data(noisy, &mut self.mean);
+        covariance_matrix(basic, &mut self.matrix, n);
+        for k in 0..n {
+            self.matrix[k * stride + k] += diag;
         }
+        if inverse_matrix(&mut self.matrix, n, &mut self.scratch) {
+            estimate(noisy, &self.matrix, &self.mean, n, diag);
+            basic.copy_from_slice(noisy);
+        } else {
+            put_back(basic, &self.mean);
+        }
+    }
+
+    /// The samples of `group` as the reference lays them out: one sample of every patch, then the next.
+    #[inline(always)]
+    fn flatten(&mut self, group: &[f32], n: usize) {
+        self.flat.clear();
+        for k in 0..n {
+            self.flat.extend(group.chunks_exact(stride_of(n)).map(|patch| patch[k]));
+        }
+    }
+
+    /// `computeHomogeneousAreaStep2`: a group that holds nothing but noise becomes flat. The mean and the
+    /// deviation of a channel run over the samples as the reference counts them, `n` for a patch, in
+    /// its own layout.
+    #[inline(always)]
+    fn even_out(&mut self, noisy: &[f32], basic: &mut [f32], sp2: usize, chnls: usize, threshold: f32) -> bool {
+        let n = sp2 * chnls;
+        self.flatten(noisy, n);
+        let even = compute_std_deviation(&self.flat, sp2, self.flat.len() / n, chnls) < threshold;
+        if !even {
+            return false;
+        }
+        self.flatten(basic, n);
+        let count = self.flat.len() / n;
+        for c in 0..chnls {
+            let mut mean = 0.0f32;
+            for patch in self.flat.chunks_exact(n) {
+                for v in &patch[c * sp2..][..sp2] {
+                    mean += v;
+                }
+            }
+            mean /= (sp2 * count) as f32;
+            for patch in self.flat.chunks_exact_mut(n) {
+                patch[c * sp2..][..sp2].fill(mean);
+            }
+        }
+        for (p, patch) in basic.chunks_exact_mut(stride_of(n)).enumerate() {
+            for (k, v) in patch[..n].iter_mut().enumerate() {
+                *v = self.flat[k * count + p];
+            }
+        }
+        true
+    }
+}
+
+/// The mean of the patches added to each of them.
+#[inline(always)]
+fn put_back(group: &mut [f32], mean: &[f32]) {
+    for patch in group.chunks_exact_mut(mean.len()) {
+        patch.iter_mut().zip(mean).for_each(|(v, m)| *v += m);
     }
 }
 
 /// `computeStdDeviation`: Bessel-corrected variance per channel, averaged over channels
 /// (the reference returns this "sigma" without the root, exactly as in Utilities.cpp).
+#[inline(always)]
 fn compute_std_deviation(set: &[f32], sp: usize, n_simp: usize, n_channels: usize) -> f32 {
-    let mut sigma = 0.0f32;
-    for c in 0..n_channels {
-        let mut mean = 0.0f32;
-        let mut std_ = 0.0f32;
-        for n in 0..n_simp {
-            for k in 0..sp {
-                let value = set[k + c * sp + n * sp * n_channels];
-                mean += value;
-                std_ += value * value;
+    // the channels side by side: each sum waits for its own last term, not for those of the others
+    let (mut mean, mut square) = ([0.0f32; 4], [0.0f32; 4]);
+    for patch in set.chunks_exact(sp * n_channels).take(n_simp) {
+        for k in 0..sp {
+            for (c, (mean, square)) in mean.iter_mut().zip(&mut square).enumerate().take(n_channels) {
+                let value = patch[k + c * sp];
+                *mean += value;
+                *square += value * value;
             }
         }
-        sigma += (std_ - mean * mean / (sp * n_simp) as f32) / (sp * n_simp - 1) as f32;
+    }
+    let mut sigma = 0.0f32;
+    for (mean, square) in mean.iter().zip(&square).take(n_channels) {
+        sigma += variance(*mean, *square, sp * n_simp);
     }
     sigma / n_channels as f32
 }
 
-// ----------------------------------------------------------------------------
-// NlBayes.cpp processing
-// ----------------------------------------------------------------------------
+/// The variance of `n` samples, from their sum and that of their squares.
+#[inline(always)]
+fn variance(sum: f32, squares: f32, n: usize) -> f32 {
+    (squares - sum * sum / n as f32) / (n - 1) as f32
+}
 
-struct MatBuffers {
-    group3d_transpose: Vec<f32>,
-    baricenter: Vec<f32>,
-    cov_mat: Vec<f32>,
-    q0: Vec<f32>,
+/// `computeHomogeneousAreaStep1`: the group of every channel becomes flat when they hold nothing but
+/// noise.
+#[inline(always)]
+fn even_out_first(groups: &mut [Vec<f32>], n: usize, threshold: f32) -> bool {
+    let stride = stride_of(n);
+    let count = groups.first().map_or(0, |g| g.len() / stride);
+    let (mut sum, mut squares) = ([0.0f32; 4], [0.0f32; 4]);
+    for k in 0..n {
+        for p in 0..count {
+            for (g, (sum, squares)) in groups.iter().zip(sum.iter_mut().zip(&mut squares)) {
+                let v = g[p * stride + k];
+                *sum += v;
+                *squares += v * v;
+            }
+        }
+    }
+    let samples = n * count;
+    let mut deviation = 0.0f32;
+    for (sum, squares) in sum.iter().zip(&squares).take(groups.len()) {
+        deviation += variance(*sum, *squares, samples);
+    }
+    let even = deviation < threshold;
+    if even {
+        for (g, sum) in groups.iter_mut().zip(&sum) {
+            g.fill(sum / samples as f32);
+        }
+    }
+    even
 }
 
 // ---------------------------------------------------------------------------
@@ -695,475 +761,180 @@ fn glibc_partial_sort(distance: &mut [(f32, usize)], n: usize) {
     sort_heap(&mut distance[..middle], middle);
 }
 
-/// `estimateSimilarPatchesStep1`: distances measured on the first channel only (the Y
-/// channel after the colour transform), partial sort of the n_similar_patches best.
-#[inline]
-fn estimate_similar_patches_step1(
-    im: &[f32],
-    group3d: &mut [Vec<f32>],
-    index: &mut [usize],
-    distance: &mut Vec<(f32, usize)>,
-    ij: usize,
-    size: NlbImageSize,
-    params: &NlbParams,
-) {
-    let (sw, sp) = (params.size_search_window, params.size_patch);
-    let width = size.width;
-    let chnls = size.channels;
-    let wh = width * size.height;
-    let ind = ij - (sw - 1) * (width + 1) / 2;
-    let n_sim_p = params.n_similar_patches;
-    distance.clear();
-    for i in 0..sw {
-        for j in 0..sw {
-            let k = i * width + j + ind;
-            let mut diff = 0.0f32;
-            for p in 0..sp {
-                for q in 0..sp {
-                    let tv = im[ij + p * width + q] - im[k + p * width + q];
-                    diff += tv * tv;
-                }
-            }
-            distance.push((diff, k));
-        }
-    }
-    glibc_partial_sort(distance, n_sim_p);
-    for n in 0..n_sim_p {
-        index[n] = distance[n].1;
-    }
-    for (c, g) in group3d.iter_mut().enumerate().take(chnls) {
-        let mut k = 0usize;
-        for p in 0..sp {
-            for q in 0..sp {
-                for item in index.iter().take(n_sim_p) {
-                    g[k] = im[*item + p * width + q + c * wh];
-                    k += 1;
-                }
-            }
-        }
-    }
-}
-
-/// `estimateSimilarPatchesStep2`: distances on ALL channels of the basic image; the
-/// threshold is max(tau, distance of the nSP-th best) and only nearer patches kept.
-/// Returns the number of kept patches.
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn estimate_similar_patches_step2(
-    noisy: &[f32],
-    basic: &[f32],
-    group_noisy: &mut [f32],
-    group_basic: &mut [f32],
-    index: &mut [usize],
-    distance: &mut Vec<(f32, usize)>,
-    ij: usize,
-    size: NlbImageSize,
-    params: &NlbParams,
-) -> usize {
-    let width = size.width;
-    let chnls = size.channels;
-    let wh = size.wh();
-    let sp = params.size_patch;
-    let sw = params.size_search_window;
-    let ind = ij - (sw - 1) * (width + 1) / 2;
-    distance.clear();
-    for i in 0..sw {
-        for j in 0..sw {
-            let k = i * width + j + ind;
-            let mut diff = 0.0f32;
-            for c in 0..chnls {
-                let dc = c * wh;
-                for p in 0..sp {
-                    for q in 0..sp {
-                        let tv = basic[dc + ij + p * width + q] - basic[dc + k + p * width + q];
-                        diff += tv * tv;
+/// The patches of the search window around the one at `at` with their distances from it, over the
+/// channels of `im` (`planes` samples each), the nearest ones first (`estimateSimilarPatches`).
+#[inline(always)]
+fn nearest<const SP: usize>(im: &[f32], plane: usize, width: usize, at: usize, params: &NlbParams, found: &mut Vec<(f32, usize)>) {
+    const WIDE: usize = 8;
+    let side = params.size_search_window;
+    let corner = at - (side - 1) * (width + 1) / 2;
+    found.clear();
+    for i in 0..side {
+        let row = corner + i * width;
+        found.extend((row..row + side).map(|k| (0.0, k)));
+        let found = &mut found[i * side..];
+        // the last block takes some patches of the one before it again
+        let blocks = (0..side / WIDE).map(|b| b * WIDE).chain((!side.is_multiple_of(WIDE)).then_some(side.saturating_sub(WIDE)));
+        for from in blocks {
+            let wide = WIDE.min(side);
+            let mut sum = [0.0f32; WIDE];
+            for im in im.chunks_exact(plane) {
+                for p in 0..SP {
+                    let own = &im[at + p * width..][..SP];
+                    let line = &im[row + from + p * width..][..wide + SP - 1];
+                    for (q, own) in own.iter().enumerate() {
+                        for (s, v) in sum.iter_mut().zip(&line[q..q + wide]) {
+                            let far = own - v;
+                            *s += far * far;
+                        }
                     }
                 }
             }
-            distance.push((diff, k));
-        }
-    }
-    glibc_partial_sort(distance, params.n_similar_patches);
-    let threshold = params.tau.max(distance[params.n_similar_patches - 1].0);
-    let mut n_sim_p = 0usize;
-    for &(d, k) in distance.iter() {
-        if d < threshold {
-            index[n_sim_p] = k;
-            n_sim_p += 1;
-        }
-    }
-    let mut k = 0usize;
-    for c in 0..chnls {
-        for p in 0..sp {
-            for q in 0..sp {
-                for item in index.iter().take(n_sim_p) {
-                    group_noisy[k] = noisy[c * wh + *item + p * width + q];
-                    group_basic[k] = basic[c * wh + *item + p * width + q];
-                    k += 1;
-                }
+            for ((d, _), s) in found[from..from + wide].iter_mut().zip(&sum) {
+                *d = *s;
             }
         }
     }
-    n_sim_p
+    glibc_partial_sort(found, params.n_similar_patches);
 }
 
-/// `computeHomogeneousAreaStep1`.
-fn compute_homogeneous_area_step1(group3d: &mut [Vec<f32>], sp: usize, n_sim: usize, threshold: f32, chnls: usize) -> bool {
-    let n = sp * sp * n_sim;
-    let mut std_dev = 0.0f32;
-    for g in group3d.iter().take(chnls) {
-        std_dev += compute_std_deviation(g, sp * sp, n_sim, 1);
-    }
-    if std_dev < threshold {
-        for g in group3d.iter_mut().take(chnls) {
-            let mut mean = 0.0f32;
-            for &v in g[..n].iter() {
-                mean += v;
-            }
-            mean /= n as f32;
-            g[..n].fill(mean);
-        }
-        return true;
-    }
-    false
-}
-
-/// `computeHomogeneousAreaStep2`.
-fn compute_homogeneous_area_step2(noisy: &[f32], basic: &mut [f32], sp: usize, n_sim: usize, threshold: f32, chnls: usize) -> bool {
-    let sp2 = sp * sp;
-    let spc = sp2 * chnls;
-    let std_dev = compute_std_deviation(noisy, sp2, n_sim, chnls);
-    if std_dev < threshold {
-        for c in 0..chnls {
-            let mut mean = 0.0f32;
-            for n in 0..n_sim {
-                let base = n * spc + c * sp2;
-                for &v in &basic[base..base + sp2] {
-                    mean += v;
-                }
-            }
-            mean /= (sp2 * n_sim) as f32;
-            for n in 0..n_sim {
-                let base = n * spc + c * sp2;
-                basic[base..base + sp2].fill(mean);
+/// The patches at `index`, one a row of `group`, from the channels of `im`.
+#[inline(always)]
+fn gather<const SP: usize>(im: &[f32], plane: usize, width: usize, index: &[(f32, usize)], group: &mut Vec<f32>) {
+    let n = SP * SP * (im.len() / plane);
+    let stride = stride_of(n);
+    group.resize(index.len() * stride, 0.0);
+    for (patch, &(_, at)) in group.chunks_exact_mut(stride).zip(index) {
+        for (im, patch) in im.chunks_exact(plane).zip(patch.chunks_exact_mut(SP * SP)) {
+            for (p, line) in patch.as_chunks_mut::<SP>().0.iter_mut().enumerate() {
+                let from = &im[at + p * width..][..SP];
+                (0..SP).for_each(|q| line[q] = from[q]);
             }
         }
-        return true;
+        patch[n..].fill(0.0);
     }
-    false
 }
 
-/// `computeBayesEstimateStep1`: per channel, covariance of centered patches, invert,
-/// Wiener-like shrink with valDiag = beta*sigma^2.
-fn compute_bayes_estimate_step1(group3d: &mut [Vec<f32>], mat: &mut MatBuffers, params: &NlbParams, inverse_failed: &mut usize) {
-    let chnls = group3d.len();
-    let n_sim = params.n_similar_patches;
-    let sp2 = params.size_patch * params.size_patch;
-    let val_diag = params.beta * params.sigma * params.sigma;
-    for g in group3d.iter_mut().take(chnls) {
-        center_data(g, &mut mat.baricenter, n_sim, sp2);
-        covariance_matrix(g, &mut mat.cov_mat, n_sim, sp2);
-        // A channel that holds next to nothing beside the noise is flat: a mono frame with a tint
-        // has such a colour channel, whose rounding the inverse would blow up. It stays as it is.
-        let trace: f32 = (0..sp2).map(|k| mat.cov_mat[k * sp2 + k]).sum();
-        if trace > val_diag * sp2 as f32 * 1.0e-6 && inverse_matrix(&mut mat.cov_mat, sp2) {
-            product_matrix(&mut mat.group3d_transpose, &mat.cov_mat, g, &mut mat.q0, sp2, sp2, n_sim);
-            for (v, t) in g.iter_mut().zip(mat.group3d_transpose.iter()).take(sp2 * n_sim) {
-                *v -= val_diag * t;
+/// `computeAggregation`: adds the patches of `group` to the channels of `im` where they come from.
+#[inline(always)]
+fn scatter<const SP: usize>(im: &mut [f32], plane: usize, width: usize, index: &[(f32, usize)], group: &[f32]) {
+    let stride = stride_of(SP * SP * (im.len() / plane));
+    for (patch, &(_, at)) in group.chunks_exact(stride).zip(index) {
+        for (im, patch) in im.chunks_exact_mut(plane).zip(patch.chunks_exact(SP * SP)) {
+            for (p, line) in patch.as_chunks::<SP>().0.iter().enumerate() {
+                let to = &mut im[at + p * width..][..SP];
+                (0..SP).for_each(|q| to[q] += line[q]);
             }
+        }
+    }
+}
+
+/// `processNlBayes`: one step on one part of the image, the first when there is no estimate yet.
+#[inline(always)]
+fn process<const SP: usize>(noisy: &[f32], basic: Option<&[f32]>, size: NlbImageSize, params: &NlbParams) -> Vec<f32> {
+    let (width, plane, chnls) = (size.width, size.wh(), size.channels);
+    let side = params.size_search_window;
+    let diag = params.beta * params.sigma * params.sigma;
+    let threshold = params.sigma * params.sigma * params.gamma * if basic.is_none() { chnls as f32 } else { 1.0 };
+    let mut out = vec![0.0f32; noisy.len()];
+    let mut weight = vec![0.0f32; plane];
+    // the patches still to work out; one that has been in a group is done, and those beside it too
+    let mut mask = vec![false; plane];
+    for i in side..size.height - side {
+        mask[i * width + side..(i + 1) * width - side].fill(true);
+    }
+    let mut found: Vec<(f32, usize)> = Vec::with_capacity(side * side);
+    let mut groups: Vec<Vec<f32>> = vec![Vec::new(); chnls];
+    let (mut noisy_group, mut basic_group) = (Vec::new(), Vec::new());
+    let mut work = Groups::new(SP * SP * if basic.is_none() { 1 } else { chnls });
+    for at in (0..plane).step_by(params.offset) {
+        if !mask[at] {
+            continue;
+        }
+        if let Some(basic) = basic {
+            // distances on all the channels: the patches nearer than the last of the ones asked for, or
+            // than tau
+            nearest::<SP>(basic, plane, width, at, params, &mut found);
+            let limit = params.tau.max(found[params.n_similar_patches - 1].0);
+            found.retain(|(d, _)| *d < limit);
+            if found.is_empty() {
+                found.push((0.0, at));
+            }
+            gather::<SP>(noisy, plane, width, &found, &mut noisy_group);
+            gather::<SP>(basic, plane, width, &found, &mut basic_group);
+            let even = params.use_homogeneous_area && work.even_out(&noisy_group, &mut basic_group, SP * SP, chnls, threshold);
+            if !even {
+                work.second_estimate(&mut noisy_group, &mut basic_group, SP * SP * chnls, diag);
+            }
+            scatter::<SP>(&mut out, plane, width, &found, &basic_group);
         } else {
-            *inverse_failed += 1;
-        }
-        let mut k = 0usize;
-        for j in 0..sp2 {
-            for _ in 0..n_sim {
-                g[k] += mat.baricenter[j];
-                k += 1;
+            // distances on the first channel only, the luminance after the colour transform
+            nearest::<SP>(&noisy[..plane], plane, width, at, params, &mut found);
+            found.truncate(params.n_similar_patches);
+            for (im, group) in noisy.chunks_exact(plane).zip(&mut groups) {
+                gather::<SP>(im, plane, width, &found, group);
+            }
+            if !(params.use_homogeneous_area && even_out_first(&mut groups, SP * SP, threshold)) {
+                for group in &mut groups {
+                    work.first_estimate(group, SP * SP, diag);
+                }
+            }
+            for (im, group) in out.chunks_exact_mut(plane).zip(&groups) {
+                scatter::<SP>(im, plane, width, &found, group);
             }
         }
-    }
-}
-
-/// `computeBayesEstimateStep2`.
-#[inline]
-fn compute_bayes_estimate_step2(
-    noisy: &mut [f32],
-    basic: &mut [f32],
-    mat: &mut MatBuffers,
-    params: &NlbParams,
-    chnls: usize,
-    n_sim: usize,
-    inverse_failed: &mut usize,
-) {
-    let diag_val = params.beta * params.sigma * params.sigma;
-    let spc = params.size_patch * params.size_patch * chnls;
-    center_data(basic, &mut mat.baricenter, n_sim, spc);
-    center_data(noisy, &mut mat.baricenter, n_sim, spc);
-    covariance_matrix(basic, &mut mat.cov_mat, n_sim, spc);
-    for k in 0..spc {
-        mat.cov_mat[k * spc + k] += diag_val;
-    }
-    if inverse_matrix(&mut mat.cov_mat, spc) {
-        product_matrix(basic, &mat.cov_mat, noisy, &mut mat.q0, spc, spc, n_sim);
-        for (basic_at, &noisy_at) in basic[..spc * n_sim].iter_mut().zip(noisy[..spc * n_sim].iter()) {
-            *basic_at = noisy_at - diag_val * (*basic_at);
-        }
-    } else {
-        *inverse_failed += 1;
-    }
-    let mut k = 0usize;
-    for j in 0..spc {
-        for _ in 0..n_sim {
-            basic[k] += mat.baricenter[j];
-            k += 1;
-        }
-    }
-}
-
-/// `computeAggregationStep1` with the paste trick.
-#[allow(clippy::too_many_arguments)]
-fn compute_aggregation_step1(
-    im: &mut [f32],
-    weight: &mut [f32],
-    mask: &mut [bool],
-    group3d: &[Vec<f32>],
-    index: &[usize],
-    size: NlbImageSize,
-    params: &NlbParams,
-) {
-    let chnls = size.channels;
-    let width = size.width;
-    let height = size.height;
-    let sp = params.size_patch;
-    let n_sim = params.n_similar_patches;
-    for (n, item) in index.iter().take(n_sim).enumerate() {
-        let ind = *item;
-        for (c, g) in group3d.iter().enumerate().take(chnls) {
-            let ij = ind + c * width * height;
-            for p in 0..sp {
-                for q in 0..sp {
-                    im[ij + p * width + q] += g[(p * sp + q) * n_sim + n];
-                    weight[ij + p * width + q] += 1.0;
+        for &(_, at) in &found {
+            for p in 0..SP {
+                weight[at + p * width..][..SP].iter_mut().for_each(|w| *w += 1.0);
+            }
+            mask[at] = false;
+            if params.do_paste_boost {
+                for near in [at - width, at + width, at - 1, at + 1] {
+                    mask[near] = false;
                 }
             }
         }
-        mask[ind] = false;
-        if params.do_paste_boost {
-            mask[ind - width] = false;
-            mask[ind + width] = false;
-            mask[ind - 1] = false;
-            mask[ind + 1] = false;
+    }
+    // `computeWeightedAggregation`: a sample no group had keeps its own value
+    let own = basic.unwrap_or(noisy);
+    for (out, own) in out.chunks_exact_mut(plane).zip(own.chunks_exact(plane)) {
+        for ((o, w), v) in out.iter_mut().zip(&weight).zip(own) {
+            *o = if *w > 0.0 { *o / *w } else { *v };
         }
     }
+    out
 }
 
-/// `computeAggregationStep2` with the paste trick.
-#[allow(clippy::too_many_arguments)]
-fn compute_aggregation_step2(
-    im: &mut [f32],
-    weight: &mut [f32],
-    mask: &mut [bool],
-    group: &[f32],
-    index: &[usize],
-    size: NlbImageSize,
-    params: &NlbParams,
-    n_sim: usize,
-) {
-    let chnls = size.channels;
-    let width = size.width;
-    let wh = size.wh();
-    let sp = params.size_patch;
-    for (n, item) in index.iter().take(n_sim).enumerate() {
-        let ind = *item;
-        let mut k = 0usize;
-        for c in 0..chnls {
-            let ij = ind + c * wh;
-            for p in 0..sp {
-                for q in 0..sp {
-                    im[ij + p * width + q] += group[k * n_sim + n];
-                    weight[ij + p * width + q] += 1.0;
-                    k += 1;
-                }
-            }
-        }
-        mask[ind] = false;
-        if params.do_paste_boost {
-            mask[ind - width] = false;
-            mask[ind + width] = false;
-            mask[ind - 1] = false;
-            mask[ind + 1] = false;
-        }
+/// [`process`] for the patches of the parameters.
+fn process_nl_bayes(noisy: &[f32], basic: Option<&[f32]>, size: NlbImageSize, params: &NlbParams) -> Vec<f32> {
+    match params.size_patch {
+        3 => crate::parx::simd(|| process::<3>(noisy, basic, size, params)),
+        5 => crate::parx::simd(|| process::<5>(noisy, basic, size, params)),
+        _ => crate::parx::simd(|| process::<7>(noisy, basic, size, params)),
     }
-}
-
-/// `computeWeightedAggregation`.
-fn compute_weighted_aggregation(
-    noisy: &[f32],
-    basic: &mut [f32],
-    final_im: &mut [f32],
-    weight: &[f32],
-    params: &NlbParams,
-    size: NlbImageSize,
-) {
-    let mut k = 0usize;
-    for _c in 0..size.channels {
-        for _ij in 0..size.wh() {
-            if weight[k] > 0.0 {
-                if params.is_first_step {
-                    basic[k] /= weight[k];
-                } else {
-                    final_im[k] /= weight[k];
-                }
-            } else if params.is_first_step {
-                basic[k] = noisy[k];
-            } else {
-                final_im[k] = basic[k];
-            }
-            k += 1;
-        }
-    }
-}
-
-/// `processNlBayes`: one step (first or second) on one sub-image.
-fn process_nl_bayes(noisy: &[f32], basic: &mut Vec<f32>, final_im: &mut Vec<f32>, size: NlbImageSize, params: &NlbParams) {
-    let sw = params.size_search_window;
-    let sp = params.size_patch;
-    let sp2 = sp * sp;
-    let spc = sp2 * size.channels;
-    let n_sp = params.n_similar_patches;
-    let mut inverse_failed = 0usize;
-    let threshold = params.sigma * params.sigma * params.gamma * if params.is_first_step { size.channels as f32 } else { 1.0 };
-    if params.is_first_step {
-        basic.resize(size.whc(), 0.0);
-    }
-    final_im.resize(size.whc(), 0.0);
-    let mut group3d: Vec<Vec<f32>> = vec![vec![0.0f32; n_sp * sp2]; size.channels];
-    let mut group_noisy = vec![0.0f32; sw * sw * spc];
-    let mut group_basic = vec![0.0f32; sw * sw * spc];
-    let mut index = vec![0usize; if params.is_first_step { n_sp } else { sw * sw }];
-    let mut mat = MatBuffers {
-        group3d_transpose: vec![0.0f32; if params.is_first_step { n_sp * sp2 } else { sw * sw * spc }],
-        baricenter: vec![0.0f32; if params.is_first_step { sp2 } else { spc }],
-        cov_mat: vec![0.0f32; if params.is_first_step { sp2 * sp2 } else { spc * spc }],
-        q0: vec![0.0f32; if params.is_first_step { sp2 } else { spc }],
-    };
-    let mut distance: Vec<(f32, usize)> = Vec::with_capacity(sw * sw);
-    let mut weight = vec![0.0f32; noisy.len()];
-    let mut mask = vec![false; size.wh()];
-    for i in sw..size.height - sw {
-        for j in sw..size.width - sw {
-            mask[i * size.width + j] = true;
-        }
-    }
-    for (n, ij) in (0..size.wh()).step_by(params.offset).enumerate() {
-        let _ = n;
-        if mask[ij] {
-            let mut n_sim_p = n_sp;
-            if params.is_first_step {
-                estimate_similar_patches_step1(noisy, &mut group3d, &mut index, &mut distance, ij, size, params);
-            } else {
-                n_sim_p = estimate_similar_patches_step2(
-                    noisy,
-                    basic,
-                    &mut group_noisy,
-                    &mut group_basic,
-                    &mut index,
-                    &mut distance,
-                    ij,
-                    size,
-                    params,
-                );
-                if n_sim_p < 1 {
-                    n_sim_p = 1;
-                }
-            }
-            let mut do_bayes = true;
-            if params.use_homogeneous_area {
-                do_bayes = if params.is_first_step {
-                    !compute_homogeneous_area_step1(&mut group3d, sp, params.n_similar_patches, threshold, size.channels)
-                } else {
-                    !compute_homogeneous_area_step2(&group_noisy, &mut group_basic, sp, n_sim_p, threshold, size.channels)
-                };
-            }
-            if do_bayes {
-                if params.is_first_step {
-                    compute_bayes_estimate_step1(&mut group3d, &mut mat, params, &mut inverse_failed);
-                } else {
-                    compute_bayes_estimate_step2(
-                        &mut group_noisy,
-                        &mut group_basic,
-                        &mut mat,
-                        params,
-                        size.channels,
-                        n_sim_p,
-                        &mut inverse_failed,
-                    );
-                }
-            }
-            if params.is_first_step {
-                compute_aggregation_step1(basic, &mut weight, &mut mask, &group3d, &index, size, params);
-            } else {
-                compute_aggregation_step2(final_im, &mut weight, &mut mask, &group_basic, &index, size, params, n_sim_p);
-            }
-        }
-    }
-    compute_weighted_aggregation(noisy, basic, final_im, &weight, params, size);
 }
 
 /// `runNlBayes`: the whole algorithm (two steps) on a channel-planar image, with the
 /// image subdivision of the reference for `threads` worker threads (nbParts = 2*threads).
-/// Returns (basic, final).
-pub fn run_nl_bayes(
-    noisy: &[f32],
-    size: NlbImageSize,
-    use_area1: bool,
-    use_area2: bool,
-    sigma: f32,
-    threads: usize,
-) -> Option<(Vec<f32>, Vec<f32>)> {
-    let chnls = size.channels;
-    if !(chnls == 1 || chnls == 3 || chnls == 4) {
+pub fn run_nl_bayes(noisy: &[f32], size: NlbImageSize, use_area1: bool, use_area2: bool, sigma: f32, threads: usize) -> Option<Vec<f32>> {
+    if !matches!(size.channels, 1 | 3 | 4) {
         return None;
     }
-    let nb_threads = threads.max(1);
     let (param1, param2) = initialize_nlb_parameters(sigma, size, use_area1, use_area2);
+    let nb_parts = 2 * threads.max(1);
     // Step 1: sanitize + RGB->YUV; note the reference sanitizes a copy and keeps using
     // i_imNoisy for step 2.
-    let mut im_noisy = sanitize(noisy, size);
-    transform_color_space(&mut im_noisy, size, true);
-    let nb_parts = 2 * nb_threads;
-    let (im_noisy_sub, sub_size) = sub_divide(&im_noisy, size, param1.boundary, nb_parts);
-    let basic_sub: Vec<Vec<f32>> = im_noisy_sub
-        .into_par_iter()
-        .map(|sub| {
-            crate::parx::simd(|| {
-                let mut b = Vec::new();
-                let mut f = Vec::new();
-                process_nl_bayes(&sub, &mut b, &mut f, sub_size, &param1);
-                b
-            })
-        })
-        .collect();
-    let mut im_basic = sub_build(&basic_sub, size, sub_size, param1.boundary);
-    transform_color_space(&mut im_basic, size, false);
-    im_basic = sanitize(&im_basic, size);
-    // Step 2: subdivide the original noisy input and the basic estimate.
-    let (im_noisy_sub, sub2_size) = sub_divide(noisy, size, param2.boundary, nb_parts);
-    let (im_basic_sub, _) = sub_divide(&im_basic, size, param2.boundary, nb_parts);
-    let final_sub: Vec<Vec<f32>> = im_noisy_sub
-        .into_par_iter()
-        .zip(im_basic_sub.into_par_iter())
-        .map(|(nsub, bsub)| {
-            crate::parx::simd(|| {
-                let mut basic_mut = bsub;
-                let mut f = Vec::new();
-                process_nl_bayes(&nsub, &mut basic_mut, &mut f, sub2_size, &param2);
-                f
-            })
-        })
-        .collect();
-    let im_final = sub_build(&final_sub, size, sub2_size, param2.boundary);
-    Some((im_basic, im_final))
+    let mut im = noisy.to_vec();
+    sanitize(&mut im, size);
+    transform_color_space(&mut im, size, true);
+    let parts = Parts::new(size, param1.boundary, nb_parts);
+    let mut basic = parts.run(|n| process_nl_bayes(&parts.cut(&im, n), None, parts.size(), &param1));
+    drop(im);
+    transform_color_space(&mut basic, size, false);
+    sanitize(&mut basic, size);
+    // Step 2: the original noisy input and the basic estimate.
+    let parts = Parts::new(size, param2.boundary, nb_parts);
+    Some(parts.run(|n| process_nl_bayes(&parts.cut(noisy, n), Some(&parts.cut(&basic, n)), parts.size(), &param2)))
 }
 
 // ----------------------------------------------------------------------------
@@ -1227,6 +998,10 @@ pub fn sos_update_noise(planes: &[&[f32]], w: usize, h: usize, noise_of_channel:
     acc / planes.len() as f64
 }
 
+/// The shares an image is denoised in, the same on every computer: each has its own patches, so
+/// their number shows in the result.
+const SHARES: usize = 24;
+
 /// `do_nlbayes` of call_nlbayes.cpp (float branch): the full the engine pipeline on a
 /// channel-planar f32 image whose values are already in [0,1] scaling space.
 ///
@@ -1244,7 +1019,6 @@ pub fn do_nlbayes(
     da3d: bool,
     rho: f32,
     do_anscombe: bool,
-    threads: usize,
     noise_of_channel: impl Fn(&[f32], usize, usize) -> f64,
 ) -> Option<(Vec<f32>, NlbReport)> {
     let np = size.whc();
@@ -1256,8 +1030,8 @@ pub fn do_nlbayes(
     let planes: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_f[c * size.wh()..(c + 1) * size.wh()]);
     let last_sigma = sos_update_noise(&planes, size.width, size.height, &noise_of_channel) as f32;
     let sigma_in = last_sigma;
-    let bgr_orig = bgr_f.clone();
-    let mut bgr_out = bgr_orig.clone();
+    // the image itself until the first round is over
+    let mut bgr_out: Vec<f32> = Vec::new();
     let mut bgr_v = vec![0.0f32; np];
     // Reference quirk (call_nlbayes.cpp): VST forces sos=1 and disables DA3D.
     if do_anscombe && (sos > 1 || da3d) {
@@ -1267,14 +1041,15 @@ pub fn do_nlbayes(
     let mut done = 0usize;
     let mut iter = 0usize;
     while iter < sos {
+        let last: &[f32] = if bgr_out.is_empty() { &bgr_f } else { &bgr_out };
         crate::parx::each_mut_enum(&mut bgr_v[..np], |i, bgr_v_at| {
-            (*bgr_v_at) = rho * bgr_out[i] + (1.0 - rho) * bgr_orig[i];
+            (*bgr_v_at) = rho * last[i] + (1.0 - rho) * bgr_f[i];
         });
         let pv: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]);
         let mut sigma = sos_update_noise(&pv, size.width, size.height, &noise_of_channel) as f32;
         if sigma > last_sigma * 1.01 {
             sos_converged = false;
-            bgr_out = bgr_orig.clone();
+            bgr_out = bgr_f.clone();
             break;
         }
         if do_anscombe && iter == 0 {
@@ -1289,8 +1064,8 @@ pub fn do_nlbayes(
             let pv2: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]);
             sigma = sos_update_noise(&pv2, size.width, size.height, &noise_of_channel) as f32;
         }
-        let (_basic, final_) = run_nl_bayes(&bgr_v, size, true, true, sigma, threads)?;
-        bgr_out = final_;
+        drop(std::mem::take(&mut bgr_out));
+        bgr_out = run_nl_bayes(&bgr_v, size, true, true, sigma, SHARES)?;
         if do_anscombe && iter == 0 {
             let norm = 65536.0f32 * 2.0 * (11.0f32 / 8.0).sqrt();
             crate::parx::each_mut(&mut (bgr_out)[..], |v| {
@@ -1320,7 +1095,7 @@ pub fn do_nlbayes(
     let mut da3d_patches = 0usize;
     if da3d {
         let size3 = crate::da3d::Da3dSize { width: size.width, height: size.height, channels: size.channels };
-        let (denoised, report) = crate::da3d::da3d(&bgr_f, &bgr_out, size3, last_sigma, threads, crate::da3d::Da3dOptions::default());
+        let (denoised, report) = crate::da3d::da3d(&bgr_f, &bgr_out, size3, last_sigma, SHARES, crate::da3d::Da3dOptions::default());
         bgr_out = denoised;
         da3d_monochrome = report.monochrome_input;
         da3d_patches = report.patches;
@@ -1353,8 +1128,8 @@ mod tests {
     #[test]
     fn sanitize_repairs_nan_inf_and_negatives_like_the_reference() {
         let size = NlbImageSize { width: 4, height: 2, channels: 1 };
-        let input = vec![0.5, f32::NAN, 0.25, -0.5, f32::INFINITY, 0.75, 0.1, 0.2];
-        let out = sanitize(&input, size);
+        let mut out = vec![0.5, f32::NAN, 0.25, -0.5, f32::INFINITY, 0.75, 0.1, 0.2];
+        sanitize(&mut out, size);
         // error at index 1: repaired from previous pixel; the sticky error flag keeps
         // "repair forward" for every following pixel, like the reference loop.
         assert_eq!(out[0], 0.5);
@@ -1389,27 +1164,62 @@ mod tests {
         }
     }
 
-    #[test]
-    fn chutesky_inversion_recovers_the_identity_product() {
-        // SPD 3x3
-        let a = [4.0f32, 2.0, 1.0, 2.0, 5.0, 3.0, 1.0, 3.0, 6.0];
-        let n = 3;
-        let mut m: Vec<f32> = Vec::with_capacity(n * n);
+    /// A symmetric positive definite matrix: the covariance of `n` samples of some patches, more on the
+    /// diagonal, its rows as the groups keep them.
+    fn matrix(n: usize) -> Vec<f32> {
+        let stride = stride_of(n);
+        let group: Vec<f32> =
+            (0..3 * n * stride).map(|i| if i % stride < n { ((i * 7919) % 1009) as f32 / 1009.0 - 0.5 } else { 0.0 }).collect();
+        let mut cov = vec![0.0f32; n * stride];
+        covariance_matrix(&group, &mut cov, n);
         for i in 0..n {
-            for j in 0..n {
-                m.push(a[i * n + j]);
+            cov[i * stride + i] += 0.25;
+            for j in 0..i {
+                cov[i * stride + j] = cov[j * stride + i];
             }
         }
-        assert!(inverse_matrix(&mut m, n));
-        // m * a should be identity
-        for i in 0..n {
-            for j in 0..n {
-                let mut acc = 0.0f32;
-                for k in 0..n {
-                    acc += m[i * n + k] * a[k * n + j];
-                }
-                let expect = if i == j { 1.0 } else { 0.0 };
-                assert!((acc - expect).abs() < 5e-3, "({i},{j}) {acc} vs {expect}");
+        cov
+    }
+
+    /// The inversion of the reference, one sum after the other.
+    fn plain_inverse(mat: &mut [f64], n: usize) {
+        for j in 0..n {
+            for r in 0..j {
+                mat[j * n + j] -= mat[j * n + r] * mat[j * n + r];
+            }
+            mat[j * n + j] = mat[j * n + j].sqrt();
+            for k in j + 1..n {
+                let z: f64 = (0..j).map(|r| mat[j * n + r] * mat[k * n + r]).sum();
+                mat[k * n + j] = (mat[k * n + j] - z) / mat[j * n + j];
+            }
+        }
+        let l = mat.to_vec();
+        for c in 0..n {
+            // the column `c` of the inverse: L y = e, then L' x = y
+            let mut x = vec![0.0f64; n];
+            for i in 0..n {
+                let z: f64 = (0..i).map(|k| l[i * n + k] * x[k]).sum();
+                x[i] = (f64::from(u8::from(i == c)) - z) / l[i * n + i];
+            }
+            for i in (0..n).rev() {
+                let z: f64 = (i + 1..n).map(|k| l[k * n + i] * x[k]).sum();
+                x[i] = (x[i] - z) / l[i * n + i];
+            }
+            (0..n).for_each(|i| mat[i * n + c] = x[i]);
+        }
+    }
+
+    #[test]
+    fn the_inverse_is_the_one_of_the_plain_loops() {
+        for n in [1usize, 2, 3, 9, 25, 27, 33, 49, 147] {
+            let stride = stride_of(n);
+            let mut got = matrix(n);
+            let mut want: Vec<f64> = (0..n * n).map(|i| f64::from(got[i / n * stride + i % n])).collect();
+            assert!(inverse_matrix(&mut got, n, &mut Vec::new()));
+            plain_inverse(&mut want, n);
+            for i in 0..n * n {
+                let v = f64::from(got[i / n * stride + i % n]);
+                assert!((v - want[i]).abs() < 2e-4 * want[i / n * (n + 1)].abs(), "{n}: {v} vs {}", want[i]);
             }
         }
     }
@@ -1426,17 +1236,19 @@ mod tests {
         let size = NlbImageSize { width: w, height: h, channels: 3 };
         for tint in [[(0.9f32, 0.0f32), (0.75, 0.02), (0.6, 0.03)], [(1.0, 0.0), (0.5, 0.0), (0.1, 0.0)]] {
             let data: Vec<f32> = tint.iter().flat_map(|&(k, o)| mono.iter().map(move |v| v * k + o)).collect();
-            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 2, |_, _, _| 0.004).unwrap();
+            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, |_, _, _| 0.004).unwrap();
             let worst = out.iter().zip(&data).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(worst < 0.02, "{tint:?}: {worst}");
         }
     }
 
     #[test]
-    fn chutesky_inversion_refuses_a_non_positive_pivot() {
-        let mut m = vec![1.0f32, 3.0, 3.0, 1.0];
+    fn the_inversion_refuses_a_non_positive_pivot() {
         // matrix [1 3;3 1] has negative eigenvalue -> Cholesky fails
-        assert!(!inverse_matrix(&mut m, 2));
+        let stride = stride_of(2);
+        let mut m = vec![0.0f32; 2 * stride];
+        (m[0], m[1], m[stride], m[stride + 1]) = (1.0, 3.0, 3.0, 1.0);
+        assert!(!inverse_matrix(&mut m, 2, &mut Vec::new()));
     }
 
     #[test]
@@ -1451,7 +1263,7 @@ mod tests {
             }
         }
         let size = NlbImageSize { width: w, height: h, channels: 1 };
-        let (out, _rep) = do_nlbayes(&plane, size, 1.0, 1, false, 0.2, false, 1, fake_noise).unwrap();
+        let (out, _rep) = do_nlbayes(&plane, size, 1.0, 1, false, 0.2, false, fake_noise).unwrap();
         // denoised output spreads less around 0.5 than the input
         let spread = |d: &[f32]| {
             let m = d.iter().sum::<f32>() / d.len() as f32;
@@ -1472,7 +1284,7 @@ mod tests {
             data[2 * wh + i] = data[i];
         }
         let size = NlbImageSize { width: w, height: h, channels: 3 };
-        let (out, rep) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 1, fake_noise).unwrap();
+        let (out, rep) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, fake_noise).unwrap();
         assert_eq!(out.len(), data.len());
         assert!(rep.sigma_in > 0.0);
     }
@@ -1482,9 +1294,9 @@ mod tests {
         let (w, h) = (40usize, 36usize);
         let plane = vec![0.4f32; w * h];
         let size = NlbImageSize { width: w, height: h, channels: 1 };
-        assert!(do_nlbayes(&plane, size, 1.0, 1, false, 0.2, true, 1, fake_noise).is_some());
-        assert!(do_nlbayes(&plane, size, 1.0, 2, false, 0.2, true, 1, fake_noise).is_none());
-        assert!(do_nlbayes(&plane, size, 1.0, 1, true, 0.2, true, 1, fake_noise).is_none());
+        assert!(do_nlbayes(&plane, size, 1.0, 1, false, 0.2, true, fake_noise).is_some());
+        assert!(do_nlbayes(&plane, size, 1.0, 2, false, 0.2, true, fake_noise).is_none());
+        assert!(do_nlbayes(&plane, size, 1.0, 1, true, 0.2, true, fake_noise).is_none());
     }
 
     #[test]
@@ -1492,12 +1304,12 @@ mod tests {
         for (w, h, c) in [(1, 1, 1), (2, 2, 3), (3, 5, 3), (1, 40, 3)] {
             let size = NlbImageSize { width: w, height: h, channels: c };
             let data: Vec<f32> = (0..size.whc()).map(|i| 0.1 + (i % 7) as f32 * 0.05).collect();
-            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 4, |_, _, _| 0.01).unwrap();
+            let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, |_, _, _| 0.01).unwrap();
             assert!(out.iter().all(|v| v.is_finite()), "{w}x{h}x{c}");
         }
         let size = NlbImageSize { width: 40, height: 32, channels: 3 };
         let data: Vec<f32> = (0..size.whc()).map(|i| if i % 5 == 0 { f32::NAN } else { (i % 11) as f32 * 0.05 }).collect();
-        let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, 4, |_, _, _| 0.01).unwrap();
+        let (out, _) = do_nlbayes(&data, size, 1.0, 1, false, 0.2, false, |_, _, _| 0.01).unwrap();
         assert!(out.iter().all(|v| v.is_finite()));
     }
 }

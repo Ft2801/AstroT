@@ -52,6 +52,9 @@ pub mod special;
 /// Collect the finite samples of `data`, optionally dropping exact zeros
 /// (the engine treats 0 as "no data" for statistics).
 pub fn finite_samples(data: &[f32], ignore_zeros: bool) -> Vec<f32> {
+    if !ignore_zeros && crate::parx::count(data, |v| !v.is_finite()) == 0 {
+        return data.to_vec();
+    }
     data.iter().copied().filter(|v| v.is_finite() && !(ignore_zeros && *v == 0.0)).collect()
 }
 
@@ -62,13 +65,11 @@ pub fn median_inplace(buf: &mut [f32]) -> Option<f64> {
     if n == 0 {
         return None;
     }
-    let k = n / 2;
-    let (lower, upper_mid, _) = buf.select_nth_unstable_by(k, f32::total_cmp);
-    let hi = f64::from(*upper_mid);
+    let (lo, hi) = crate::parx::mid_pair_total(buf)?;
+    let hi = f64::from(hi);
     if n % 2 == 1 {
         return Some(hi);
     }
-    let lo = lower.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     Some((f64::from(lo) + hi) * 0.5)
 }
 
@@ -186,28 +187,14 @@ pub fn channel_stats(plane: &[f32], width: usize, height: usize, ignore_zeros: b
     if s.is_empty() {
         return None;
     }
-    let (count, mean, sigma) = mean_sigma(&s, false);
-    let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
-    for &v in &s {
-        min = min.min(v);
-        max = max.max(v);
-    }
+    // the sums follow the order of the samples, so each runs on one core: they run beside each other
+    let (((count, mean, sigma), (min, max)), noise) =
+        rayon::join(|| rayon::join(|| mean_sigma(&s, false), || crate::parx::extremes(&s)), || bgnoise(plane, width, height));
     let median = median_inplace(&mut s)?;
     let mad = mad(&s, median)?;
-    let avg_dev = avg_dev(&s, median)?;
-    let sqrt_bwmv = sqrt_biweight_midvariance(&s, median, mad).unwrap_or(0.0);
-    Some(ChannelStats {
-        count,
-        mean,
-        median,
-        sigma,
-        avg_dev,
-        mad,
-        sqrt_bwmv,
-        min: f64::from(min),
-        max: f64::from(max),
-        bgnoise: bgnoise(plane, width, height),
-    })
+    let (avg_dev, sqrt_bwmv) = rayon::join(|| avg_dev(&s, median), || sqrt_biweight_midvariance(&s, median, mad).unwrap_or(0.0));
+    let avg_dev = avg_dev?;
+    Some(ChannelStats { count, mean, median, sigma, avg_dev, mad, sqrt_bwmv, min: f64::from(min), max: f64::from(max), bgnoise: noise })
 }
 
 /// Fixed-range histogram.

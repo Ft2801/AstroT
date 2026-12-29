@@ -142,19 +142,23 @@ pub fn derotate_maps(width: usize, height: usize, p: &DerotateParams) -> (Vec<f3
     (map_x, map_y, valid, mu)
 }
 
-/// The derotated frame: the same size as the source, sampled with the bicubic kernel of the
-/// reference, one plane at a time.
-pub fn derotate_lonshift(src: &[f32], width: usize, height: usize, p: &DerotateParams) -> Vec<f32> {
+/// The derotated planes, each of the same size as its source, sampled with the bicubic kernel of the
+/// reference through the same maps.
+pub fn derotate_lonshift(planes: &[&[f32]], width: usize, height: usize, p: &DerotateParams) -> Vec<Vec<f32>> {
     let n = width * height;
     let (map_x, map_y, valid, _mu) = derotate_maps(width, height, p);
-    let mut out = vec![0.0f32; n];
-    remap(src, width, height, 1, &mut out, width, height, &map_x, &map_y, Interpolation::Cubic, Border::Constant(f64::from(p.border)));
-    crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
-        if !valid[i] {
-            (*out_at) = p.border;
-        }
-    });
-    out
+    let border = Border::Constant(f64::from(p.border));
+    let derotated = |src: &&[f32]| {
+        let mut out = vec![0.0f32; n];
+        remap(src, width, height, 1, &mut out, width, height, &map_x, &map_y, Interpolation::Cubic, border);
+        crate::parx::each_mut_zip(&mut out[..], &valid[..], |v, valid| {
+            if !valid {
+                *v = p.border;
+            }
+        });
+        out
+    };
+    planes.iter().map(derotated).collect()
 }
 
 #[cfg(test)]
@@ -167,7 +171,7 @@ mod tests {
         let (w, h) = (41, 41);
         let p = DerotateParams { cx: 20.0, cy: 20.0, r: 20.0, ..DerotateParams::default() };
         let src: Vec<f32> = (0..w * h).map(|i| ((i * 37) % 101) as f32 / 100.0).collect();
-        let out = derotate_lonshift(&src, w, h, &p);
+        let out = derotate_lonshift(&[&src], w, h, &p).remove(0);
         for y in 0..h {
             for x in 0..w {
                 let dx = (x as f32 - p.cx) / p.r;
@@ -185,7 +189,7 @@ mod tests {
         let (w, h) = (31, 31);
         let p = DerotateParams { cx: 15.0, cy: 15.0, r: 10.0, border: 0.25, ..DerotateParams::default() };
         let src = vec![0.5f32; w * h];
-        let out = derotate_lonshift(&src, w, h, &p);
+        let out = derotate_lonshift(&[&src], w, h, &p).remove(0);
         assert_eq!(out[0], 0.25);
         assert!((out[15 * w + 15] - 0.5).abs() < 1e-6);
     }
@@ -235,8 +239,8 @@ mod tests {
             (sx / sw, sy / sw)
         };
         let p = |dlon: f64| DerotateParams { cx: 40.0, cy: 40.0, r: 39.0, dlon, ..DerotateParams::default() };
-        let turned = derotate_lonshift(&base, w, h, &p(0.25));
-        let back = derotate_lonshift(&turned, w, h, &p(-0.25));
+        let turned = derotate_lonshift(&[&base], w, h, &p(0.25)).remove(0);
+        let back = derotate_lonshift(&[&turned], w, h, &p(-0.25)).remove(0);
         let (x0, y0) = centroid(&base);
         let (x1, y1) = centroid(&back);
         assert!((x1 - x0).abs() < 1.5 && (y1 - y0).abs() < 1.5, "came back at {x1},{y1} instead of {x0},{y0}");
@@ -253,7 +257,7 @@ mod tests {
         let mut src = vec![0.0f32; w * h];
         src[30 * w + 40] = 1.0;
         let p = DerotateParams { cx: 30.0, cy: 30.0, r: 30.0, dlon: 0.35, ..DerotateParams::default() };
-        let out = derotate_lonshift(&src, w, h, &p);
+        let out = derotate_lonshift(&[&src], w, h, &p).remove(0);
         let moved: Vec<usize> = (0..w * h).filter(|i| out[*i] > 0.3).collect();
         assert!(!moved.is_empty());
         assert!(!moved.contains(&(30 * w + 40)), "the point did not move");

@@ -154,27 +154,21 @@ fn low_frequencies(src: &[Vec<f32>], w: usize, h: usize, p: &FreqSepParams) -> V
     let planes = src.len();
     // The reference filters the BGR image (`cvtColor(RGB2BGR)`).
     let slot = |c: usize| if planes == 3 { 2 - c } else { c };
-    let mut low = vec![vec![0.0_f32; w * h]; planes];
     if p.method == "bilateral" {
-        let mut interleaved = vec![0.0_f32; w * h * planes];
-        crate::parx::chunks_exact_mut_enum(&mut interleaved[..], planes, |i, px| {
-            for c in 0..planes {
-                px[slot(c)] = src[c][i];
-            }
-        });
-        let mut blurred = vec![0.0_f32; interleaved.len()];
         let d = (p.radius as usize).max(1);
         let sigma = 50.0 * (p.tolerance.trunc() / 100.0);
-        astrot_cv::smooth::bilateral_32f_interleaved(&interleaved, &mut blurred, w, h, planes, d, sigma, sigma);
-        for (c, plane) in low.iter_mut().enumerate() {
-            crate::parx::each_mut_enum(&mut plane[..], |i, v| *v = blurred[i * planes + slot(c)]);
+        let ordered: Vec<&[f32]> = (0..planes).map(|c| &src[slot(c)][..]).collect();
+        let mut low = astrot_cv::smooth::bilateral_32f(&ordered, w, h, d, sigma, sigma);
+        if planes == 3 {
+            low.reverse();
         }
         return low;
     }
+    let mut low = vec![vec![0.0_f32; w * h]; planes];
     for (c, (plane, out)) in src.iter().zip(low.iter_mut()).enumerate() {
         if p.method == "median" {
             let k = median_ksize(p.radius);
-            if k > 5 {
+            if k > crate::parx::middle::WIDEST {
                 astrot_cv::smooth::median_blur_32f_wide(plane, out, w, h, k);
             } else {
                 astrot_cv::smooth::median_blur_32f(plane, out, w, h, k);

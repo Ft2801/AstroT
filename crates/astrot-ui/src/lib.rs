@@ -52,6 +52,7 @@ pub mod defectcanvas;
 pub mod derotime;
 pub mod dialogs;
 pub mod distplot;
+mod docview;
 pub mod filedlg;
 pub mod ghsdialog;
 mod help_manual;

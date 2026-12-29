@@ -390,10 +390,15 @@ pub fn slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64) -> Response {
 /// The width of the number box of a range: the same for the usual ranges, so the sliders of a
 /// window end on one line.
 pub fn spin_width(min: f64, max: f64, decimals: usize) -> f32 {
+    spin_suffix_width(min, max, decimals, "")
+}
+
+/// The same with a unit after the number.
+pub fn spin_suffix_width(min: f64, max: f64, decimals: usize, suffix: &str) -> f32 {
     let digits = |x: f64| if x.abs() < 1.0 { 1 } else { x.abs().log10().floor() as usize + 1 };
     let sign = usize::from(min < 0.0);
     let chars = sign + digits(min).max(digits(max)) + if decimals > 0 { decimals + 1 } else { 0 };
-    (chars as f32 * 8.5 + 30.0).max(90.0)
+    (chars as f32 * 8.5 + suffix.chars().count() as f32 * 8.0 + 30.0).max(90.0)
 }
 
 /// The widest range a slider covers with useful steps.
@@ -403,7 +408,7 @@ pub const SLIDER_RANGE: f64 = 65_535.0;
 /// slider and takes any number of the range in the box. True when it changed.
 pub fn value_slider(ui: &mut Ui, v: &mut f64, (min, max, decimals, step): (f64, f64, usize, f64), suffix: &str) -> bool {
     right(ui, |ui| {
-        let width = spin_width(min, max, decimals) + suffix.len() as f32 * 8.0;
+        let width = spin_suffix_width(min, max, decimals, suffix);
         let mut changed = spin_suffix(ui, v, (min, max, decimals, step), width, suffix).changed();
         if max > min && max - min <= SLIDER_RANGE {
             let mut moved = *v;

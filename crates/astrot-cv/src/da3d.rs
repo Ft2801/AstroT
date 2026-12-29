@@ -62,8 +62,7 @@ pub struct Da3dReport {
     pub patches: usize,
 }
 
-/// One interleaved float image, the layout of `da3d::Image` (`row * columns * channels +
-/// col * channels + chan`).
+/// One planar float image: the rows of the first channel, then those of the next.
 #[derive(Debug, Clone, PartialEq)]
 struct Img {
     rows: usize,
@@ -77,72 +76,55 @@ impl Img {
         Self { rows, cols, chans, data: vec![0.0; rows * cols * chans] }
     }
 
-    #[inline]
-    fn idx(&self, col: usize, row: usize, chan: usize) -> usize {
-        (row * self.cols + col) * self.chans + chan
+    fn plane(&self, chan: usize) -> &[f32] {
+        let n = self.rows * self.cols;
+        &self.data[chan * n..(chan + 1) * n]
     }
 
-    #[inline]
-    fn get(&self, col: usize, row: usize, chan: usize) -> f32 {
-        self.data[self.idx(col, row, chan)]
+    #[inline(always)]
+    fn line(&self, chan: usize, row: usize) -> &[f32] {
+        &self.data[(chan * self.rows + row) * self.cols..][..self.cols]
     }
 
-    #[inline]
-    fn set(&mut self, col: usize, row: usize, chan: usize, v: f32) {
-        let i = self.idx(col, row, chan);
-        self.data[i] = v;
+    #[inline(always)]
+    fn line_mut(&mut self, chan: usize, row: usize) -> &mut [f32] {
+        &mut self.data[(chan * self.rows + row) * self.cols..][..self.cols]
     }
 
-    #[inline]
-    fn add(&mut self, col: usize, row: usize, chan: usize, v: f32) {
-        let i = self.idx(col, row, chan);
-        self.data[i] += v;
-    }
-
-    /// `accumulate(k.begin(), k.end(), 0.f)`: the sum in storage order.
-    fn sum(&self) -> f32 {
-        self.data.iter().fold(0.0f32, |a, &b| a + b)
+    /// The three planes, each to be written.
+    fn split(&mut self) -> (&mut [f32], &mut [f32], &mut [f32]) {
+        let n = self.rows * self.cols;
+        let (first, rest) = self.data.split_at_mut(n);
+        let (second, third) = rest.split_at_mut(n);
+        (first, second, third)
     }
 
     /// `utils::isMonochrome`: every pixel has the same value in every channel.
     fn is_monochrome(&self) -> bool {
-        (0..self.rows).all(|row| {
-            (0..self.cols).all(|col| {
-                let v = self.get(col, row, 0);
-                (1..self.chans).all(|ch| self.get(col, row, ch) == v)
-            })
-        })
+        (1..self.chans).all(|c| self.plane(c) == self.plane(0))
     }
 
     /// `utils::makeMonochrome`: the mean of the channels, in double precision.
     fn to_monochrome(&self) -> Self {
-        let mut out = Img::new(self.rows, self.cols, 1);
-        for row in 0..self.rows {
-            for col in 0..self.cols {
-                let mut v = 0.0f64;
-                for ch in 0..self.chans {
-                    v += f64::from(self.get(col, row, ch));
-                }
-                out.set(col, row, 0, (v / self.chans as f64) as f32);
-            }
-        }
-        out
+        let n = self.rows * self.cols;
+        let data = crate::parx::collect_range(n, |i| {
+            let sum = (0..self.chans).fold(0.0f64, |sum, c| sum + f64::from(self.data[c * n + i]));
+            (sum / self.chans as f64) as f32
+        });
+        Self { chans: 1, data, ..*self }
     }
 
     /// `ColorTransform`: an orthonormal luminance/chroma rotation, applied to colour images.
     fn color_transform(mut self) -> Self {
         if self.chans == 3 {
             let (s3, s2, s6) = (3.0f32.sqrt(), 2.0f32.sqrt(), 6.0f32.sqrt());
-            for row in 0..self.rows {
-                for col in 0..self.cols {
-                    let r = self.get(col, row, 0);
-                    let g = self.get(col, row, 1);
-                    let b = self.get(col, row, 2);
-                    self.set(col, row, 0, (r + g + b) / s3);
-                    self.set(col, row, 1, (r - b) / s2);
-                    self.set(col, row, 2, (r - 2.0 * g + b) / s6);
-                }
-            }
+            let (first, second, third) = self.split();
+            crate::parx::each_mut_enum3(first, second, third, |_, x, y, z| {
+                let (r, g, b) = (*x, *y, *z);
+                *x = (r + g + b) / s3;
+                *y = (r - b) / s2;
+                *z = (r - 2.0 * g + b) / s6;
+            });
         }
         self
     }
@@ -151,16 +133,13 @@ impl Img {
     fn color_transform_inverse(mut self) -> Self {
         if self.chans == 3 {
             let (s3, s2, s6) = (3.0f32.sqrt(), 2.0f32.sqrt(), 6.0f32.sqrt());
-            for row in 0..self.rows {
-                for col in 0..self.cols {
-                    let y = self.get(col, row, 0);
-                    let u = self.get(col, row, 1);
-                    let v = self.get(col, row, 2);
-                    self.set(col, row, 0, (s2 * y + s3 * u + v) / s6);
-                    self.set(col, row, 1, (y - s2 * v) / s3);
-                    self.set(col, row, 2, (s2 * y - s3 * u + v) / s6);
-                }
-            }
+            let (first, second, third) = self.split();
+            crate::parx::each_mut_enum3(first, second, third, |_, r, g, b| {
+                let (y, u, v) = (*r, *g, *b);
+                *r = (s2 * y + s3 * u + v) / s6;
+                *g = (y - s2 * v) / s3;
+                *b = (s2 * y - s3 * u + v) / s6;
+            });
         }
         self
     }
@@ -220,32 +199,12 @@ fn symmetric_coordinate(mut pos: i32, size: i32) -> usize {
 
 // ----------------------------------------------------------------------------- FFT
 
-/// A single precision complex sample, the element of FFTW's `fftwf_complex`.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Cf32 {
-    re: f32,
-    im: f32,
-}
-
-impl Cf32 {
-    #[inline]
-    fn mul(self, o: Cf32) -> Cf32 {
-        Cf32 { re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re }
-    }
-
-    /// `std::norm`: the modulus squared.
-    #[inline]
-    fn norm(self) -> f32 {
-        self.re * self.re + self.im * self.im
-    }
-}
-
 /// The factors of the transforms of one length, forward and inverse, level after level: each one
 /// evaluated directly rather than accumulated (FFTW computes its own from cos / sin, and an
 /// accumulated product drifts in single precision).
 #[derive(Debug, Clone)]
 struct Twiddles {
-    tables: [Vec<Cf32>; 2],
+    tables: [Vec<(f32, f32)>; 2],
 }
 
 impl Twiddles {
@@ -257,7 +216,7 @@ impl Twiddles {
                 let ang = sign * 2.0 * std::f32::consts::PI / len as f32;
                 for k in 0..len / 2 {
                     let a = ang * k as f32;
-                    out.push(Cf32 { re: a.cos(), im: a.sin() });
+                    out.push((a.cos(), a.sin()));
                 }
                 len <<= 1;
             }
@@ -267,138 +226,147 @@ impl Twiddles {
     }
 }
 
-/// In place radix-2 transform of `buf` (length a power of two): forward for `inverse` false, the
-/// inverse scaled by the length otherwise.
-#[inline(always)]
-fn fft_1d(buf: &mut [Cf32], tw: &Twiddles, inverse: bool) {
-    let n = buf.len();
-    if n <= 1 {
-        return;
-    }
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            buf.swap(i, j);
-        }
-    }
-    let table = &tw.tables[usize::from(inverse)];
-    let (mut len, mut at) = (2usize, 0usize);
-    while len <= n {
-        let half = len / 2;
-        let level = &table[at..at + half];
-        for block in buf.chunks_exact_mut(len) {
-            let (lo, hi) = block.split_at_mut(half);
-            for ((u, v), w) in lo.iter_mut().zip(hi.iter_mut()).zip(level) {
-                let t = v.mul(*w);
-                *v = Cf32 { re: u.re - t.re, im: u.im - t.im };
-                *u = Cf32 { re: u.re + t.re, im: u.im + t.im };
-            }
-        }
-        at += half;
-        len <<= 1;
-    }
-    if inverse {
-        let inv = 1.0 / n as f32;
-        for v in buf {
-            v.re *= inv;
-            v.im *= inv;
-        }
-    }
-}
-
-/// The two dimensional transform of a square patch: `rows` transforms along the rows and
-/// `columns` along the columns, which is what `fftwf_plan_dft_r2c_2d` does.
-#[inline(always)]
-fn fft_2d(buf: &mut [Cf32], n: usize, tw: &Twiddles, inverse: bool) {
-    for r in 0..n {
-        fft_1d(&mut buf[r * n..(r + 1) * n], tw, inverse);
-    }
-    let mut col = vec![Cf32::default(); n];
-    for c in 0..n {
-        for r in 0..n {
-            col[r] = buf[r * n + c];
-        }
-        fft_1d(&mut col, tw, inverse);
-        for r in 0..n {
-            buf[r * n + c] = col[r];
-        }
-    }
-}
-
-/// `DftPatch`: a square patch held in space and in frequency, one plane per channel.
+/// A square patch of complex samples, their real and imaginary parts apart: every step of a transform
+/// takes whole rows, so that the columns run side by side.
+#[derive(Debug, Clone)]
 struct DftPatch {
     n: usize,
-    chans: usize,
-    space: Vec<f32>,
-    freq: Vec<Cf32>,
-    twiddles: Twiddles,
+    re: Vec<f32>,
+    im: Vec<f32>,
 }
 
 impl DftPatch {
-    fn new(n: usize, chans: usize) -> Self {
-        Self { n, chans, space: vec![0.0; n * n * chans], freq: vec![Cf32::default(); n * n * chans], twiddles: Twiddles::new(n) }
+    fn new(n: usize) -> Self {
+        Self { n, re: vec![0.0; n * n], im: vec![0.0; n * n] }
     }
 
-    #[inline]
-    fn set_space(&mut self, col: usize, row: usize, chan: usize, v: f32) {
-        let i = (row * self.n + col) * self.chans + chan;
-        self.space[i] = v;
-    }
-
-    #[inline]
-    fn space(&self, col: usize, row: usize, chan: usize) -> f32 {
-        self.space[(row * self.n + col) * self.chans + chan]
-    }
-
-    #[inline]
-    fn freq(&self, col: usize, row: usize, chan: usize) -> Cf32 {
-        self.freq[(row * self.n + col) * self.chans + chan]
-    }
-
-    #[inline]
-    fn scale_freq(&mut self, col: usize, row: usize, chan: usize, k: f32) {
-        let i = (row * self.n + col) * self.chans + chan;
-        self.freq[i].re *= k;
-        self.freq[i].im *= k;
-    }
-
-    /// `ToFreq`: every channel transformed, the frequency buffer replaced.
-    #[allow(clippy::wrong_self_convention)]
-    fn to_freq(&mut self) {
-        let n = self.n;
-        let chans = self.chans;
-        let mut buf = vec![Cf32::default(); n * n];
-        for chan in 0..chans {
-            for (i, b) in buf.iter_mut().enumerate() {
-                *b = Cf32 { re: self.space[i * chans + chan], im: 0.0 };
-            }
-            fft_2d(&mut buf, n, &self.twiddles, false);
-            for (i, b) in buf.iter().enumerate() {
-                self.freq[i * chans + chan] = *b;
-            }
+    /// The two dimensional transform, along the rows and then along the columns: forward for `inverse`
+    /// false, the inverse scaled by the number of samples otherwise.
+    #[inline(always)]
+    fn transform(&mut self, tw: &Twiddles, inverse: bool) {
+        for _ in 0..2 {
+            transpose(&mut self.re, self.n);
+            transpose(&mut self.im, self.n);
+            self.columns(tw, inverse);
         }
     }
 
-    /// `ToSpace`: every channel inverse transformed and divided by `rows * columns`.
-    #[allow(clippy::wrong_self_convention)]
-    fn to_space(&mut self) {
+    /// The radix-2 transforms of the columns.
+    #[inline(always)]
+    fn columns(&mut self, tw: &Twiddles, inverse: bool) {
         let n = self.n;
-        let chans = self.chans;
-        let mut buf = vec![Cf32::default(); n * n];
-        for chan in 0..chans {
-            for (i, b) in buf.iter_mut().enumerate() {
-                *b = self.freq[i * chans + chan];
+        if n < 2 {
+            return;
+        }
+        let mut j = 0usize;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
             }
-            fft_2d(&mut buf, n, &self.twiddles, true);
-            for (i, b) in buf.iter().enumerate() {
-                self.space[i * chans + chan] = b.re;
+            j |= bit;
+            if i < j {
+                for part in [&mut self.re, &mut self.im] {
+                    let (before, after) = part.split_at_mut(j * n);
+                    before[i * n..][..n].swap_with_slice(&mut after[..n]);
+                }
             }
+        }
+        let table = &tw.tables[usize::from(inverse)];
+        let (mut half, mut at) = (1usize, 0usize);
+        if n.trailing_zeros() % 2 == 1 {
+            for (re, im) in self.re.chunks_exact_mut(2 * n).zip(self.im.chunks_exact_mut(2 * n)) {
+                let ((a_re, b_re), (a_im, b_im)) = (re.split_at_mut(n), im.split_at_mut(n));
+                for (((a_re, a_im), b_re), b_im) in a_re.iter_mut().zip(a_im).zip(b_re).zip(b_im) {
+                    butterfly((a_re, a_im), (b_re, b_im), table[0]);
+                }
+            }
+            (half, at) = (2, 1);
+        }
+        // two levels at a time: the samples are read and written once for both
+        while half < n {
+            let (near, far) = table[at..at + 3 * half].split_at(half);
+            let side = half * n;
+            for (re, im) in self.re.chunks_exact_mut(4 * side).zip(self.im.chunks_exact_mut(4 * side)) {
+                let [a_re, b_re, c_re, d_re] = quarters(re, side);
+                let [a_im, b_im, c_im, d_im] = quarters(im, side);
+                for k in 0..half {
+                    let row = k * n..(k + 1) * n;
+                    let (first, second, third) = (near[k], far[k], far[k + half]);
+                    let a = a_re[row.clone()].iter_mut().zip(&mut a_im[row.clone()]);
+                    let b = b_re[row.clone()].iter_mut().zip(&mut b_im[row.clone()]);
+                    let c = c_re[row.clone()].iter_mut().zip(&mut c_im[row.clone()]);
+                    let d = d_re[row.clone()].iter_mut().zip(&mut d_im[row]);
+                    for (((a, b), c), d) in a.zip(b).zip(c).zip(d) {
+                        let ((mut ar, mut ai), (mut br, mut bi)) = ((*a.0, *a.1), (*b.0, *b.1));
+                        let ((mut cr, mut ci), (mut dr, mut di)) = ((*c.0, *c.1), (*d.0, *d.1));
+                        butterfly((&mut ar, &mut ai), (&mut br, &mut bi), first);
+                        butterfly((&mut cr, &mut ci), (&mut dr, &mut di), first);
+                        butterfly((&mut ar, &mut ai), (&mut cr, &mut ci), second);
+                        butterfly((&mut br, &mut bi), (&mut dr, &mut di), third);
+                        ((*a.0, *a.1), (*b.0, *b.1)) = ((ar, ai), (br, bi));
+                        ((*c.0, *c.1), (*d.0, *d.1)) = ((cr, ci), (dr, di));
+                    }
+                }
+            }
+            at += 3 * half;
+            half *= 4;
+        }
+        if inverse {
+            let inv = 1.0 / n as f32;
+            for part in [&mut self.re, &mut self.im] {
+                part.iter_mut().for_each(|v| *v *= inv);
+            }
+        }
+    }
+}
+
+/// `u + v w` and `u - v w`, in place of `u` and `v`.
+#[inline(always)]
+fn butterfly(u: (&mut f32, &mut f32), v: (&mut f32, &mut f32), (cos, sin): (f32, f32)) {
+    let (re, im) = (*v.0 * cos - *v.1 * sin, *v.0 * sin + *v.1 * cos);
+    (*v.0, *v.1) = (*u.0 - re, *u.1 - im);
+    (*u.0, *u.1) = (*u.0 + re, *u.1 + im);
+}
+
+/// The four parts of `s`, each of `side` samples.
+#[inline(always)]
+fn quarters(s: &mut [f32], side: usize) -> [&mut [f32]; 4] {
+    let (lo, hi) = s.split_at_mut(2 * side);
+    let ((a, b), (c, d)) = (lo.split_at_mut(side), hi.split_at_mut(side));
+    [a, b, c, d]
+}
+
+/// The gain of every frequency, from the transform of a patch with its guide as the imaginary part: the
+/// guide alone is what the opposite frequencies differ by. The mean of the patch stays as it is.
+#[inline(always)]
+fn wiener_gains(both: &DftPatch, sigma_f2: f32, gains: &mut [f32]) {
+    let n = both.n;
+    for (row, out) in gains.chunks_exact_mut(n).enumerate() {
+        let opposite = (n - row) % n;
+        let (re, im) = (&both.re[row * n..][..n], &both.im[row * n..][..n]);
+        let (far_re, far_im) = (&both.re[opposite * n..][..n], &both.im[opposite * n..][..n]);
+        let gain = |re: f32, im: f32, far_re: f32, far_im: f32| {
+            let (x, y) = (re - far_re, im + far_im);
+            fastexp(-0.8f32 / ((x * x + y * y) * 0.25 / sigma_f2))
+        };
+        out[0] = gain(re[0], im[0], far_re[0], far_im[0]);
+        let near = re[1..].iter().zip(&im[1..]);
+        let far = far_re[1..].iter().rev().zip(far_im[1..].iter().rev());
+        for (out, ((re, im), (far_re, far_im))) in out[1..].iter_mut().zip(near.zip(far)) {
+            *out = gain(*re, *im, *far_re, *far_im);
+        }
+    }
+    gains[0] = 1.0;
+}
+
+/// The rows of a square of side `n` made its columns.
+#[inline(always)]
+fn transpose(s: &mut [f32], n: usize) {
+    for r in 0..n {
+        for c in r + 1..n {
+            s.swap(r * n + c, c * n + r);
         }
     }
 }
@@ -470,13 +438,6 @@ impl WeightMap {
         }
     }
 
-    #[inline]
-    fn add(&mut self, col: usize, row: usize, level: usize, v: f32) {
-        if row < self.rows[level] && col < self.cols[level] {
-            self.data[level][row * self.cols[level] + col] += v;
-        }
-    }
-
     fn minimum(&self) -> f32 {
         self.get(0, 0, self.num_levels - 1)
     }
@@ -506,6 +467,7 @@ impl WeightMap {
 
     /// `IncreaseWeights`: the patch weights added to level zero inside the map, then the pyramid
     /// rebuilt over the touched blocks with the minimum of the four children.
+    #[inline(always)]
     fn increase_weights(&mut self, weights: &Img, row0: i32, col0: i32) {
         let firstrow = row0.max(0);
         let lastrow = (self.height as i32).min(row0 + weights.rows as i32) - 1;
@@ -514,23 +476,33 @@ impl WeightMap {
         if firstrow > lastrow || firstcol > lastcol {
             return;
         }
+        let many = (lastcol - firstcol + 1) as usize;
         for row in firstrow..=lastrow {
-            for col in firstcol..=lastcol {
-                let v = weights.get((col - col0) as usize, (row - row0) as usize, 0);
-                self.add(col as usize, row as usize, 0, v);
-            }
+            let to = &mut self.data[0][row as usize * self.cols[0] + firstcol as usize..][..many];
+            let from = &weights.line(0, (row - row0) as usize)[(firstcol - col0) as usize..][..many];
+            to.iter_mut().zip(from).for_each(|(v, w)| *v += w);
         }
         for l in 1..self.num_levels {
-            for row in (firstrow >> l)..=(lastrow >> l) {
-                for col in (firstcol >> l)..=(lastcol >> l) {
-                    let dc = (col << 1) as usize;
-                    let dr = (row << 1) as usize;
-                    let m = self.get(dc, dr, l - 1).min(self.get(dc + 1, dr, l - 1)).min(self.get(dc, dr + 1, l - 1)).min(self.get(
-                        dc + 1,
-                        dr + 1,
-                        l - 1,
-                    ));
-                    self.set(col as usize, row as usize, l, m);
+            let (first, last) = ((firstcol >> l) as usize, (lastcol >> l) as usize);
+            for row in (firstrow >> l) as usize..=(lastrow >> l) as usize {
+                if 2 * row + 1 < self.rows[l - 1] && 2 * last + 1 < self.cols[l - 1] {
+                    let (wide, side) = (self.cols[l], self.cols[l - 1]);
+                    let (below, level) = self.data.split_at_mut(l);
+                    let from = &below[l - 1][2 * row * side..][..2 * side];
+                    let (top, bottom) = from.split_at(side);
+                    let within = 2 * first..=2 * last + 1;
+                    let (top, _) = top[within.clone()].as_chunks::<2>();
+                    let (bottom, _) = bottom[within].as_chunks::<2>();
+                    let to = &mut level[0][row * wide + first..=row * wide + last];
+                    for (v, (a, b)) in to.iter_mut().zip(top.iter().zip(bottom)) {
+                        *v = a[0].min(a[1]).min(b[0].min(b[1]));
+                    }
+                    continue;
+                }
+                for col in first..=last {
+                    let child = |right: usize, down: usize| self.get(2 * col + right, 2 * row + down, l - 1);
+                    let least = child(0, 0).min(child(1, 0)).min(child(0, 1)).min(child(1, 1));
+                    self.set(col, row, l, least);
                 }
             }
         }
@@ -568,82 +540,78 @@ fn compute_tiling(rows: usize, columns: usize, ntiles: usize) -> (usize, usize) 
 /// `utils::SplitTiles`: the image cut in `tiling` tiles, each padded by `pad_before` /
 /// `pad_after` pixels read outside the image through [`symmetric_coordinate`].
 fn split_tiles(src: &Img, pad_before: i32, pad_after: i32, tiling: (usize, usize)) -> Vec<Img> {
-    let mut result = Vec::with_capacity(tiling.0 * tiling.1);
-    for tr in 0..tiling.0 {
-        let rstart = (src.rows * tr / tiling.0) as i32 - pad_before;
-        let rend = (src.rows * (tr + 1) / tiling.0) as i32 + pad_after;
-        for tc in 0..tiling.1 {
-            let cstart = (src.cols * tc / tiling.1) as i32 - pad_before;
-            let cend = (src.cols * (tc + 1) / tiling.1) as i32 + pad_after;
-            let mut tile = Img::new((rend - rstart) as usize, (cend - cstart) as usize, src.chans);
-            for row in rstart..rend {
-                for col in cstart..cend {
-                    for ch in 0..src.chans {
-                        let srow = symmetric_coordinate(row, src.rows as i32);
-                        let scol = symmetric_coordinate(col, src.cols as i32);
-                        tile.set((col - cstart) as usize, (row - rstart) as usize, ch, src.get(scol, srow, ch));
-                    }
-                }
+    crate::parx::task_range(tiling.0 * tiling.1, |n| {
+        let places = |n: usize, tiles: usize, side: usize| -> Vec<usize> {
+            let (from, to) = ((side * n / tiles) as i32 - pad_before, (side * (n + 1) / tiles) as i32 + pad_after);
+            (from..to).map(|at| symmetric_coordinate(at, side as i32)).collect()
+        };
+        let (rows, cols) = (places(n / tiling.1, tiling.0, src.rows), places(n % tiling.1, tiling.1, src.cols));
+        let mut data = Vec::with_capacity(rows.len() * cols.len() * src.chans);
+        for chan in 0..src.chans {
+            for &row in &rows {
+                let line = src.line(chan, row);
+                data.extend(cols.iter().map(|&col| line[col]));
             }
-            result.push(tile);
+        }
+        Img { rows: rows.len(), cols: cols.len(), chans: src.chans, data }
+    })
+}
+
+/// Adds to the row `row` of a plane that of each tile that reaches it, in the order of the tiles
+fn gather<'a>(
+    line: &mut [f32],
+    row: usize,
+    of: &dyn Fn(usize, usize) -> &'a [f32],
+    shape: (usize, usize),
+    pad: (i32, i32),
+    tiling: (usize, usize),
+) {
+    for tr in 0..tiling.0 {
+        let from = (shape.0 * tr / tiling.0) as i32 - pad.0;
+        let to = (shape.0 * (tr + 1) / tiling.0) as i32 + pad.1;
+        if !(from..to).contains(&(row as i32)) {
+            continue;
+        }
+        for tc in 0..tiling.1 {
+            let left = (shape.1 * tc / tiling.1) as i32 - pad.0;
+            let right = (shape.1 * (tc + 1) / tiling.1) as i32 + pad.1;
+            let (first, last) = (left.max(0), right.min(shape.1 as i32));
+            let tile = &of(tr * tiling.1 + tc, (row as i32 - from) as usize)[(first - left) as usize..];
+            line[first as usize..last as usize].iter_mut().zip(tile).for_each(|(v, t)| *v += t);
         }
     }
-    result
 }
 
 /// `utils::MergeTiles`: the tiles accumulated back into the image with the padded margins
 /// averaged, the weight of every pixel normalising it.
 fn merge_tiles(tiles: &[(Img, Img)], shape: (usize, usize), pad_before: i32, pad_after: i32, tiling: (usize, usize)) -> Img {
     let channels = tiles.first().map(|t| t.0.chans).unwrap_or(1);
+    let pad = (pad_before, pad_after);
+    let mut weights = vec![0.0f32; shape.0 * shape.1];
+    crate::parx::chunks_mut_enum(&mut weights, shape.1, |row, line| gather(line, row, &|n, r| tiles[n].1.line(0, r), shape, pad, tiling));
     let mut result = Img::new(shape.0, shape.1, channels);
-    let mut weights = Img::new(shape.0, shape.1, 1);
-    let mut index = 0usize;
-    for tr in 0..tiling.0 {
-        let rstart = (shape.0 * tr / tiling.0) as i32 - pad_before;
-        let rend = (shape.0 * (tr + 1) / tiling.0) as i32 + pad_after;
-        for tc in 0..tiling.1 {
-            let cstart = (shape.1 * tc / tiling.1) as i32 - pad_before;
-            let cend = (shape.1 * (tc + 1) / tiling.1) as i32 + pad_after;
-            if let Some((out, w)) = tiles.get(index) {
-                for row in rstart.max(0)..rend.min(shape.0 as i32) {
-                    for col in cstart.max(0)..cend.min(shape.1 as i32) {
-                        let (tr_, tc_) = ((row - rstart) as usize, (col - cstart) as usize);
-                        for ch in 0..channels {
-                            result.add(col as usize, row as usize, ch, out.get(tc_, tr_, ch));
-                        }
-                        weights.add(col as usize, row as usize, 0, w.get(tc_, tr_, 0));
-                    }
-                }
-            }
-            index += 1;
+    crate::parx::chunks_mut_enum(&mut result.data, shape.1, |i, line| {
+        let (chan, row) = (i / shape.0, i % shape.0);
+        gather(line, row, &|n, r| tiles[n].0.line(chan, r), shape, pad, tiling);
+        // A pixel the tiles never reach would be 0/0 in the reference; it cannot happen with the
+        // tiling `compute_tiling` returns (it is guarded instead).
+        for (v, w) in line.iter_mut().zip(&weights[row * shape.1..]) {
+            *v = if *w > 0.0 { *v / w } else { *v };
         }
-    }
-    for row in 0..shape.0 {
-        for col in 0..shape.1 {
-            let w = weights.get(col, row, 0);
-            for ch in 0..channels {
-                // A pixel the tiles never reach would be 0/0 in the reference; it cannot happen
-                // with the tiling `compute_tiling` returns (it is guarded instead).
-                let v = result.get(col, row, ch);
-                result.set(col, row, ch, if w > 0.0 { v / w } else { v });
-            }
-        }
-    }
+    });
     result
 }
 
 // ----------------------------------------------------------------------------- the block
 
-/// `ExtractPatch`: the `s x s` window of `src` whose upper left pixel is `(pr, pc)`.
+/// `ExtractPatch`: the window of `src` whose upper left pixel is `(pr, pc)`.
 #[inline(always)]
 fn extract_patch(src: &Img, pr: usize, pc: usize, dst: &mut Img) {
-    let row_elems = dst.cols * dst.chans;
-    let src_stride = src.cols * src.chans;
-    let col_off = pc * src.chans;
-    for row in 0..dst.rows {
-        let s_off = (pr + row) * src_stride + col_off;
-        let d_off = row * row_elems;
-        dst.data[d_off..d_off + row_elems].copy_from_slice(&src.data[s_off..s_off + row_elems]);
+    for chan in 0..src.chans {
+        for row in 0..dst.rows {
+            let from = &src.line(chan, pr + row)[pc..pc + dst.cols];
+            dst.line_mut(chan, row).copy_from_slice(from);
+        }
     }
 }
 
@@ -652,97 +620,120 @@ fn extract_patch(src: &Img, pr: usize, pc: usize, dst: &mut Img) {
 #[inline(always)]
 fn bilateral_weight(g: &Img, k: &mut Img, r: i32, gamma_r_sigma2: f32, sigma_s2: f32) {
     for row in 0..g.rows {
-        for col in 0..g.cols {
-            let mut x = 0.0f32;
-            for chan in 0..g.chans {
-                let y = g.get(col, row, chan) - g.get(r as usize, r as usize, chan);
-                x += y * y;
+        let line = k.line_mut(0, row);
+        line.fill(0.0);
+        for chan in 0..g.chans {
+            let central = g.line(chan, r as usize)[r as usize];
+            for (x, v) in line.iter_mut().zip(g.line(chan, row)) {
+                let y = v - central;
+                *x += y * y;
             }
-            x /= gamma_r_sigma2;
-            let dr = row as i32 - r;
+        }
+        let dr = row as i32 - r;
+        for (col, x) in line.iter_mut().enumerate() {
             let dc = col as i32 - r;
-            x += (dr * dr + dc * dc) as f32 / (2.0 * sigma_s2);
-            k.set(col, row, 0, fastexp(-x));
+            let far = *x / gamma_r_sigma2 + (dr * dr + dc * dc) as f32 / (2.0 * sigma_s2);
+            *x = fastexp(-far);
         }
     }
 }
 
-/// `ComputeRegressionPlane`: the least squares plane through the patch, each channel on its own,
-/// weighted by the bilateral window of `k`.
+/// The channels an image may have.
+const MAX_CHANNELS: usize = 4;
+
+/// The sums added up side by side.
+const SUMS: usize = 12;
+
+/// The sum of the products of `k` and each of `factors`, in storage order; at most [`SUMS`] of them.
 #[inline(always)]
-fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [(f32, f32)]) {
-    let epsilon = 0.0001f32;
-    let (mut a, mut b, mut c) = (0.0f32, 0.0f32, 0.0f32);
-    for row in 0..y.rows {
-        for col in 0..y.cols {
-            let kv = k.get(col, row, 0);
-            let dr = row as i32 - r;
-            let dc = col as i32 - r;
-            a += (dr * dr) as f32 * kv;
-            b += (dr * dc) as f32 * kv;
-            c += (dc * dc) as f32 * kv;
-        }
-    }
-    let det = a * c - b * b;
-    if det.abs() < epsilon {
-        reg_plane.fill((0.0, 0.0));
-        return;
-    }
-    for (chan, plane) in reg_plane.iter_mut().enumerate() {
-        let (mut d, mut e) = (0.0f32, 0.0f32);
-        let central = g.get(r as usize, r as usize, chan);
-        for row in 0..y.rows {
-            for col in 0..y.cols {
-                let kv = k.get(col, row, 0);
-                let dr = row as i32 - r;
-                let dc = col as i32 - r;
-                let v = y.get(col, row, chan) - central;
-                d += dr as f32 * v * kv;
-                e += dc as f32 * v * kv;
+fn weighted_sums(k: &[f32], factors: &[&[f32]]) -> [f32; SUMS] {
+    const LANES: usize = 16;
+    let mut sums = [0.0f32; SUMS];
+    let mut product = [[0.0f32; LANES]; SUMS];
+    for (n, k) in k.chunks(LANES).enumerate() {
+        for (product, factor) in product.iter_mut().zip(factors) {
+            for ((p, k), f) in product.iter_mut().zip(k).zip(&factor[n * LANES..]) {
+                *p = k * f;
             }
         }
-        *plane = ((c * d - b * e) / det, (a * e - b * d) / det);
+        for i in 0..k.len() {
+            for (sum, product) in sums.iter_mut().zip(&product) {
+                *sum += product[i];
+            }
+        }
+    }
+    sums
+}
+
+/// The planes the regression needs beside the patch: how far each pixel is from the centre.
+struct Distances {
+    /// The squares of the rows, the products, the squares of the columns.
+    products: [Vec<f32>; 3],
+    /// A channel less its centre, times the rows and times the columns.
+    scaled: Vec<[Vec<f32>; 2]>,
+    ones: Vec<f32>,
+}
+
+impl Distances {
+    fn new(s: usize, r: i32, chans: usize) -> Self {
+        let plane = |f: &dyn Fn(i32, i32) -> i32| (0..s * s).map(|i| f((i / s) as i32 - r, (i % s) as i32 - r) as f32).collect();
+        Self {
+            products: [plane(&|dr, _| dr * dr), plane(&|dr, dc| dr * dc), plane(&|_, dc| dc * dc)],
+            scaled: vec![[vec![0.0; s * s], vec![0.0; s * s]]; chans],
+            ones: vec![1.0; s * s],
+        }
+    }
+
+    /// `ComputeRegressionPlane`: the least squares plane through the patch, each channel on its own,
+    /// weighted by the bilateral window of `k`.
+    #[inline(always)]
+    fn regression(&mut self, y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [(f32, f32)]) {
+        let epsilon = 0.0001f32;
+        for (chan, [down, across]) in self.scaled.iter_mut().enumerate() {
+            let central = g.line(chan, r as usize)[r as usize];
+            let lines = down.chunks_exact_mut(y.cols).zip(across.chunks_exact_mut(y.cols));
+            for (row, (down, across)) in lines.enumerate() {
+                let dr = (row as i32 - r) as f32;
+                for (col, ((d, e), v)) in down.iter_mut().zip(across).zip(y.line(chan, row)).enumerate() {
+                    let v = v - central;
+                    *d = dr * v;
+                    *e = (col as i32 - r) as f32 * v;
+                }
+            }
+        }
+        let factors: Vec<&[f32]> = self.products.iter().chain(self.scaled.iter().flatten()).map(|p| &p[..]).collect();
+        let [a, b, c, ..] = weighted_sums(&k.data, &factors[..3]);
+        let det = a * c - b * b;
+        if det.abs() < epsilon {
+            reg_plane.fill((0.0, 0.0));
+            return;
+        }
+        for (planes, factors) in reg_plane.chunks_mut(SUMS / 2).zip(factors[3..].chunks(SUMS)) {
+            let sums = weighted_sums(&k.data, factors);
+            for (plane, [d, e]) in planes.iter_mut().zip(sums.as_chunks::<2>().0) {
+                *plane = ((c * d - b * e) / det, (a * e - b * d) / det);
+            }
+        }
     }
 }
 
 /// `SubtractPlane`: the fitted plane removed from every channel of the patch.
 #[inline(always)]
 fn subtract_plane(r: i32, reg_plane: &[(f32, f32)], y: &mut Img) {
-    for row in 0..y.rows {
-        for col in 0..y.cols {
-            for (chan, plane) in reg_plane.iter().enumerate() {
-                let v = y.get(col, row, chan) - plane.0 * (row as i32 - r) as f32 - plane.1 * (col as i32 - r) as f32;
-                y.set(col, row, chan, v);
+    for (chan, plane) in reg_plane.iter().enumerate() {
+        for row in 0..y.rows {
+            for (col, v) in y.line_mut(chan, row).iter_mut().enumerate() {
+                *v = *v - plane.0 * (row as i32 - r) as f32 - plane.1 * (col as i32 - r) as f32;
             }
         }
     }
 }
 
-/// `ModifyPatch`: the patch shrunk towards the weighted mean of the window, kept in the space
-/// buffer of `modified`; `average` receives that mean per channel.
+/// `ModifyPatch`: the patch shrunk towards the weighted mean of the window.
 #[inline(always)]
-fn modify_patch(patch: &Img, k: &Img, modified: &mut DftPatch, mut average: Option<&mut [f32]>) {
-    let weight = k.sum();
-    if weight == 0.0 {
-        return;
-    }
-    for chan in 0..patch.chans {
-        let mut avg = 0.0f32;
-        for row in 0..patch.rows {
-            for col in 0..patch.cols {
-                avg += k.get(col, row, 0) * patch.get(col, row, chan);
-            }
-        }
-        avg /= weight;
-        for row in 0..patch.rows {
-            for col in 0..patch.cols {
-                let kv = k.get(col, row, 0);
-                modified.set_space(col, row, chan, kv * patch.get(col, row, chan) + (1.0 - kv) * avg);
-            }
-        }
-        if let Some(avg_out) = average.as_deref_mut() {
-            avg_out[chan] = avg;
-        }
+fn modify_patch(patch: &[f32], k: &Img, average: f32, modified: &mut [f32]) {
+    for ((m, k), v) in modified.iter_mut().zip(&k.data).zip(patch) {
+        *m = k * v + (1.0 - k) * average;
     }
 }
 
@@ -758,14 +749,11 @@ fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Im
     let sigma_sr2 = sigma_s2 * 2.0;
     let chans = guide.chans;
 
-    let mut y = Img::new(s, s, chans);
-    let mut g = Img::new(s, s, chans);
-    let mut k_reg = Img::new(s, s, 1);
-    let mut k = Img::new(s, s, 1);
-    let mut y_m = DftPatch::new(s, chans);
-    let mut g_m = DftPatch::new(s, chans);
+    let (mut y, mut g, mut k) = (Img::new(s, s, chans), Img::new(s, s, chans), Img::new(s, s, 1));
+    let (mut both, mut gains) = (DftPatch::new(s), vec![0.0f32; s * s]);
+    let twiddles = Twiddles::new(s);
+    let mut distances = Distances::new(s, r, chans);
     let mut reg_plane = vec![(0.0f32, 0.0f32); chans];
-    let mut yt = vec![0.0f32; chans];
     let mut agg_weights = WeightMap::new(guide.rows - s + 1, guide.cols - s + 1);
     let mut output = Img::new(guide.rows, guide.cols, chans);
     let mut weights = Img::new(guide.rows, guide.cols, 1);
@@ -776,62 +764,55 @@ fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Im
         patches += 1;
         extract_patch(noisy, pr, pc, &mut y);
         extract_patch(guide, pr, pc, &mut g);
-        bilateral_weight(&g, &mut k_reg, r, gamma_rr_sigma2, sigma_sr2);
-        compute_regression_plane(&y, &g, &k_reg, r, &mut reg_plane);
+        bilateral_weight(&g, &mut k, r, gamma_rr_sigma2, sigma_sr2);
+        distances.regression(&y, &g, &k, r, &mut reg_plane);
         subtract_plane(r, &reg_plane, &mut y);
         subtract_plane(r, &reg_plane, &mut g);
         bilateral_weight(&g, &mut k, r, gamma_r_sigma2, sigma_s2);
-        if k.sum() < 10.0 {
-            for v in &mut k.data {
-                *v *= *v;
-            }
-            for row in 0..s {
-                for col in 0..s {
-                    let kv = k.get(col, row, 0);
-                    for (chan, plane) in reg_plane.iter().enumerate() {
-                        let v = (g.get(col, row, chan) + plane.0 * (row as i32 - r) as f32 + plane.1 * (col as i32 - r) as f32) * kv;
-                        output.add(col + pc, row + pr, chan, v);
+        // the weight of the window and what it does to the noise, then the channels of the two patches
+        let channels = (0..chans).flat_map(|c| [y.plane(c), g.plane(c)]);
+        let factors: Vec<&[f32]> = [&distances.ones[..], &k.data[..]].into_iter().chain(channels).collect();
+        let sums = weighted_sums(&k.data, &factors);
+        if sums[0] < 10.0 {
+            k.data.iter_mut().for_each(|v| *v *= *v);
+            for (chan, plane) in reg_plane.iter().enumerate() {
+                for row in 0..s {
+                    let to = &mut output.line_mut(chan, row + pr)[pc..pc + s];
+                    for (col, ((v, g), kv)) in to.iter_mut().zip(g.line(chan, row)).zip(k.line(0, row)).enumerate() {
+                        *v += (g + plane.0 * (row as i32 - r) as f32 + plane.1 * (col as i32 - r) as f32) * kv;
                     }
-                    weights.add(col + pc, row + pr, 0, kv);
                 }
             }
         } else {
-            modify_patch(&y, &k, &mut y_m, Some(&mut yt));
-            modify_patch(&g, &k, &mut g_m, None);
-            y_m.to_freq();
-            g_m.to_freq();
-            let mut sigma_f2 = 0.0f32;
-            for &kv in &k.data {
-                sigma_f2 += kv * kv;
-            }
-            sigma_f2 *= sigma2;
-            for row in 0..s {
-                for col in 0..s {
-                    if row == 0 && col == 0 {
-                        continue;
-                    }
-                    for chan in 0..chans {
-                        let x = g_m.freq(col, row, chan).norm() / sigma_f2;
-                        let gain = fastexp(-0.8f32 / x);
-                        y_m.scale_freq(col, row, chan, gain);
+            let sigma_f2 = sums[1] * sigma2;
+            for (chan, plane) in reg_plane.iter().enumerate() {
+                let average = |sum: f32| sum / sums[0];
+                let (yt, gt) = (average(sums[2 + 2 * chan]), average(sums[3 + 2 * chan]));
+                // one transform for the patch and its guide: the gains are the same for a frequency and the
+                // opposite one, so that the patch comes back as the real part
+                modify_patch(y.plane(chan), &k, yt, &mut both.re);
+                modify_patch(g.plane(chan), &k, gt, &mut both.im);
+                both.transform(&twiddles, false);
+                wiener_gains(&both, sigma_f2, &mut gains);
+                for ((re, im), gain) in both.re.iter_mut().zip(&mut both.im).zip(&gains) {
+                    *re *= gain;
+                    *im *= gain;
+                }
+                both.transform(&twiddles, true);
+                for row in 0..s {
+                    let to = &mut output.line_mut(chan, row + pr)[pc..pc + s];
+                    let from = both.re[row * s..][..s].iter().zip(k.line(0, row));
+                    for (col, (v, (space, kij))) in to.iter_mut().zip(from).enumerate() {
+                        let pij = (row as i32 - r) as f32 * plane.0 + (col as i32 - r) as f32 * plane.1;
+                        *v += (space - (1.0 - kij) * yt + pij * kij) * kij;
                     }
                 }
             }
-            y_m.to_space();
-            for row in 0..s {
-                for col in 0..s {
-                    for chan in 0..chans {
-                        let pij = (row as i32 - r) as f32 * reg_plane[chan].0 + (col as i32 - r) as f32 * reg_plane[chan].1;
-                        let kij = k.get(col, row, 0);
-                        let v = (y_m.space(col, row, chan) - (1.0 - kij) * yt[chan] + pij * kij) * kij;
-                        output.add(col + pc, row + pr, chan, v);
-                    }
-                    let kv = k.get(col, row, 0);
-                    k.set(col, row, 0, kv * kv);
-                    let kv2 = k.get(col, row, 0);
-                    weights.add(col + pc, row + pr, 0, kv2);
-                }
-            }
+            k.data.iter_mut().for_each(|v| *v *= *v);
+        }
+        for row in 0..s {
+            let to = &mut weights.line_mut(0, row + pr)[pc..pc + s];
+            to.iter_mut().zip(k.line(0, row)).for_each(|(v, k)| *v += k);
         }
         agg_weights.increase_weights(&k, pr as i32 - r, pc as i32 - r);
     }
@@ -840,7 +821,8 @@ fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Im
 
 /// DA3D on a whole image: `da3d::DA3D`.
 ///
-/// `noisy` is the image before the denoising, `guide` the denoised one, both planar. `threads` is
+/// `noisy` is the image before the denoising, `guide` the denoised one, both planar, of up to
+/// [`MAX_CHANNELS`]. `threads` is
 /// the thread budget of the reference (`com.max_thread`), which only decides the tiling: the
 /// tiles are independent and AstroT runs them in order, so the result does not depend on the
 /// scheduler. `sigma` is the noise level of `noisy`, the one DA3D weights its Wiener gain with.
@@ -852,7 +834,7 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
     let (w, h, chans) = (size.width, size.height, size.channels);
     let n = w * h * chans;
     let mut report = Da3dReport::default();
-    if sigma <= 0.0 || !sigma.is_finite() || w == 0 || h == 0 || chans == 0 || noisy.len() < n || guide.len() < n {
+    if sigma <= 0.0 || !sigma.is_finite() || w == 0 || h == 0 || chans == 0 || chans > MAX_CHANNELS || noisy.len() < n || guide.len() < n {
         return (noisy.to_vec(), report);
     }
     let s = next_power_of_2((2 * o.r + 1) as usize);
@@ -870,16 +852,8 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
         return (noisy.to_vec(), report);
     }
 
-    let mut noisy_img = Img::new(h, w, chans);
-    let mut guide_img = Img::new(h, w, chans);
-    for c in 0..chans {
-        crate::parx::simd(|| {
-            for i in 0..w * h {
-                noisy_img.data[i * chans + c] = noisy[c * w * h + i];
-                guide_img.data[i * chans + c] = guide[c * w * h + i];
-            }
-        });
-    }
+    let image = |data: &[f32]| Img { rows: h, cols: w, chans, data: data[..n].to_vec() };
+    let (mut noisy_img, mut guide_img) = (image(noisy), image(guide));
     // "DA3D doesn't work if a color image has monochromatic noise": the reference converts both
     // to monochrome before the colour transform.
     if chans > 1 && noisy_img.is_monochrome() {
@@ -890,28 +864,17 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
     let noisy_t = split_tiles(&noisy_img.color_transform(), o.r, s as i32 - o.r - 1, (tr, tc));
     let guide_t = split_tiles(&guide_img.color_transform(), o.r, s as i32 - o.r - 1, (tr, tc));
     // the tiles of the reference run one per thread
-    let blocks: Vec<(Img, Img, usize)> = {
-        use rayon::prelude::*;
-        noisy_t.par_iter().zip(guide_t.par_iter()).map(|(tn, tg)| crate::parx::simd(|| da3d_block(tn, tg, sigma, &o))).collect()
-    };
+    let blocks = crate::parx::task_range(noisy_t.len(), |i| crate::parx::simd(|| da3d_block(&noisy_t[i], &guide_t[i], sigma, &o)));
+    drop((noisy_t, guide_t));
     let mut results = Vec::with_capacity(blocks.len());
     for (out, weights, patches) in blocks {
         report.patches += patches;
         results.push((out, weights));
     }
     let merged = merge_tiles(&results, (h, w), o.r, s as i32 - o.r - 1, (tr, tc)).color_transform_inverse();
-    let out_chans = merged.chans;
-    let mut out = vec![0.0f32; n];
-    for c in 0..chans {
-        // a monochrome result is replicated over the channels of the input (the reference
-        // copies a one channel buffer with the length of the colour one)
-        let src_c = if out_chans == 1 { 0 } else { c };
-        crate::parx::simd(|| {
-            for i in 0..w * h {
-                out[c * w * h + i] = merged.data[i * out_chans + src_c];
-            }
-        });
-    }
+    // a monochrome result is replicated over the channels of the input (the reference copies a one
+    // channel buffer with the length of the colour one)
+    let out = if merged.chans == chans { merged.data } else { merged.data.repeat(chans) };
     (out, report)
 }
 
@@ -919,6 +882,16 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    impl Img {
+        fn get(&self, col: usize, row: usize, chan: usize) -> f32 {
+            self.line(chan, row)[col]
+        }
+
+        fn set(&mut self, col: usize, row: usize, chan: usize, v: f32) {
+            self.line_mut(chan, row)[col] = v;
+        }
+    }
 
     /// `fastexp` is the bit trick of the reference, `exp(0) = 1` included.
     #[test]
@@ -982,33 +955,32 @@ mod tests {
     #[test]
     fn the_patch_transform_inverts_itself() {
         let n = 8;
-        let mut p = DftPatch::new(n, 2);
-        for row in 0..n {
-            for col in 0..n {
-                p.set_space(col, row, 0, (row * n + col) as f32 * 0.01);
-                p.set_space(col, row, 1, if (row + col) % 2 == 0 { 0.5 } else { -0.5 });
-            }
+        let tw = Twiddles::new(n);
+        let mut p = DftPatch::new(n);
+        for (i, (re, im)) in p.re.iter_mut().zip(&mut p.im).enumerate() {
+            *re = i as f32 * 0.01;
+            *im = if (i / n + i % n).is_multiple_of(2) { 0.5 } else { -0.5 };
         }
-        let orig = p.space.clone();
-        p.to_freq();
-        p.to_space();
-        for (a, b) in p.space.iter().zip(orig.iter()) {
+        let orig = p.clone();
+        p.transform(&tw, false);
+        // one frequency against its definition, the rows down and the columns across
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, (a, b)) in orig.re.iter().zip(&orig.im).enumerate() {
+            let angle = -std::f64::consts::TAU * ((i / n * 2) as f64 + (i % n * 3) as f64) / n as f64;
+            re += f64::from(*a) * angle.cos() - f64::from(*b) * angle.sin();
+            im += f64::from(*a) * angle.sin() + f64::from(*b) * angle.cos();
+        }
+        assert!((f64::from(p.re[2 * n + 3]) - re).abs() < 1e-4 && (f64::from(p.im[2 * n + 3]) - im).abs() < 1e-4);
+        p.transform(&tw, true);
+        for (a, b) in p.re.iter().chain(&p.im).zip(orig.re.iter().chain(&orig.im)) {
             assert!((a - b).abs() < 1e-5, "{a} vs {b}");
         }
-        let mut flat = DftPatch::new(n, 1);
-        for row in 0..n {
-            for col in 0..n {
-                flat.set_space(col, row, 0, 0.25);
-            }
-        }
-        flat.to_freq();
-        assert!((flat.freq(0, 0, 0).re - 0.25 * (n * n) as f32).abs() < 1e-4);
-        for row in 0..n {
-            for col in 0..n {
-                if row != 0 || col != 0 {
-                    assert!(flat.freq(col, row, 0).norm() < 1e-6, "{row},{col}");
-                }
-            }
+        let mut flat = DftPatch::new(n);
+        flat.re.fill(0.25);
+        flat.transform(&tw, false);
+        assert!((flat.re[0] - 0.25 * (n * n) as f32).abs() < 1e-4);
+        for i in 1..n * n {
+            assert!(flat.re[i].hypot(flat.im[i]) < 1e-3, "{i}");
         }
     }
 
@@ -1098,11 +1070,7 @@ mod tests {
     #[test]
     fn a_monochrome_colour_frame_is_reduced() {
         let mut img = Img::new(2, 2, 3);
-        for v in img.data.as_chunks_mut::<3>().0 {
-            v[0] = 0.25;
-            v[1] = 0.25;
-            v[2] = 0.25;
-        }
+        img.data.fill(0.25);
         assert!(img.is_monochrome());
         let mono = img.to_monochrome();
         assert_eq!(mono.chans, 1);

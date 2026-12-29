@@ -100,7 +100,7 @@ pub fn negative(img: &mut Image, mode: NegativeMode) -> Option<f32> {
             None
         }
         NegativeMode::Maximum => {
-            let max_val = img.data().iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let max_val = crate::parx::extremes(img.data()).1;
             img.map_inplace(|v| max_val - v);
             Some(max_val)
         }

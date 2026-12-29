@@ -341,7 +341,6 @@ pub(crate) const SETTINGS: &[S] = &[
         range: None,
         desc: "RCAstro BXT supports --lp (CLI 2.6.6+)",
     },
-    S { group: "core", key: "fftw_timelimit", kind: Kind::Double, default: Some("60"), range: None, desc: "FFTW planning timelimit" },
     S {
         group: "core",
         key: "fftw_conv_fft_cutoff",
@@ -350,7 +349,6 @@ pub(crate) const SETTINGS: &[S] = &[
         range: None,
         desc: "Convolution minimum kernel size to use FFTW",
     },
-    S { group: "core", key: "fftwf_strategy", kind: Kind::Int, default: Some("0"), range: None, desc: "FFTW planning strategy" },
     S { group: "core", key: "fftw_multithreaded", kind: Kind::Bool, default: Some("true"), range: None, desc: "multithreaded FFTW" },
     S {
         group: "core",

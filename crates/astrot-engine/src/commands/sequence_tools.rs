@@ -843,14 +843,13 @@ fn parse_denoise(args: &[String]) -> Result<Value> {
 
 fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let dp: DenoiseParams = de(p)?;
-    let threads = e.max_threads();
     let img = e.image.as_mut().ok_or(Error::NoImage)?;
     // The engine default: cosmetic correction pass (sigma 3/3, amount 1.0, one pass) before
     // NL-Bayes (`denoise_hook_cosmetic`); `-nocosmetic` disables it. The reference always
     // passes is_cfa = FALSE here.
     let mut cosmetic_report: Option<(u64, u64)> = None;
     if !dp.nocosmetic {
-        let (cold, hot) = super::filters::auto_detect_image(img, [3.0, 3.0], 1.0, false, threads)?;
+        let (cold, hot) = super::filters::auto_detect_image(img, [3.0, 3.0], 1.0, false)?;
         cosmetic_report = Some((cold, hot));
     }
     let colours = img.channels();
@@ -878,7 +877,6 @@ fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 dp.da3d,
                 dp.rho as f32,
                 dp.vst,
-                threads,
                 noise_of,
             )
             .ok_or_else(|| Error::param("denoise", "NL-Bayes failed (unexpected channel configuration)"))?;
@@ -899,18 +897,9 @@ fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
             );
         }
         let size = astrot_cv::nlbayes::NlbImageSize { width: w, height: h, channels: colours };
-        let (res, rep) = astrot_cv::nlbayes::do_nlbayes(
-            &planes,
-            size,
-            dp.modulation as f32,
-            dp.sos as usize,
-            dp.da3d,
-            dp.rho as f32,
-            dp.vst,
-            threads,
-            noise_of,
-        )
-        .ok_or_else(|| Error::param("denoise", "NL-Bayes failed (unexpected channel configuration)"))?;
+        let (res, rep) =
+            astrot_cv::nlbayes::do_nlbayes(&planes, size, dp.modulation as f32, dp.sos as usize, dp.da3d, dp.rho as f32, dp.vst, noise_of)
+                .ok_or_else(|| Error::param("denoise", "NL-Bayes failed (unexpected channel configuration)"))?;
         let wh = w * h;
         for c in 0..colours {
             let pm = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "denoise".into(), message: format!("channel {c} missing") })?;
@@ -1270,24 +1259,26 @@ fn apply_deconvolution(
         let a = 1.0f32 / 3.0f32.sqrt();
         let b = 1.0f32 / 2.0f32.sqrt();
         let c = 2.0f32 * a * 2.0f32.sqrt();
-        let mut luminance = Vec::with_capacity(width * height);
-        let mut u = Vec::with_capacity(width * height);
-        let mut v = Vec::with_capacity(width * height);
-        for ((&r, &g), &bl) in red.iter().zip(green).zip(blue) {
-            luminance.push(a * (r + g + bl));
-            u.push(b * (r - bl));
-            v.push(c * (0.25f32 * r - 0.5f32 * g + 0.25f32 * bl));
-        }
+        let mut luminance = vec![0f32; width * height];
+        let mut u = vec![0f32; width * height];
+        let mut v = vec![0f32; width * height];
+        crate::parx::each_mut_enum3(&mut luminance[..], &mut u[..], &mut v[..], |i, y, u, v| {
+            let (r, g, bl) = (red[i], green[i], blue[i]);
+            *y = a * (r + g + bl);
+            *u = b * (r - bl);
+            *v = c * (0.25f32 * r - 0.5f32 * g + 0.25f32 * bl);
+        });
         let filtered = apply(&luminance, width, height, &kernel.data[..plane_size], kernel.size)?;
         let ratio = a / b;
-        let mut out_red = Vec::with_capacity(width * height);
-        let mut out_green = Vec::with_capacity(width * height);
-        let mut out_blue = Vec::with_capacity(width * height);
-        for ((&y, &u), &v) in filtered.iter().zip(&u).zip(&v) {
-            out_red.push((a * y) + (b * u) + (ratio * 0.5f32 * v));
-            out_green.push((a * y) - (ratio * v));
-            out_blue.push((a * y) - (b * u) + (ratio * 0.5f32 * v));
-        }
+        let mut out_red = vec![0f32; width * height];
+        let mut out_green = vec![0f32; width * height];
+        let mut out_blue = vec![0f32; width * height];
+        crate::parx::each_mut_enum3(&mut out_red[..], &mut out_green[..], &mut out_blue[..], |i, red, green, blue| {
+            let (y, u, v) = (filtered[i], u[i], v[i]);
+            *red = (a * y) + (b * u) + (ratio * 0.5f32 * v);
+            *green = (a * y) - (ratio * v);
+            *blue = (a * y) - (b * u) + (ratio * 0.5f32 * v);
+        });
         planes.extend([out_red, out_green, out_blue]);
     } else {
         for channel in 0..channels {
@@ -1330,7 +1321,6 @@ fn exec_rl_with_orientation(e: &mut Engine, p: &Value, orientation_override: Opt
         stop: params.stop,
         fft_cutoff: super::settings::fft_cutoff(e),
         max_slice_size: slice_size,
-        threads: e.max_threads(),
     };
     let halted = std::cell::Cell::new(None);
     apply_deconvolution(e, &kernel, "rl", |plane, width, height, psf, size| {
@@ -1370,7 +1360,6 @@ fn exec_sb_with_orientation(e: &mut Engine, p: &Value, orientation_override: Opt
         stop: None,
         fft_cutoff: super::settings::fft_cutoff(e),
         max_slice_size: slice_size,
-        threads: e.max_threads(),
     };
     apply_deconvolution(e, &kernel, "sb", |plane, width, height, psf, size| {
         astrot_ops::deconvolution::sb_plane(plane, width, height, psf, size, &options)
@@ -1391,9 +1380,8 @@ fn exec_wiener_with_orientation(e: &mut Engine, p: &Value, orientation_override:
     let (kernel, mut messages) = oriented_kernel(e, params.psf_path.as_deref(), orientation_override, "wiener")?;
     // `data->alpha = 1.f / alpha`, passed as the noise power (infinite for `-alpha=0`)
     let sigma = 1.0f32 / (params.alpha as f32);
-    let threads = e.max_threads();
     apply_deconvolution(e, &kernel, "wiener", |plane, width, height, psf, size| {
-        astrot_ops::deconvolution::wiener_plane_threads(plane, width, height, psf, size, sigma, threads)
+        astrot_ops::deconvolution::wiener_plane(plane, width, height, psf, size, sigma)
     })?;
     e.kernel = Some(kernel);
     messages.push(format!("wiener: applied Fourier-domain Wiener deconvolution with alpha {:.4}", params.alpha));
@@ -1524,7 +1512,7 @@ fn sequence_kernel(
     }
     messages.push("Blind kernel estimation:".to_string());
     messages.push("ℓ0 descent prior method".to_string());
-    let opts = astrot_ops::blind::BlindL0Options { threads: e.max_threads(), ..Default::default() };
+    let opts = astrot_ops::blind::BlindL0Options::default();
     let (data, report) = astrot_ops::blind::estimate_kernel_l0(&planes, width, height, channels, &opts)?;
     messages.extend(report.messages);
     messages.push("Kernel estimation complete.".to_string());
@@ -3093,22 +3081,18 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let mut planes = Vec::new();
     for ch in 0..c {
         let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "imgstats".into(), message: format!("channel {ch} missing") })?;
-        let mut sorted = plane.to_vec();
-        crate::parx::sort_stable(&mut sorted, |a, b| crate::parx::cmp_nan_last(a, b));
-        let n = sorted.len();
+        let n = plane.len();
         if n == 0 {
             continue;
         }
+        let [min, below, middle, max] = crate::parx::rank::nan_last(plane, [0, (n - 1) / 2, n / 2, n - 1]).map(f64::from);
         let mean = plane.iter().map(|v| f64::from(*v)).sum::<f64>() / n as f64;
         let var = plane.iter().map(|v| (f64::from(*v) - mean).powi(2)).sum::<f64>() / n as f64;
         let std = var.sqrt();
         // An even count takes the mean of the two middle samples, as the reference does.
-        let median = if n % 2 == 1 { f64::from(sorted[n / 2]) } else { (f64::from(sorted[n / 2 - 1]) + f64::from(sorted[n / 2])) / 2.0 };
-        let mut dev: Vec<f32> = crate::parx::map_collect(plane, |v| (f64::from(*v) - median).abs() as f32);
-        crate::parx::sort_stable(&mut dev, |a, b| crate::parx::cmp_nan_last(a, b));
-        let mad = f64::from(dev[n / 2]);
-        let min = f64::from(sorted[0]);
-        let max = f64::from(sorted[n - 1]);
+        let median = if n % 2 == 1 { middle } else { (below + middle) / 2.0 };
+        let dev: Vec<f32> = crate::parx::map_collect(plane, |v| (f64::from(*v) - median).abs() as f32);
+        let [mad] = crate::parx::rank::nan_last(&dev, [n / 2]).map(f64::from);
         messages
             .push(format!("  channel {ch}: min {min:.6}, max {max:.6}, mean {mean:.6}, median {median:.6}, std {std:.6}, MAD {mad:.6}"));
         planes.push(json!({

@@ -22,7 +22,7 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use astrot_core::{Error, Image, Result, SampleFormat};
 use astrot_seq::Sequence;
@@ -69,7 +69,7 @@ pub(crate) fn data_type_format(img: &Image) -> SampleFormat {
 
 /// the engine `fit_sequence_get_image_filename_prefixed`.
 pub(crate) fn prefixed_name(seq: &Sequence, prefix: &str, filenum: i32, ext: &str) -> String {
-    let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     format!("{prefix}{base}{filenum:0width$}{ext}", width = seq.fixed.max(0) as usize)
 }
 
@@ -83,7 +83,7 @@ fn remove_prefixed(e: &Engine, seq: &Sequence, prefix: &str) {
     if prefix.is_empty() {
         return;
     }
-    let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let _ = std::fs::remove_file(e.cwd.join(format!("{prefix}{base}.seq")));
     let ext = fits_ext(e);
     if seq.seq_type == astrot_seq::SeqType::FitSeq {
@@ -93,6 +93,146 @@ fn remove_prefixed(e: &Engine, seq: &Sequence, prefix: &str) {
             let _ = std::fs::remove_file(e.cwd.join(prefixed_name(seq, prefix, p.filenum, &ext)));
         }
     }
+}
+
+/// The files the frames of a sequence go to.
+struct Output<'a> {
+    cwd: &'a Path,
+    seq: &'a Sequence,
+    job: &'a SeqJob,
+    ext: &'a str,
+    plan: Option<astrot_io::CompressPlan>,
+    written: Vec<Vec<PathBuf>>,
+    frame_counts: Vec<usize>,
+    fitseq_writers: Vec<Option<astrot_fits::FitsSequenceWriter>>,
+    ser_writers: Vec<Option<astrot_io::ser::SerWriter>>,
+    messages: Vec<String>,
+}
+
+impl Output<'_> {
+    /// Writes what frame `i` became, an image per prefix.
+    fn write(&mut self, i: usize, outs: &[Image]) -> Result<()> {
+        let (seq, job, ext) = (self.seq, self.job, self.ext);
+        let base = Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        for (k, out) in outs.iter().enumerate() {
+            if seq.seq_type == astrot_seq::SeqType::FitSeq {
+                if let Some(writer) = self.fitseq_writers[k].as_mut() {
+                    match &self.plan {
+                        Some(plan) => writer.append_compressed(out, plan)?,
+                        None => writer.append(out)?,
+                    }
+                } else {
+                    let dest = self.cwd.join(format!("{}{base}{ext}", job.prefixes[k]));
+                    let writer = match &self.plan {
+                        Some(plan) => astrot_fits::FitsSequenceWriter::create_compressed(&dest, out, (job.format)(out), plan)?,
+                        None => astrot_fits::FitsSequenceWriter::create(&dest, out, (job.format)(out))?,
+                    };
+                    self.fitseq_writers[k] = Some(writer);
+                    self.written[k].push(dest);
+                }
+            } else if seq.seq_type == astrot_seq::SeqType::Ser {
+                // the engine short output for SEQ_SER input: `<prefix><seqname>.ser`
+                // of ushort samples, when `-fitseq` is not forced.
+                if self.ser_writers[k].is_none() {
+                    let dest = self.cwd.join(format!("{}{base}.ser", job.prefixes[k]));
+                    self.ser_writers[k] = Some(astrot_io::ser::SerWriter::create(&dest)?);
+                    self.written[k].push(dest);
+                }
+                if let Some(writer) = self.ser_writers[k].as_mut() {
+                    writer.append(out, astrot_io::ser::SerDepth::U16, &mut self.messages)?;
+                }
+            } else {
+                let dest = self.cwd.join(prefixed_name(seq, &job.prefixes[k], seq.imgparam[i].filenum, ext));
+                match &self.plan {
+                    Some(plan) => astrot_fits::tilecomp::write_zimage_image(&dest, out, (job.format)(out), plan)?,
+                    None => astrot_fits::write_image(&dest, out, (job.format)(out))?,
+                }
+                self.written[k].push(dest);
+            }
+            self.frame_counts[k] += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Frame `i` of the sequence, which must have the layers of the others.
+fn load_frame(seq: &Sequence, i: usize) -> Result<Image> {
+    if seq.image_path(i).is_none() {
+        return Err(Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)));
+    }
+    let img = seq.load_image(i)?;
+    if img.channels() as i32 != seq.nb_layers {
+        return Err(Error::format(
+            "sequence",
+            format!(
+                "Image #{}: number of layers ({}) is not consistent with sequence ({}), aborting",
+                i + 1,
+                img.channels(),
+                seq.nb_layers
+            ),
+        ));
+    }
+    Ok(img)
+}
+
+/// Whether the next frame is read and the last one written while one is worked on. The two more frames
+/// need their memory, and without a prefix the files that are written are those still to be read.
+fn reads_ahead(seq: &Sequence, job: &SeqJob) -> bool {
+    let layers = usize::try_from(seq.nb_layers).unwrap_or(0);
+    let frame = [seq.rx, seq.ry, layers, 4].iter().fold(1u64, |n, &v| n.saturating_mul(v as u64));
+    let room = astrot_core::host::available_memory_bytes().is_none_or(|free| free / 8 > frame);
+    room && job.prefixes.iter().all(|p| !p.is_empty())
+}
+
+/// The frames in their order through `work`, a thread that reads ahead of it and one that writes
+/// behind it.
+fn side_by_side<'a>(
+    seq: &'a Sequence,
+    indices: &[usize],
+    mut output: Output<'a>,
+    work: &mut dyn FnMut(usize, Image) -> Result<Option<Vec<Image>>>,
+) -> Result<Output<'a>> {
+    use std::sync::mpsc::sync_channel;
+    std::thread::scope(|scope| {
+        // Nothing waits in the channels: a thread holds one frame until the next one takes it.
+        let (read, frames) = sync_channel(0);
+        let (done, results) = sync_channel::<(usize, Vec<Image>)>(0);
+        scope.spawn(move || {
+            for &i in indices {
+                let frame = load_frame(seq, i);
+                let last = frame.is_err();
+                if read.send((i, frame)).is_err() || last {
+                    break;
+                }
+            }
+        });
+        let writer = scope.spawn(move || -> Result<Output<'a>> {
+            for (i, outs) in results {
+                output.write(i, &outs)?;
+            }
+            Ok(output)
+        });
+        let mut worked = Ok(());
+        for (i, frame) in frames {
+            astrot_core::stop::point();
+            match frame.and_then(|img| work(i, img)) {
+                // the writer only leaves early on an error of its own, told below
+                Ok(Some(outs)) => {
+                    if done.send((i, outs)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    worked = Err(err);
+                    break;
+                }
+            }
+        }
+        drop(done);
+        let output = writer.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        worked.map(|()| output)
+    })
 }
 
 /// Run the worker over the included frames of `seq`. The hook receives the input index and
@@ -112,84 +252,41 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
         remove_prefixed(e, seq, p);
     }
     let mut messages = vec![format!("{}: processing...", job.description)];
-    let mut written: Vec<Vec<PathBuf>> = vec![Vec::new(); job.prefixes.len()];
-    let mut fitseq_writers: Vec<Option<astrot_fits::FitsSequenceWriter>> = crate::parx::collect_range(job.prefixes.len(), |_| None);
-    let mut ser_writers: Vec<Option<astrot_io::ser::SerWriter>> = crate::parx::collect_range(job.prefixes.len(), |_| None);
-    let mut frame_counts = vec![0usize; job.prefixes.len()];
+    let mut output = Output {
+        cwd: &e.cwd,
+        seq,
+        job,
+        ext: &ext,
+        plan,
+        written: vec![Vec::new(); job.prefixes.len()],
+        frame_counts: vec![0usize; job.prefixes.len()],
+        fitseq_writers: job.prefixes.iter().map(|_| None).collect(),
+        ser_writers: job.prefixes.iter().map(|_| None).collect(),
+        messages: Vec::new(),
+    };
     let mut failed = 0usize;
-    for &i in &indices {
-        if seq.image_path(i).is_none() {
-            return Err(Error::param("sequence", format!("image {} of sequence {} not found", i + 1, seq.name)));
+    // The images that go to the files, `None` when the frame failed and the others go on.
+    let mut work = |i: usize, img: Image| match hook(i, img) {
+        Ok(outs) if outs.len() != job.prefixes.len() => Err(Error::param("sequence", "internal: one output image per prefix expected")),
+        Ok(outs) => Ok(Some(outs)),
+        Err(err) if job.stop_on_error => Err(err),
+        Err(err) => {
+            messages.push(format!("image {}: {err}", i + 1));
+            failed += 1;
+            Ok(None)
         }
-        let img = seq.load_image(i)?;
-        if img.channels() as i32 != seq.nb_layers {
-            return Err(Error::format(
-                "sequence",
-                format!(
-                    "Image #{}: number of layers ({}) is not consistent with sequence ({}), aborting",
-                    i + 1,
-                    img.channels(),
-                    seq.nb_layers
-                ),
-            ));
-        }
-        let outs = match hook(i, img) {
-            Ok(o) => o,
-            Err(err) => {
-                if job.stop_on_error {
-                    return Err(err);
-                }
-                messages.push(format!("image {}: {err}", i + 1));
-                failed += 1;
-                continue;
-            }
-        };
-        if outs.len() != job.prefixes.len() {
-            return Err(Error::param("sequence", "internal: one output image per prefix expected"));
-        }
-        for (k, out) in outs.iter().enumerate() {
-            if is_fitseq {
-                let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let dest = e.cwd.join(format!("{}{base}{ext}", job.prefixes[k]));
-                if let Some(writer) = fitseq_writers[k].as_mut() {
-                    match &plan {
-                        Some(plan) => writer.append_compressed(out, plan)?,
-                        None => writer.append(out)?,
-                    }
-                } else {
-                    let writer = match &plan {
-                        Some(plan) => astrot_fits::FitsSequenceWriter::create_compressed(&dest, out, (job.format)(out), plan)?,
-                        None => astrot_fits::FitsSequenceWriter::create(&dest, out, (job.format)(out))?,
-                    };
-                    fitseq_writers[k] = Some(writer);
-                    written[k].push(dest);
-                }
-                frame_counts[k] += 1;
-            } else if is_ser {
-                // the engine short output for SEQ_SER input: `<prefix><seqname>.ser`
-                // of ushort samples, when `-fitseq` is not forced.
-                let base = std::path::Path::new(&seq.name).file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
-                let dest = e.cwd.join(format!("{}{base}.ser", job.prefixes[k]));
-                if ser_writers[k].is_none() {
-                    ser_writers[k] = Some(astrot_io::ser::SerWriter::create(&dest)?);
-                    written[k].push(dest);
-                }
-                if let Some(writer) = ser_writers[k].as_mut() {
-                    writer.append(out, astrot_io::ser::SerDepth::U16, &mut messages)?;
-                }
-                frame_counts[k] += 1;
-            } else {
-                let name = prefixed_name(seq, &job.prefixes[k], seq.imgparam[i].filenum, &ext);
-                let dest = e.cwd.join(&name);
-                match &plan {
-                    Some(plan) => astrot_fits::tilecomp::write_zimage_image(&dest, out, (job.format)(out), plan)?,
-                    None => astrot_fits::write_image(&dest, out, (job.format)(out))?,
-                }
-                written[k].push(dest);
-                frame_counts[k] += 1;
+    };
+    if reads_ahead(seq, job) {
+        output = side_by_side(seq, &indices, output, &mut work)?;
+    } else {
+        for &i in &indices {
+            if let Some(outs) = work(i, load_frame(seq, i)?)? {
+                output.write(i, &outs)?;
             }
         }
     }
+    let Output { written, frame_counts, fitseq_writers, ser_writers, messages: mut notes, .. } = output;
+    messages.append(&mut notes);
     for writer in fitseq_writers.into_iter().flatten() {
         writer.finish()?;
     }
@@ -207,7 +304,7 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
     }
     let mut created = Value::Null;
     if let Some(k) = job.seq_for {
-        let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let base = Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let root = format!("{}{base}", job.prefixes[k]);
         if is_ser {
             if frame_counts[k] >= 2 {
@@ -278,6 +375,49 @@ pub(crate) fn take_prefix(args: &[String]) -> Result<(Option<String>, Vec<String
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The frames written side by side are those of the sequence, in their order, whatever happens to
+    /// one of them.
+    #[test]
+    fn the_frames_keep_their_order_and_their_errors() {
+        let dir = std::env::temp_dir().join(format!("astrot-seqproc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=6 {
+            let img = Image::from_planar(8, 4, 1, vec![i as f32 / 10.0; 32]).unwrap();
+            astrot_fits::write_image(dir.join(format!("f_{i:05}.fit")), &img, SampleFormat::F32).unwrap();
+        }
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        let seq = crate::commands::sequence::load_sequence(&e, "f_").unwrap();
+        let mut job =
+            SeqJob { description: "Test", prefixes: vec!["x_".into()], seq_for: Some(0), stop_on_error: false, format: data_type_format };
+        let mut seen = Vec::new();
+        let mut hook = |i: usize, mut img: Image| {
+            seen.push((i, img.data()[0]));
+            img.data_mut().iter_mut().for_each(|v| *v += 0.05);
+            if i == 2 { Err(Error::param("test", "broken")) } else { Ok(vec![img]) }
+        };
+        let out = run(&e, &seq, &job, &mut hook).unwrap();
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert!(out.messages.iter().any(|m| m.contains("image 3:")), "{:?}", out.messages);
+        let data = out.data.unwrap();
+        assert_eq!((data["processed"].as_i64(), data["failed"].as_i64()), (Some(5), Some(1)));
+        assert_eq!(data["files"][0].as_array().map(Vec::len), Some(5));
+        let last = astrot_io::load(dir.join("x_f_00006.fit")).unwrap();
+        assert_eq!(last.data()[0], 0.6 + 0.05);
+
+        job.stop_on_error = true;
+        job.prefixes = vec!["y_".into()];
+        let failing = |i: usize, img: Image| if i == 2 { Err(Error::param("test", "broken")) } else { Ok(vec![img]) };
+        assert!(run(&e, &seq, &job, &mut { failing }).is_err());
+        assert!(dir.join("y_f_00002.fit").exists() && !dir.join("y_f_00003.fit").exists());
+
+        std::fs::remove_file(dir.join("f_00004.fit")).unwrap();
+        job.prefixes = vec!["z_".into()];
+        assert!(run(&e, &seq, &job, &mut |_, img| Ok(vec![img])).is_err());
+        assert!(dir.join("z_f_00003.fit").exists() && !dir.join("z_f_00005.fit").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn prefixed_names_follow_the_input_padding() {

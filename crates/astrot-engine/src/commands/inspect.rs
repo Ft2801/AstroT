@@ -104,12 +104,11 @@ fn exec_inspector(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let img = e.image()?;
     let (width, height) = (img.width(), img.height());
     let (size, panels) = panel_boxes(width, height);
-    let threads = e.max_threads();
     let mut messages = vec![format!("Inspector: 9 panels of {size}x{size} pixels")];
     let mut found = Vec::new();
     let mut files = Vec::new();
     for (i, sel) in panels.iter().enumerate() {
-        let (st, _) = image_statistics(img, 0, Some(*sel), STATS_BASIC, threads)?;
+        let (st, _) = image_statistics(img, 0, Some(*sel), STATS_BASIC)?;
         let st = st.unwrap_or_default();
         let crop = crop_image(img, *sel)?;
         messages.push(format!(

@@ -24,6 +24,8 @@
 
 use astrot_stats::robust::{quickmedian_f32, quickmedian_u16, roundf_to_word};
 
+use crate::parx::middle;
+
 /// `intpf(a, b, c) = a * (b - c) + c`, in single precision.
 #[inline]
 pub fn intpf(a: f32, b: f32, c: f32) -> f32 {
@@ -52,18 +54,17 @@ pub fn median_filter_f32(src: &[f32], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    crate::parx::chunks_mut_enum_init(
-        &mut dst[..],
-        w,
-        || Vec::with_capacity(ksize * ksize),
-        |y, row, buf| {
-            for (x, out) in row.iter_mut().enumerate() {
-                clipped_window(src, w, h, x, y, r, buf);
-                let m = quickmedian_f32(buf) as f32;
-                *out = intpf(amount, m, src[y * w + x]);
-            }
-        },
-    );
+    let alone = |x: usize, y: usize| {
+        let mut buf = Vec::with_capacity(ksize * ksize);
+        clipped_window(src, w, h, x, y, r, &mut buf);
+        intpf(amount, quickmedian_f32(&mut buf) as f32, src[y * w + x])
+    };
+    // a selection meets the samples that are not numbers in its own order: those planes keep it
+    if valid_ksize(ksize) && crate::parx::count(src, |v| v.is_nan()) == 0 {
+        middle::medians(&src[..w * h], &mut dst, w, ksize, middle::key_of, |m, v| intpf(amount, middle::of_key(m), v), alone);
+    } else {
+        crate::parx::chunks_mut_enum(&mut dst, w, |y, row| row.iter_mut().enumerate().for_each(|(x, o)| *o = alone(x, y)));
+    }
     dst
 }
 
@@ -74,18 +75,17 @@ pub fn median_filter_u16(src: &[u16], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    crate::parx::chunks_mut_enum_init(
-        &mut dst[..],
-        w,
-        || Vec::with_capacity(ksize * ksize),
-        |y, row, buf| {
-            for (x, out) in row.iter_mut().enumerate() {
-                clipped_window(src, w, h, x, y, r, buf);
-                let m = quickmedian_u16(buf) as f32;
-                *out = roundf_to_word(intpf(amount, m, f32::from(src[y * w + x])));
-            }
-        },
-    );
+    let end = |m: f32, v: u16| roundf_to_word(intpf(amount, m, f32::from(v)));
+    let alone = |x: usize, y: usize| {
+        let mut buf = Vec::with_capacity(ksize * ksize);
+        clipped_window(src, w, h, x, y, r, &mut buf);
+        end(quickmedian_u16(&mut buf) as f32, src[y * w + x])
+    };
+    if valid_ksize(ksize) {
+        middle::medians(&src[..w * h], &mut dst, w, ksize, i32::from, |m, v| end(m as f32, v), alone);
+    } else {
+        crate::parx::chunks_mut_enum(&mut dst, w, |y, row| row.iter_mut().enumerate().for_each(|(x, o)| *o = alone(x, y)));
+    }
     dst
 }
 

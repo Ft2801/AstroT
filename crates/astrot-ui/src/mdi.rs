@@ -24,7 +24,7 @@
 use astrot_stretch::display::DisplayOptions;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::app::{AstroTApp, MAX_VIEW_SIDE, Pending, ViewTex};
+use crate::app::{AstroTApp, Pending};
 use crate::state::{SubWindow, WindowKind};
 use crate::theme::PALETTE;
 
@@ -533,9 +533,6 @@ pub(crate) fn in_background<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         None => f(),
     }
 }
-
-/// From this size a view is drawn on a thread of its own (see [`AstroTApp::pending_textures`]).
-const ASYNC_VIEW_PIXELS: usize = 8 << 20;
 
 /// The curve of a stretch tool shown on the view while its values move (see
 /// [`AstroTApp::live_curves`]).
@@ -2253,135 +2250,38 @@ impl AstroTApp {
         (Some((key, out)), false)
     }
 
-    fn ensure_texture(&mut self, ctx: &egui::Context, id: u64, doc: u64) -> Option<(egui::TextureId, [usize; 2])> {
-        let d = self.session.doc(doc)?;
-        let full = [d.image.width(), d.image.height()];
-        let rev = d.revision;
-        let has_mask = d.mask.is_some();
-        let mut preview = self.preview_for(doc);
-        let opt = DisplayOptions {
-            max_width: MAX_VIEW_SIDE,
-            max_height: MAX_VIEW_SIDE,
-            hd: self.settings.stf_24bit,
-            ..self.state.display_of(id)
-        };
-        let overlay = has_mask && !self.mask_overlay_off.contains(&id);
-        // a curve on the move draws the frame itself through it
-        let live = self.live_curves.get(&doc).filter(|_| self.session.doc(doc).is_some_and(|d| d.preview_tables.is_none()));
-        let shown = match live {
-            Some(l) => format!("live:{}", l.key),
-            None => preview.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
-        };
-        let live = live.map(|l| (l.curve.clone(), l.sample.clone()));
-        if live.is_some() {
-            preview = None;
-        }
-        let key = format!("{doc}:{rev}:{opt:?}:{shown}:{overlay}");
-        if let Some(vt) = self.textures.get(&id)
-            && vt.key == key
-        {
-            return Some((vt.tex.id(), full));
-        }
-        // A large frame is drawn on a thread of its own: the window keeps its pace and shows the
-        // previous view until the new one arrives, at the size it had when the command changed it.
-        if full[0] * full[1] > ASYNC_VIEW_PIXELS && !overlay {
-            let previous = self.textures.get(&id).map(|vt| (vt.tex.id(), vt.image_size));
-            if let Some((pending, rx)) = self.pending_textures.get(&id)
-                && *pending == key
-            {
-                match rx.try_recv() {
-                    Ok(Some(vt)) => {
-                        self.pending_textures.remove(&id);
-                        let tid = vt.tex.id();
-                        self.textures.insert(id, vt);
-                        return Some((tid, full));
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => return previous,
-                    _ => {
-                        self.pending_textures.remove(&id);
-                        return previous;
-                    }
-                }
-            }
-            let src = match preview {
-                Some((_, image)) => image,
-                None => self.frame_arc(doc)?,
-            };
-            let d = self.session.doc(doc)?;
-            let lut = d.preview_lut;
-            let tables = match &live {
-                Some((curve, sample)) => Some(std::sync::Arc::new(live_tables(curve, sample, &opt))),
-                None => d.preview_tables.clone(),
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (ctx, wanted) = (ctx.clone(), key.clone());
-            std::thread::spawn(move || {
-                let out = in_background(|| {
-                    let disp = crate::viewcolor::render_view(&src, &opt, tables.as_ref().map(|t| t.as_slice()), lut.as_ref());
-                    (disp.width > 0 && disp.height > 0).then(|| color_image([disp.width, disp.height], &disp.rgba))
-                });
-                let out = out.map(|img| {
-                    let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);
-                    ViewTex { key: wanted, tex, image_size: full }
-                });
-                let _ = tx.send(out);
-                ctx.request_repaint();
-            });
-            self.pending_textures.insert(id, (key, rx));
-            return previous;
-        }
-        let d = self.session.doc(doc)?;
-        let lut = d.preview_lut;
-        let tables = match &live {
-            Some((curve, sample)) => Some(std::sync::Arc::new(live_tables(curve, sample, &opt))),
-            None => d.preview_tables.clone(),
-        };
-        let src: &astrot_core::Image = preview.as_ref().map(|p| p.1.as_ref()).unwrap_or(&d.image);
-        // `setPreviewLUT`: per-window display LUT applied after the stretch.
-        let mut disp = crate::viewcolor::render_view(src, &opt, tables.as_ref().map(|t| t.as_slice()), lut.as_ref());
-        if disp.width == 0 || disp.height == 0 {
-            return None;
-        }
-        if overlay && let Some(mask) = &d.mask {
-            mask_overlay(&mut disp.rgba, [disp.width, disp.height], mask, [src.width(), src.height()]);
-        }
-        let img = color_image([disp.width, disp.height], &disp.rgba);
-        // Keep image pixels crisp at 100% and at magnification. Scaling to fit remains
-        // intentionally readable as pixel data rather than being blurred by linear filtering.
-        let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);
-        let tid = tex.id();
-        self.textures.insert(id, ViewTex { key, tex, image_size: full });
-        Some((tid, full))
-    }
-
     fn image_content(&mut self, ui: &mut egui::Ui, id: u64, doc: u64, content: Rect) {
         let t = PALETTE;
         let strip = Rect::from_min_size(content.min, Vec2::new(t.sub_strip_width, content.height()));
         self.image_strip(ui, id, strip);
         let area = Rect::from_min_max(Pos2::new(strip.max.x + 2.0, content.min.y + 2.0), content.max);
         let ctx = ui.ctx().clone();
-        let Some((tex, [iw, ih])) = self.ensure_texture(&ctx, id, doc) else { return };
+        let (fit, pan) = self.state.window(id).map_or((None, [0.0, 0.0]), |w| ((!w.fit).then_some(w.zoom), w.pan));
+        let density = ctx.pixels_per_point();
+        // The zoom of a frame of a size, and its place in the window.
+        let zoom_of = |[iw, ih]: [usize; 2]| fit.unwrap_or_else(|| (area.width() / iw.max(1) as f32).min(area.height() / ih.max(1) as f32));
+        let place = |[iw, ih]: [usize; 2]| {
+            let zoom = zoom_of([iw, ih]);
+            let size = Vec2::new(iw as f32 * zoom, ih as f32 * zoom);
+            let at = area.center() - Vec2::new(pan[0] * zoom, pan[1] * zoom) - size / 2.0;
+            // The pixels of the image start with those of the screen, so they are all as wide.
+            Rect::from_min_size((at.to_vec2() * density).round().to_pos2() / density, size)
+        };
+        let shown = self.ensure_view(&ctx, id, doc, &crate::docview::Screen { area, place: &place });
+        let Some([iw, ih]) = shown else { return };
+        let Some(layers) = self.textures.get(&id).and_then(|vt| vt.layers.clone()) else { return };
         if let Some(d) = self.session.doc(doc) {
             self.shown_dims.insert(doc, [d.image.width(), d.image.height()]);
         }
-        let zoom = {
-            let fitz = (area.width() / iw.max(1) as f32).min(area.height() / ih.max(1) as f32);
-            match self.state.window(id) {
-                Some(w) if !w.fit => w.zoom,
-                _ => fitz,
-            }
-        };
-        let pan = self.state.window(id).map(|w| w.pan).unwrap_or([0.0, 0.0]);
-        let size = Vec2::new(iw as f32 * zoom, ih as f32 * zoom);
-        let center = area.center() - Vec2::new(pan[0] * zoom, pan[1] * zoom);
-        let img_rect = Rect::from_center_size(center, size);
+        let zoom = zoom_of([iw, ih]);
+        let img_rect = place([iw, ih]);
         let p = ui.painter_at(area);
         // Image pixels and screen, row 0 of a FITS image at the bottom as the engine shows it.
         let flip = self.session.doc(doc).is_some_and(|d| !d.image.meta.display_top_down);
         // The picture from before a crop or a resize, for the moment the new one takes: nothing of the
         // image is under the pointer yet.
         if self.session.doc(doc).is_some_and(|d| [d.image.width(), d.image.height()] != [iw, ih]) {
-            p.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
+            layers.paint(&p, img_rect, flip);
             self.note_rect(&format!("window.{id}.image"), img_rect);
             ui.ctx().request_repaint();
             return;
@@ -2393,7 +2293,7 @@ impl AstroTApp {
             let v = (pos.y - origin.y) / zoom;
             Pos2::new((pos.x - origin.x) / zoom, if flip { ihf - v } else { v })
         };
-        p.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
+        layers.paint(&p, img_rect, flip);
         if self.star_overlay_doc == Some(doc) {
             for star in &self.star_overlays {
                 let at = to_view(star.x as f32, star.y as f32);
@@ -2562,10 +2462,13 @@ impl AstroTApp {
             let over = ui.ctx().layer_painter(layer).with_clip_rect(lens);
             over.rect_filled(lens, CornerRadius::ZERO, Color32::BLACK);
             // the image at four times its zoom, the point under the pointer in the middle
-            const MAGNIFICATION: f32 = 4.0;
+            use crate::docview::MAGNIFICATION;
             let c = lens.center();
             let large = Rect::from_min_size(c + (img_rect.min - cursor) * MAGNIFICATION, img_rect.size() * MAGNIFICATION);
-            over.image(tex, large, crate::theme::image_uv(!flip), Color32::WHITE);
+            self.ensure_lens(ui.ctx(), id, doc, large, lens, flip);
+            if let Some(layers) = self.textures.get(&id).and_then(|vt| vt.layers.as_ref()) {
+                layers.paint_lens(&over, large, flip);
+            }
             over.rect_stroke(lens, CornerRadius::ZERO, Stroke::new(1.0, t.sub_border_active), StrokeKind::Inside);
             // the central cross (white, 1 px, 5 px arms)
             let cross = Stroke::new(1.0, Color32::WHITE);
@@ -2898,7 +2801,7 @@ impl AstroTApp {
             if (factor - 1.0).abs() > 1e-9 {
                 let nz = (zoom * factor).clamp(0.01, 120.0);
                 // keep the image point under the cursor fixed
-                let img_pt = (pos - center) / zoom;
+                let img_pt = (pos - img_rect.center()) / zoom;
                 if let Some(w) = self.state.window_mut(id) {
                     w.fit = false;
                     w.zoom = nz;
@@ -2976,24 +2879,19 @@ impl AstroTApp {
 
 /// `ImageBuffer::getDisplayImage` with `showMask`: the mask tints the displayed pixels red,
 /// `r = r (1 - a) + 255 a`, `g = g (1 - a)`, `b = b (1 - a)` with `a` the mask value under the
-/// pixel. The display may be smaller than the image: each display pixel reads the mask at its
-/// source pixel. A mask that is not the size of the image is not drawn.
-pub(crate) fn mask_overlay(rgba: &mut [u8], [dw, dh]: [usize; 2], mask: &[f32], [iw, ih]: [usize; 2]) {
-    if mask.len() != iw * ih || iw == 0 || ih == 0 || dw == 0 || dh == 0 || rgba.len() < dw * dh * 4 {
+/// pixel, `at(x, y)` of the rows of `width` pixels.
+pub(crate) fn mask_overlay(rgba: &mut [u8], width: usize, at: impl Fn(usize, usize) -> f32 + Sync + Send) {
+    if width == 0 {
         return;
     }
-    crate::parx::chunks_exact_mut_enum(&mut rgba[..dw * dh * 4], dw * 4, |y, row| {
-        let sy = (y * ih / dh).min(ih - 1);
-        for x in 0..dw {
-            let sx = (x * iw / dw).min(iw - 1);
-            let a = mask[sy * iw + sx].clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
+    crate::parx::chunks_exact_mut_enum(rgba, width * 4, |y, row| {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let a = at(x, y).clamp(0.0, 1.0);
+            if a > 0.0 {
+                px[0] = (px[0] as f32 * (1.0 - a) + 255.0 * a).min(255.0) as u8;
+                px[1] = (px[1] as f32 * (1.0 - a)) as u8;
+                px[2] = (px[2] as f32 * (1.0 - a)) as u8;
             }
-            let px = &mut row[x * 4..x * 4 + 3];
-            px[0] = (px[0] as f32 * (1.0 - a) + 255.0 * a).min(255.0) as u8;
-            px[1] = (px[1] as f32 * (1.0 - a)) as u8;
-            px[2] = (px[2] as f32 * (1.0 - a)) as u8;
         }
     });
 }
@@ -3075,12 +2973,8 @@ mod tests {
     #[test]
     fn the_mask_overlay_tints_the_view_red_by_the_mask_value() {
         let mut rgba = vec![100, 100, 100, 255, 100, 100, 100, 255];
-        mask_overlay(&mut rgba, [2, 1], &[0.5, 0.0], [2, 1]);
+        mask_overlay(&mut rgba, 2, |x, _| [0.5, 0.0][x]);
         assert_eq!(rgba, vec![177, 50, 50, 255, 100, 100, 100, 255]);
-        // A mask of another size is not drawn.
-        let mut rgba = vec![100, 100, 100, 255];
-        mask_overlay(&mut rgba, [1, 1], &[1.0, 1.0], [1, 1]);
-        assert_eq!(rgba, vec![100, 100, 100, 255]);
     }
 
     /// The reference's mask menu: Create, Apply, Remove, Invert and the checkable Show Overlay; the

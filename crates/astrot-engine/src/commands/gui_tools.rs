@@ -348,12 +348,10 @@ pub(crate) fn exec_cosmeticcorr(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut cold_total = 0u64;
     for ch in 0..c {
         let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "cosme".into(), message: format!("channel {ch} missing") })?.to_vec();
-        let mut sorted = plane.clone();
-        crate::parx::sort_stable(&mut sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
-        if sorted.is_empty() {
+        if plane.is_empty() {
             continue;
         }
-        let median = sorted[sorted.len() / 2];
+        let [median] = crate::parx::rank::nan_last(&plane, [plane.len() / 2]);
         let mean_dev = plane.iter().map(|v| f64::from((v - median).abs())).sum::<f64>() / plane.len() as f64;
         let det = astrot_filters::cosmetic::auto_detect(&plane, w, h, median, mean_dev as f32, [cold, hot], 1.0, is_cfa, true);
         hot_total += det.hot;
@@ -924,7 +922,7 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, auto_sigma: bool, matr
     let (w, h) = (img.width(), img.height());
     // `to_float01`: float data outside [0, 1] is clipped, not rescaled.
     let mut src = img.clone();
-    let (lo, hi) = src.data().iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let (lo, hi) = crate::parx::extremes(src.data());
     if hi > 1.0 || lo < 0.0 {
         crate::parx::each_mut(src.data_mut(), |v| *v = v.clamp(0.0, 1.0));
     }
@@ -1073,7 +1071,7 @@ fn exec_whitebalance(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let img = e.image_mut()?;
     // `to_float01` before the gains, as the star mode does.
-    let (lo, hi) = img.data().iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let (lo, hi) = crate::parx::extremes(img.data());
     if hi > 1.0 || lo < 0.0 {
         crate::parx::each_mut(img.data_mut(), |v| *v = v.clamp(0.0, 1.0));
     }

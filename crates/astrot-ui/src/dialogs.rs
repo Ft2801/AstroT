@@ -2262,6 +2262,9 @@ impl AstroTApp {
                 let mut rebuild = false;
                 let names = ["Lower Limit:", "Upper Limit:", "Fuzziness:", "Internal Blur:"];
                 let lw = crate::tstar_dialogs::Form::form_width(ui, &names);
+                let flags = ["Link Limits", "Screening", "Use Lightness", "Invert Range"];
+                // the box of a check, its gap and the longest of the four names
+                let flag_w = 24.0 + flags.iter().map(|l| qt::text_width(ui, self.tr(l))).fold(0.0, f32::max).ceil();
                 for (i, name) in names.iter().enumerate() {
                     qt::row(ui, |ui| {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
@@ -2273,13 +2276,14 @@ impl AstroTApp {
                             egui::Color32::WHITE,
                         );
                         qt::right(ui, |ui| {
-                            let (flag, label): (&mut bool, &str) = match i {
-                                0 => (&mut link, "Link Limits"),
-                                1 => (&mut screen, "Screening"),
-                                2 => (&mut use_light, "Use Lightness"),
-                                _ => (&mut invrange, "Invert Range"),
+                            let flag = match i {
+                                0 => &mut link,
+                                1 => &mut screen,
+                                2 => &mut use_light,
+                                _ => &mut invrange,
                             };
-                            let (rc, _) = ui.allocate_exact_size(egui::vec2(112.0, qt::ROW_H), egui::Sense::hover());
+                            let label = flags[i];
+                            let (rc, _) = ui.allocate_exact_size(egui::vec2(flag_w, qt::ROW_H), egui::Sense::hover());
                             ui.scope_builder(
                                 egui::UiBuilder::new().max_rect(rc).layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 |ui| {
@@ -2548,7 +2552,7 @@ impl AstroTApp {
                 let dimensions = [rendered.width, rendered.height];
                 let color = crate::mdi::color_image(dimensions, &rendered.rgba);
                 let tex = ui.ctx().load_texture(format!("{command}-preview-{id}"), color, egui::TextureOptions::LINEAR);
-                self.textures.insert(id, crate::app::ViewTex { key: cache_key, tex, image_size: dimensions });
+                self.textures.insert(id, crate::app::ViewTex { key: cache_key, tex, image_size: dimensions, layers: None });
             }
         }
         if let Some(tex) = self.textures.get(&id) {
@@ -3776,7 +3780,7 @@ impl AstroTApp {
             None => ([1, 1], egui::ColorImage::filled([1, 1], Color32::BLACK)),
         };
         let tex = ui.ctx().load_texture(format!("channel-{slot}"), color, egui::TextureOptions::LINEAR);
-        self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
+        self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims, layers: None });
     }
 
     /// The preview of a channel dialog (`PerfectPaletteDialog::onCreatePalettes`): the command runs
@@ -4120,7 +4124,7 @@ impl AstroTApp {
             let dims = [rendered.width, rendered.height];
             let color = crate::mdi::color_image(dims, &rendered.rgba);
             let tex = ui.ctx().load_texture(format!("blink-{slot}"), color, egui::TextureOptions::LINEAR);
-            self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
+            self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims, layers: None });
         }
         if let Some(tex) = self.aux_textures.get(&slot).map(|t| t.tex.clone()) {
             Self::blink_view(ui, rect, id, &tex, Vec2::new(src_w, src_h), top_down);
@@ -4174,7 +4178,7 @@ impl AstroTApp {
             let dims = [rendered.width, rendered.height];
             let color = crate::mdi::color_image(dims, &rendered.rgba);
             let tex = ui.ctx().load_texture(format!("brush-{id}"), color, egui::TextureOptions::LINEAR);
-            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: dims });
+            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: dims, layers: None });
         }
         let fit = (rect.width() / src_w).min(rect.height() / src_h);
         let resp = ui.interact(rect, egui::Id::unique(("tstar.brush", id)), egui::Sense::click_and_drag());
@@ -4515,7 +4519,7 @@ impl AstroTApp {
             });
             let color = egui::ColorImage::from_gray([cw, ch], &bytes);
             let tex = ui.ctx().load_texture(format!("lmask-{id}"), color, egui::TextureOptions::LINEAR);
-            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: [cw, ch] });
+            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: [cw, ch], layers: None });
         }
         if let Some(t) = self.aux_textures.get(&id) {
             let [iw, ih] = t.image_size;

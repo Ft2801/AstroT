@@ -850,7 +850,10 @@ fn frame_bayer_pattern(seq: &Sequence, ser: Option<&SerSource>, i: usize) -> Opt
             let r = astrot_io::ser::SerReader::open(&path).ok()?;
             r.header().color.bayer_pattern().map(|p| flipped(p, r.header().height))
         }
-        _ => super::cfa::validated_bayer(&seq.load_image(i).ok()?).map(|b| b.name().to_string()),
+        _ => {
+            let (meta, size) = seq.frame_header(i).ok()?;
+            super::cfa::bayer_of_header(&meta, size[1]).map(|b| b.name().to_string())
+        }
     }
 }
 

@@ -627,7 +627,6 @@ fn ordered_points(sp: f32, lp: f32, hp: f32) -> (f32, f32, f32) {
 
 fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let a: AutoGhsParams = de(p)?;
-    let threads = e.max_threads();
     let img = e.image_mut()?;
     let ushort = super::plan_ushort(img);
     let norm = if super::cfa::plan_depth(img) == Depth::Byte { 1.0f32 / 255.0 } else { 1.0f32 / 65535.0 };
@@ -636,7 +635,7 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if a.linked {
         let (mut med, mut sig) = (0.0f64, 0.0f64);
         for c in 0..channels {
-            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC, threads)?;
+            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC)?;
             let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
             med += st.median;
             sig += st.sigma;
@@ -666,7 +665,7 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     } else {
         for c in 0..channels {
-            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC, threads)?;
+            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC)?;
             let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
             let sp = (st.median + f64::from(a.shadows_clipping) * st.sigma) as f32 * if ushort { norm } else { 1.0 };
             out.messages.push(format!("Symmetry point for channel {c}: SP={sp:.6}"));

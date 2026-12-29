@@ -80,215 +80,190 @@ const RING_OFFSETS: [(i32, i32); 24] = [
     (2, 2),
 ];
 
-/// Luminance of a jittered, variable-stride tap of the ORIGINAL snapshot.
-#[allow(clippy::too_many_arguments)]
-fn nr_luma_tap(orig: &[f32], w: usize, h: usize, channels: usize, cx: i32, cy: i32, dx: i32, dy: i32, extra: f32, jx: f32, jy: f32) -> f32 {
-    let ring = dx.abs().max(dy.abs()) as usize;
-    let ring_factor = if ring == 2 { 1.0 } else { 0.5 };
-    let grow = 1.0 + extra * ring_factor;
-    let ox = ((dx as f32 * grow + jx).round() as i32 + cx).clamp(0, w as i32 - 1) as usize;
-    let oy = ((dy as f32 * grow + jy).round() as i32 + cy).clamp(0, h as i32 - 1) as usize;
-    let (r, g, b) = planar_rgb(orig, w, h, channels, ox, oy);
-    get_luma(r.max(0.0), g.max(0.0), b.max(0.0))
+/// The pixels worked out side by side.
+const LANES: usize = 16;
+
+/// One value for each pixel of a block.
+type Block = [f32; LANES];
+
+/// A block worked out one pixel at a time by `f`.
+#[inline(always)]
+fn block(f: impl Fn(usize) -> f32) -> Block {
+    let mut out = [0.0; LANES];
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = f(i);
+    }
+    out
 }
 
-/// Planar channel read: (r, g, b) at pixel (x, y), mono buffers broadcast the channel.
-fn planar_rgb(data: &[f32], w: usize, h: usize, channels: usize, x: usize, y: usize) -> (f32, f32, f32) {
-    let np = w * h;
-    let i = y * w + x;
-    if channels >= 3 { (data[i], data[np + i], data[2 * np + i]) } else { (data[i], data[i], data[i]) }
+/// What the taps read: the luminance of the image as it was and, for the colour pass, its red and
+/// blue less the luminance.
+struct Snapshot {
+    w: usize,
+    h: usize,
+    luma: Vec<f32>,
+    red: Vec<f32>,
+    blue: Vec<f32>,
 }
 
-/// Bisquare outlier accumulation (WGSL `nr_accum_outlier`).
-fn nr_accum_outlier(acc: &mut [f32; 2], l: f32, init_w: f32, mean: f32, tol: f32) {
-    if init_w > 0.0001 {
-        let d = l - mean;
-        let r = d.abs() / tol;
-        let bisq = (1.0 - r * r).max(0.0);
-        let w = init_w * bisq * bisq;
-        acc[0] += l * w;
-        acc[1] += w;
+impl Snapshot {
+    /// Of planar samples: a mono image stands for three equal channels.
+    fn new(data: &[f32], w: usize, h: usize, channels: usize, color: bool) -> Self {
+        let np = w * h;
+        let (r, g, b) =
+            if channels >= 3 { (&data[..np], &data[np..2 * np], &data[2 * np..3 * np]) } else { (&data[..np], &data[..np], &data[..np]) };
+        let luma = crate::parx::collect_range(np, |i| get_luma(r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)));
+        let less = |plane: &[f32]| if color { crate::parx::collect_range(np, |i| plane[i].max(0.0) - luma[i]) } else { Vec::new() };
+        let (red, blue) = (less(r), less(b));
+        Self { w, h, luma, red, blue }
+    }
+
+    /// Where the taps `dx`, `dy` pixels from the ones that start at (`x`, `y`) fall.
+    #[inline(always)]
+    fn places(&self, x: usize, y: usize, dx: &Block, dy: &Block) -> [usize; LANES] {
+        let mut at = [0i32; LANES];
+        for (i, at) in at.iter_mut().enumerate() {
+            let across = (dx[i].round() as i32 + (x + i) as i32).clamp(0, self.w as i32 - 1);
+            let down = (dy[i].round() as i32 + y as i32).clamp(0, self.h as i32 - 1);
+            *at = down * self.w as i32 + across;
+        }
+        at.map(|at| at as usize)
     }
 }
 
-/// RGB of a jittered, strided tap of the ORIGINAL snapshot (colour-NR pass).
-#[allow(clippy::too_many_arguments)]
-fn nr_chroma_tap(
-    orig: &[f32],
-    w: usize,
-    h: usize,
-    channels: usize,
-    cx: i32,
-    cy: i32,
-    dx: f32,
-    dy: f32,
-    jx: f32,
-    jy: f32,
-) -> (f32, f32, f32) {
-    let ox = ((dx + jx).round() as i32 + cx).clamp(0, w as i32 - 1) as usize;
-    let oy = ((dy + jy).round() as i32 + cy).clamp(0, h as i32 - 1) as usize;
-    let (r, g, b) = planar_rgb(orig, w, h, channels, ox, oy);
-    (r.max(0.0), g.max(0.0), b.max(0.0))
+/// The settings of a run, and what they give for every pixel.
+struct Reduction {
+    luma: f32,
+    color: f32,
+    res_factor: f32,
 }
 
-/// One pixel of `apply_noise_reduction` (WGSL), given the ORIGINAL snapshot in `orig`.
-#[allow(clippy::too_many_arguments)]
-fn noise_reduction_pixel(
-    orig: &[f32],
-    w: usize,
-    h: usize,
-    channels: usize,
-    x: usize,
-    y: usize,
-    luma_amount: f32,
-    color_amount: f32,
-    res_factor: f32,
-) -> (f32, f32, f32) {
-    let luma_a = luma_amount.clamp(0.0, 1.0);
-    let color_a = color_amount.clamp(0.0, 1.0);
-
-    let (r, g, b) = planar_rgb(orig, w, h, channels, x, y);
-    let (r0, g0, b0) = (r.max(0.0), g.max(0.0), b.max(0.0));
-    let center_luma = get_luma(r0, g0, b0);
-    let center_chroma = [r0 - center_luma, g0 - center_luma, b0 - center_luma];
-
-    let (cx, cy) = (x as i32, y as i32);
-    let mut new_luma = center_luma;
-    let mut new_chroma = center_chroma;
-
-    // ---- Luminance pass: 5x5 adaptive bilateral with bisquare outlier rejection ----
-    if luma_a > 0.001 {
-        let l_curve = luma_a.sqrt();
-        let stride_f = mix(1.0, 2.0, smoothstep(0.45, 0.95, luma_a)) * res_factor;
+impl Reduction {
+    /// The luminance pass on the pixels from (`x`, `y`) on: a 5x5 adaptive bilateral with bisquare
+    /// outlier rejection.
+    #[inline(always)]
+    fn luminance(&self, from: &Snapshot, x: usize, y: usize, center: &Block) -> Block {
+        let l_curve = self.luma.sqrt();
+        let stride_f = mix(1.0, 2.0, smoothstep(0.45, 0.95, self.luma)) * self.res_factor;
         let extra = (stride_f - 1.0).clamp(0.0, 1.0);
-
         let l_spatial = mix(1.0, 1.5, l_curve);
         let l_spat_n = -1.0 / (2.0 * l_spatial * l_spatial).max(1e-6);
+        let jx = block(|i| (hash((x + i) as f32, y as f32) - 0.5) * 2.0 * extra);
+        let jy = block(|i| (hash((x + i) as f32 + 17.31, y as f32 + 71.13) - 0.5) * 2.0 * extra);
 
-        let h1 = hash(x as f32, y as f32);
-        let h2 = hash(x as f32 + 17.31, y as f32 + 71.13);
-        let jx = (h1 - 0.5) * 2.0 * extra;
-        let jy = (h2 - 0.5) * 2.0 * extra;
-
-        // Spatial weights s(k) with the ring ordering of the shader (sp0..sp5 flattened).
-        let e1 = (1.0 * l_spat_n).exp();
-        let e2 = (2.0 * l_spat_n).exp();
-        let e4 = (4.0 * l_spat_n).exp();
-        let e5 = l_spat_n.mul_add(4.0, l_spat_n).exp();
-        let e8 = (8.0 * l_spat_n).exp();
-        let spat: [f32; 24] = [e8, e5, e4, e5, e8, e5, e2, e1, e2, e5, e4, e1, e1, e4, e5, e2, e1, e2, e5, e8, e5, e4, e5, e8];
-
-        // Ring tap luminances (round only once the offsets resolve to integral taps).
-        let mut taps = [0.0f32; 24];
+        // the taps after the pixel itself, in the order of the ring
+        let (mut taps, mut spat) = ([*center; 25], [1.0f32; 25]);
+        let (mut lmin, mut lmax) = (*center, *center);
         for (k, (dx, dy)) in RING_OFFSETS.iter().enumerate() {
-            taps[k] = nr_luma_tap(orig, w, h, channels, cx, cy, *dx, *dy, extra, jx, jy);
+            let grow = 1.0 + extra * if dx.abs().max(dy.abs()) == 2 { 1.0 } else { 0.5 };
+            let at = from.places(x, y, &block(|i| *dx as f32 * grow + jx[i]), &block(|i| *dy as f32 * grow + jy[i]));
+            let tap = at.map(|at| from.luma[at]);
+            for i in 0..LANES {
+                lmin[i] = lmin[i].min(tap[i]);
+                lmax[i] = lmax[i].max(tap[i]);
+            }
+            taps[k + 1] = tap;
+            spat[k + 1] = ((dx * dx + dy * dy) as f32 * l_spat_n).exp();
         }
 
-        let lmin = taps.iter().fold(center_luma, |m, &v| m.min(v));
-        let lmax = taps.iter().fold(center_luma, |m, &v| m.max(v));
-
-        let luma_range = lmax - lmin;
-        let edge_strength = smoothstep(0.04, 0.20, luma_range);
-        let edge_midpoint = (lmin + lmax) * 0.5;
-        let center_side = center_luma > edge_midpoint;
-
-        let l_range_tol = mix(mix(0.025, 0.075, l_curve), mix(0.010, 0.025, l_curve), edge_strength);
-
-        let mut samp_luma = [0.0f32; 25];
-        let mut samp_gate = [0.0f32; 25];
-        samp_luma[0] = center_luma;
-        let mut sum_a = 0.0f32;
-        let mut w_a = 0.0f32;
-        for k in 0..25 {
-            let lk = if k == 0 { center_luma } else { taps[k - 1] };
-            let sk = if k == 0 { 1.0 } else { spat[k - 1] };
-            samp_luma[k] = lk;
-            let diff = (lk - center_luma).abs();
-            let g_range = 1.0 - smoothstep(l_range_tol * 0.6, l_range_tol, diff);
-            let s_side = lk > edge_midpoint;
-            let g_side = if s_side == center_side { 1.0 } else { 0.0 };
-            let g_edge = mix(1.0, g_side, edge_strength);
-            let wgt = sk * g_range * g_edge;
-            samp_gate[k] = wgt;
-            sum_a += lk * wgt;
-            w_a += wgt;
-        }
-        let initial_mean = sum_a / w_a.max(1e-4);
-
-        let outlier_tol = mix(0.07, 0.025, edge_strength);
-        let mut acc = [0.0f32; 2];
-        for k in 0..25 {
-            nr_accum_outlier(&mut acc, samp_luma[k], samp_gate[k], initial_mean, outlier_tol);
-        }
-        let robust_luma = if acc[1] > 0.01 { acc[0] / acc[1].max(1e-6) } else { initial_mean };
-
-        let strength = luma_a * mix(1.0, 0.6, edge_strength);
-        new_luma = mix(center_luma, robust_luma, strength);
-    }
-
-    // ---- Colour pass: broad bilateral over (R-Y, B-Y) with luma + chroma gates ----
-    if color_a > 0.001 {
-        let center_r_y = r0 - center_luma;
-        let center_b_y = b0 - center_luma;
-        let c_curve = color_a.sqrt();
-        let stride_f = mix(2.0, 3.5, c_curve) * res_factor;
-
-        let c_spatial = mix(2.0, 3.5, c_curve);
-        let c_spat_n = -1.0 / (2.0 * c_spatial * c_spatial).max(1e-6);
-
-        let luma_tol = mix(0.12, 0.04, c_curve);
-        let luma_n = -1.0 / (2.0 * luma_tol * luma_tol).max(1e-6);
-
-        let chroma_tol = mix(0.20, 0.08, c_curve);
-        let chroma_n = -1.0 / (2.0 * chroma_tol * chroma_tol).max(1e-6);
-
-        let jh1 = hash(x as f32 + 43.7, y as f32 + 91.1);
-        let jh2 = hash(x as f32 + 73.3, y as f32 + 17.9);
-        let jx = (jh1 - 0.5) * stride_f * 0.5;
-        let jy = (jh2 - 0.5) * stride_f * 0.5;
-
-        let mut sum_r = center_r_y;
-        let mut sum_b = center_b_y;
-        let mut w_sum = 1.0f32;
-
-        // The shader enumerates the 5x5 grid in (dy, dx) order; the ring set equals
-        // RING_OFFSETS but the loop order matters only through jittered rounding.
-        for dy in -2..=2_i32 {
-            for dx in -2..=2_i32 {
-                if dx == 0 && dy == 0 {
-                    continue;
-                }
-                let off_x = dx as f32 * stride_f + jx;
-                let off_y = dy as f32 * stride_f + jy;
-                let (sr, sg, sb) = nr_chroma_tap(orig, w, h, channels, cx, cy, off_x, off_y, 0.0, 0.0);
-                let s_luma = get_luma(sr, sg, sb);
-                let s_r_y = sr - s_luma;
-                let s_b_y = sb - s_luma;
-
-                let r2 = (dx * dx + dy * dy) as f32;
-                let w_s = (r2 * c_spat_n).exp();
-                let dl = s_luma - center_luma;
-                let w_l = (dl * dl * luma_n).exp();
-                let dr = s_r_y - center_r_y;
-                let db = s_b_y - center_b_y;
-                let w_c = ((dr * dr + db * db) * chroma_n).exp();
-                let wgt = w_s * w_l * w_c;
-
-                sum_r += s_r_y * wgt;
-                sum_b += s_b_y * wgt;
-                w_sum += wgt;
+        let edge_strength = block(|i| smoothstep(0.04, 0.20, lmax[i] - lmin[i]));
+        let edge_midpoint = block(|i| (lmin[i] + lmax[i]) * 0.5);
+        let l_range_tol = block(|i| mix(mix(0.025, 0.075, l_curve), mix(0.010, 0.025, l_curve), edge_strength[i]));
+        let (mut gates, mut sum, mut weight) = ([[0.0f32; LANES]; 25], [0.0f32; LANES], [0.0f32; LANES]);
+        for ((tap, gate), sk) in taps.iter().zip(&mut gates).zip(&spat) {
+            for i in 0..LANES {
+                let diff = (tap[i] - center[i]).abs();
+                let g_range = 1.0 - smoothstep(l_range_tol[i] * 0.6, l_range_tol[i], diff);
+                let same = (tap[i] > edge_midpoint[i]) == (center[i] > edge_midpoint[i]);
+                let g_edge = mix(1.0, if same { 1.0 } else { 0.0 }, edge_strength[i]);
+                let wgt = sk * g_range * g_edge;
+                gate[i] = wgt;
+                sum[i] += tap[i] * wgt;
+                weight[i] += wgt;
             }
         }
-        let filtered_r_y = sum_r / w_sum.max(1e-6);
-        let filtered_b_y = sum_b / w_sum.max(1e-6);
+        let initial_mean = block(|i| sum[i] / weight[i].max(1e-4));
 
-        let new_r_y = mix(center_r_y, filtered_r_y, color_a);
-        let new_b_y = mix(center_b_y, filtered_b_y, color_a);
-        let new_g_y = -(LUMA_COEFF[0] * new_r_y + LUMA_COEFF[2] * new_b_y) / LUMA_COEFF[1];
-        new_chroma = [new_r_y, new_g_y, new_b_y];
+        // the samples far from that mean count less, or nothing
+        let outlier_tol = block(|i| mix(0.07, 0.025, edge_strength[i]));
+        let (mut sum, mut weight) = ([0.0f32; LANES], [0.0f32; LANES]);
+        for (tap, gate) in taps.iter().zip(&gates) {
+            for i in 0..LANES {
+                let r = (tap[i] - initial_mean[i]).abs() / outlier_tol[i];
+                let bisq = (1.0 - r * r).max(0.0);
+                let w = if gate[i] > 0.0001 { gate[i] * bisq * bisq } else { 0.0 };
+                sum[i] += tap[i] * w;
+                weight[i] += w;
+            }
+        }
+        block(|i| {
+            let robust = if weight[i] > 0.01 { sum[i] / weight[i].max(1e-6) } else { initial_mean[i] };
+            mix(center[i], robust, self.luma * mix(1.0, 0.6, edge_strength[i]))
+        })
     }
 
-    (new_luma + new_chroma[0], new_luma + new_chroma[1], new_luma + new_chroma[2])
+    /// The colour pass: a broad bilateral over the red and the blue less the luminance, with a gate on
+    /// the luminance and one on the colour.
+    #[inline(always)]
+    fn colour(&self, from: &Snapshot, x: usize, y: usize, center: &Block, red: &Block, blue: &Block) -> (Block, Block) {
+        let c_curve = self.color.sqrt();
+        let stride_f = mix(2.0, 3.5, c_curve) * self.res_factor;
+        let c_spatial = mix(2.0, 3.5, c_curve);
+        let c_spat_n = -1.0 / (2.0 * c_spatial * c_spatial).max(1e-6);
+        let luma_tol = mix(0.12, 0.04, c_curve);
+        let luma_n = -1.0 / (2.0 * luma_tol * luma_tol).max(1e-6);
+        let chroma_tol = mix(0.20, 0.08, c_curve);
+        let chroma_n = -1.0 / (2.0 * chroma_tol * chroma_tol).max(1e-6);
+        let jx = block(|i| (hash((x + i) as f32 + 43.7, y as f32 + 91.1) - 0.5) * stride_f * 0.5);
+        let jy = block(|i| (hash((x + i) as f32 + 73.3, y as f32 + 17.9) - 0.5) * stride_f * 0.5);
+
+        let (mut sum_r, mut sum_b, mut w_sum) = (*red, *blue, [1.0f32; LANES]);
+        for (dx, dy) in RING_OFFSETS {
+            let at = from.places(x, y, &block(|i| dx as f32 * stride_f + jx[i]), &block(|i| dy as f32 * stride_f + jy[i]));
+            let (luma, r, b) = (at.map(|at| from.luma[at]), at.map(|at| from.red[at]), at.map(|at| from.blue[at]));
+            let w_s = ((dx * dx + dy * dy) as f32 * c_spat_n).exp();
+            for i in 0..LANES {
+                let (dl, dr, db) = (luma[i] - center[i], r[i] - red[i], b[i] - blue[i]);
+                let wgt = w_s * crate::parx::weight::exp32(dl * dl * luma_n + (dr * dr + db * db) * chroma_n);
+                sum_r[i] += r[i] * wgt;
+                sum_b[i] += b[i] * wgt;
+                w_sum[i] += wgt;
+            }
+        }
+        let mixed = |own: &Block, sum: &Block| block(|i| mix(own[i], sum[i] / w_sum[i].max(1e-6), self.color));
+        (mixed(red, &sum_r), mixed(blue, &sum_b))
+    }
+
+    /// The pixels from (`x`, `y`) on, whose samples are `r`, `g` and `b`.
+    #[inline(always)]
+    fn pixels(&self, from: &Snapshot, x: usize, y: usize, rgb: [Block; 3]) -> [Block; 3] {
+        let rgb = rgb.map(|c| c.map(|v| v.max(0.0)));
+        let center = block(|i| get_luma(rgb[0][i], rgb[1][i], rgb[2][i]));
+        let mut chroma = rgb.map(|c| block(|i| c[i] - center[i]));
+        let luma = if self.luma > 0.001 { self.luminance(from, x, y, &center) } else { center };
+        if self.color > 0.001 {
+            let (red, blue) = self.colour(from, x, y, &center, &chroma[0], &chroma[2]);
+            chroma = [red, block(|i| -(LUMA_COEFF[0] * red[i] + LUMA_COEFF[2] * blue[i]) / LUMA_COEFF[1]), blue];
+        }
+        chroma.map(|c| block(|i| luma[i] + c[i]))
+    }
+
+    /// The row `y`, its channels in `rows`: a single one stands for three.
+    #[inline(always)]
+    fn row<const N: usize>(&self, from: &Snapshot, y: usize, mut rows: [&mut [f32]; N]) {
+        let w = from.w;
+        for x in (0..w).step_by(LANES) {
+            let many = LANES.min(w - x);
+            let mut own = [[0.0f32; LANES]; N];
+            for (own, row) in own.iter_mut().zip(&rows) {
+                own[..many].copy_from_slice(&row[x..x + many]);
+            }
+            let out = self.pixels(from, x, y, [own[0], own[N / 2], own[N - 1]]);
+            for (row, out) in rows.iter_mut().zip(&out) {
+                row[x..x + many].copy_from_slice(&out[..many]);
+            }
+        }
+    }
 }
 
 /// RapidRAW `apply_noise_reduction` over the whole buffer, in place.
@@ -297,33 +272,19 @@ fn noise_reduction_pixel(
 /// so the result is identical to the one-pass GPU version. `scale` is RapidRAW's
 /// preview scale; the editor passes 1.0 (full resolution).
 pub fn apply_noise_reduction(data: &mut [f32], w: usize, h: usize, channels: usize, luma_amount: f32, color_amount: f32, scale: f32) {
-    let luma_a = luma_amount.clamp(0.0, 1.0);
-    let color_a = color_amount.clamp(0.0, 1.0);
-    if luma_a < 0.001 && color_a < 0.001 {
+    let run =
+        Reduction { luma: luma_amount.clamp(0.0, 1.0), color: color_amount.clamp(0.0, 1.0), res_factor: scale.sqrt().clamp(0.5, 2.0) };
+    if run.luma < 0.001 && run.color < 0.001 {
         return;
     }
-    let orig = data.to_vec();
-    let res_factor = scale.sqrt().clamp(0.5, 2.0);
+    let from = Snapshot::new(data, w, h, channels, run.color > 0.001);
     let np = w * h;
     if channels >= 3 {
         let (r_plane, rest) = data.split_at_mut(np);
         let (g_plane, b_rest) = rest.split_at_mut(np);
-        let b_plane = &mut b_rest[..np];
-        crate::parx::chunks_mut_enum3(r_plane, g_plane, b_plane, w, |y, r_row, g_row, b_row| {
-            for x in 0..w {
-                let (r, g, b) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
-                r_row[x] = r;
-                g_row[x] = g;
-                b_row[x] = b;
-            }
-        });
+        crate::parx::chunks_mut_enum3(r_plane, g_plane, &mut b_rest[..np], w, |y, r, g, b| run.row(&from, y, [r, g, b]));
     } else {
-        crate::parx::chunks_mut_enum(&mut data[..np], w, |y, row| {
-            for (x, r_out) in row.iter_mut().enumerate() {
-                let (r, _, _) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
-                *r_out = r; // r == g == b for mono snapshots
-            }
-        });
+        crate::parx::chunks_mut_enum(&mut data[..np], w, |y, row| run.row(&from, y, [row]));
     }
 }
 

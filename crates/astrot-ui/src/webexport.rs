@@ -483,7 +483,7 @@ impl AstroTApp {
         if self.aux_textures.get(&slot).is_none_or(|t| t.key != m.key) {
             let color = crate::mdi::color_image(m.size, &m.rgba);
             let tex = ui.ctx().load_texture(format!("web-{id}"), color, egui::TextureOptions::LINEAR);
-            self.aux_textures.insert(slot, ViewTex { key: m.key.clone(), tex, image_size: m.size });
+            self.aux_textures.insert(slot, ViewTex { key: m.key.clone(), tex, image_size: m.size, layers: None });
         }
         let Some(t) = self.aux_textures.get(&slot) else { return };
         let size = Vec2::new(m.size[0] as f32, m.size[1] as f32);

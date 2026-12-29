@@ -63,7 +63,7 @@ fn exec_magenta(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let amount = get_f(p, "amount", 0.5) as f32;
     let threshold = get_f(p, "threshold", 0.1) as f32;
     let use_mask = get_b(p, "starmask");
-    let (finder, threads) = (e.starfinder, e.max_threads());
+    let finder = e.starfinder;
     let img = e.image_mut()?;
     // The reference MagentaCorrectionDialog has no channel test: a mono frame has no magenta cast to
     // remove, so the operation leaves it as it is and says so.
@@ -74,7 +74,7 @@ fn exec_magenta(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // Star-mask mode: the stars of the engine's findstar, and no luminance threshold (the
         // reference consults it only without a mask).
         let (w, h) = (img.width(), img.height());
-        let stars = super::stars::findstar_hq(img, None, &finder, threads);
+        let stars = super::stars::findstar_hq(img, None, &finder);
         let mask = astrot_ops::star_mask_hq(&stars, w, h, w, h);
         color_math::magenta_correction_star_mask(&mut planes(img), amount, &mask);
         Ok(Outcome::msg(format!("Magenta correction: amount {amount} (star-mask, {} stars)", stars.len())))

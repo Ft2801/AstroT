@@ -26,6 +26,8 @@
 
 use astrot_cv::fops::pairwise_sum;
 
+use crate::parx::taps::{Tap, plane};
+
 /// `a.flatten()[::stride]`.
 pub(crate) fn strided(a: &[f32], stride: usize) -> Vec<f32> {
     a.iter().step_by(stride.max(1)).copied().collect()
@@ -34,19 +36,6 @@ pub(crate) fn strided(a: &[f32], stride: usize) -> Vec<f32> {
 /// `a.flatten()[::stride]` of a double precision array.
 pub(crate) fn strided64(a: &[f64], stride: usize) -> Vec<f64> {
     a.iter().step_by(stride.max(1)).copied().collect()
-}
-
-fn order_f32(a: &f32, b: &f32) -> std::cmp::Ordering {
-    a.total_cmp(b)
-}
-
-/// The value of rank `k` and the one of rank `k + 1` of `v` (`np.partition`).
-fn ranks_f32(v: &mut [f32], k: usize) -> (f32, f32) {
-    let n = v.len();
-    let (_, lo, rest) = v.select_nth_unstable_by(k, order_f32);
-    let lo = *lo;
-    let hi = if k + 1 < n { rest.iter().copied().min_by(order_f32).unwrap_or(lo) } else { lo };
-    (lo, hi)
 }
 
 /// The rank and the weight of the linear method (`(n - 1) * q / 100`).
@@ -65,9 +54,7 @@ pub(crate) fn percentile32(sample: &[f32], q: f64) -> f32 {
         return f32::NAN;
     }
     let (lo, hi, g) = virtual_index(n, q);
-    let mut v = sample.to_vec();
-    let (a, b) = ranks_f32(&mut v, lo);
-    let b = if hi == lo { a } else { b };
+    let [a, b] = crate::parx::rank::total(sample, [lo, hi]);
     let d = b - a;
     if g >= 0.5 { b - d * ((1.0 - g) as f32) } else { a + d * (g as f32) }
 }
@@ -93,11 +80,10 @@ pub(crate) fn median32(a: &[f32]) -> f32 {
     if n == 0 {
         return f32::NAN;
     }
-    let mut v = a.to_vec();
+    let [lo, hi] = crate::parx::rank::total(a, [(n - 1) / 2, n / 2]);
     if n % 2 == 1 {
-        return *v.select_nth_unstable_by(n / 2, order_f32).1;
+        return hi;
     }
-    let (lo, hi) = ranks_f32(&mut v, n / 2 - 1);
     (-0.0 + lo + hi) / 2.0
 }
 
@@ -179,7 +165,7 @@ pub(crate) fn normalize_input(data: &mut [f32]) {
             *v = f32::MAX;
         }
     });
-    let max = data.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+    let max = crate::parx::extremes(data).1 as f64;
     if max <= 1.1 {
         return;
     }
@@ -219,16 +205,17 @@ fn reflect(p: i64, n: usize) -> usize {
 /// flipped kernel. The sum runs in double precision and is rounded once.
 pub(crate) fn ndimage_convolve(a: &[f32], w: usize, h: usize, taps: &[(i64, i64, f64)]) -> Vec<f32> {
     let mut out = vec![0f32; a.len()];
-    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
-        for x in 0..w {
-            let mut acc = 0.0f64;
-            for &(dy, dx, k) in taps {
-                let v = a[reflect(y as i64 + dy, h) * w + reflect(x as i64 + dx, w)];
-                acc += f64::from(v) * k;
-            }
-            row[x] = acc as f32;
+    let edge = |x: usize, y: usize| {
+        let mut acc = 0.0f64;
+        for &(dy, dx, k) in taps {
+            acc += f64::from(a[reflect(y as i64 + dy, h) * w + reflect(x as i64 + dx, w)]) * k;
         }
-    });
+        acc as f32
+    };
+    let list: Vec<Tap<f64>> = taps.iter().map(|&(dy, dx, k)| (k, dx as isize, dy as isize)).collect();
+    let k0 = list.first().map_or(0.0, |t| t.0);
+    let step = |acc, k, v| acc + f64::from(v) * k;
+    plane(&a[..w * h], &mut out[..w * h], w, &list, |v| 0.0 + f64::from(v) * k0, step, |acc| acc as f32, edge);
     out
 }
 

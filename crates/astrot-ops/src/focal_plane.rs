@@ -257,9 +257,7 @@ pub fn percentile_f32(v: &mut [f32], q: f64) -> f32 {
     let vi = (n - 1) as f32 * (q as f32 / 100.0);
     let lo = (vi.floor() as usize).min(n - 1);
     let t = (f64::from(vi) - lo as f64) as f32;
-    let (_, a, rest) = v.select_nth_unstable_by(lo, f32::total_cmp);
-    let a = *a;
-    let b = rest.iter().copied().min_by(f32::total_cmp).unwrap_or(a);
+    let [a, b] = crate::parx::rank::total(v, [lo, (lo + 1).min(n - 1)]);
     let d = b - a;
     if t >= 0.5 { b - d * (1.0 - t) } else { a + d * t }
 }

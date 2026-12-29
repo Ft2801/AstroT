@@ -156,11 +156,11 @@ fn parse_find_cosme_cfa(args: &[String]) -> Result<Value> {
 }
 
 /// `autoDetect` over every plane, counts accumulated like the C code.
-pub(crate) fn auto_detect_image(img: &mut Image, sig: [f64; 2], amount: f64, is_cfa: bool, threads: usize) -> Result<(u64, u64)> {
+pub(crate) fn auto_detect_image(img: &mut Image, sig: [f64; 2], amount: f64, is_cfa: bool) -> Result<(u64, u64)> {
     let (w, h) = (img.width(), img.height());
     let (mut cold, mut hot) = (0u64, 0u64);
     for c in 0..img.channels() {
-        let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC | STATS_AVGDEV, threads)?;
+        let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC | STATS_AVGDEV)?;
         let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
         let (bkg, avg_dev) = (st.median as f32, st.avg_dev as f32);
         match cfa::plan_plane(img, c) {
@@ -186,8 +186,7 @@ pub(crate) fn auto_detect_image(img: &mut Image, sig: [f64; 2], amount: f64, is_
 
 fn exec_find_cosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: FindCosmeParams = de(v)?;
-    let threads = e.max_threads();
-    let (cold, hot) = auto_detect_image(e.image_mut()?, [p.cold, p.hot], 1.0, p.cfa, threads)?;
+    let (cold, hot) = auto_detect_image(e.image_mut()?, [p.cold, p.hot], 1.0, p.cfa)?;
     let n = cold + hot;
     let line = if n == 1 { format!("{n} corrected pixel ({cold} + {hot})") } else { format!("{n} corrected pixels ({cold} + {hot})") };
     Ok(Outcome { messages: vec!["Cosmetic Correction: processing...".into(), line], data: Some(json!({ "cold": cold, "hot": hot })) })
@@ -218,7 +217,7 @@ fn exec_find_hot(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("find_hot", "find_hot must be applied on an one-channel master-dark frame"));
     }
     let (w, h) = (img.width(), img.height());
-    let (st, _) = image_statistics(img, 0, None, STATS_BASIC, 1)?;
+    let (st, _) = image_statistics(img, 0, None, STATS_BASIC)?;
     let (values, is_float) = match cfa::plan_plane(img, 0) {
         Samples::Floats(v) => (v, true),
         Samples::Words(v) => (v.into_iter().map(f32::from).collect(), false),
@@ -503,7 +502,7 @@ fn exec_seqfind_cosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let mut lines = Vec::new();
     let mut out = seqproc::run(e, &seq, &job, &mut |i, mut img| {
-        let (cold, hot) = auto_detect_image(&mut img, [p.cold, p.hot], 1.0, p.cfa, 1)?;
+        let (cold, hot) = auto_detect_image(&mut img, [p.cold, p.hot], 1.0, p.cfa)?;
         lines.push(format!("Image {i}: {} pixel corrected ({cold} + {hot})", cold + hot));
         Ok(vec![img])
     })?;
@@ -1269,78 +1268,54 @@ fn epf_settings(channels: usize, floats: bool, p: &EpfParams) -> (i64, f64) {
     (d as i64, sigma_col * sigma_col)
 }
 
-/// The image as the filter wants it: interleaved floats in one buffer, in the channel order of
-/// `image_to_Mat`, which is the BGR of OpenCV, not the plane order of the image.
-fn interleaved_floats(img: &Image) -> Vec<f32> {
-    let (w, h, cn) = (img.width(), img.height(), img.channels());
-    let planes: Vec<Vec<f32>> = crate::parx::task_range(cn, |c| plane_floats(img, c));
-    let mut out = vec![0.0_f32; w * h * cn];
-    if cn == 3 {
-        crate::parx::chunks_exact_mut_enum(&mut out[..], 3, |i, px| {
-            px[0] = planes[2][i];
-            px[1] = planes[1][i];
-            px[2] = planes[0][i];
-        });
-    } else {
-        crate::parx::chunks_exact_mut_enum(&mut out[..], cn, |i, px| {
-            for (c, v) in px.iter_mut().enumerate() {
-                *v = planes[c][i];
-            }
-        });
-    }
-    out
-}
-
-// Signature kept as the reference writes it, argument for argument.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn bilateral_filter_interleaved(
-    src: &[f32],
-    dst: &mut [f32],
-    w: usize,
-    h: usize,
-    cn: usize,
-    d: i32,
-    sigma_col: f64,
-    sigma_space: f64,
-) {
-    // diameter d: if 0, compute from sigma_space as the engine and OpenCV do: d = cvRound(sigma_space*1.5)*2+1 -> radius
+/// The bilateral filter of a plane, its weights in double precision: a pixel and those up to `d / 2` away (up to 1.5 `sigma_space` when `d` is 0, from 1 to 7 of them), the ones past
+/// the border as the nearest one inside.
+pub(super) fn bilateral_plane(src: &[f32], w: usize, h: usize, d: i32, sigma_col: f64, sigma_space: f64) -> Vec<f32> {
+    const LANES: usize = 8;
+    const BAND: usize = 32;
     let radius = if d > 0 { (d / 2) as usize } else { (sigma_space * 1.5).ceil() as usize };
     let radius = radius.clamp(1, 7);
-    // precompute spatial weights
-    let mut spatial = vec![vec![0.0f64; 2 * radius + 1]; 2 * radius + 1];
-    let s2 = 2.0 * sigma_space * sigma_space;
-    for dy in -(radius as i32)..=(radius as i32) {
-        for dx in -(radius as i32)..=(radius as i32) {
-            let dist2 = (dx * dx + dy * dy) as f64;
-            spatial[(dy + radius as i32) as usize][(dx + radius as i32) as usize] = (-dist2 / s2).exp();
+    let side = 2 * radius + 1;
+    let far = |k: usize| (k as f64 - radius as f64).powi(2);
+    let spatial: Vec<f64> =
+        (0..side * side).map(|k| (-(far(k / side) + far(k % side)) / (2.0 * sigma_space * sigma_space)).exp()).collect();
+    let scale = -1.0 / (2.0 * sigma_col * sigma_col);
+    let mut out = vec![0.0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut out, w * BAND, |band, out| {
+        // the rows of the band and those around it, each with its border
+        let (first, rows) = (band * BAND, out.len() / w);
+        let stride = w.next_multiple_of(LANES) + 2 * radius;
+        let mut lines = vec![0.0f64; (rows + 2 * radius) * stride];
+        for (r, line) in lines.chunks_exact_mut(stride).enumerate() {
+            let from = &src[(first + r).saturating_sub(radius).min(h - 1) * w..][..w];
+            line[..radius].fill(f64::from(from[0]));
+            line[radius..radius + w].iter_mut().zip(from).for_each(|(v, s)| *v = f64::from(*s));
+            line[radius + w..].fill(f64::from(from[w - 1]));
         }
-    }
-    let c2 = 2.0 * sigma_col * sigma_col;
-    // for each pixel: every output row only reads the source, so the rows run on every core
-    crate::parx::chunks_mut_enum(&mut dst[..w * h * cn], w * cn, |y, row| {
-        for x in 0..w {
-            for c in 0..cn {
-                let idx = (y * w + x) * cn + c;
-                let center = src[idx] as f64;
-                let mut sum = 0.0f64;
-                let mut wsum = 0.0f64;
-                for dy in -(radius as i32)..=(radius as i32) {
-                    let yy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                    for dx in -(radius as i32)..=(radius as i32) {
-                        let xx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                        let nidx = (yy * w + xx) * cn + c;
-                        let val = src[nidx] as f64;
-                        let col_w = (-(val - center) * (val - center) / c2).exp();
-                        let sp = spatial[(dy + radius as i32) as usize][(dx + radius as i32) as usize];
-                        let w = col_w * sp;
-                        sum += val * w;
-                        wsum += w;
+        crate::parx::simd(|| {
+            for (y, out) in out.chunks_exact_mut(w).enumerate() {
+                for (x, out) in out.chunks_mut(LANES).enumerate() {
+                    let x = x * LANES;
+                    let block = |k: usize| lines[(y + k / side) * stride + x + k % side..].first_chunk::<LANES>();
+                    let Some(center) = block(radius * side + radius) else { continue };
+                    let (mut sum, mut weight) = ([0.0f64; LANES], [0.0f64; LANES]);
+                    for (k, spatial) in spatial.iter().enumerate() {
+                        let Some(near) = block(k) else { continue };
+                        for i in 0..LANES {
+                            let far = near[i] - center[i];
+                            let w = crate::parx::weight::exp64(far * far * scale) * spatial;
+                            sum[i] += near[i] * w;
+                            weight[i] += w;
+                        }
+                    }
+                    for (v, (sum, weight)) in out.iter_mut().zip(sum.iter().zip(&weight)) {
+                        *v = (sum / weight.max(1e-12)) as f32;
                     }
                 }
-                row[x * cn + c] = (sum / wsum.max(1e-12)) as f32;
             }
-        }
+        });
     });
+    out
 }
 
 /// `epf` itself. The filter runs on floats in [0,1] whatever the image is made of, exactly like/// `epf` itself. The filter runs on floats in [0,1] whatever the image is made of, exactly like
@@ -1353,38 +1328,28 @@ fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()
     if !p.guided && !matches!(channels, 1 | 3) {
         return Err(Error::param("image", "bilateral mode requires a mono or RGB image; no image was modified."));
     }
-    let mut guide_data = match guide {
-        Some(g) => {
-            if g.width() != w || g.height() != h {
-                return Err(Error::param("guideimage", "Error: guide image dimensions do not match"));
-            }
-            if g.channels() == channels {
-                interleaved_floats(g)
-            } else if g.channels() == 1 && channels == 3 {
-                // `cvtColor(guide, guide, COLOR_GRAY2BGR)`: the grey guide becomes three planes.
-                let grey = plane_floats(g, 0);
-                let mut out = vec![0.0_f32; w * h * 3];
-                crate::parx::chunks_exact_mut_enum(&mut (out)[..], 3, |i, px| {
-                    px[0] = grey[i];
-                    px[1] = grey[i];
-                    px[2] = grey[i];
-                });
-                out
-            } else {
-                return Err(Error::param("guideimage", "Error: guide image could not be used"));
-            }
+    // the planes go as `image_to_Mat` orders them: blue, green and red
+    let slot = |k: usize| if channels == 3 { 2 - k } else { k };
+    let planes_of = |g: &Image| -> Vec<Vec<f32>> { crate::parx::task_range(channels, |k| plane_floats(g, slot(k))) };
+    let guide_planes = match guide {
+        Some(g) if g.width() != w || g.height() != h => {
+            return Err(Error::param("guideimage", "Error: guide image dimensions do not match"));
         }
+        Some(g) if g.channels() == channels => planes_of(g),
+        // `cvtColor(guide, guide, COLOR_GRAY2BGR)`: the grey guide stands for three planes
+        Some(g) if g.channels() == 1 && channels == 3 => vec![plane_floats(g, 0)],
+        Some(_) => return Err(Error::param("guideimage", "Error: guide image could not be used")),
         None => Vec::new(),
     };
     let floats = matches!(cfa::plan_plane(img, 0), Samples::Floats(_));
-    let image_data = interleaved_floats(img);
-    if guide_data.is_empty() {
-        guide_data = image_data.clone();
-    }
-    let mut out = vec![0.0_f32; image_data.len()];
-    if p.guided {
+    let planes = planes_of(img);
+    let ordered: Vec<&[f32]> = planes.iter().map(|p| &p[..]).collect();
+    let mut filtered = if p.guided && !matches!(channels, 1 | 3) {
+        planes.clone()
+    } else if p.guided {
         let (r, eps) = epf_settings(channels, floats, p);
-        astrot_cv::guided::guided_filter_32f(&image_data, &guide_data, &mut out, w, h, channels, r, eps);
+        let guide: Vec<&[f32]> = (0..channels).filter_map(|k| guide_planes.get(k).or(guide_planes.first())).map(|p| &p[..]).collect();
+        astrot_cv::guided::guided_filter(&ordered, (!guide.is_empty()).then_some(&guide[..]), w, h, r, eps)
     } else {
         // bilateral path
         let mut sigma_col = p.sigma_col / 100.0;
@@ -1400,27 +1365,19 @@ fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()
         // `cvBilateralFilter(fit, d, eps, sigma_space)` with `eps = sigma_col * sigma_col`: OpenCV's
         // `bilateralFilter` on 32-bit floats (L1 colour distance, the exponential table, the
         // reflected border).
-        astrot_cv::smooth::bilateral_32f_interleaved(
-            &image_data,
-            &mut out,
-            w,
-            h,
-            channels,
-            d.max(0) as usize,
-            sigma_col * sigma_col,
-            sigma_space,
-        );
-    }
+        astrot_cv::smooth::bilateral_32f(&ordered, w, h, d.max(0) as usize, sigma_col * sigma_col, sigma_space)
+    };
     if p.modulation < 1.0 - f64::EPSILON {
         let (m, rem) = (p.modulation as f32, (1.0 - p.modulation) as f32);
-        crate::parx::each_mut_zip(&mut (out)[..], &(image_data)[..], |o, s| {
-            *o = m * *o + rem * s;
-        });
+        for (out, src) in filtered.iter_mut().zip(&planes) {
+            crate::parx::each_mut_zip(&mut out[..], &src[..], |o, s| *o = m * *o + rem * s);
+        }
     }
+    drop(planes);
     let eight = img.meta.source_format == Some(SampleFormat::U8);
     let scale = if eight { 255.0 } else { 65535.0 };
-    for c in 0..channels {
-        let plane: Vec<f32> = crate::parx::collect_range(w * h, |i| out[i * channels + if channels == 3 { 2 - c } else { c }]);
+    for (k, plane) in filtered.into_iter().enumerate() {
+        let c = slot(k);
         let samples = if floats {
             Samples::Floats(plane)
         } else {
@@ -1900,7 +1857,7 @@ fn blind_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
     let (data, size) = if p.blind_si {
         // `-lambda=` sets both the intermediate and the final deconvolution weight, `-comp=`
         // the compensation factor of the projections.
-        let mut opts = astrot_ops::blind_si::BlindSiOptions { kernel_size: ks, threads: e.max_threads(), ..Default::default() };
+        let mut opts = astrot_ops::blind_si::BlindSiOptions { kernel_size: ks, ..Default::default() };
         if let Some(lambda) = p.blind_lambda {
             opts.intermediate_weight = lambda;
             opts.final_weight = lambda;
@@ -1912,12 +1869,7 @@ fn blind_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
         messages.extend(report.messages);
         (kernel, report.kernel_size)
     } else {
-        let mut opts = astrot_ops::blind::BlindL0Options {
-            kernel_size: ks,
-            multiscale: p.blind_multiscale,
-            threads: e.max_threads(),
-            ..Default::default()
-        };
+        let mut opts = astrot_ops::blind::BlindL0Options { kernel_size: ks, multiscale: p.blind_multiscale, ..Default::default() };
         if let Some(lambda) = p.blind_lambda {
             opts.lambda = lambda as f32;
         }
@@ -2054,7 +2006,7 @@ fn stars_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
     sf.max_a = 0.7;
     sf.profile = astrot_register::Profile::Moffat;
     let (data, ushort) = super::stars::layer_samples(img, layer);
-    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC, e.max_threads())?;
+    let (st, _) = image_statistics(img, layer as i32, None, STATS_BASIC)?;
     let Some(st) = st else {
         return Err(Error::param("makepsf stars", "the statistics of the image could not be computed, aborting."));
     };

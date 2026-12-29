@@ -64,35 +64,7 @@ fn blur(plane: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     crate::parx::each_mut(&mut kernel[..], |v| {
         *v /= sum;
     });
-    let mut tmp = vec![0.0_f32; plane.len()];
-    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut acc = 0.0_f32;
-            for (k, weight) in kernel.iter().enumerate() {
-                let sx = (x as isize + k as isize - radius).clamp(0, w as isize - 1) as usize;
-                acc += weight * plane[y * w + sx];
-            }
-            row_out[x] = acc;
-        }
-    });
-    let mut out = vec![0.0_f32; plane.len()];
-    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut acc = 0.0_f32;
-            for (k, weight) in kernel.iter().enumerate() {
-                let sy = (y as isize + k as isize - radius).clamp(0, h as isize - 1) as usize;
-                acc += weight * tmp[sy * w + x];
-            }
-            row_out[x] = acc;
-        }
-    });
-    out
+    astrot_cv::smooth::separable_clamped(plane, w, h, 1, 0, &kernel)
 }
 
 /// The median of a plane, read from a quantised histogram: the background of a frame is wanted

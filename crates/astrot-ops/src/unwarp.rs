@@ -185,59 +185,71 @@ pub fn compute_geometry(wcs: &Wcs, w: usize, h: usize, expand: bool) -> Option<U
 /// with the mirror boundary of the reference: the samples outside the plane continue it as a
 /// mirror without repeating the edge.
 pub fn spline_coefficients(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
-    let mut rows = vec![0.0f64; w * h];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let row: Vec<f64> = plane[y * w..(y + 1) * w].iter().map(|v| f64::from(*v)).collect();
-            solve_row(&row, &mut rows[y * w..(y + 1) * w]);
-        }
-    });
-    let mut col_in = vec![0.0f64; h];
-    let mut col_out = vec![0.0f64; h];
-    for x in 0..w {
-        for y in 0..h {
-            col_in[y] = rows[y * w + x];
-        }
-        solve_row(&col_in, &mut col_out);
-        crate::parx::chunks_mut_enum(&mut (rows)[..], w, |y, row_out| {
-            if y >= h {
-                return;
-            }
-            row_out[x] = col_out[y];
-        });
-    }
-    rows
+    let mut out: Vec<f64> = crate::parx::map_collect(&plane[..w * h], |v| f64::from(*v));
+    let along = Line::new(w);
+    crate::parx::chunks_mut(&mut out[..], w.max(1), |row| along.solve_row(row));
+    let down = Line::new(h);
+    crate::parx::taps::columns(&mut out[..], w, |_, rows| down.solve(rows));
+    out
 }
 
-/// The tridiagonal system of one line of samples: `(2/3) c0 + (1/3) c1 = x0` at the first,
+/// The tridiagonal system of a line of samples: `(2/3) c0 + (1/3) c1 = x0` at the first,
 /// `(1/6) c[i-1] + (2/3) c[i] + (1/6) c[i+1] = x[i]` inside and
-/// `(1/3) c[n-2] + (2/3) c[n-1] = x[n-1]` at the last, solved with the Thomas algorithm.
-fn solve_row(input: &[f64], out: &mut [f64]) {
-    let n = input.len();
-    if n == 0 {
-        return;
+/// `(1/3) c[n-2] + (2/3) c[n-1] = x[n-1]` at the last, by the Thomas algorithm: what each sample
+/// takes of the one before and is divided by, and what it takes of the one after on the way back.
+struct Line {
+    forward: Vec<(f64, f64)>,
+    back: Vec<f64>,
+}
+
+impl Line {
+    fn new(n: usize) -> Self {
+        let (a, b, c) = (1.0f64 / 6.0, 2.0f64 / 3.0, 1.0f64 / 6.0);
+        let (mut forward, mut back) = (vec![(0.0, b); n], vec![(1.0 / 3.0) / b; n]);
+        for i in 1..n {
+            let (ai, ci) = if i == n - 1 { (1.0 / 3.0, 0.0) } else { (a, c) };
+            let m = b - ai * back[i - 1];
+            forward[i] = (ai, m);
+            back[i] = ci / m;
+        }
+        Self { forward, back }
     }
-    if n == 1 {
-        out[0] = input[0];
-        return;
+
+    /// The solution of one line in the place of its samples.
+    fn solve_row(&self, row: &mut [f64]) {
+        let n = row.len();
+        if n < 2 {
+            return;
+        }
+        row[0] /= self.forward[0].1;
+        for i in 1..n {
+            let (a, m) = self.forward[i];
+            row[i] = (row[i] - a * row[i - 1]) / m;
+        }
+        for i in (0..n - 1).rev() {
+            row[i] -= self.back[i] * row[i + 1];
+        }
     }
-    let (a, b, c) = (1.0f64 / 6.0, 2.0f64 / 3.0, 1.0f64 / 6.0);
-    let mut cp = vec![0.0f64; n];
-    let mut dp = vec![0.0f64; n];
-    // First row.
-    let b0 = b;
-    let c0 = 1.0 / 3.0;
-    cp[0] = c0 / b0;
-    dp[0] = input[0] / b0;
-    for i in 1..n {
-        let (ai, ci, bi) = if i == n - 1 { (1.0 / 3.0, 0.0, b) } else { (a, c, b) };
-        let m = bi - ai * cp[i - 1];
-        cp[i] = ci / m;
-        dp[i] = (input[i] - ai * dp[i - 1]) / m;
-    }
-    out[n - 1] = dp[n - 1];
-    for i in (0..n - 1).rev() {
-        out[i] = dp[i] - cp[i] * out[i + 1];
+
+    /// [`Self::solve_row`] for all the lines that run across `rows` together.
+    fn solve(&self, rows: &mut [&mut [f64]]) {
+        let n = rows.len();
+        if n < 2 {
+            return;
+        }
+        crate::parx::simd(|| {
+            rows[0].iter_mut().for_each(|v| *v /= self.forward[0].1);
+            for i in 1..n {
+                let (above, below) = rows.split_at_mut(i);
+                let (a, m) = self.forward[i];
+                below[0].iter_mut().zip(&*above[i - 1]).for_each(|(v, p)| *v = (*v - a * p) / m);
+            }
+            for i in (0..n - 1).rev() {
+                let (above, below) = rows.split_at_mut(i + 1);
+                let c = self.back[i];
+                above[i].iter_mut().zip(&*below[0]).for_each(|(v, p)| *v -= c * p);
+            }
+        });
     }
 }
 
@@ -343,10 +355,11 @@ pub fn sample_bilinear(plane: &[f32], w: usize, h: usize, x: f64, y: f64, fill: 
     (top * (1.0 - fy) + bottom * fy) as f32
 }
 
-/// One plane unwarped: every output sample takes the source value the linear solution points
-/// at, the canvas being the one of the geometry.
-pub fn unwarp_plane(
-    plane: &[f32],
+/// The planes unwarped, one after the other: every output sample takes the source value the linear
+/// solution points at, the canvas being the one of the geometry. The place in the source is worked
+/// out once for all the planes.
+pub fn unwarp_planes(
+    planes: &[&[f32]],
     w: usize,
     h: usize,
     wcs: &Wcs,
@@ -357,20 +370,23 @@ pub fn unwarp_plane(
     let linear = linear_wcs(wcs);
     let mut shifted = linear;
     shifted.crpix = [wcs.crpix[0] - geometry.x0 as f64, wcs.crpix[1] - geometry.y0 as f64];
-    let spline = if order == UnwarpOrder::Bicubic { Some(SplineSurface::new(plane, w, h)) } else { None };
-    let out_w = geometry.out_w;
-    let out_h = geometry.out_h;
+    let splines: Vec<SplineSurface> =
+        if order == UnwarpOrder::Bicubic { planes.iter().map(|p| SplineSurface::new(p, w, h)).collect() } else { Vec::new() };
+    let (out_w, out_h) = (geometry.out_w, geometry.out_h);
+    // A row of every plane, one after the other.
     let eval_row = |oy: usize| -> Option<Vec<f32>> {
         crate::parx::simd(|| {
-            let mut row = vec![fill; out_w];
-            for (ox, slot) in row.iter_mut().enumerate() {
+            let mut row = vec![fill; out_w * planes.len()];
+            for ox in 0..out_w {
                 let world = shifted.pixel_to_world([ox as f64 + 1.0, oy as f64 + 1.0])?;
                 let src = world_to_pixel(wcs, world[0], world[1])?;
-                *slot = match order {
-                    UnwarpOrder::Nearest => sample_nearest(plane, w, h, src[0], src[1], fill),
-                    UnwarpOrder::Bilinear => sample_bilinear(plane, w, h, src[0], src[1], fill),
-                    UnwarpOrder::Bicubic => spline.as_ref()?.sample(src[0], src[1], fill),
-                };
+                for (c, plane) in planes.iter().enumerate() {
+                    row[c * out_w + ox] = match order {
+                        UnwarpOrder::Nearest => sample_nearest(plane, w, h, src[0], src[1], fill),
+                        UnwarpOrder::Bilinear => sample_bilinear(plane, w, h, src[0], src[1], fill),
+                        UnwarpOrder::Bicubic => splines[c].sample(src[0], src[1], fill),
+                    };
+                }
             }
             Some(row)
         })
@@ -381,10 +397,10 @@ pub fn unwarp_plane(
         use rayon::prelude::*;
         (0..out_h).into_par_iter().map(eval_row).collect::<Option<Vec<_>>>()?
     };
-    let mut out = Vec::with_capacity(out_w * out_h);
-    for row in rows {
-        out.extend_from_slice(&row);
-    }
+    let mut out = vec![0.0f32; out_w * out_h * planes.len()];
+    crate::parx::chunks_mut_enum(&mut out[..], out_w.max(1), |i, row| {
+        row.copy_from_slice(&rows[i % out_h][i / out_h * out_w..][..out_w]);
+    });
     Some(out)
 }
 
@@ -474,7 +490,7 @@ mod tests {
         let wcs = wcs_with_sip();
         let geometry = compute_geometry(&wcs, 64, 64, true).expect("the geometry");
         let plane: Vec<f32> = (0..64 * 64).map(|i| (i % 64) as f32 / 64.0).collect();
-        let out = unwarp_plane(&plane, 64, 64, &wcs, &geometry, UnwarpOrder::Bicubic, 0.0).expect("the plane");
+        let out = unwarp_planes(&[&plane], 64, 64, &wcs, &geometry, UnwarpOrder::Bicubic, 0.0).expect("the plane");
         assert_eq!(out.len(), geometry.out_w * geometry.out_h);
         // The canvas grew, so it has samples the source did not have: they take the fill.
         assert!(out.contains(&0.0));
@@ -487,7 +503,7 @@ mod tests {
         wcs.sip_b.clear();
         let plane: Vec<f32> = (0..32 * 32).map(|i| ((i * 7) % 23) as f32 / 23.0).collect();
         let geometry = compute_geometry(&wcs, 32, 32, false).expect("the geometry");
-        let out = unwarp_plane(&plane, 32, 32, &wcs, &geometry, UnwarpOrder::Bicubic, -1.0).expect("the plane");
+        let out = unwarp_planes(&[&plane], 32, 32, &wcs, &geometry, UnwarpOrder::Bicubic, -1.0).expect("the plane");
         // The border samples can fall a rounding error outside the source and take the fill,
         // exactly as the reference does; the inside of the frame keeps its own samples.
         for y in 1..31 {

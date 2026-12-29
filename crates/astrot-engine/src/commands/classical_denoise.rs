@@ -232,13 +232,6 @@ fn estimate_sigma(plane: &[f32], w: usize, h: usize) -> f64 {
     f64::from(median32(&mut mags)) / 0.674_489_750_196_081_7
 }
 
-/// `_fast_exp` of scikit-image (Schraudolph): the high word of a double is
-/// `(int)(2^20 / ln 2 * y) + 1072632447`, the low word zero.
-fn fast_exp(y: f64) -> f64 {
-    let hi = ((1_512_775.395_195_185_7 * y) as i32).wrapping_add(1_072_632_447);
-    f64::from_bits(u64::from(hi as u32) << 32)
-}
-
 /// `skimage.restoration.denoise_nl_means(plane, patch_size, patch_distance, h, fast_mode=True,
 /// sigma)` of a float32 plane: `_fast_nl_means_denoising_2d`, in double, the loops in their
 /// order, the weights from `_fast_exp`. No shift reads what another one left in the integral
@@ -267,131 +260,174 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
             *slot = f64::from(src_row[refl(c as i64 - pad as i64, w)]);
         }
     });
-    let h2s2 = h_val * h_val * s as f64 * s as f64;
-    let var2 = sigma * sigma * 2.0;
-    let (nri, reach) = (nr as i64, dist);
-    let off = offset as i64;
+    // the last shifts of a row look past its end, at samples that count for nothing
+    padded.resize(nr * nc + dist + SIDE, 0.0);
+    let patches = Patches { offset, nr, nc, far: h_val * h_val * s as f64 * s as f64, noise: sigma * sigma * 2.0 };
     // the rows of the output of one round, and those of the weights it reads
     const BAND: usize = 32;
-    let kept = BAND + 2 * reach;
-    let ring = 2 * offset + 2;
-    let mut shifts: Vec<Shift> = (-d..=d)
-        .flat_map(|t_row| (0..=d).map(move |t_col| (t_row, t_col as usize)))
-        .map(|(t_row, t_col)| Shift {
+    let kept = BAND + 2 * dist;
+    let mut shifts: Vec<Shifts> = (-d..=d)
+        .flat_map(|t_row| (0..=dist).step_by(SIDE).map(move |t_col| (t_row, t_col)))
+        .map(|(t_row, t_col)| Shifts {
             t_row,
             t_col,
-            sums: vec![0f64; ring * nc],
+            count: SIDE.min(dist + 1 - t_col),
+            sums: vec![[0.0; SIDE]; patches.ring() * nc],
             summed: 1i64.max(-t_row),
-            weights: vec![0u32; kept * nc],
-            next: (pad - reach) as i64,
+            weights: std::array::from_fn(|_| vec![0; kept * nc]),
+            next: (pad - dist) as i64,
         })
         .collect();
+    // the samples of a row worked out at a time: their sums stay in the nearest cache
+    const TILE: usize = 1024;
     let mut out = vec![0f32; w * h];
     for (round, band) in out.chunks_mut(BAND * w).enumerate() {
         let first = pad + round * BAND;
         // the weights of the row `r` lie at `r - base`
-        let base = first - reach;
-        let until = (first + BAND + reach) as i64;
+        let base = first - dist;
         crate::parx::each_task(&mut shifts, |shift| {
             if round > 0 {
-                shift.weights.copy_within(BAND * nc.., 0);
+                shift.weights.iter_mut().for_each(|weights| weights.copy_within(BAND * nc.., 0));
             }
-            let (t_row, t_col) = (shift.t_row, shift.t_col);
-            let alpha = if t_col == 0 { 0.5 } else { 1.0 };
-            let row_start = off.max(off - t_row);
-            let row_end = (nri - off).min(nri - off - t_row);
-            while shift.next < until {
-                let row = shift.next;
-                shift.next += 1;
-                let at = (row as usize - base) * nc;
-                let slots = &mut shift.weights[at..at + nc];
-                slots.fill(0);
-                if row < row_start || row >= row_end {
-                    continue;
-                }
-                // `_integral_image_2d`, down to the last row this one needs
-                while shift.summed <= row + off {
-                    let r = shift.summed as usize;
-                    shift.summed += 1;
-                    let (here, there) = (&padded[r * nc..(r + 1) * nc], &padded[(r as i64 + t_row) as usize * nc..]);
-                    let (up, now) = ((r - 1) % ring * nc, r % ring * nc);
-                    let mut left = shift.sums[now];
-                    let mut above = shift.sums[up];
-                    for col in 1..nc - t_col {
-                        let t = here[col] - there[col + t_col];
-                        let mut distance = 0.0 + t * t;
-                        distance -= var2;
-                        let over = shift.sums[up + col];
-                        left = distance + over + left - above;
-                        above = over;
-                        shift.sums[now + col] = left;
-                    }
-                }
-                let (low, high) = ((row + off) as usize % ring * nc, (row - off) as usize % ring * nc);
-                let (low, high) = (&shift.sums[low..low + nc], &shift.sums[high..high + nc]);
-                for col in offset..nc - offset - t_col {
-                    let raw = low[col + offset] + high[col - offset] - high[col + offset] - low[col - offset];
-                    let distance = (if 0.0 > raw { 0.0 } else { raw }) / h2s2;
-                    if distance > 5.0 {
-                        continue;
-                    }
-                    // the low word of the weight is zero: the high one is all of it
-                    slots[col] = ((alpha * fast_exp(-distance)).to_bits() >> 32) as u32;
-                }
-            }
+            crate::parx::simd(|| shift.advance(&patches, &padded, base, (first + BAND + dist) as i64));
         });
         crate::parx::chunks_mut_enum(band, w, |r, out_row| {
-            let row = first + r;
-            let (mut weights, mut result) = (vec![0f64; nc], vec![0f64; nc]);
-            for shift in &shifts {
-                let (t_row, t_col) = (shift.t_row, shift.t_col);
-                let end = nc - offset - t_col;
-                let weights_of = |r: i64| {
-                    let at = (r as usize - base) * nc;
-                    &shift.weights[at..at + nc]
-                };
-                let plane_row = |r: i64| &padded[r as usize * nc..(r as usize + 1) * nc];
-                // adds the weights of the row `r`: to the sample `to` columns on, from that `with` on
-                let mut add = |r: i64, from: i64, to: usize, with: usize| {
-                    let (from, slots) = (plane_row(from), weights_of(r));
-                    for col in offset..end {
-                        let weight = f64::from_bits(u64::from(slots[col]) << 32);
-                        if weight != 0.0 {
-                            weights[col + to] += weight;
-                            result[col + to] += weight * from[col + with];
-                        }
+            let row = (first + r) as i64;
+            for (tile, out) in out_row.chunks_mut(TILE).enumerate() {
+                let at = pad + tile * TILE;
+                let (mut weights, mut result) = ([0f64; TILE], [0f64; TILE]);
+                for shift in &shifts {
+                    for (k, slots) in shift.weights.iter().enumerate().take(shift.count) {
+                        let (t_row, t_col) = (shift.t_row, shift.t_col + k);
+                        // adds the weights `slots` from the place `with` on, for the samples from `from` on
+                        let mut add = |with: usize, from: usize| {
+                            let sums = weights.iter_mut().zip(&mut result).take(out.len());
+                            for ((weight, sum), (slot, v)) in sums.zip(slots[with..].iter().zip(&padded[from..])) {
+                                let w = f64::from_bits(u64::from(*slot) << 32);
+                                *weight += w;
+                                *sum += if *slot == 0 { 0.0 } else { w * v };
+                            }
+                        };
+                        let place = |r: i64, col: usize| r as usize * nc + col;
+                        let own = (place(row - base as i64, at), place(row + t_row, at + t_col));
+                        let shifted = (place(row - t_row - base as i64, at - t_col), place(row - t_row, at - t_col));
+                        // which of the two samples of a pair the loop over the rows meets first
+                        let (one, two) = if t_row > 0 || (t_row == 0 && t_col > 0) { (shifted, own) } else { (own, shifted) };
+                        add(one.0, one.1);
+                        add(two.0, two.1);
                     }
-                };
-                let (own, shifted) = (row as i64, row as i64 - t_row);
-                // which of the two samples of a pair the loop over the rows meets first
-                let shifted_first = t_row > 0 || (t_row == 0 && t_col > 0);
-                if shifted_first {
-                    add(shifted, shifted, t_col, 0);
                 }
-                add(own, own + t_row, 0, t_col);
-                if !shifted_first {
-                    add(shifted, shifted, t_col, 0);
+                for ((v, sum), weight) in out.iter_mut().zip(&result).zip(&weights) {
+                    *v = (sum / weight) as f32;
                 }
-            }
-            for (c, v) in out_row.iter_mut().enumerate() {
-                *v = (result[pad + c] / weights[pad + c]) as f32;
             }
         });
     }
     out
 }
 
-/// One shift of the non-local means: the last rows of its integral image and the weights of the
-/// rows in use, as the high word of the double (0: the patches are too far apart).
-struct Shift {
+/// What the patches of a run are compared with.
+struct Patches {
+    /// Half a side.
+    offset: usize,
+    /// The rows and the columns of the image with its border.
+    nr: usize,
+    nc: usize,
+    /// The distance that divides the weight by e.
+    far: f64,
+    /// What the noise alone adds to the distance of two samples.
+    noise: f64,
+}
+
+impl Patches {
+    /// The rows of the integral image in use.
+    fn ring(&self) -> usize {
+        2 * self.offset + 2
+    }
+}
+
+/// The shifts of the non-local means worked out side by side.
+const SIDE: usize = 4;
+
+/// Some shifts of the same rows, their columns one after the other: the last rows of their integral
+/// images and the weights of the rows in use, as the high word of the double (0: the patches are too
+/// far apart).
+struct Shifts {
     t_row: i64,
+    /// The first one.
     t_col: usize,
-    sums: Vec<f64>,
-    /// The next row of the integral image.
+    /// How many of them are to be used.
+    count: usize,
+    sums: Vec<[f64; SIDE]>,
+    /// The next row of the integral images.
     summed: i64,
-    weights: Vec<u32>,
+    weights: [Vec<u32>; SIDE],
     /// The next row of the weights.
     next: i64,
+}
+
+impl Shifts {
+    /// Works out the weights down to the row before `until`; those of the row `base` are the first.
+    #[inline(always)]
+    fn advance(&mut self, p: &Patches, padded: &[f64], base: usize, until: i64) {
+        let (nc, off, ring) = (p.nc, p.offset as i64, p.ring());
+        let row_start = off.max(off - self.t_row);
+        let row_end = (p.nr as i64 - off).min(p.nr as i64 - off - self.t_row);
+        // the weights of a shift without columns count for half
+        let start: [i32; SIDE] = std::array::from_fn(|k| 1_072_632_447 - if self.t_col + k == 0 { 1 << 20 } else { 0 });
+        while self.next < until {
+            let row = self.next;
+            self.next += 1;
+            let at = (row as usize - base) * nc;
+            let mut slots = self.weights.each_mut().map(|weights| &mut weights[at..at + nc]);
+            slots.iter_mut().for_each(|slots| slots.fill(0));
+            if row < row_start || row >= row_end {
+                continue;
+            }
+            // `_integral_image_2d`, down to the last row this one needs
+            while self.summed <= row + off {
+                let r = self.summed as usize;
+                self.summed += 1;
+                let here = &padded[r * nc..][..nc];
+                let there = &padded[(r as i64 + self.t_row) as usize * nc + self.t_col..][..nc + SIDE - 1];
+                let (up, now) = rows_of(&mut self.sums, nc, (r - 1) % ring, r % ring);
+                let (mut left, mut above) = ([0.0f64; SIDE], [0.0f64; SIDE]);
+                let rows = here.iter().zip(there.array_windows::<SIDE>()).zip(up.iter().zip(now));
+                for ((a, b), (over, sums)) in rows.skip(1) {
+                    for k in 0..SIDE {
+                        let t = a - b[k];
+                        left[k] = (t * t - p.noise) + over[k] + left[k] - above[k];
+                    }
+                    above = *over;
+                    *sums = left;
+                }
+            }
+            let low = &self.sums[(row + off) as usize % ring * nc..][..nc];
+            let high = &self.sums[(row - off) as usize % ring * nc..][..nc];
+            // the corners of the patch around each column
+            let corners = low.iter().zip(high).zip(low[2 * p.offset..].iter().zip(&high[2 * p.offset..]));
+            for (col, ((low_left, high_left), (low_right, high_right))) in corners.enumerate() {
+                let mut weight = [0u32; SIDE];
+                for k in 0..SIDE {
+                    let raw = low_right[k] + high_left[k] - high_right[k] - low_left[k];
+                    let distance = (if 0.0 > raw { 0.0 } else { raw }) / p.far;
+                    // `_fast_exp` of scikit-image (Schraudolph): the high word of a double is
+                    // `(int)(2^20 / ln 2 * y) + 1072632447`, the low word zero
+                    let word = ((-1_512_775.395_195_185_7 * distance) as i32).wrapping_add(start[k]);
+                    weight[k] = if distance > 5.0 { 0 } else { word as u32 };
+                }
+                for (slots, weight) in slots.iter_mut().zip(weight) {
+                    slots[p.offset + col] = weight;
+                }
+            }
+        }
+    }
+}
+
+/// The rows `one` and `other` of `sums`, the second to be written.
+fn rows_of(sums: &mut [[f64; SIDE]], nc: usize, one: usize, other: usize) -> (&[[f64; SIDE]], &mut [[f64; SIDE]]) {
+    let (before, after) = sums.split_at_mut(one.max(other) * nc);
+    if one < other { (&before[one * nc..][..nc], &mut after[..nc]) } else { (&after[..nc], &mut before[other * nc..][..nc]) }
 }
 
 /// `np.median` of float32 samples: the middle one, or the two middle ones added and halved in
@@ -624,20 +660,7 @@ fn denoise_plane_raw(p: &DenoiseParams, plane: &[f32], w: usize, h: usize) -> Ve
         }
         // The filters the suite already has: the bilateral of the engine (colour sigma in the 8-bit
         // units of the reference), the Gaussian of the reference (`gaussian_filter`) and the median.
-        "bilateral" => {
-            let mut out = vec![0.0f32; w * h];
-            super::filters::bilateral_filter_interleaved(
-                plane,
-                &mut out,
-                w,
-                h,
-                1,
-                p.bil_d.max(1) as i32,
-                p.bil_sigma_color / 255.0,
-                p.bil_sigma_space,
-            );
-            out
-        }
+        "bilateral" => super::filters::bilateral_plane(plane, w, h, p.bil_d.max(1) as i32, p.bil_sigma_color / 255.0, p.bil_sigma_space),
         "gaussian" => clip(astrot_cv::ndimage::gaussian_filter(plane, w, h, p.gau_sigma.max(0.05))),
         "median" => {
             let size = (p.med_size.max(1) as usize) | 1;

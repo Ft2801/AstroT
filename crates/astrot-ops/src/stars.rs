@@ -55,35 +55,7 @@ fn gaussian_blur(src: &[f32], w: usize, h: usize, channels: usize, channel: usiz
     for tap in &mut kern {
         *tap /= sum;
     }
-    let mut tmp = vec![0.0_f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut val = 0.0_f32;
-            for (k, tap) in kern.iter().enumerate() {
-                let nx = (x + k).saturating_sub(kr).min(w - 1);
-                val += src[(y * w + nx) * channels + channel] * *tap;
-            }
-            row_out[x] = val;
-        }
-    });
-    let mut dst = vec![0.0_f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut val = 0.0_f32;
-            for (k, tap) in kern.iter().enumerate() {
-                let ny = (y + k).saturating_sub(kr).min(h - 1);
-                val += tmp[ny * w + x] * *tap;
-            }
-            row_out[x] = val;
-        }
-    });
-    dst
+    astrot_cv::smooth::separable_clamped(src, w, h, channels, channel, &kern)
 }
 
 /// `computeStatsHighPrecision`: the median of the samples of one channel that lie in

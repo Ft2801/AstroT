@@ -209,8 +209,8 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
             let h = regs.get(i).map(|r| r.h).filter(|h| h.iter().any(|v| *v != 0.0)).ok_or_else(|| {
                 Error::param("register_comet", format!("Frame {frame} is not registered: pick the comet on another one."))
             })?;
-            let img = seq.load_image(i)?;
-            let turn = |y: f64| if img.meta.display_top_down { img.height() as f64 - y } else { y };
+            let (meta, size) = seq.frame_header(i)?;
+            let turn = |y: f64| if meta.display_top_down { size[1] as f64 - y } else { y };
             let v = turn(y);
             let w = h[6] * x + h[7] * v + h[8];
             Ok(((h[0] * x + h[1] * v + h[2]) / w, turn((h[3] * x + h[4] * v + h[5]) / w)))
@@ -223,8 +223,7 @@ pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let vy = (y2 - y1) / dt_total;
     // the picked coordinates are in display (top-down) orientation; the stored H is in the
     // the engine file convention, y negated when the frames are not displayed top-down.
-    let meta0 = seq.load_image(0)?.meta;
-    let top_down = meta0.display_top_down;
+    let top_down = seq.frame_header(0)?.0.display_top_down;
     let mut messages = Vec::new();
     let layers: Vec<usize> = (0..seq.regparam.len().max(seq.nb_layers.max(1) as usize))
         .filter(|&l| seq.regparam.get(l).and_then(Option::as_ref).is_some())

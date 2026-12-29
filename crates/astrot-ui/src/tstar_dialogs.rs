@@ -276,7 +276,7 @@ impl<'a> Form<'a> {
         qt::right(ui, |ui| {
             self.mark(key);
             let mut v = self.f(key);
-            let width = qt::spin_width(min, max, decimals) + suffix.len() as f32 * 8.0;
+            let width = qt::spin_suffix_width(min, max, decimals, suffix);
             let response = qt::spin_suffix(ui, &mut v, (min, max, decimals, step), width, suffix);
             if self.with_tooltip(response, key).changed() {
                 self.store_number(key, v, int);
@@ -4320,11 +4320,12 @@ fn star_halo_removal(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.form_row(ui, lw, "Reduction:", |f, ui| {
             let names = ["Extra Low", "Low", "Medium", "High"];
             let name = names[(f.f("level").round() as usize).min(3)];
+            let wide = Form::form_width(ui, &names).max(90.0);
             ui.scope(|ui| {
-                ui.set_width(ui.available_width() - 90.0 - qt::SPACING);
+                ui.set_width(ui.available_width() - wide - qt::SPACING);
                 f.slider(ui, "level");
             });
-            let (r, _) = ui.allocate_exact_size(egui::vec2(90.0, qt::ROW_H), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(wide, qt::ROW_H), egui::Sense::hover());
             ui.painter().text(
                 r.left_center(),
                 egui::Align2::LEFT_CENTER,

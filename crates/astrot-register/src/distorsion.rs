@@ -176,31 +176,28 @@ pub fn disto_correct_stars(stars: &mut [(f64, f64)], disto: &DistoData) {
 
 /// `map_undistortion_D2S`: distort the incoming map destination to source (for interpolation).
 pub fn map_undistortion_d2s(disto: &DistoData, rx: usize, ry: usize, xmap: &mut [f32], ymap: &mut [f32]) {
-    for v in 0..ry {
-        for u in 0..rx {
-            let r = v * rx + u;
-            let uu = f64::from(xmap[r]) - disto.xref;
-            let vv = f64::from(ymap[r]) - disto.yref;
-            let x = uu + eval_sip(&disto.ap, uu, vv, disto.order);
-            let y = vv + eval_sip(&disto.bp, uu, vv, disto.order);
-            xmap[r] = (x + disto.xref) as f32;
-            ymap[r] = (y + disto.yref) as f32;
-        }
-    }
+    crate::parx::each_mut_zip_mut(&mut xmap[..rx * ry], &mut ymap[..rx * ry], |xm, ym| {
+        let uu = f64::from(*xm) - disto.xref;
+        let vv = f64::from(*ym) - disto.yref;
+        let x = uu + eval_sip(&disto.ap, uu, vv, disto.order);
+        let y = vv + eval_sip(&disto.bp, uu, vv, disto.order);
+        *xm = (x + disto.xref) as f32;
+        *ym = (y + disto.yref) as f32;
+    });
 }
 
 /// `map_undistortion_S2D`: distort the incoming map source to destination (for drizzle).
 pub fn map_undistortion_s2d(disto: &DistoData, rx: usize, ry: usize, xmap: &mut [f32], ymap: &mut [f32]) {
-    for v in 0..ry {
+    crate::parx::chunks_mut_enum2(&mut xmap[..rx * ry], &mut ymap[..rx * ry], rx.max(1), |v, xs, ys| {
         let vv = v as f64 - disto.yref;
-        for u in 0..rx {
+        for (u, (xm, ym)) in xs.iter_mut().zip(ys).enumerate() {
             let uu = u as f64 - disto.xref;
             let x = uu + eval_sip(&disto.a, uu, vv, disto.order);
             let y = vv + eval_sip(&disto.b, uu, vv, disto.order);
-            xmap[v * rx + u] = (x + disto.xref) as f32;
-            ymap[v * rx + u] = (y + disto.yref) as f32;
+            *xm = (x + disto.xref) as f32;
+            *ym = (y + disto.yref) as f32;
         }
-    }
+    });
 }
 
 /// `init_disto_map`: build the identity grid on (rx, ry) then distort it in place.

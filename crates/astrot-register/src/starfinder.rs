@@ -183,6 +183,14 @@ pub struct FindResult {
     pub many_failures: bool,
 }
 
+/// How many of the first samples of `line` are not over `threshold`.
+fn below(line: &[f32], threshold: f32) -> usize {
+    const LANES: usize = 32;
+    let quiet = |block: &&[f32; LANES]| !block.iter().fold(false, |any, v| any | (*v > threshold));
+    let first = line.as_chunks::<LANES>().0.iter().take_while(quiet).count() * LANES;
+    first + line[first..].iter().take_while(|v| v.partial_cmp(&&threshold) != Some(std::cmp::Ordering::Greater)).count()
+}
+
 /// `peaker(image, layer, sf, ..., area = NULL, limit_nbstars, maxstars, profile)`.
 pub fn find_stars(img: &Layer<'_>, layer_index: usize, sf: &FinderParams, maxstars: Option<usize>) -> FindResult {
     let nx = img.width as i32;
@@ -207,20 +215,25 @@ pub fn find_stars(img: &Layer<'_>, layer_index: usize, sf: &FinderParams, maxsta
     let sm = |y: i32, x: i32| smooth[(ny - 1 - y) as usize * w + x as usize];
     let im = |y: i32, x: i32| img.data[(ny - 1 - y) as usize * w + x as usize];
     let (area_x0, area_y0, area_x1, area_y1) = (0i32, 0i32, nx, ny);
-    let mut cands: Vec<Candidate> = Vec::new();
     let r = sf.radius;
     let boxsize = (2 * r + 1) * (2 * r + 1);
     let locthreshold = sf.sigma * 5.0 * bgnoise;
-    let mut sat = 0.0f64;
     let normd = f64::from(norm);
     let dynrange = (if maxi < normd { maxi } else { normd }) - bg;
     let minsatlevel = dynrange * SAT_THRESHOLD;
     let satrange = dynrange * SAT_DETECTION_RANGE;
     let s_factor = (-2.0 * DENSITY_THRESHOLD.ln()).sqrt();
-    let mut y = r + area_y0;
-    'rows: while y < area_y1 - r {
+    // the candidates of a row, which no other row changes
+    let scan = |y: i32| {
+        let mut cands: Vec<Candidate> = Vec::new();
+        let mut sat = 0.0f64;
+        let line = &smooth[(ny - 1 - y) as usize * w..][..w];
         let mut x = r + area_x0;
         while x < area_x1 - r {
+            x += below(&line[x as usize..(area_x1 - r) as usize], threshold) as i32;
+            if x >= area_x1 - r {
+                break;
+            }
             let pixel = sm(y, x);
             let mut pixel0 = 0.0f32;
             if pixel > threshold {
@@ -452,11 +465,7 @@ pub fn find_stars(img: &Layer<'_>, layer_index: usize, sf: &FinderParams, maxsta
                 {
                     bingo = false;
                 }
-                if bingo && cands.len() < MAX_STARS {
-                    if !cands.is_empty() && is_duplicate(xx, yy, rbox, &cands) {
-                        x += 1;
-                        continue;
-                    }
+                if bingo {
                     cands.push(Candidate {
                         x: xx,
                         y: yy,
@@ -467,15 +476,23 @@ pub fn find_stars(img: &Layer<'_>, layer_index: usize, sf: &FinderParams, maxsta
                         r: rbox,
                         iscolor: !img.mono,
                     });
-                    if cands.len() == MAX_STARS {
-                        break 'rows;
-                    }
                 }
                 let _ = (xr, xl, yu, yd);
             }
             x += 1;
         }
-        y += 1;
+        cands
+    };
+    let found =
+        crate::parx::task_range((area_y1 - area_y0 - 2 * r).max(0) as usize, |i| crate::parx::simd(|| scan(r + area_y0 + i as i32)));
+    let mut cands: Vec<Candidate> = Vec::new();
+    for c in found.into_iter().flatten() {
+        if cands.len() == MAX_STARS {
+            break;
+        }
+        if cands.is_empty() || !is_duplicate(c.x, c.y, c.r, &cands) {
+            cands.push(c);
+        }
     }
     let ncand = cands.len();
     let (stars, many_failures) = minimize_candidates(img, layer_index, sf, &mut cands, bg, dynrange, maxstars);
@@ -609,8 +626,10 @@ pub fn fwhm_to_arcsec(star: &mut PsfStar, focal_length: f64, pixel_size_x: f64, 
 }
 
 /// `save_list`: the `.lst` text, one line per star (the caller writes it with the line ends of
-/// the platform, the end of line of the engine).
-pub fn star_list_text(stars: &[PsfStar], sf: &FinderParams, max_stars_fitted: usize, layer: usize, mag_offset: f64) -> String {
+/// the platform, the end of line of the engine). With `exact` the numbers keep all their digits,
+/// for a list read again in place of a new detection.
+pub fn star_list_text(stars: &[PsfStar], sf: &FinderParams, max_stars_fitted: usize, layer: usize, mag_offset: f64, exact: bool) -> String {
+    let number = |v: f64, digits: usize| if exact { format!("{v:>10?}") } else { format!("{v:10.digits$}") };
     let mut out = String::new();
     out.push_str(&format!("# {} stars found using the following parameters:\n", stars.len()));
     out.push_str(&format!(
@@ -633,21 +652,21 @@ pub fn star_list_text(stars: &[PsfStar], sf: &FinderParams, max_stars_fitted: us
     for (i, s) in stars.iter().enumerate() {
         let (beta, prof) = if s.profile == Profile::Gaussian { (-1.0, "Gaussian") } else { (s.beta, "Moffat") };
         out.push_str(&format!(
-            "{}\t{}\t{:10.6}\t{:10.6}\t{:10.2}\t{:10.2}\t{:10.2}\t{:10.2}\t{:10.2}\t{:10.2}\t{:10.2}\t{:3.2}\t{}\t{:10.2}\t{}\t{}\t{:.6}\t{:.6}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\n",
             i + 1,
             s.layer,
-            s.b,
-            s.a,
-            beta,
-            s.xpos,
-            s.ypos,
-            s.fwhmx,
-            s.fwhmy,
-            s.fwhmx_arcsec,
-            s.fwhmy_arcsec,
-            s.angle,
-            c_exp_width(s.rmse, 3, 10),
-            s.mag + mag_offset,
+            number(s.b, 6),
+            number(s.a, 6),
+            number(beta, 2),
+            number(s.xpos, 2),
+            number(s.ypos, 2),
+            number(s.fwhmx, 2),
+            number(s.fwhmy, 2),
+            number(s.fwhmx_arcsec, 2),
+            number(s.fwhmy_arcsec, 2),
+            if exact { number(s.angle, 2) } else { format!("{:3.2}", s.angle) },
+            if exact { number(s.rmse, 3) } else { c_exp_width(s.rmse, 3, 10) },
+            number(s.mag + mag_offset, 2),
             i32::from(s.has_saturated),
             prof,
             s.ra,
@@ -701,16 +720,9 @@ mod tests {
                 *v = (0.1 + add + noise) as f32;
             }
         }
-        let st = astrot_stats::imstats::stats_float(
-            &data,
-            w,
-            h,
-            astrot_stats::imstats::STATS_BASIC,
-            None,
-            astrot_stats::imstats::Depth::Float,
-            1,
-        )
-        .unwrap();
+        let st =
+            astrot_stats::imstats::stats_float(&data, w, h, astrot_stats::imstats::STATS_BASIC, None, astrot_stats::imstats::Depth::Float)
+                .unwrap();
         let layer = Layer {
             data: &data,
             width: w,

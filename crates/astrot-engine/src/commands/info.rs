@@ -93,13 +93,13 @@ fn parse_jsonmetadata(args: &[String]) -> Result<Value> {
 /// The statistics of every channel, as the engine writes them in the JSON: `nb_channels` is three
 /// for a CFA image (the four filters are counted as three, as in `compute_all_channels_
 /// statistics_single_image` with `STATS_FOR_CFA`), the number of planes otherwise.
-fn statistics_json(img: &Image, threads: usize) -> Result<Value> {
+fn statistics_json(img: &Image) -> Result<Value> {
     let cfa = img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some_and(|b| !b.trim().is_empty());
     let nplane = if cfa { 3 } else { img.channels() };
     let mut map = serde_json::Map::new();
     for layer in 0..nplane {
         let super_layer = if cfa { -(layer as i32) - 1 } else { layer as i32 };
-        let (st, _) = image_statistics(img, super_layer, None, STATS_BASIC, threads)?;
+        let (st, _) = image_statistics(img, super_layer, None, STATS_BASIC)?;
         let Some(s) = st else {
             continue;
         };
@@ -178,17 +178,16 @@ fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
     let mut out = Outcome::default();
     let statistics = if !p.get("nostats").and_then(Value::as_bool).unwrap_or(false) {
-        let threads = e.max_threads();
         let from_loaded = p.get("stats_from_loaded").and_then(Value::as_bool).unwrap_or(false);
         if from_loaded && e.image().is_ok() {
             let img = e.image()?.clone();
-            Some(statistics_json(&img, threads)?)
+            Some(statistics_json(&img)?)
         } else {
             if from_loaded {
                 out.messages.push(format!("No image appears to be loaded, reloading from '{file}'"));
             }
             let img = astrot_io::load(&path)?;
-            Some(statistics_json(&img, threads)?)
+            Some(statistics_json(&img)?)
         }
     } else {
         None

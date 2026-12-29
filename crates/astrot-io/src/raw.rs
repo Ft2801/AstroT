@@ -117,21 +117,6 @@ fn cfa_name(cfa: &rawloader::CFA) -> String {
     cfa.name.clone()
 }
 
-/// The samples of a frame, whatever the numeric type the decoder used.
-enum Samples {
-    Integer(Vec<u16>),
-    Float(Vec<f32>),
-}
-
-impl Samples {
-    fn at(&self, i: usize) -> f32 {
-        match self {
-            Samples::Integer(v) => f32::from(v[i]),
-            Samples::Float(v) => v[i],
-        }
-    }
-}
-
 /// What the decoder does with the black level of the sensor. The white balance is not applied
 /// here: the samples stay the ones of the sensor, the gains travel in the header (`WBRED`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,23 +292,22 @@ pub fn image_from_raw_with(raw: &rawloader::RawImage, opts: RawOptions) -> Resul
         }
         ((value - black) / span).clamp(0.0, 1.0)
     };
-    let samples = match &raw.data {
-        rawloader::RawImageData::Integer(v) => Samples::Integer(v.clone()),
-        rawloader::RawImageData::Float(v) => Samples::Float(v.clone()),
-    };
-    let mut data = Vec::with_capacity(w * h * cpp);
-    for y in 0..h {
+    // The components of a pixel are next to each other in the sensor data, in planes in the image.
+    let mut data = vec![0.0f32; w * h * cpp];
+    crate::parx::chunks_mut_enum(&mut data[..], w, |i, row| {
+        let (c, y) = (i / h, i % h);
         // `readraw_in_cfa` copies the rows from the last one of the visible area up.
         let y = if opts.bottom_up { h - 1 - y } else { y };
-        let row = (top + y) * raw.width;
-        for x in 0..w {
-            let px = row + left + x;
-            for c in 0..cpp {
-                let i = px * cpp + c;
-                data.push(sample(samples.at(i), if cpp == 3 { c } else { 0 }));
+        let from = ((top + y) * raw.width + left) * cpp + c;
+        match &raw.data {
+            rawloader::RawImageData::Integer(v) => {
+                row.iter_mut().zip(v[from..].iter().step_by(cpp)).for_each(|(o, v)| *o = sample(f32::from(*v), c));
+            }
+            rawloader::RawImageData::Float(v) => {
+                row.iter_mut().zip(v[from..].iter().step_by(cpp)).for_each(|(o, v)| *o = sample(*v, c));
             }
         }
-    }
+    });
     let mut img = Image::from_planar(w, h, cpp, data)?;
     let mut meta = Metadata { source_format: Some(SampleFormat::U16), ..Metadata::default() };
     if cpp == 1 {
@@ -456,6 +440,24 @@ mod tests {
         assert_eq!(img.meta.get_str("INSTRUME"), Some("TestMake TestModel"));
         assert_eq!(img.meta.get_f64("WBRED"), Some(2.0));
         assert_eq!(img.meta.source_format, Some(SampleFormat::U16));
+    }
+
+    /// The three colours of a pixel are next to each other in a linear frame, each goes to its plane.
+    #[test]
+    fn a_linear_colour_frame_keeps_its_channels_apart() {
+        let mut raw = synthetic();
+        raw.cpp = 3;
+        raw.crops = [1, 0, 0, 1];
+        raw.data = rawloader::RawImageData::Integer((0..48).map(|i| 100 + (i / 3) as u16 * 10 + (i % 3) as u16 * 300).collect());
+        let img = image_from_raw(&raw).unwrap();
+        assert_eq!((img.width(), img.height(), img.channels()), (3, 3, 3));
+        for c in 0..3 {
+            for (i, v) in img.plane(c).unwrap().iter().enumerate() {
+                let pixel = (1 + i / 3) * 4 + 1 + i % 3;
+                let want = (pixel * 10 + c * 300) as f32 / 900.0;
+                assert!((v - want).abs() < 1e-6, "{c} {i}: {v} {want}");
+            }
+        }
     }
 
     #[test]

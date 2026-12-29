@@ -55,9 +55,10 @@ right strip and the MDI area (background, sub-windows, sidebar overlays). Intera
 thread, the result (the changed image or a new view) lands in a later frame. Undo snapshots are
 capped at 10 steps; past a quarter of the memory of the machine, or when it is short, the older ones
 move to temporary files (`states.rs`). Projects are written and read by worker threads
-(`projectjob.rs`). Image windows cache their display texture by (document revision, display options,
-preview key); the texture is the display transform of the suite (`astrot_stretch::display::render`).
-Large frames are drawn on a thread of their own and the previous texture stays on show until the new
+(`projectjob.rs`). Image windows cache their view by (document revision, display options, preview
+key): `docview` draws a small picture of the whole frame and, over it, the part on screen with the
+pixels the zoom asks for, through the display transform of the suite (`astrot_stretch::display`).
+Large frames are drawn on a thread of their own and the previous view stays on show until the new
 one arrives. Tool previews are worked out when a slider is released, first on a proxy of 2048 pixels
 and then at the full size of the frame on a background thread; histograms and clipping values follow
 the sliders. The background work runs in its own thread pool, so the counts the window waits for

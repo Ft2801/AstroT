@@ -381,15 +381,15 @@ fn turned(p: &Plane, angle: f64) -> (Plane, Vec<f32>, Similarity) {
     let (w, h) = ((top.0 - low.0).ceil() as usize + 1, (top.1 - low.1).ceil() as usize + 1);
     let back = t.inverse();
     let (mut px, mut mask) = (vec![0f32; w * h], vec![0f32; w * h]);
-    for y in 0..h {
-        for x in 0..w {
+    crate::parx::chunks_mut_enum2(&mut px[..], &mut mask[..], w, |y, px, mask| {
+        for (x, (px, mask)) in px.iter_mut().zip(mask).enumerate() {
             let q = back.at((x as f64, y as f64));
             if q.0 >= 0.0 && q.1 >= 0.0 && q.0 <= w1 && q.1 <= h1 {
-                px[y * w + x] = between(&p.px, p.w, q.0, q.1);
-                mask[y * w + x] = 1.0;
+                *px = between(&p.px, p.w, q.0, q.1);
+                *mask = 1.0;
             }
         }
-    }
+    });
     (Plane { w, h, px }, mask, t)
 }
 
@@ -935,7 +935,7 @@ pub fn align(panels: &[Image], o: &SurfaceOptions, progress: &(dyn Fn(f64) + Syn
         let k = first.k;
         for c in 0..channels {
             stop::point();
-            let planes = parx::collect_range(n, |i| {
+            let planes = parx::task_range(n, |i| {
                 let px = panels[i].planes().nth(c).unwrap_or(&[]);
                 let mut p = reduced(px, panels[i].width(), panels[i].height(), k);
                 p.px = blur(&p.px, p.w, p.h, 2.0);

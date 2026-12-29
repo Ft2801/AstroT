@@ -497,16 +497,16 @@ fn planes_of(img: &Image) -> Planes {
 }
 
 /// Writes planes back into the image (same sample kind as read).
-fn store_planes(img: &mut Image, p: &Planes) {
+fn store_planes(img: &mut Image, p: Planes) {
     match p {
         Planes::Words(v) => {
-            for (c, d) in v.iter().enumerate() {
-                cfa::set_plan_plane(img, c, &Samples::Words(d.clone()));
+            for (c, d) in v.into_iter().enumerate() {
+                cfa::set_plan_plane(img, c, &Samples::Words(d));
             }
         }
         Planes::Floats(v) => {
-            for (c, d) in v.iter().enumerate() {
-                cfa::set_plan_plane(img, c, &Samples::Floats(d.clone()));
+            for (c, d) in v.into_iter().enumerate() {
+                cfa::set_plan_plane(img, c, &Samples::Floats(d));
             }
         }
     }
@@ -585,7 +585,7 @@ fn merge4(q: &[Planes; 4], w2: usize, h2: usize) -> Planes {
 }
 
 /// Replaces the image data by a (possibly smaller) mono plane set, keeping the metadata.
-fn replace_mono(img: &mut Image, p: &Planes, w: usize, h: usize) -> Result<()> {
+fn replace_mono(img: &mut Image, p: Planes, w: usize, h: usize) -> Result<()> {
     if img.width() == w && img.height() == h {
         store_planes(img, p);
         return Ok(());
@@ -614,7 +614,7 @@ fn exec_subsky_auto(e: &mut Engine, o: &AutoOpts) -> Result<Outcome> {
     let mut rng = Dither::new(dither_seed(2));
     astrot_background::auto::apply(&mut planes, w, h, &o.auto, o.mode, o.dither.then_some(&mut rng), &mut messages)
         .map_err(|_| Error::param("subsky", "Automatic gradient removal failed."))?;
-    store_planes(img, &planes);
+    store_planes(img, planes);
     let correction = if o.mode == Correction::Divide { "divide" } else { "subtract" };
     Ok(Outcome { messages, data: Some(json!({"method": "auto", "model": o.auto.log_name(), "correction": correction})) })
 }
@@ -663,14 +663,14 @@ fn exec_subsky_samples(e: &mut Engine, o: &Opts, mut messages: Vec<String>) -> R
             out[k] = qq;
         }
         planes = merge4(&out, w2, h2);
-        replace_mono(img, &planes, 2 * w2, 2 * h2)?;
+        replace_mono(img, planes, 2 * w2, 2 * h2)?;
         messages.push(format!("Background with {} interpolation computed for CFA image.", o.model.log_name()));
     } else {
         // remove_gradient_from_image re-measures the medians of every channel
         astrot_background::update_median_samples(&mut samples, &planes, w, h);
         astrot_background::apply(&mut planes, w, h, &samples, o.model, o.dither.then_some(&mut rng), true, &mut messages)
             .map_err(|m| Error::param("subsky", format!("Not enough samples.\n{m}")))?;
-        store_planes(img, &planes);
+        store_planes(img, planes);
         messages.push(format!("Background with {} interpolation computed.", o.model.log_name()));
     }
     let n = samples.len();
@@ -701,7 +701,7 @@ fn subsky_frame_auto(img: &mut Image, o: &AutoOpts, rng: &mut Dither, notes: &mu
     let mut planes = planes_of(img);
     astrot_background::auto::apply(&mut planes, w, h, &o.auto, o.mode, o.dither.then_some(rng), notes)
         .map_err(|_| Error::param("seqsubsky", "Automatic gradient removal failed."))?;
-    store_planes(img, &planes);
+    store_planes(img, planes);
     Ok(())
 }
 
@@ -744,7 +744,7 @@ fn subsky_frame(img: &mut Image, o: &Opts, cfa_seq: bool, index: usize, rng: &mu
             out[k] = qq;
         }
         let merged = merge4(&out, w2, h2);
-        return replace_mono(img, &merged, 2 * w2, 2 * h2);
+        return replace_mono(img, merged, 2 * w2, 2 * h2);
     }
     let mut planes = planes;
     let mut samples = if o.positions.is_empty() {
@@ -758,7 +758,7 @@ fn subsky_frame(img: &mut Image, o: &Opts, cfa_seq: bool, index: usize, rng: &mu
     }
     astrot_background::apply(&mut planes, w, h, &samples, o.model, o.dither.then_some(rng), false, notes)
         .map_err(|m| Error::param("seqsubsky", m))?;
-    store_planes(img, &planes);
+    store_planes(img, planes);
     Ok(())
 }
 
@@ -812,8 +812,8 @@ fn exec_seqsubsky(e: &mut Engine, v: &Value) -> Result<Outcome> {
         s.positions = p.positions();
     }
     let reference = seq.find_refimage();
-    let ref_img = seq.load_image(reference)?;
-    let cfa_seq = seq.nb_layers == 1 && cfa::validated_bayer(&ref_img).is_some();
+    let (header, size) = seq.frame_header(reference)?;
+    let cfa_seq = seq.nb_layers == 1 && cfa::bayer_of_header(&header, size[1]).is_some();
     let prefix = match &o {
         BgOpts::Samples(o) => o.prefix.clone(),
         BgOpts::Auto(o) => o.prefix.clone(),
@@ -891,6 +891,14 @@ fn parse_rgradient(args: &[String]) -> Result<Value> {
     ser(&RgradientParams { words: args.to_vec(), xc: at(0), yc: at(1), dr: at(2), dalpha: at(3) })
 }
 
+/// The rows of a plane from the last to the first.
+fn rows_turned(plane: &[f32], w: usize) -> Vec<f32> {
+    let mut out = vec![0.0; plane.len()];
+    let rows = plane.len() / w;
+    crate::parx::chunks_mut_enum(&mut out, w, |y, row| row.copy_from_slice(&plane[(rows - 1 - y) * w..][..w]));
+    out
+}
+
 fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: RgradientParams = de(v)?;
     let words = if p.words.is_empty() { p.args() } else { p.words.clone() };
@@ -919,9 +927,10 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 Samples::Words(d) => crate::parx::map_collect(&d[..], |&x| f32::from(x) * inv),
                 Samples::Floats(d) => d.clone(),
             };
-            f.chunks_exact(w).rev().flatten().copied().collect()
+            rows_turned(&f, w)
         })
         .collect();
+    let (sin, cos) = dalpha.sin_cos();
     let mut global_min = f32::MAX;
     for g in planes.iter_mut() {
         let a = g.clone();
@@ -930,11 +939,11 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 let mut buf = *v + *v;
                 let (dx, dy) = (x as f64 - xc, y as f64 - yc);
                 let r = (dx * dx + dy * dy).sqrt();
-                let theta = dy.atan2(dx);
-                let (r1, t1) = (r - dr, theta + dalpha);
-                buf -= bilinear(&a, w, h, (xc + r1 * t1.cos()) as f32, (yc + r1 * t1.sin()) as f32);
-                let t2 = theta - dalpha;
-                buf -= bilinear(&a, w, h, (xc + r1 * t2.cos()) as f32, (yc + r1 * t2.sin()) as f32);
+                // the direction of the pixel, turned one way and the other
+                let (ux, uy) = if r > 0.0 { (dx / r, dy / r) } else { (1.0, 0.0) };
+                let r1 = r - dr;
+                buf -= bilinear(&a, w, h, (xc + r1 * (ux * cos - uy * sin)) as f32, (yc + r1 * (uy * cos + ux * sin)) as f32);
+                buf -= bilinear(&a, w, h, (xc + r1 * (ux * cos + uy * sin)) as f32, (yc + r1 * (uy * cos - ux * sin)) as f32);
                 *v = if buf > 1.0 { 1.0 } else { buf };
             }
         });
@@ -945,7 +954,8 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
     }
     for (c, g) in planes.iter().enumerate() {
-        let flipped: Vec<f32> = g.chunks_exact(w).rev().flatten().map(|&v| v - global_min).collect();
+        let mut flipped = rows_turned(g, w);
+        crate::parx::each_mut(&mut flipped, |v| *v -= global_min);
         let out = if was_ushort {
             Samples::Words(crate::parx::map_collect(&flipped[..], |&v| astrot_stats::robust::roundf_to_word(v * 65535.0)))
         } else {

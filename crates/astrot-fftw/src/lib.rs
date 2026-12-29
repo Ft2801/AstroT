@@ -18,31 +18,26 @@
 // This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
-//! FFTW 3 in single precision, loaded at run time. The reference engine computes its Fourier
-//! transforms with this library (the threaded build, its SIMD codelets chosen for the
-//! processor, its plans remembered in a wisdom file), so the same library, planned the same way
-//! on buffers of the same alignment, gives the same numbers.
+//! FFTW 3 in single precision, loaded at run time: the plans of single lines, on one thread each.
+//! The planner chooses them by its estimate of their cost and never by timing them, so that a
+//! transform gives the same numbers at every run.
 //!
 //! The library is looked for in `ASTROT_FFTW_DIR`, then next to the executable, then (outside
 //! Windows) among the system libraries. Without it [`available`] is false and the callers use
 //! their own transforms.
 
-use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 
 /// `FFTW_FORWARD`.
-pub const FORWARD: i32 = -1;
+const FORWARD: i32 = -1;
 /// `FFTW_BACKWARD`.
-pub const BACKWARD: i32 = 1;
-/// `FFTW_MEASURE`.
-pub const MEASURE: u32 = 0;
+const BACKWARD: i32 = 1;
 /// `FFTW_ESTIMATE`.
-pub const ESTIMATE: u32 = 1 << 6;
-/// `FFTW_WISDOM_ONLY`.
-pub const WISDOM_ONLY: u32 = 1 << 21;
+const ESTIMATE: u32 = 1 << 6;
 
 /// The alignment of the buffers: at least what `fftwf_malloc` gives for every SIMD set, so the
 /// planner sees the same alignment as on the reference's buffers.
@@ -125,6 +120,13 @@ impl AlignedBuf {
     }
 }
 
+/// Complex samples seen as the reals they are laid out as, two each.
+#[allow(unsafe_code)]
+pub fn reals(samples: &mut [C32]) -> &mut [f32] {
+    // SAFETY: `C32` is two `f32` in `repr(C)`, without padding.
+    unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast(), samples.len() * 2) }
+}
+
 impl Clone for AlignedBuf {
     fn clone(&self) -> Self {
         Self::from_slice(self)
@@ -166,13 +168,7 @@ type RawPlan = *mut c_void;
 
 #[allow(unsafe_code)]
 struct Api {
-    _libs: Vec<libloading::Library>,
-    plan_with_nthreads: Option<unsafe extern "C" fn(c_int)>,
-    set_timelimit: unsafe extern "C" fn(f64),
-    import_wisdom_from_filename: unsafe extern "C" fn(*const c_char) -> c_int,
-    export_wisdom_to_filename: unsafe extern "C" fn(*const c_char) -> c_int,
-    import_system_wisdom: unsafe extern "C" fn() -> c_int,
-    forget_wisdom: unsafe extern "C" fn(),
+    _lib: libloading::Library,
     #[allow(clippy::type_complexity)]
     plan_many_dft: unsafe extern "C" fn(
         c_int,
@@ -189,14 +185,17 @@ struct Api {
         c_int,
         c_uint,
     ) -> RawPlan,
-    plan_dft_2d: unsafe extern "C" fn(c_int, c_int, *mut c_void, *mut c_void, c_int, c_uint) -> RawPlan,
+    plan_dft_r2c_1d: unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_uint) -> RawPlan,
+    plan_dft_c2r_1d: unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_uint) -> RawPlan,
     execute_dft: unsafe extern "C" fn(RawPlan, *mut c_void, *mut c_void),
+    execute_dft_r2c: unsafe extern "C" fn(RawPlan, *mut c_void, *mut c_void),
+    execute_dft_c2r: unsafe extern "C" fn(RawPlan, *mut c_void, *mut c_void),
     destroy_plan: unsafe extern "C" fn(RawPlan),
     version: String,
 }
 
-/// The planner of FFTW is not reentrant: every call that plans, destroys a plan or touches the
-/// wisdom goes through this lock (`#pragma omp critical (fftw)` of the reference).
+/// The planner of FFTW is not reentrant: every call that plans or destroys a plan goes
+/// through this lock.
 static PLANNER: Mutex<()> = Mutex::new(());
 
 fn planner() -> std::sync::MutexGuard<'static, ()> {
@@ -204,11 +203,11 @@ fn planner() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(windows)]
-const NAMES: (&str, &[&str]) = ("libfftw3f-3.dll", &["libfftw3f_omp-3.dll", "libfftw3f_threads-3.dll"]);
+const NAME: &str = "libfftw3f-3.dll";
 #[cfg(target_os = "macos")]
-const NAMES: (&str, &[&str]) = ("libfftw3f.3.dylib", &["libfftw3f_omp.3.dylib", "libfftw3f_threads.3.dylib"]);
+const NAME: &str = "libfftw3f.3.dylib";
 #[cfg(all(unix, not(target_os = "macos")))]
-const NAMES: (&str, &[&str]) = ("libfftw3f.so.3", &["libfftw3f_omp.so.3", "libfftw3f_threads.so.3"]);
+const NAME: &str = "libfftw3f.so.3";
 
 #[allow(unsafe_code)]
 fn open(path: &Path) -> Option<libloading::Library> {
@@ -242,27 +241,19 @@ fn directories() -> Vec<PathBuf> {
     dirs
 }
 
-fn load_libs() -> Option<(libloading::Library, Option<libloading::Library>)> {
-    let (main, threaded) = NAMES;
-    for dir in directories() {
-        if let Some(m) = open(&dir.join(main)) {
-            let t = threaded.iter().find_map(|n| open(&dir.join(n)));
-            return Some((m, t));
-        }
+fn load_lib() -> Option<libloading::Library> {
+    if let Some(lib) = directories().iter().find_map(|dir| open(&dir.join(NAME))) {
+        return Some(lib);
     }
     #[cfg(not(windows))]
     {
-        if let Some(m) = open(Path::new(main)) {
-            let t = threaded.iter().find_map(|n| open(Path::new(n)));
-            return Some((m, t));
+        if let Some(lib) = open(Path::new(NAME)) {
+            return Some(lib);
         }
         #[cfg(target_os = "macos")]
-        for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"] {
-            let dir = Path::new(dir);
-            if let Some(m) = open(&dir.join(main)) {
-                let t = threaded.iter().find_map(|n| open(&dir.join(n)));
-                return Some((m, t));
-            }
+        if let Some(lib) = ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"].iter().find_map(|dir| open(&Path::new(dir).join(NAME)))
+        {
+            return Some(lib);
         }
     }
     None
@@ -270,48 +261,29 @@ fn load_libs() -> Option<(libloading::Library, Option<libloading::Library>)> {
 
 #[allow(unsafe_code)]
 fn load() -> Option<Api> {
-    let (main, threaded) = load_libs()?;
+    let main = load_lib()?;
     // SAFETY: the symbols are looked up by their documented names and given the prototypes of
-    // `fftw3.h`; the libraries stay loaded as long as the `Api` holds them.
+    // `fftw3.h`; the library stays loaded as long as the `Api` holds it.
     unsafe {
         macro_rules! sym {
             ($lib:expr, $name:literal) => {
                 *$lib.get(concat!($name, "\0").as_bytes()).ok()?
             };
         }
-        let init_threads: Option<unsafe extern "C" fn() -> c_int> =
-            threaded.as_ref().and_then(|t| t.get(b"fftwf_init_threads\0").ok().map(|s| *s));
-        let plan_with_nthreads: Option<unsafe extern "C" fn(c_int)> =
-            threaded.as_ref().and_then(|t| t.get(b"fftwf_plan_with_nthreads\0").ok().map(|s| *s));
         let version_ptr: *const c_char = *main.get::<*const c_char>(b"fftwf_version\0").ok()?;
         let version =
             if version_ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(version_ptr).to_string_lossy().into_owned() };
-        let api = Api {
-            plan_with_nthreads: None,
-            set_timelimit: sym!(main, "fftwf_set_timelimit"),
-            import_wisdom_from_filename: sym!(main, "fftwf_import_wisdom_from_filename"),
-            export_wisdom_to_filename: sym!(main, "fftwf_export_wisdom_to_filename"),
-            import_system_wisdom: sym!(main, "fftwf_import_system_wisdom"),
-            forget_wisdom: sym!(main, "fftwf_forget_wisdom"),
+        Some(Api {
             plan_many_dft: sym!(main, "fftwf_plan_many_dft"),
-            plan_dft_2d: sym!(main, "fftwf_plan_dft_2d"),
+            plan_dft_r2c_1d: sym!(main, "fftwf_plan_dft_r2c_1d"),
+            plan_dft_c2r_1d: sym!(main, "fftwf_plan_dft_c2r_1d"),
             execute_dft: sym!(main, "fftwf_execute_dft"),
+            execute_dft_r2c: sym!(main, "fftwf_execute_dft_r2c"),
+            execute_dft_c2r: sym!(main, "fftwf_execute_dft_c2r"),
             destroy_plan: sym!(main, "fftwf_destroy_plan"),
             version,
-            _libs: Vec::new(),
-        };
-        // `fftwf_init_threads` at start-up, as the reference does
-        let mut api = api;
-        if let (Some(init), Some(with)) = (init_threads, plan_with_nthreads)
-            && init() != 0
-        {
-            api.plan_with_nthreads = Some(with);
-        }
-        api._libs.push(main);
-        if let Some(t) = threaded {
-            api._libs.push(t);
-        }
-        Some(api)
+            _lib: main,
+        })
     }
 }
 
@@ -330,81 +302,10 @@ pub fn version() -> Option<&'static str> {
     api().map(|a| a.version.as_str())
 }
 
-/// Whether the loaded library plans with threads.
-pub fn threaded() -> bool {
-    api().is_some_and(|a| a.plan_with_nthreads.is_some())
-}
-
-/// `fftwf_plan_with_nthreads`: the threads of the plans made from now on.
-#[allow(unsafe_code)]
-pub fn plan_with_nthreads(n: usize) {
-    if let Some(f) = api().and_then(|a| a.plan_with_nthreads) {
-        let _g = planner();
-        // SAFETY: a plain setter of the planner, called under its lock.
-        unsafe { f(c_int::try_from(n.max(1)).unwrap_or(c_int::MAX)) }
-    }
-}
-
-/// `fftwf_set_timelimit`, in seconds.
-#[allow(unsafe_code)]
-pub fn set_timelimit(seconds: f64) {
-    if let Some(a) = api() {
-        let _g = planner();
-        // SAFETY: a plain setter of the planner, called under its lock.
-        unsafe { (a.set_timelimit)(seconds) }
-    }
-}
-
-fn c_path(path: &Path) -> Option<CString> {
-    CString::new(path.to_string_lossy().into_owned()).ok()
-}
-
-/// `fftwf_import_wisdom_from_filename`: true when the file was read.
-#[allow(unsafe_code)]
-pub fn import_wisdom(path: &Path) -> bool {
-    let (Some(a), Some(p)) = (api(), c_path(path)) else { return false };
-    if !path.is_file() {
-        return false;
-    }
-    let _g = planner();
-    // SAFETY: a NUL terminated path, under the planner lock.
-    unsafe { (a.import_wisdom_from_filename)(p.as_ptr()) == 1 }
-}
-
-/// `fftwf_import_system_wisdom`.
-#[allow(unsafe_code)]
-pub fn import_system_wisdom() -> bool {
-    let Some(a) = api() else { return false };
-    let _g = planner();
-    // SAFETY: no argument, under the planner lock.
-    unsafe { (a.import_system_wisdom)() == 1 }
-}
-
-/// `fftwf_export_wisdom_to_filename`: true when the file was written.
-#[allow(unsafe_code)]
-pub fn export_wisdom(path: &Path) -> bool {
-    let (Some(a), Some(p)) = (api(), c_path(path)) else { return false };
-    let _g = planner();
-    // SAFETY: a NUL terminated path, under the planner lock.
-    unsafe { (a.export_wisdom_to_filename)(p.as_ptr()) == 1 }
-}
-
-/// `fftwf_forget_wisdom`.
-#[allow(unsafe_code)]
-pub fn forget_wisdom() {
-    if let Some(a) = api() {
-        let _g = planner();
-        // SAFETY: no argument, under the planner lock.
-        unsafe { (a.forget_wisdom)() }
-    }
-}
-
-/// A plan of FFTW, destroyed when dropped. It remembers the length and the placement it was
-/// made for, and only runs on buffers that match them.
-pub struct Plan {
+/// A plan of FFTW, destroyed when dropped, and the samples it was made for.
+struct Plan {
     raw: RawPlan,
     len: usize,
-    in_place: bool,
 }
 
 // SAFETY: `fftwf_execute_dft` may run one plan from several threads at once on different
@@ -417,7 +318,7 @@ unsafe impl Sync for Plan {}
 
 impl std::fmt::Debug for Plan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Plan").field("len", &self.len).field("in_place", &self.in_place).finish()
+        f.debug_struct("Plan").field("len", &self.len).finish()
     }
 }
 
@@ -436,75 +337,82 @@ fn int(v: usize) -> Option<c_int> {
     c_int::try_from(v).ok()
 }
 
-impl Plan {
-    /// `fftwf_plan_many_dft(2, {h, w}, d, buf, {h, w}, d, 1, buf, {h, w}, d, 1, sign, flags)`:
-    /// the in-place transform of the `d` interleaved channels of an `h` x `w` plane, the
-    /// layout of the reference's images. Planning may overwrite the buffer, so its samples are
-    /// put back afterwards, as the reference does.
+/// What a [`Line`] does to the samples of one line, in place and unscaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// Complex samples, exponent `-1`.
+    Forward,
+    /// Complex samples, exponent `+1`.
+    Backward,
+    /// `n` real samples into the `n / 2 + 1` complex ones of their half spectrum.
+    Real,
+    /// The half spectrum back into its `n` real samples.
+    RealBack,
+}
+
+impl Kind {
+    /// The complex samples a line of `n` takes.
+    pub fn room(self, n: usize) -> usize {
+        match self {
+            Self::Forward | Self::Backward => n,
+            Self::Real | Self::RealBack => n / 2 + 1,
+        }
+    }
+}
+
+/// The plan of one line, on one thread: the lines of a plane are shared out by the caller, each on
+/// samples of its own.
+#[derive(Debug)]
+pub struct Line {
+    plan: Plan,
+    kind: Kind,
+}
+
+impl Line {
+    /// The plan of the in-place transform of `n` samples.
     #[allow(unsafe_code)]
-    pub fn many_2d_in_place(h: usize, w: usize, d: usize, buf: &mut AlignedBuf, sign: i32, flags: u32) -> Option<Self> {
+    pub fn new(n: usize, kind: Kind) -> Option<Self> {
         let a = api()?;
-        let len = h.checked_mul(w)?.checked_mul(d)?;
-        if buf.len() != len || len == 0 {
+        let (len, count) = (kind.room(n), int(n)?);
+        if n == 0 {
             return None;
         }
-        let n = [int(h)?, int(w)?];
-        let dd = int(d)?;
-        let saved = buf.clone();
-        let raw = {
-            let _g = planner();
-            let p = buf.raw();
-            // SAFETY: `n` and the buffer outlive the call; the layout reads `h w d` samples of
-            // the buffer, which holds exactly that many.
-            unsafe { (a.plan_many_dft)(2, n.as_ptr(), dd, p, n.as_ptr(), dd, 1, p, n.as_ptr(), dd, 1, sign, flags) }
-        };
-        buf.copy_from_slice(&saved);
-        (!raw.is_null()).then_some(Self { raw, len, in_place: true })
-    }
-
-    /// `fftwf_plan_dft_2d(h, w, input, output, sign, flags)`: the out-of-place transform of an
-    /// `h` x `w` plane. Planning may overwrite both buffers; the input is put back.
-    #[allow(unsafe_code)]
-    pub fn dft_2d(h: usize, w: usize, input: &mut AlignedBuf, output: &mut AlignedBuf, sign: i32, flags: u32) -> Option<Self> {
-        let a = api()?;
-        let len = h.checked_mul(w)?;
-        if input.len() != len || output.len() != len || len == 0 {
-            return None;
-        }
-        let saved = input.clone();
-        let raw = {
-            let _g = planner();
-            // SAFETY: both buffers hold `h w` samples and outlive the call.
-            unsafe { (a.plan_dft_2d)(int(h)?, int(w)?, input.raw(), output.raw(), sign, flags) }
-        };
-        input.copy_from_slice(&saved);
-        (!raw.is_null()).then_some(Self { raw, len, in_place: false })
-    }
-
-    /// Run an in-place plan on `buf` (`fftwf_execute_dft(plan, buf, buf)`).
-    #[allow(unsafe_code)]
-    pub fn run_in_place(&self, buf: &mut AlignedBuf) -> bool {
-        let Some(a) = api() else { return false };
-        if !self.in_place || buf.len() != self.len {
-            return false;
-        }
+        let mut buf = AlignedBuf::zeroed(len);
         let p = buf.raw();
-        // SAFETY: the buffer has the length and the alignment the plan was made for.
-        unsafe { (a.execute_dft)(self.raw, p, p) };
-        true
+        let none = std::ptr::null();
+        let lock = planner();
+        // SAFETY: the buffer holds the samples of a line of this kind and outlives the call.
+        let raw = unsafe {
+            match kind {
+                Kind::Forward => (a.plan_many_dft)(1, &count, 1, p, none, 1, 0, p, none, 1, 0, FORWARD, ESTIMATE),
+                Kind::Backward => (a.plan_many_dft)(1, &count, 1, p, none, 1, 0, p, none, 1, 0, BACKWARD, ESTIMATE),
+                Kind::Real => (a.plan_dft_r2c_1d)(count, p, p, ESTIMATE),
+                Kind::RealBack => (a.plan_dft_c2r_1d)(count, p, p, ESTIMATE),
+            }
+        };
+        // a plan takes the lock when it is dropped
+        drop(lock);
+        (!raw.is_null()).then(|| Self { plan: Plan { raw, len }, kind })
     }
 
-    /// Run an out-of-place plan from `input` into `output`; the input of a complex transform
-    /// is left as it was.
+    /// Transforms the line at the start of `samples`, which must be aligned like an
+    /// [`AlignedBuf`]; false, and nothing done, when it is not or when it is too short.
     #[allow(unsafe_code)]
-    pub fn run(&self, input: &mut AlignedBuf, output: &mut AlignedBuf) -> bool {
+    pub fn run(&self, samples: &mut [C32]) -> bool {
         let Some(a) = api() else { return false };
-        if self.in_place || input.len() != self.len || output.len() != self.len {
+        let p: *mut c_void = samples.as_mut_ptr().cast();
+        if samples.len() < self.plan.len || !(p as usize).is_multiple_of(ALIGN) {
             return false;
         }
-        // SAFETY: both buffers have the length and the alignment the plan was made for and
-        // are distinct (two exclusive borrows).
-        unsafe { (a.execute_dft)(self.raw, input.raw(), output.raw()) };
+        // SAFETY: the samples have the length and the alignment the plan was made for, and are
+        // borrowed exclusively.
+        unsafe {
+            match self.kind {
+                Kind::Forward | Kind::Backward => (a.execute_dft)(self.plan.raw, p, p),
+                Kind::Real => (a.execute_dft_r2c)(self.plan.raw, p, p),
+                Kind::RealBack => (a.execute_dft_c2r)(self.plan.raw, p, p),
+            }
+        }
         true
     }
 }
@@ -522,23 +430,15 @@ mod tests {
         assert_eq!(c.len(), 37);
     }
 
-    /// Run with `ASTROT_FFTW_DIR` set: the specified library loads, with its threads.
+    /// Run with `ASTROT_FFTW_DIR` set: the specified library loads.
     #[test]
     #[ignore = "needs the FFTW library"]
     fn the_library_loads() -> Result<(), String> {
         let dir = PathBuf::from(std::env::var_os("ASTROT_FFTW_DIR").ok_or("set ASTROT_FFTW_DIR to the library directory")?);
         assert!(dir.is_absolute(), "ASTROT_FFTW_DIR must be an absolute path");
-        let (main_name, threaded_names) = NAMES;
-        let main_path = dir.join(main_name);
-        assert!(main_path.is_file(), "{} is missing", main_path.display());
-        let _main = open(&main_path).ok_or_else(|| format!("cannot load {}", main_path.display()))?;
-        let _threaded = threaded_names
-            .iter()
-            .map(|name| dir.join(name))
-            .find_map(|path| path.is_file().then(|| open(&path)).flatten())
-            .ok_or("cannot load the specified FFTW threads library")?;
+        let path = dir.join(NAME);
+        let _lib = open(&path).ok_or_else(|| format!("cannot load {}", path.display()))?;
         assert!(available(), "FFTW not found");
-        assert!(threaded(), "FFTW threads not initialised");
         assert!(version().is_some_and(|v| v.starts_with("fftw-3")), "{:?}", version());
         Ok(())
     }
@@ -548,17 +448,16 @@ mod tests {
         if !available() {
             return Ok(());
         }
-        let (h, w) = (6, 10);
-        let mut buf = AlignedBuf::zeroed(h * w);
+        let mut buf = AlignedBuf::zeroed(60);
         for (i, c) in buf.iter_mut().enumerate() {
             *c = C32::new(i as f32, 0.0);
         }
         let orig = buf.clone();
-        let fwd = Plan::many_2d_in_place(h, w, 1, &mut buf, FORWARD, ESTIMATE).ok_or("FFTW forward plan failed")?;
-        let bwd = Plan::many_2d_in_place(h, w, 1, &mut buf, BACKWARD, ESTIMATE).ok_or("FFTW backward plan failed")?;
-        assert!(fwd.run_in_place(&mut buf));
+        let forward = Line::new(60, Kind::Forward).ok_or("FFTW forward plan failed")?;
+        let backward = Line::new(60, Kind::Backward).ok_or("FFTW backward plan failed")?;
+        assert!(forward.run(&mut buf));
         assert!((buf[0].re - (0..60).sum::<i32>() as f32).abs() < 1e-3);
-        assert!(bwd.run_in_place(&mut buf));
+        assert!(backward.run(&mut buf));
         for (a, b) in buf.iter().zip(orig.iter()) {
             assert!((a.re / 60.0 - b.re).abs() < 1e-4);
         }

@@ -60,41 +60,35 @@ pub fn median(values: &[f32]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    let mut v = values.to_vec();
-    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
-    let n = v.len();
-    if n % 2 == 1 { f64::from(v[n / 2]) } else { 0.5 * (f64::from(v[n / 2 - 1]) + f64::from(v[n / 2])) }
-}
-
-fn sort_row(v: &mut [f32]) {
-    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
+    let n = values.len();
+    let [lo, hi] = crate::parx::rank::nan_last(values, [(n - 1) / 2, n / 2]);
+    if n % 2 == 1 { f64::from(hi) } else { 0.5 * (f64::from(lo) + f64::from(hi)) }
 }
 
 /// `np.median` of float32 samples: the middle one, or the two middle ones added and halved in
 /// single precision.
 fn median32(values: &[f32]) -> f32 {
-    let mut v = values.to_vec();
-    sort_row(&mut v);
-    let n = v.len();
+    let n = values.len();
     if n == 0 {
         return 0.0;
     }
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+    let [lo, hi] = crate::parx::rank::nan_last(values, [(n - 1) / 2, n / 2]);
+    if n % 2 == 1 { hi } else { (lo + hi) / 2.0 }
 }
 
-/// `_row_medians_masked` (protected) or `np.median(chan, axis=1)` of one sorted row, float32.
-fn row_median32(sorted: &[f32], n_below: usize, fallback: f32) -> f32 {
+/// `_row_medians_masked` (protected) or `np.median(chan, axis=1)` of one row, float32. The row is
+/// reordered.
+fn row_median32(row: &mut [f32], n_below: usize, fallback: f32) -> f32 {
     if n_below == 0 {
         return fallback;
     }
-    let w = sorted.len();
+    let w = row.len();
     let half = n_below / 2;
     if n_below % 2 == 1 {
-        sorted[half.min(w - 1)]
-    } else {
-        let hi = half.clamp(1, w - 1);
-        0.5 * (sorted[hi - 1] + sorted[hi])
+        return *row.select_nth_unstable_by(half.min(w - 1), |a, b| crate::parx::cmp_nan_last(a, b)).1;
     }
+    let (below, hi, _) = row.select_nth_unstable_by(half.clamp(1, w - 1), |a, b| crate::parx::cmp_nan_last(a, b));
+    0.5 * (below.iter().copied().fold(f32::NEG_INFINITY, f32::max) + *hi)
 }
 
 /// The rows of `plane` (`w` wide) brought to the global median, with the statistics of the
@@ -107,7 +101,6 @@ fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions, gmed
     let run_row = |dst_row: &mut [f32], scratch: &mut Vec<f32>| {
         scratch.clear();
         scratch.extend_from_slice(dst_row);
-        sort_row(scratch);
         let med = match threshold {
             Some(t) => row_median32(scratch, dst_row.iter().filter(|v| **v <= t).count(), gmed),
             None => row_median32(scratch, w, gmed),

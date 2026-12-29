@@ -291,7 +291,7 @@ pub fn high_range_rescale(
     let mid = s.len() / 2;
     let median = nth(&mut s, mid);
     let noise = robust_sigma_lower_half(&lum, 1, 0, 1, 400_000);
-    let min_val = lum.iter().copied().fold(f32::INFINITY, f32::min);
+    let min_val = crate::parx::extremes(&lum).0;
     let floor = (median - floor_sigma * noise).max(min_val);
     let stride = (lum.len() / 500_000).max(1);
     let mut perc: Vec<f32> = lum.iter().step_by(stride).copied().collect();

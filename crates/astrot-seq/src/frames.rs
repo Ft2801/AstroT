@@ -332,7 +332,7 @@ pub fn stats_float(
         StatsLevel::LiteNorm => imstats::STATS_LITENORM,
         StatsLevel::Norm => imstats::STATS_NORM,
     };
-    imstats::stats_float(data, width, height, option, cached, depth, 1)
+    imstats::stats_float(data, width, height, option, cached, depth)
 }
 
 /// [`stats_float`] of a plane no longer needed: the samples are reordered in place.
@@ -348,7 +348,7 @@ fn stats_of_plane(data: &mut [f32], width: usize, height: usize, norm_value: f64
         StatsLevel::LiteNorm => imstats::STATS_LITENORM,
         StatsLevel::Norm => imstats::STATS_NORM,
     };
-    imstats::stats_float_in_place(data, width, height, option, None, depth, 1)
+    imstats::stats_float_in_place(data, width, height, option, None, depth)
 }
 
 /// the engine `normValue` for a file sample format.

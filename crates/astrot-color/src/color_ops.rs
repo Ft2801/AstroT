@@ -30,23 +30,16 @@ fn clip01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
-fn nth(v: &mut [f32], k: usize) -> f32 {
-    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| crate::parx::cmp_nan_last(a, b));
-    *x
-}
-
 /// `np.median` of float32 data (mean of the two central values in float32 for even sizes).
 pub fn median_f32(v: &[f32]) -> f32 {
     let n = v.len();
     if n == 0 {
         return f32::NAN;
     }
-    let mut t = v.to_vec();
-    let hi = nth(&mut t, n / 2);
+    let [lo, hi] = crate::parx::rank::nan_last(v, [(n - 1) / 2, n / 2]);
     if n % 2 == 1 {
         return hi;
     }
-    let lo = t[..n / 2].iter().copied().fold(f32::NEG_INFINITY, f32::max);
     (lo + hi) / 2.0
 }
 
@@ -59,22 +52,20 @@ pub fn percentile_f32(v: &[f32], pct: f64) -> f32 {
     if n == 0 {
         return f32::NAN;
     }
-    let mut s = v.to_vec();
-    crate::parx::sort_stable(&mut s[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let q = pct / 100.0;
     // `n * q + (1 + q * -1) - 1` of NumPy; the product by -1 is the exact negation.
     let virt = (n as f64 * q + (1.0 + -q)) - 1.0;
     let prev = virt.floor();
     let g = virt - prev;
-    let at = |i: f64| s[(i.max(0.0) as usize).min(n - 1)];
-    let (a, b) = (at(prev), at(prev + 1.0));
+    let at = |i: f64| (i.max(0.0) as usize).min(n - 1);
+    let [a, b] = crate::parx::rank::nan_last(v, [at(prev), at(prev + 1.0)]);
     let d = b - a;
     if g >= 0.5 { b - d * ((1.0 - g) as f32) } else { a + d * (g as f32) }
 }
 
 /// `pedestal._prep_float01`: data whose maximum exceeds 5 are divided by it.
 pub fn prep_float01(planes: &mut [&mut [f32]]) {
-    let mx = planes.iter().flat_map(|p| p.iter()).copied().fold(f32::NEG_INFINITY, f32::max);
+    let mx = planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max);
     if mx > 5.0 {
         for p in planes.iter_mut() {
             crate::parx::each_mut(p, |v| {
@@ -101,7 +92,7 @@ fn pedestal_scalar(values: &[f32], mode: PedestalMode) -> f32 {
         PedestalMode::FirstNonzero => {
             values.iter().copied().filter(|&v| v > 0.0).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.min(v)))).unwrap_or(0.0)
         }
-        PedestalMode::Min => values.iter().copied().fold(f32::INFINITY, f32::min),
+        PedestalMode::Min => crate::parx::extremes(values).0,
     }
 }
 
@@ -172,6 +163,10 @@ pub fn remove_channel_pedestal(planes: &mut [&mut [f32]]) -> Vec<f32> {
     let mins: Vec<f32> = planes
         .iter()
         .map(|p| {
+            let (lo, hi) = crate::parx::extremes(p);
+            if lo.is_finite() && hi.is_finite() {
+                return lo;
+            }
             let m = p.iter().copied().filter(|v| v.is_finite()).fold(f32::INFINITY, f32::min);
             if m.is_finite() { m } else { 0.0 }
         })
@@ -217,7 +212,7 @@ pub fn background_neutralize(planes: &mut [&mut [f32]], w: usize, h: usize, rect
         let mut delta = [0.0f32; 3];
         for ch in 0..3 {
             let plane = &*planes[ch];
-            let (ch_min, ch_max) = plane.iter().copied().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let (ch_min, ch_max) = crate::parx::extremes(plane);
             let (lo, hi) = (-ch_min, 1.0 - ch_max);
             delta[ch] = if lo <= hi { (t - m[ch]).clamp(lo, hi) } else { 0.0 };
         }

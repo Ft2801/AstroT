@@ -100,7 +100,7 @@ pub struct Homography {
     pub inliers: i32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct SStar {
     id: i32,
     index: i32,

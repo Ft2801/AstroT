@@ -87,18 +87,10 @@ fn exec_derotate(e: &mut Engine, v: &Value) -> Result<Outcome> {
         sublat: p.sublat.to_radians(),
         border: p.border as f32,
     };
-    let channels = img.channels();
-    let mut planes = Vec::with_capacity(channels);
-    for c in 0..channels {
-        let Some(plane) = img.plane(c) else {
-            return Err(Error::Internal { op: "derotate".into(), message: "plane missing".into() });
-        };
-        planes.push(derotate_lonshift(plane, w, h, &params));
-    }
-    for (c, plane) in planes.iter().enumerate() {
-        for (i, value) in plane.iter().enumerate() {
-            let _ = img.set(i % w, i / w, c, *value);
-        }
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let turned = derotate_lonshift(&planes, w, h, &params);
+    for (to, from) in img.data_mut().chunks_exact_mut((w * h).max(1)).zip(&turned) {
+        crate::parx::each_mut_zip(to, from, |to, from| *to = *from);
     }
     Ok(Outcome {
         messages: vec![format!(

@@ -541,7 +541,7 @@ fn normalize_input(planes: &mut [Vec<f32>], w: usize, h: usize) {
     if !all.iter().any(|v| v.is_finite()) {
         return;
     }
-    let vmax = f64::from(all.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let vmax = f64::from(crate::parx::extremes(&all).1);
     if vmax <= 2.0 {
         return;
     }

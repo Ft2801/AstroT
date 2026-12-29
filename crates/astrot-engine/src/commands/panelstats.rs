@@ -26,7 +26,6 @@ use astrot_core::Image;
 use astrot_register::FinderParams;
 
 use super::stars::peaker_stars_with;
-use crate::Engine;
 
 /// Mirror of `ImageStats` (`ImageStatsWidget.h`): the plain record the
 /// widget stores per sub-window and prints in the Stats sidebar tab.
@@ -110,7 +109,7 @@ pub enum PanelStatus {
 /// Separable Gaussian blur of a single channel of an interleaved buffer, a 1:1
 /// port of `StarDetector::gaussianBlur` (kernel radius ceil(3*sigma), edges
 /// clamped). AstroT images are planar, so `channels == 1` everywhere.
-fn tstar_gaussian_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, channels: usize, channel: usize, sigma: f32) {
+fn tstar_gaussian_blur(src: &[f32], w: usize, h: usize, channels: usize, channel: usize, sigma: f32) -> Vec<f32> {
     let kr = ((sigma * 3.0).ceil() as i32).max(1) as usize;
     let ksize = 2 * kr + 1;
     let mut kern = vec![0.0f32; ksize];
@@ -123,33 +122,7 @@ fn tstar_gaussian_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, channel
     crate::parx::each_mut(&mut kern[..], |v| {
         *v /= sumk;
     });
-    let mut tmp = vec![0.0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut val = 0.0f32;
-            for (k, &kw) in kern.iter().enumerate().take(ksize) {
-                let nx = (x as i64 + k as i64 - kr as i64).clamp(0, w as i64 - 1) as usize;
-                val += src[(y * w + nx) * channels + channel] * kw;
-            }
-            row_out[x] = val;
-        }
-    });
-    crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let mut val = 0.0f32;
-            for (k, &kw) in kern.iter().enumerate().take(ksize) {
-                let ny = (y as i64 + k as i64 - kr as i64).clamp(0, h as i64 - 1) as usize;
-                val += tmp[ny * w + x] * kw;
-            }
-            row_out[x] = val;
-        }
-    });
+    astrot_cv::smooth::separable_clamped(src, w, h, channels, channel, &kern)
 }
 
 /// `Statistics::computeNoise` (the reference Statistics.cpp:212): per-row first-order
@@ -255,7 +228,7 @@ fn tstar_bg_median_max(plane: &[f32], w: usize, h: usize) -> (f64, f64) {
 /// and the PSF-fitted stellar metrics through the verified the engine peaker
 /// pipeline (AstroT's detector is itself a Pipeline derivative). Channel 0 is used
 /// for both star passes, exactly like `detector.detect(img, 0)` upstream.
-pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
+pub fn tstar_panel_stats(img: &Image) -> (PanelStats, PanelStatus) {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let npix = w * h;
     let mut out = PanelStats::default();
@@ -303,8 +276,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     // ── AstroSpike-style detection for COUNT ONLY (blurred channel 0, 7x7) ──
     let ch0: Vec<f32> = img.planes().next().map(|p| p.to_vec()).unwrap_or_default();
     if w >= 10 && h >= 10 {
-        let mut blurred = vec![0.0f32; w * h];
-        tstar_gaussian_blur(&ch0, &mut blurred, w, h, 1, 0, 1.5);
+        let blurred = tstar_gaussian_blur(&ch0, w, h, 1, 0, 1.5);
         let bg_median = out.global_median as f32;
         let bg_noise = out.global_noise as f32;
         let mut threshold = bg_median + 5.0 * bg_noise;
@@ -346,7 +318,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     // The reference StarFinderParams defaults: radius 3, sigma 1.0, roundness [0.5, 1.5],
     // Gaussian profile, minBeta 1.5, convergence 1.
     let finder = FinderParams { radius: 3, max_r: 1.5, ..Default::default() };
-    let mut stars = peaker_stars_with(e, img, 0, &finder).unwrap_or_default().0;
+    let mut stars = peaker_stars_with(img, 0, &finder).unwrap_or_default().0;
     // Stage 11: final sort by flux descending, truncate to 4000.
     crate::parx::sort_stable(&mut stars[..], |a, b| {
         let fa = if a.mag < 90.0 { 10f64.powf(-0.4 * a.mag) } else { 0.0 };
@@ -361,10 +333,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     }
 
     // Blurred channel 0 with sigma KERNEL_SIZE = 2.0 for per-star peaks.
-    let mut blurred2 = vec![0.0f32; w * h.max(1)];
-    if w > 0 && h > 0 {
-        tstar_gaussian_blur(&ch0, &mut blurred2, w, h, 1, 0, 2.0);
-    }
+    let blurred2 = tstar_gaussian_blur(&ch0, w, h, 1, 0, 2.0);
     let (bg_median, _bg_max) = tstar_bg_median_max(&ch0, w, h);
 
     out.fitted_count = stars.len();
@@ -478,7 +447,7 @@ mod tests {
         let mut engine = crate::Engine::new();
         let img = synthetic_frame();
         engine.image = Some(img.clone());
-        let (stats, status) = tstar_panel_stats(&engine, &img);
+        let (stats, status) = tstar_panel_stats(&img);
         assert_eq!(status, PanelStatus::Complete, "one star must be fitted");
         assert_eq!(stats.stars_count, 1, "fast count must see the single star");
         assert_eq!(stats.fitted_count, 1);
@@ -495,9 +464,8 @@ mod tests {
 
     #[test]
     fn an_empty_frame_reports_no_stars() {
-        let engine = crate::Engine::new();
         let img = Image::from_planar(32, 32, 1, vec![0.0f32; 32 * 32]).unwrap();
-        let (stats, status) = tstar_panel_stats(&engine, &img);
+        let (stats, status) = tstar_panel_stats(&img);
         assert_eq!(status, PanelStatus::NoStars);
         assert_eq!(stats.stars_count, 0);
         assert_eq!(stats.best_profile, "N/A");
@@ -522,9 +490,8 @@ mod tests {
     fn a_sharp_star_outweights_the_galaxy_background_warning_zone() {
         // The threshold is median+5*noise of the luminance; on a 64x64 frame
         // with one bright, tight star both the fast count and the fit succeed.
-        let engine = crate::Engine::new();
         let img = synthetic_frame();
-        let (stats, _status) = tstar_panel_stats(&engine, &img);
+        let (stats, _status) = tstar_panel_stats(&img);
         assert!(stats.mean_fwhm > 1.0, "fitted FWHM should exceed the colour floor");
         assert!(stats.median_fwhm > 0.0);
         let _ = &img;

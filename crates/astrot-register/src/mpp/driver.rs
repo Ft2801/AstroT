@@ -1105,7 +1105,6 @@ pub fn mpp_stack_apply(
                 run.intersection,
                 &cfg,
                 Some(&run.included.clone()),
-                max_threads,
                 derot,
             );
             if wr.oom {
@@ -1225,7 +1224,6 @@ pub fn mpp_stack_apply_multi(
         run.intersection,
         &cfgs[0],
         Some(&run.included.clone()),
-        max_threads,
         derot,
     );
     let mut out = Vec::with_capacity(results.len());

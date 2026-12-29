@@ -27,6 +27,8 @@
 
 use astrot_stats::platform;
 
+use crate::parx::taps;
+
 /// `ChannelOps::gaussianBlur`: separable kernel of size `max(3, 2 round(3 sigma) + 1)`,
 /// `expf` weights normalised by their float sum, clamped borders.
 pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> Vec<f32> {
@@ -49,29 +51,26 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
     if row_len == 0 {
         return temp;
     }
-    crate::parx::chunks_mut_enum(&mut temp[..], row_len, |y, row| {
-        let line = &src[y * row_len..(y + 1) * row_len];
-        for x in 0..w {
-            for c in 0..ch {
-                let mut val = 0.0f32;
-                for k in -half..=half {
-                    let sx = (x as i64 + k).clamp(0, w as i64 - 1) as usize;
-                    val += line[sx * ch + c] * kernel[(k + half) as usize];
-                }
-                row[x * ch + c] = val;
-            }
-        }
+    let taps: Vec<(f32, usize)> = kernel.iter().copied().enumerate().skip(1).map(|(j, k)| (k, j * ch)).collect();
+    let k0 = kernel[0];
+    let sums = |src: &[f32], out: &mut [f32], at: usize, rest: &[(f32, usize)]| {
+        taps::sums(src, out, at, rest, |v| 0.0 + v * k0, |a, k, v| a + v * k, |a| a);
+    };
+    let reach = half as usize;
+    crate::parx::chunks_mut_enum_init(&mut temp[..], row_len, Vec::new, |y, row, line: &mut Vec<f32>| {
+        let edge = |i: i64| {
+            let (pixel, c) = (i.div_euclid(ch as i64), i.rem_euclid(ch as i64));
+            pixel.clamp(0, w as i64 - 1) as usize * ch + c as usize
+        };
+        taps::extend(line, &src[y * row_len..(y + 1) * row_len], reach * ch, edge, |v| v);
+        sums(line, row, 0, &taps);
     });
     let mut dst = vec![0.0f32; w * h * ch];
-    crate::parx::chunks_mut_enum(&mut dst[..], row_len, |y, row| {
-        for (i, out) in row.iter_mut().enumerate() {
-            let mut val = 0.0f32;
-            for k in -half..=half {
-                let sy = (y as i64 + k).clamp(0, h as i64 - 1) as usize;
-                val += temp[sy * row_len + i] * kernel[(k + half) as usize];
-            }
-            *out = val;
-        }
+    taps::strips(&mut dst[..], row_len, ksize, 4, Vec::new, |y, x0, row, down: &mut Vec<(f32, usize)>| {
+        let at = |j: usize| (y as i64 + j as i64 - half).clamp(0, h as i64 - 1) as usize * row_len + x0;
+        down.clear();
+        down.extend(kernel.iter().enumerate().skip(1).map(|(j, &k)| (k, at(j))));
+        sums(&temp, row, at(0), down);
     });
     dst
 }
@@ -83,10 +82,7 @@ pub fn decompose(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, base
     for k in 0..layers {
         let sigma = base_sigma * platform::powf(2.0, k as f32);
         let blurred = gaussian_blur(&current, w, h, ch, sigma);
-        let detail: Vec<f32> = {
-            use rayon::prelude::*;
-            current.par_iter().zip(blurred.par_iter()).map(|(a, b)| a - b).collect()
-        };
+        let detail: Vec<f32> = crate::parx::collect_range(current.len(), |i| current[i] - blurred[i]);
         details.push(detail);
         current = blurred;
     }

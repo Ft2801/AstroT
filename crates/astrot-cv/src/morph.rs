@@ -83,27 +83,41 @@ fn extremum(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels:
     if row_len == 0 {
         return;
     }
+    // one offset at a time over a stretch of the row that stays in the nearest memory: the samples
+    // side by side are compared together
+    const STRETCH: usize = 4096;
+    let start = if smallest { f32::INFINITY } else { f32::NEG_INFINITY };
     dst.par_chunks_mut(row_len).enumerate().take(height).for_each(|(y, row)| {
         crate::parx::simd(|| {
-            for x in 0..width {
-                for c in 0..channels {
-                    let mut v = if smallest { f32::INFINITY } else { f32::NEG_INFINITY };
-                    for (dx, dy) in offs {
-                        let (sx, sy) = (x as i64 + *dx, y as i64 + *dy);
-                        if sx < 0 || sy < 0 || sx >= width as i64 || sy >= height as i64 {
-                            continue;
-                        }
-                        let s = src[(sy as usize * width + sx as usize) * channels + c];
-                        v = if smallest { v.min(s) } else { v.max(s) };
+            for (block, out) in row.chunks_mut(STRETCH).enumerate() {
+                out.fill(start);
+                let first = block * STRETCH;
+                for (dx, dy) in offs {
+                    let sy = y as i64 + *dy;
+                    if sy < 0 || sy >= height as i64 {
+                        continue;
                     }
-                    row[x * channels + c] = v;
+                    let line = &src[sy as usize * row_len..][..row_len];
+                    // the samples of the stretch whose neighbour is inside the frame
+                    let by = *dx * channels as i64;
+                    let from = (-by).max(first as i64);
+                    let to = (row_len as i64 - by).min((first + out.len()).min(row_len) as i64);
+                    if from >= to {
+                        continue;
+                    }
+                    let near = &line[(from + by) as usize..(to + by) as usize];
+                    let out = &mut out[from as usize - first..to as usize - first];
+                    if smallest {
+                        out.iter_mut().zip(near).for_each(|(v, s)| *v = if *s < *v { *s } else { *v });
+                    } else {
+                        out.iter_mut().zip(near).for_each(|(v, s)| *v = if *s > *v { *s } else { *v });
+                    }
                 }
             }
-        })
+        });
     });
 }
 
-/// `cv::erode` and `cv::dilate`: the same neighbourhood taken as many times as `iterations` says.
 #[allow(clippy::too_many_arguments)]
 pub fn morph_32f(
     src: &[f32],
@@ -186,6 +200,28 @@ mod tests {
             .map(|r| r.iter().map(|v| if *v != 0 { '#' } else { '.' }).collect::<String>())
             .collect::<Vec<_>>()
             .join("/")
+    }
+
+    #[test]
+    fn the_rows_give_the_extremes_of_the_window() {
+        let (w, h, c) = (1500, 9, 3);
+        let mut src: Vec<f32> = (0..w * h * c).map(|i| (i * 7919 % 10_007) as f32).collect();
+        src[5000] = f32::NAN;
+        for k in [3, 7, 21] {
+            let offs = super::neighbourhood(&structuring_element_ellipse(k), k);
+            for smallest in [true, false] {
+                let mut got = vec![0.0; src.len()];
+                super::extremum(&src, &mut got, w, h, c, &offs, smallest);
+                for (i, got) in got.iter().enumerate() {
+                    let (x, y) = ((i / c % w) as i64, (i / c / w) as i64);
+                    let near = offs.iter().map(|(dx, dy)| (x + dx, y + dy));
+                    let inside = near.filter(|(x, y)| (0..w as i64).contains(x) && (0..h as i64).contains(y));
+                    let values = inside.map(|(x, y)| src[(y as usize * w + x as usize) * c + i % c]);
+                    let want = if smallest { values.fold(f32::INFINITY, f32::min) } else { values.fold(f32::NEG_INFINITY, f32::max) };
+                    assert_eq!(*got, want, "{k} {i}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ use astrot_core::{Error, Result};
 use rayon::prelude::*;
 
 use crate::blind::Img;
-use crate::fftwf::{AlignedBuf, C32, Dir, Planning};
+use crate::fftwf::{AlignedBuf, C32, Dir};
 
 /// One of the directions the image is projected along (`angle_t`), together with the smallest
 /// lattice vector that points that way, which is the one the power spectrum is sampled on.
@@ -70,8 +70,6 @@ pub struct BlindSiOptions {
     /// entropy at start-up; AstroT fixes one so the command gives the same kernel every time,
     /// and with the reference's seed it gives the reference's kernel.
     pub seed: u32,
-    /// The threads of the transforms (`com.fftw_max_thread`).
-    pub threads: usize,
 }
 
 impl Default for BlindSiOptions {
@@ -86,7 +84,6 @@ impl Default for BlindSiOptions {
             intermediate_weight: 3000.0,
             final_weight: 3000.0,
             seed: 0x5EED_2026,
-            threads: astrot_core::host::cores(),
         }
     }
 }
@@ -631,7 +628,7 @@ pub fn reconstruct_power_spectrum(ac_projections: &Img, angles: &[ProjectionAngl
         for (x, c) in row.iter_mut().enumerate() {
             *c = C32::new(ac_projections.at(x, j, 0), 0.0);
         }
-        crate::fftwf::many_2d(&mut row, 1, ac_projections.width, 1, Dir::Forward, Planning::WisdomOrMeasure);
+        crate::fftwf::plane(&mut row, 1, ac_projections.width, Dir::Forward);
         let mut slice: Vec<f32> = row.iter().map(|c| f64::from(c.re).hypot(f64::from(c.im)) as f32).collect();
         let normalizer = slice[0];
         for value in slice.iter_mut() {
@@ -712,7 +709,7 @@ fn retrieve_from(magnitude: &Img, kernel_size: usize, iterations: usize, draws: 
         for (c, &v) in gft.iter_mut().zip(&g) {
             *c = C32::new(v, 0.0);
         }
-        crate::fftwf::many_2d(&mut gft, h, w, 1, Dir::Forward, Planning::WisdomOrMeasure);
+        crate::fftwf::plane(&mut gft, h, w, Dir::Forward);
         crate::parx::each_mut_enum(&mut gft[..], |i, c| {
             let modulus = f64::from(c.re).hypot(f64::from(c.im)) as f32;
             let s = alpha * magnitude.data[i] + (1.0f32 - alpha) * modulus;
@@ -757,7 +754,7 @@ fn member_ifft(buf: &mut AlignedBuf, w: usize, h: usize) {
     for c in buf.iter_mut() {
         *c = C32::new(c.re / norm, c.im / norm);
     }
-    crate::fftwf::many_2d(buf, h, w, 1, Dir::Backward, Planning::WisdomOrMeasure);
+    crate::fftwf::plane(buf, h, w, Dir::Backward);
 }
 
 /// `img_t::normalize`: every sample divided by the sum.
@@ -1107,8 +1104,6 @@ pub fn estimate_kernel_si(
     if opts.tries == 0 || opts.outer_iterations == 0 {
         return Err(Error::param("blind_psf", "the estimation needs at least one round and one try"));
     }
-    // `img_t<float>::use_threading(max_threads)` and the wisdom of the session
-    let _session = crate::fftwf::Session::begin(opts.threads);
     let mut interleaved = Img::new(width, height, channels);
     for (i, plane) in planes.chunks_exact(width * height).enumerate() {
         for (j, &v) in plane.iter().enumerate() {

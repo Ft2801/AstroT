@@ -37,7 +37,7 @@ use astrot_cv::Interpolation;
 use astrot_cv::linalg::{gemm33, solve3x3};
 use astrot_ops::drizzle::{CfaPattern, DrizzleKernel, DrizzleParams as DrizzleAlgParams, drizzle_frame, map_image_coordinates_h};
 use astrot_register::distorsion::{DistoData, DistoType, init_disto_data_from_meta, init_disto_map};
-use astrot_register::global::{transform_planes, transform_planes_disto};
+use astrot_register::global::transform_planes_disto;
 use astrot_seq::filter::{Criterion, FilterConfig, convert, parse_filter_arg};
 use astrot_seq::seqfile::DistoSource;
 use astrot_seq::{ImgParam, RegParam, Sequence};
@@ -308,29 +308,6 @@ fn parse_seqfindstar(args: &[String]) -> Result<Value> {
 
 // ---------------------------------------------------------------- seqfindstar
 
-fn cache_is_newer(seq: &Sequence, i: usize, cache: &std::path::Path) -> bool {
-    let Some(img_path) = seq.image_path(i) else { return false };
-    let secs = |p: &std::path::Path| {
-        std::fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-    };
-    match (secs(cache), secs(&img_path)) {
-        (Some(tc), Some(ti)) => {
-            if tc < ti - 30 {
-                // check_cachefile_date removes outdated lists
-                let _ = std::fs::remove_file(cache);
-                false
-            } else {
-                true
-            }
-        }
-        _ => false,
-    }
-}
-
 /// The parameters of `seqfindstar`: the argument words of the command line, or the structured
 /// fields of the window, which [`SeqFindstarParams::args`] turns into the same words.
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -414,18 +391,18 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
         messages.push("Option -out= is not available for sequences, ignoring".into());
     }
     let reference = seq.find_refimage();
-    if seq.image_path(reference).is_some() {
-        let meta = seq.load_image(reference)?;
-        if meta.channels() == 1 && super::stars::is_cfa(&meta) {
-            messages.push(
-                "Warning: sequence contains undebayered CFA images. Star detection may produce results for this sequence but will not perform optimally and star parameters may be inaccurate."
-                    .into(),
-            );
-        }
+    let header = seq.image_path(reference).is_some().then(|| seq.frame_header(reference)).transpose()?;
+    if let Some((meta, size)) = &header
+        && super::stars::is_cfa_header(meta, size[2])
+    {
+        messages.push(
+            "Warning: sequence contains undebayered CFA images. Star detection may produce results for this sequence but will not perform optimally and star parameters may be inaccurate."
+                .into(),
+        );
     }
     // Saving equatorial coordinates is possible when the reference is plate solved and, for the
     // frames that carry no solution of their own, when the registration homographies are there.
-    let reference_wcs = seq.load_image(reference).ok().and_then(|img| astrot_core::wcs::Wcs::from_meta(&img.meta));
+    let reference_wcs = header.as_ref().and_then(|(meta, _)| astrot_core::wcs::Wcs::from_meta(meta));
     let reference_h = seq
         .regparam
         .get(layer)
@@ -444,7 +421,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let found = astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(usize, Vec<String>)> {
         let cache = star_list_path(e, &seq, i);
         if let Some(c) = cache.as_ref()
-            && cache_is_newer(&seq, i, c)
+            && seq.image_path(i).is_some_and(|image| super::registration::list_is_newer(c, &image))
             && let Some(stars) = super::stars::read_star_list(c, &e.starfinder, max_stars, layer)
         {
             return Ok((
@@ -755,17 +732,11 @@ fn drizzle_pixmap(
                 hp[7] as f32,
                 hp[8] as f32,
             ];
-            let mut idx = 0usize;
-            crate::parx::simd(|| {
-                for _y in 0..h {
-                    for _x in 0..w {
-                        let (x0, y0) = (xm[idx], ym[idx]);
-                        let z = (1.0 / f64::from(x0 * harr[6] + y0 * harr[7] + harr[8])) as f32;
-                        xm[idx] = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
-                        ym[idx] = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
-                        idx += 1;
-                    }
-                }
+            crate::parx::each_mut_zip_mut(&mut xm[..w * h], &mut ym[..w * h], |xm, ym| {
+                let (x0, y0) = (*xm, *ym);
+                let z = (1.0 / f64::from(x0 * harr[6] + y0 * harr[7] + harr[8])) as f32;
+                *xm = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
+                *ym = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
             });
             astrot_ops::drizzle::ImgMap { rx: w as i32, ry: h as i32, xmap: xm, ymap: ym }
         }
@@ -1228,11 +1199,11 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         // CFA of the reference image: mono images declared with a Bayer pattern get
         // drizzle-debayered (3 output channels); X-Trans patterns are refused.
         if seq.image_path(reference).is_some() {
-            let meta = seq.load_image(reference)?;
-            if meta.channels() == 1 && meta.meta.bayer_pattern().is_some() {
+            let (meta, size) = seq.frame_header(reference)?;
+            if size[2] == 1 && meta.bayer_pattern().is_some() {
                 // get_compiled_pattern: the pattern of the header adjusted to the row order
                 // (a bottom-up frame swaps the rows) and to the Bayer offsets
-                match super::cfa::validated_bayer(&meta) {
+                match super::cfa::bayer_of_header(&meta, size[1]) {
                     Some(b) => {
                         let mut pattern = [0u8; 36];
                         pattern[..4].copy_from_slice(&b.compiled());
@@ -1243,8 +1214,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             }
         }
     } else if seq.image_path(reference).is_some() {
-        let meta = seq.load_image(reference)?;
-        if meta.channels() == 1 && super::stars::is_cfa(&meta) {
+        let (meta, size) = seq.frame_header(reference)?;
+        if super::stars::is_cfa_header(&meta, size[2]) {
             messages.push("Applying interpolation on a sequence opened as CFA is a bad idea.".into());
         }
     }
@@ -1466,10 +1437,17 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         }
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqapplyreg", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let frm = read_seq_frame(seq, i)?;
+        let warped_only = drizzle_sel.is_none() && disto_setup.is_none() && matches!(interp, Interp::Cv(_));
+        let mut frm = if warped_only { super::registration::read_frame_once(seq, i)? } else { read_seq_frame(seq, i)? };
         let (w, h) = (frm.img.width(), frm.img.height());
         let file_of = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         astrot_core::live::reading_fits(&file_of(&path), frm.img.channels(), w, h, 32);
+        // Only the header of the frame is needed from here on: its samples are released, or warped as
+        // they are when no plane was taken out of them.
+        let cn = frm.img.channels();
+        let shell = frm.img.with_data(1, 1, cn, vec![0.0; cn])?;
+        let whole = std::mem::replace(&mut frm.img, shell);
+        let samples = if frm.planes.is_empty() { Some(whole.into_data()) } else { None };
         let (hh, hs, dw, dh) = if framing == Framing::Max {
             compute_hmax(&himg, &fr.htransf, w, h, f64::from(scale))
         } else {
@@ -1532,29 +1510,42 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 .map_err(|err| Error::param("seqapplyreg", format!("Error saving the drizzle weights for image {}: {err}", i + 1)))?;
             (img, ow, oh)
         } else {
-            let (planes, ow, oh) = match interp {
+            match interp {
                 Interp::Cv(_) => {
-                    let planes = match fr_disto {
-                        Some(d @ DistoData { dtype: DistoType::MapD2S | DistoType::D2S, .. }) => {
-                            transform_planes_disto(&frm.planes, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp, d)
+                    let scale = f64::from(scale);
+                    let planes = std::mem::take(&mut frm.planes);
+                    let top_down = frm.img.meta.display_top_down;
+                    let warped = match (fr_disto, samples) {
+                        (Some(d @ DistoData { dtype: DistoType::MapD2S | DistoType::D2S, .. }), _) => image_from_planes(
+                            &frm.img,
+                            &transform_planes_disto(&planes, w, h, dw, dh, &hh, scale, cv_interp, clamp, d),
+                            dw,
+                            dh,
+                        )?,
+                        (_, samples) => {
+                            use astrot_register::global::{transform_buffer_to_planar, transform_to_planar};
+                            let data = if let Some(data) = samples {
+                                transform_buffer_to_planar(data, cn, w, h, dw, dh, &hh, scale, cv_interp, clamp, top_down)
+                            } else if force16 && frm.was_ushort {
+                                // `force_float` is off in 16-bit mode: the words themselves are interpolated.
+                                let words = crate::parx::tasks(&planes[..], |p| {
+                                    p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect::<Vec<u16>>()
+                                });
+                                drop(planes);
+                                let warped = transform_to_planar(words, w, h, dw, dh, &hh, scale, cv_interp, clamp, top_down);
+                                crate::parx::map_collect(&warped[..], |&v| f32::from(v) * (1.0f32 / 65535.0))
+                            } else {
+                                transform_to_planar(planes, w, h, dw, dh, &hh, scale, cv_interp, clamp, top_down)
+                            };
+                            let mut out = frm.img.with_data(dw, dh, cn, data)?;
+                            out.meta.plan_float = true;
+                            out
                         }
-                        // `force_float` is off in 16-bit mode: the words themselves are interpolated.
-                        _ if force16 && frm.was_ushort => {
-                            let words: Vec<Vec<u16>> = crate::parx::tasks(&frm.planes[..], |p| {
-                                p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect()
-                            });
-                            transform_planes(&words, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp)
-                                .iter()
-                                .map(|p| crate::parx::map_collect(&p[..], |&v| f32::from(v) * (1.0f32 / 65535.0)))
-                                .collect()
-                        }
-                        _ => transform_planes(&frm.planes, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp),
                     };
-                    (planes, dw, dh)
+                    (warped, dw, dh)
                 }
-                Interp::None => (shift_planes(&frm.planes, w, h, &hh), w, h),
-            };
-            (image_from_planes(&frm.img, &planes, ow, oh)?, ow, oh)
+                Interp::None => (image_from_planes(&frm.img, &shift_planes(&frm.planes, w, h, &hh), w, h)?, w, h),
+            }
         };
         if let Some(wcsref) = &astro_wcsref {
             // applyreg.c:416-446: the solution of the frame gives way to the one of the output.

@@ -202,6 +202,15 @@ pub fn auto_detect(
                         }
                         i += step;
                     }
+                    // With 13 of the 24 neighbours on one side of a level the median is on that side
+                    // too: most of the pixels are settled by a count.
+                    let above = v.iter().fold(0u32, |n, &v| n + u32::from(v + k4 >= pixel));
+                    let below = v.iter().fold(0u32, |n, &v| n + u32::from(v <= pixel + k));
+                    let may_be_hot = do_hot && pixel > hot_val && above < 13;
+                    let may_be_cold = do_cold && pixel < cold_val && below < 13;
+                    if !may_be_hot && !may_be_cold {
+                        continue;
+                    }
                     median24(&mut v)
                 } else {
                     median5x5_clipped(temp, x, y, wi, hi, is_cfa)

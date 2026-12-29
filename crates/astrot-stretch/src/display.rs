@@ -340,75 +340,95 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
 /// [`render`] with the tables of a script in place of the stretch of the view (the reference
 /// `getDisplayImage(..., overrideLUT, ...)`): one table per channel, indexed by 16-bit level.
 pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Vec<u8>]>) -> DisplayImage {
-    let (w, h, nc) = (img.width(), img.height(), img.channels());
-    let step = step_for(img, opt);
-    let (ow, oh) = (w / step, h / step);
-    let mut rgba = vec![255u8; ow * oh * 4];
-    if ow == 0 || oh == 0 || nc == 0 {
-        return DisplayImage { width: ow, height: oh, step, rgba };
+    Viewer::new(img, opt, tables).draw(img, [0, 0, img.width(), img.height()], step_for(img, opt))
+}
+
+/// The stretch of a view, worked out once on the whole image: any part of it can then be drawn, at
+/// any step, with the very levels it has in the whole picture.
+#[derive(Debug, Clone)]
+pub struct Viewer {
+    opt: DisplayOptions,
+    /// The 24-bit AutoStretch: the curve of each channel on the sample itself (the reference takes it
+    /// only when no table of a script replaces the stretch).
+    direct: Option<Vec<MtfParams>>,
+    luts: Vec<Vec<u8>>,
+}
+
+impl Viewer {
+    pub fn new(img: &Image, opt: &DisplayOptions, tables: Option<&[Vec<u8>]>) -> Self {
+        let direct: Option<Vec<MtfParams>> =
+            (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch).then(|| curves(img, opt, is_ushort(img)));
+        // the tables are read only without the direct curve: its statistics are not worked out twice
+        let luts = match tables {
+            Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
+            _ if direct.is_some() => vec![Vec::new()],
+            _ => build_luts(img, opt),
+        };
+        Self { opt: *opt, direct, luts }
     }
-    let planes: Vec<&[f32]> = img.planes().collect();
-    let sample = |c: usize, x: usize, y: usize| -> f32 {
-        let (sx, sy) = ((x * step).min(w - 1), (y * step).min(h - 1));
-        planes.get(c).map(|p| p[sy * w + sx]).unwrap_or(0.0)
-    };
-    let gray = nc == 1 && !opt.false_color;
-    // The 24-bit AutoStretch: the curve of each channel on the sample itself (the reference takes it
-    // only when no table of a script replaces the stretch).
-    let direct: Option<Vec<MtfParams>> =
-        (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch).then(|| curves(img, opt, is_ushort(img)));
-    // the tables are read only without the direct curve: its statistics are not worked out twice
-    let luts = match tables {
-        Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
-        _ if direct.is_some() => vec![Vec::new()],
-        _ => build_luts(img, opt),
-    };
-    let lut = |c: usize| &luts[c.min(luts.len() - 1)];
-    let level = |c: usize, s: f32| -> u8 {
-        match &direct {
-            Some(params) => {
-                let p = &params[c.min(params.len() - 1)];
-                round_byte(mtf(s.clamp(0.0, 1.0), p.midtones, p.shadows, p.highlights) * 255.0)
-            }
-            None => lut(c)[word_of(s) as usize],
+
+    /// One pixel every `step` of the part `[x, y, width, height]` of `img`, which must lie inside it.
+    pub fn draw(&self, img: &Image, [left, top, pw, ph]: [usize; 4], step: usize) -> DisplayImage {
+        let Self { opt, direct, luts } = self;
+        let (w, h, nc) = (img.width(), img.height(), img.channels());
+        let (ow, oh) = (pw / step, ph / step);
+        let mut rgba = vec![255u8; ow * oh * 4];
+        if ow == 0 || oh == 0 || nc == 0 {
+            return DisplayImage { width: ow, height: oh, step, rgba };
         }
-    };
-    // Rows are independent: they are rendered on every core.
-    crate::parx::chunks_mut_enum(&mut rgba[..], ow * 4, |y, row| {
-        for x in 0..ow {
-            let mut v = [0u8; 3];
-            for (c, vc) in v.iter_mut().enumerate().take(nc) {
-                *vc = level(c, sample(c, x, y));
-                if opt.inverted {
-                    *vc = u8::MAX - *vc;
+        let planes: Vec<&[f32]> = img.planes().collect();
+        let sample = |c: usize, x: usize, y: usize| -> f32 {
+            let (sx, sy) = ((left + x * step).min(w - 1), (top + y * step).min(h - 1));
+            planes.get(c).map(|p| p[sy * w + sx]).unwrap_or(0.0)
+        };
+        let gray = nc == 1 && !opt.false_color;
+        let lut = |c: usize| &luts[c.min(luts.len() - 1)];
+        let level = |c: usize, s: f32| -> u8 {
+            match direct {
+                Some(params) => {
+                    let p = &params[c.min(params.len() - 1)];
+                    round_byte(mtf(s.clamp(0.0, 1.0), p.midtones, p.shadows, p.highlights) * 255.0)
+                }
+                None => lut(c)[word_of(s) as usize],
+            }
+        };
+        // Rows are independent: they are rendered on every core.
+        crate::parx::chunks_mut_enum(&mut rgba[..], ow * 4, |y, row| {
+            for x in 0..ow {
+                let mut v = [0u8; 3];
+                for (c, vc) in v.iter_mut().enumerate().take(nc) {
+                    *vc = level(c, sample(c, x, y));
+                    if opt.inverted {
+                        *vc = u8::MAX - *vc;
+                    }
+                }
+                let o = x * 4;
+                if opt.false_color {
+                    let f = |b: u8| f32::from(b) / 255.0;
+                    let hue = (1.0 - false_color_intensity(nc, f(v[0]), f(v[1]), f(v[2]))) * 300.0;
+                    row[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
+                } else if gray {
+                    row[o..o + 3].copy_from_slice(&[v[0]; 3]);
+                } else {
+                    row[o..o + 3].copy_from_slice(&v);
                 }
             }
-            let o = x * 4;
-            if opt.false_color {
-                let f = |b: u8| f32::from(b) / 255.0;
-                let hue = (1.0 - false_color_intensity(nc, f(v[0]), f(v[1]), f(v[2]))) * 300.0;
-                row[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
-            } else if gray {
-                row[o..o + 3].copy_from_slice(&[v[0]; 3]);
-            } else {
-                row[o..o + 3].copy_from_slice(&v);
-            }
-        }
-    });
-    if nc == 3 && !gray && opt.channel_view != ChannelView::Rgb {
-        let ch = match opt.channel_view {
-            ChannelView::G => 1,
-            ChannelView::B => 2,
-            _ => 0,
-        };
-        crate::parx::chunks_exact_mut(&mut rgba[..], 4, |px| {
-            let v = px[ch];
-            px[0] = v;
-            px[1] = v;
-            px[2] = v;
         });
+        if nc == 3 && !gray && opt.channel_view != ChannelView::Rgb {
+            let ch = match opt.channel_view {
+                ChannelView::G => 1,
+                ChannelView::B => 2,
+                _ => 0,
+            };
+            crate::parx::chunks_exact_mut(&mut rgba[..], 4, |px| {
+                let v = px[ch];
+                px[0] = v;
+                px[1] = v;
+                px[2] = v;
+            });
+        }
+        DisplayImage { width: ow, height: oh, step, rgba }
     }
-    DisplayImage { width: ow, height: oh, step, rgba }
 }
 
 /// `ImageBuffer::getDisplayImage()` with its defaults (`Display_Linear`): the identity
@@ -645,6 +665,25 @@ mod tests {
             for fc in [false, true] {
                 let d = render(&img, &DisplayOptions { mode, false_color: fc, ..Default::default() });
                 assert_eq!(d.rgba.len(), 12);
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_has_the_levels_of_the_whole_view() {
+        let (w, h) = (90, 60);
+        let data = (0..w * h * 3).map(|i| (i * 7919 % 1009) as f32 / 1009.0).collect();
+        let img = Image::from_planar(w, h, 3, data).unwrap();
+        for hd in [true, false] {
+            let opt = DisplayOptions { hd, ..DisplayOptions::default() };
+            let whole = render(&img, &opt);
+            let part = Viewer::new(&img, &opt, None).draw(&img, [20, 10, 40, 30], 2);
+            assert_eq!((part.width, part.height), (20, 15));
+            for y in 0..15 {
+                for x in 0..20 {
+                    let (a, b) = ((y * 20 + x) * 4, ((10 + y * 2) * w + 20 + x * 2) * 4);
+                    assert_eq!(part.rgba[a..a + 4], whole.rgba[b..b + 4]);
+                }
             }
         }
     }

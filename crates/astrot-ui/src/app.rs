@@ -526,6 +526,8 @@ pub(crate) struct ViewTex {
     pub tex: egui::TextureHandle,
     /// Source image size (full resolution).
     pub image_size: [usize; 2],
+    /// The parts of the frame an image window draws, `tex` being the whole of it.
+    pub layers: Option<crate::docview::Layers>,
 }
 
 /// Star measurements returned by `findstar`, used by the image-window and Snapshot overlays.
@@ -3506,7 +3508,7 @@ impl AstroTApp {
             && let Some(id) = active
             && let Some(doc) = self.session.doc(id)
         {
-            let (stats, status) = astrot_engine::tstar_panel_stats(&self.session.engine, &doc.image);
+            let (stats, status) = astrot_engine::tstar_panel_stats(&doc.image);
             self.stats_cache = Some((id, Box::new(stats), status));
         }
 

@@ -25,7 +25,7 @@
 
 use astrot_core::wcs::Wcs;
 use astrot_core::{CardValue, Error, Result};
-use astrot_ops::unwarp::{UnwarpOrder, compute_geometry, unwarp_plane};
+use astrot_ops::unwarp::{UnwarpOrder, compute_geometry, unwarp_planes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -109,22 +109,10 @@ fn exec_unwarp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (w, h) = (img.width(), img.height());
     let geometry =
         compute_geometry(&wcs, w, h, p.expand).ok_or_else(|| Error::param("unwarp", "The solution has no usable matrix, aborting."))?;
-    let channels = img.channels();
-    let mut planes = Vec::with_capacity(channels);
-    for c in 0..channels {
-        let Some(plane) = img.plane(c) else {
-            return Err(Error::Internal { op: "unwarp".into(), message: "plane missing".into() });
-        };
-        let out = unwarp_plane(plane, w, h, &wcs, &geometry, order, p.fill as f32)
-            .ok_or_else(|| Error::Internal { op: "unwarp".into(), message: "the sampling failed".into() })?;
-        planes.push(out);
-    }
-    let mut out = astrot_core::Image::filled(geometry.out_w, geometry.out_h, channels, 0.0)?;
-    for (c, plane) in planes.iter().enumerate() {
-        for (i, value) in plane.iter().enumerate() {
-            let _ = out.set(i % geometry.out_w, i / geometry.out_w, c, *value);
-        }
-    }
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let data = unwarp_planes(&planes, w, h, &wcs, &geometry, order, p.fill as f32)
+        .ok_or_else(|| Error::Internal { op: "unwarp".into(), message: "the sampling failed".into() })?;
+    let mut out = astrot_core::Image::from_planar(geometry.out_w, geometry.out_h, planes.len(), data)?;
     // The header of the reference: the old world coordinate system goes away, the linear one
     // takes its place with the reference pixel moved by the canvas, and the size is written.
     let mut meta = img.meta.clone();

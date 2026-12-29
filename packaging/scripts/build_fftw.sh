@@ -26,11 +26,11 @@
 # AstroT loads FFTW at run time (crates/astrot-fftw) for the Fourier transforms of its
 # engine-compatible tools; the Windows packages carry the same build of FFTW as the Windows
 # build of the reference engine (packaging/windows/fetch_fftw.py). Here the official source, pinned by SHA-256, is built with
-# the SIMD kernels of the architecture and the threads of POSIX (no OpenMP runtime to carry):
+# the SIMD kernels of the architecture (AstroT shares out the transforms among the cores itself):
 #   - Linux: inside the build container of the release (glibc 2.31), with $ORIGIN as run path;
-#   - macOS: for macOS 14, the install names rewritten to @loader_path so the libraries load
-#     from Contents/Frameworks.
-# The result: lib/ with libfftw3f and libfftw3f_threads, and licenses/fftw/COPYING.
+#   - macOS: for macOS 14, the install name rewritten to @rpath so the library loads from
+#     Contents/Frameworks.
+# The result: lib/ with libfftw3f, and licenses/fftw/COPYING.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -80,7 +80,7 @@ mkdir -p "$WORK" "$DEST/lib" "$DEST/licenses/fftw"
 tar -xzf "$TARBALL" -C "$WORK"
 cd "${WORK}/fftw-${VERSION}"
 
-CONFIGURE=(--prefix="${WORK}/install" --enable-single --enable-shared --disable-static --enable-threads
+CONFIGURE=(--prefix="${WORK}/install" --enable-single --enable-shared --disable-static
     --disable-fortran --disable-doc "${SIMD[@]}")
 case "$TRIPLE" in
     *-apple-darwin)
@@ -98,21 +98,18 @@ make install >/dev/null
 
 case "$TRIPLE" in
     *-apple-darwin)
-        cp "${WORK}/install/lib/libfftw3f.3.dylib" "${WORK}/install/lib/libfftw3f_threads.3.dylib" "$DEST/lib/"
+        cp "${WORK}/install/lib/libfftw3f.3.dylib" "$DEST/lib/"
         install_name_tool -id "@rpath/libfftw3f.3.dylib" "$DEST/lib/libfftw3f.3.dylib"
-        install_name_tool -id "@rpath/libfftw3f_threads.3.dylib" "$DEST/lib/libfftw3f_threads.3.dylib"
-        old="$(otool -L "$DEST/lib/libfftw3f_threads.3.dylib" | awk '/libfftw3f\.3\.dylib/ {print $1}' | head -n1)"
-        install_name_tool -change "$old" "@loader_path/libfftw3f.3.dylib" "$DEST/lib/libfftw3f_threads.3.dylib"
         ;;
     *-linux-gnu)
-        # The real files under the names the loader opens (sonames). Keep only
+        # The real file under the name the loader opens (soname). Keep only
         # $ORIGIN in RUNPATH: neither a broken Make escape nor the build path.
-        cp -L "${WORK}/install/lib/libfftw3f.so.3" "${WORK}/install/lib/libfftw3f_threads.so.3" "$DEST/lib/"
+        cp -L "${WORK}/install/lib/libfftw3f.so.3" "$DEST/lib/"
         bash "${ROOT}/packaging/scripts/relocate_fftw_linux.sh" "$DEST/lib"
         ;;
 esac
 cp COPYING "$DEST/licenses/fftw/COPYING"
 cd "$ROOT"
 rm -rf "$WORK"
-echo "deps/fftw/${TRIPLE}: FFTW ${VERSION} single precision with threads"
+echo "deps/fftw/${TRIPLE}: FFTW ${VERSION} single precision"
 ls -l "$DEST/lib"

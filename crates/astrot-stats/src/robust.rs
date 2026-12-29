@@ -250,12 +250,22 @@ pub fn sortnet_median_u16(a: &mut [u16]) -> f64 {
 
 /// Hoare quickselect shared by `quickmedian_float` and `quickmedian`; leaves `a` partially
 /// ordered exactly like the C code and returns `k = n / 2`.
+///
+/// Every pass of that code places a single sample among equal ones, so a plane that is mostly black
+/// or saturated would take a pass per pixel: once it has read the samples [`PASSES`] times over, the
+/// rest is found by [`select_among_equals`], with the same middle samples.
 #[inline]
 pub(crate) fn quickselect<T: PartialOrd + Copy>(a: &mut [T]) -> usize {
     let n = a.len();
     let k = n / 2;
     let (mut left, mut right) = (0usize, n - 1);
+    let mut left_to_read = n.saturating_mul(PASSES);
     while left < right {
+        if left_to_read < right - left {
+            select_among_equals(a, left, right, k);
+            break;
+        }
+        left_to_read -= right - left;
         let mut pindex = (left + right) / 2;
         let pivot = a[pindex];
         a.swap(pindex, right);
@@ -275,6 +285,44 @@ pub(crate) fn quickselect<T: PartialOrd + Copy>(a: &mut [T]) -> usize {
         }
     }
     k
+}
+
+/// The times [`quickselect`] reads its samples before it takes them for mostly equal: about four are
+/// enough when they are not.
+const PASSES: usize = 32;
+
+/// `a[k]` and `a[k - 1]` put in their place, the samples outside `left..=right` being already in
+/// theirs: each pass sets aside all the samples equal to the one it compares with.
+#[cold]
+fn select_among_equals<T: PartialOrd + Copy>(a: &mut [T], mut left: usize, mut right: usize, k: usize) {
+    while left < right {
+        let pivot = a[left.midpoint(right)];
+        // [left, below) comes before the pivot, [below, i) is equal to it, (above, right] after it
+        let (mut below, mut i, mut above) = (left, left, right + 1);
+        while i < above {
+            if a[i] < pivot {
+                a.swap(below, i);
+                below += 1;
+                i += 1;
+            } else if a[i] > pivot {
+                above -= 1;
+                a.swap(i, above);
+            } else {
+                i += 1;
+            }
+        }
+        if k < below {
+            right = below - 1;
+        } else if k >= above {
+            left = above;
+        } else {
+            if k == below && below > left {
+                let last = (left..below).fold(left, |m, i| if a[i] > a[m] { i } else { m });
+                a.swap(last, k - 1);
+            }
+            return;
+        }
+    }
 }
 
 /// `quickmedian_float`: sortnet below 9 samples, otherwise quickselect; the even case averages
@@ -524,7 +572,16 @@ fn percentile_in_range(
     }
     let histo_size = size.min(65536);
     let scale = (histo_size - 1) as f32 / (max_val - min_val);
-    let mut histo = vec![0u64; histo_size];
+    // The few samples of a pixel of a stack are counted without asking for memory.
+    const FEW: usize = 64;
+    let mut few = [0u64; FEW];
+    let mut many = Vec::new();
+    let histo = if histo_size <= FEW {
+        &mut few[..histo_size]
+    } else {
+        many.resize(histo_size, 0u64);
+        &mut many[..]
+    };
     for v in values {
         // static_cast<uint16_t>(float): truncation toward zero, values are in [0, histo_size - 1].
         let idx = (scale * (v - min_val)) as u16 as usize;
@@ -532,7 +589,7 @@ fn percentile_in_range(
             *h += 1;
         }
     }
-    percentile_of_counts(&histo, size, min_val, max_val, min_prct, max_prct)
+    percentile_of_counts(histo, size, min_val, max_val, min_prct, max_prct)
 }
 
 /// The percentiles of [`percentile_in_range`] read off its histogram.
@@ -560,6 +617,9 @@ fn percentile_of_counts(histo: &[u64], size: usize, min_val: f32, max_val: f32, 
     min_out /= scale;
     min_out += min_val;
     min_out = min_out.clamp(min_val, max_val);
+    if max_prct == min_prct {
+        return (min_out, min_out);
+    }
     let threshmax = max_prct * size as f32;
     while (count as f32) < threshmax && k < histo_size {
         count += histo[k] as usize;
@@ -627,6 +687,15 @@ fn median_par(data: &[f32], map: &(impl Fn(f32) -> Option<f32> + Sync)) -> Optio
     Some(percentile_of_counts(&histo, size, min_val, max_val, 0.5, 0.5).1)
 }
 
+/// From this many samples the medians by histogram are counted on every core.
+const ON_EVERY_CORE: usize = 1 << 20;
+
+/// Whether [`median_par`] gives the number of the serial count: a NaN has a place in that one.
+fn counts_on_every_core(data: &[f32]) -> bool {
+    use rayon::prelude::*;
+    data.len() >= ON_EVERY_CORE && !data.par_chunks(1 << 16).any(|chunk| chunk.iter().fold(false, |any, v| any | v.is_nan()))
+}
+
 /// [`histogram_median_f32`] and [`mad_f32`] of the samples of `data` that `keep` accepts (NaN
 /// never), on every core and without a copy of them: the same numbers, for the large frames the
 /// viewer stretches as they open.
@@ -647,6 +716,9 @@ pub fn histogram_median_f32_in(data: &[f32], min_val: f32, max_val: f32) -> f64 
 
 /// `histogram_median_float`: the histogram-interpolated median (not an order statistic).
 pub fn histogram_median_f32(data: &[f32]) -> f64 {
+    if counts_on_every_core(data) {
+        return median_par(data, &Some).map_or(0.0, f64::from);
+    }
     find_min_max_percentile(data, 0.5, 0.5).map(|(_, m)| f64::from(m)).unwrap_or(0.0)
 }
 
@@ -655,6 +727,9 @@ pub fn histogram_median_u16(a: &mut [u16]) -> f64 {
     let n = a.len();
     if n < 10 {
         return sortnet_median_u16(a);
+    }
+    if n >= ON_EVERY_CORE {
+        return median_of_word_counts(&word_counts(a, |v| v), n);
     }
     let mut h = vec![0u32; 65536];
     for &v in a.iter() {
@@ -683,6 +758,9 @@ pub fn mad_f32(data: &[f32], m: f64) -> f64 {
     // stored: the same values in the same order, without a second buffer of the image size.
     let median = m as f32;
     let dev = |v: f32| (v - median).abs();
+    if data.len() >= ON_EVERY_CORE && !median.is_nan() && counts_on_every_core(data) {
+        return median_par(data, &|v| Some(dev(v))).map_or(0.0, f64::from);
+    }
     let Some(&first) = data.first() else { return 0.0 };
     let (min_val, max_val) = if data.len() >= 256 {
         astrot_par::simd(|| {
@@ -768,21 +846,22 @@ pub fn median_mad_u16_par(data: &[u16]) -> Option<(f64, f32)> {
 #[inline]
 pub fn mad_u16(data: &[u16], m: f64) -> f32 {
     let median = round_to_int(m);
+    if data.len() >= ON_EVERY_CORE {
+        return median_of_word_counts(&word_counts(data, |v| (i32::from(v) - median).unsigned_abs() as u16), data.len()) as f32;
+    }
     let mut tmp: Vec<u16> = data.iter().map(|&v| (i32::from(v) - median).unsigned_abs() as u16).collect();
     histogram_median_u16(&mut tmp) as f32
 }
 
-/// `stats_float_bwmv` with the engine's thread budget `threads`: the loop runs on
-/// `limit_threading(threads, 150000, n)` OpenMP threads with a static schedule and the
-/// `reduction(+:up,down)` partial sums are combined in thread order (see
-/// [`crate::imstats`] for why this is exact up to two threads).
-pub fn bwmv_f32_threads(data: &[f32], mad: f32, median: f32, threads: usize) -> f64 {
+/// `stats_float_bwmv`: the loop is divided in [`crate::imstats::shares`] and the partial sums of
+/// `up` and `down` are combined in their order.
+pub fn bwmv_f32(data: &[f32], mad: f32, median: f32) -> f64 {
     let n = data.len();
     if mad.is_nan() || mad <= 0.0 {
         return 0.0;
     }
     let factor = 1.0f32 / (9.0f32 * mad);
-    let nthr = crate::imstats::limit_threading(threads, 150_000, n);
+    let nthr = crate::imstats::shares(n);
     let chunk_sums = |tid: usize| -> (f64, f64) {
         astrot_par::simd(|| {
             let (mut pu, mut pd) = (0.0f64, 0.0f64);
@@ -818,11 +897,6 @@ pub fn bwmv_f32_threads(data: &[f32], mad: f32, median: f32, threads: usize) -> 
 /// code), then returns `(location, scale)` = (histogram median, 0.991 sqrt(bwmv)).
 /// `None` when nothing is kept or the MAD is null.
 pub fn ikss_lite(data: &mut [f32], median: f32, mad: f32) -> Option<(f64, f64)> {
-    ikss_lite_threads(data, median, mad, 1)
-}
-
-/// [`ikss_lite`] with the engine's thread budget (only the biweight sums depend on it).
-pub fn ikss_lite_threads(data: &mut [f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {
     let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
     let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
     let mut kept = 0usize;
@@ -843,7 +917,7 @@ pub fn ikss_lite_threads(data: &mut [f32], median: f32, mad: f32, threads: usize
     if mad2 == 0.0 {
         return None;
     }
-    let scale = bwmv_f32_threads(kept_data, mad2, location as f32, threads).sqrt() * 0.991;
+    let scale = bwmv_f32(kept_data, mad2, location as f32).sqrt() * 0.991;
     Some((location, scale))
 }
 
@@ -870,17 +944,17 @@ pub fn ikss_lite_outcome(data: &mut [f32], median: f32, mad: f32) -> ((f64, f64)
     if mad2 == 0.0 {
         return ((location, 1.0), true);
     }
-    ((location, bwmv_f32_threads(kept_data, mad2, location as f32, 1).sqrt() * 0.991), false)
+    ((location, bwmv_f32(kept_data, mad2, location as f32).sqrt() * 0.991), false)
 }
 
-/// [`ikss_lite_threads`] on a copy of `data` made while filtering it: the kept samples are
+/// [`ikss_lite`] on a copy of `data` made while filtering it: the kept samples are
 /// gathered in one pass, their extremes found on the way.
-pub fn ikss_lite_from(data: &[f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {
-    ikss_lite_in_place(&mut data.to_vec(), median, mad, threads)
+pub fn ikss_lite_from(data: &[f32], median: f32, mad: f32) -> Option<(f64, f64)> {
+    ikss_lite_in_place(&mut data.to_vec(), median, mad)
 }
 
 /// [`ikss_lite_from`] of samples no longer needed: the kept ones stay at the start of `data`.
-pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {
+pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32) -> Option<(f64, f64)> {
     let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
     let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
     let mut k = 0usize;
@@ -907,7 +981,7 @@ pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32, threads: usiz
     if mad2 == 0.0 {
         return None;
     }
-    let scale = bwmv_f32_threads(kept, mad2, location as f32, threads).sqrt() * 0.991;
+    let scale = bwmv_f32(kept, mad2, location as f32).sqrt() * 0.991;
     Some((location, scale))
 }
 
@@ -1085,16 +1159,91 @@ mod tests {
         assert!((c0 - 2.0).abs() < 1e-5 && (c1 - 0.5).abs() < 1e-5, "{c0} {c1}");
     }
 
+    /// The medians counted on every core are those of the serial count, a NaN included.
     #[test]
-    fn bwmv_f32_threads_matches_sequential_chunk_sum_bit_for_bit() {
+    fn large_planes_have_the_medians_of_the_serial_count() {
+        let mut state = 5u64;
+        let mut data: Vec<f32> = (0..ON_EVERY_CORE + 77)
+            .map(|_| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                ((state >> 40) as f32 / 16_777_216.0).powi(3) - 0.01
+            })
+            .collect();
+        let serial = |values: &[f32]| find_min_max_percentile(values, 0.5, 0.5).map_or(0.0, |(_, m)| f64::from(m));
+        let words: Vec<u16> = data.iter().map(|&v| word_of(v)).collect();
+        let mut sorted = words.clone();
+        sorted.sort_unstable();
+        let middle = usize::from(sorted[words.len() / 2]) as f64;
+        assert_eq!(words.len() % 2, 1);
+        assert_eq!(histogram_median_u16(&mut words.clone()), middle);
+        let mut away: Vec<u16> = words.iter().map(|&v| (f64::from(v) - middle).abs() as u16).collect();
+        away.sort_unstable();
+        assert_eq!(mad_u16(&words, middle), f32::from(away[words.len() / 2]));
+        for _ in 0..2 {
+            let m = histogram_median_f32(&data);
+            assert_eq!(m, serial(&data));
+            let away: Vec<f32> = data.iter().map(|&v| (v - m as f32).abs()).collect();
+            assert_eq!(mad_f32(&data, m), serial(&away));
+            data[1234] = f32::NAN;
+        }
+    }
+
+    /// Planes of a few levels give the median of the sorted samples, in a time that follows their
+    /// size.
+    #[test]
+    fn the_median_of_equal_samples_takes_no_longer() {
+        let n = 400_000usize;
+        let level = |i: usize| ((i * 7919) % 1009) as f32;
+        let cases: [(&str, Vec<f32>); 5] = [
+            ("black", vec![0.0; n]),
+            ("mostly black", (0..n).map(|i| if i % 13 == 0 { level(i) } else { 0.0 }).collect()),
+            ("mostly saturated", (0..n).map(|i| if i % 13 == 0 { level(i) } else { 65535.0 }).collect()),
+            ("two levels in halves", (0..n).map(|i| f32::from(i >= n / 2)).collect()),
+            ("three levels", (0..n).map(|i| (i % 3) as f32).collect()),
+        ];
+        for (name, samples) in cases {
+            let mut sorted = samples.clone();
+            sorted.sort_unstable_by(f32::total_cmp);
+            for n in [n, n - 1] {
+                let sorted: Vec<f32> = if n % 2 == 1 { sorted_without_last(&samples) } else { sorted.clone() };
+                let wanted =
+                    if n % 2 == 1 { f64::from(sorted[n / 2]) } else { (f64::from(sorted[n / 2 - 1]) + f64::from(sorted[n / 2])) / 2.0 };
+                assert_eq!(quickmedian_f32(&mut samples[..n].to_vec()), wanted, "{name}, {n}");
+                let mut doubles: Vec<f64> = samples[..n].iter().map(|&v| f64::from(v)).collect();
+                assert_eq!(quickmedian_f64(&mut doubles), wanted, "{name}, {n}");
+            }
+        }
+    }
+
+    fn sorted_without_last(samples: &[f32]) -> Vec<f32> {
+        let mut sorted = samples[..samples.len() - 1].to_vec();
+        sorted.sort_unstable_by(f32::total_cmp);
+        sorted
+    }
+
+    /// The selection by equal samples places both middle ones, whatever the order it finds.
+    #[test]
+    fn both_middle_samples_are_placed_among_equals() {
+        for seed in 1..400usize {
+            let n = 9 + seed % 30;
+            let mut a: Vec<f32> = (0..n).map(|i| ((i * i * seed + seed * 31) % (2 + seed % 7)) as f32).collect();
+            let mut sorted = a.clone();
+            sorted.sort_unstable_by(f32::total_cmp);
+            select_among_equals(&mut a, 0, n - 1, n / 2);
+            assert_eq!((a[n / 2 - 1], a[n / 2]), (sorted[n / 2 - 1], sorted[n / 2]), "{seed}");
+        }
+    }
+
+    #[test]
+    fn bwmv_f32_matches_sequential_chunk_sum_bit_for_bit() {
         let data: Vec<f32> = (0..350_003).map(|i| 0.25 + ((i * 73) % 997) as f32 * 0.0005).collect();
         let median = 0.5f32;
         let mad = 0.08f32;
         let factor = 1.0f32 / (9.0f32 * mad);
-        for threads in [1usize, 2, 4, 8] {
-            let got = bwmv_f32_threads(&data, mad, median, threads);
+        {
+            let got = bwmv_f32(&data, mad, median);
             let n = data.len();
-            let nthr = crate::imstats::limit_threading(threads, 150_000, n);
+            let nthr = crate::imstats::shares(n);
             let mut up = 0.0f64;
             let mut down = 0.0f64;
             for tid in 0..nthr {
@@ -1112,7 +1261,7 @@ mod tests {
                 down += pd;
             }
             let expected = if down != 0.0 { n as f64 * (up / (down * down)) } else { 0.0 };
-            assert_eq!(got.to_bits(), expected.to_bits(), "bwmv mismatch for threads={threads} (nthr={nthr})");
+            assert_eq!(got.to_bits(), expected.to_bits(), "bwmv mismatch in {nthr} shares");
         }
     }
 }

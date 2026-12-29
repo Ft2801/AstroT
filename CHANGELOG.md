@@ -5,6 +5,14 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.3.1
+
+- Up to 10x faster processing across the whole application
+- Every image opens faster and takes less memory
+- Fixed some operations that could never end on images with wide areas of equal values
+- Fixed the colors of linear DNG files, whose channels were mixed
+- Other minor fixes
+
 ## v1.3.0
 
 - Overall performance improvements across the software

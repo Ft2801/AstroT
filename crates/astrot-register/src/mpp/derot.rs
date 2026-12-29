@@ -46,9 +46,7 @@ pub fn find_disc(frame: &[f32], w: usize, h: usize) -> Option<(f64, f64, f64)> {
         (0..w).flat_map(|x| [frame[x], frame[(h - 1) * w + x]]).chain((0..h).flat_map(|y| [frame[y * w], frame[y * w + w - 1]])).collect();
     rim.sort_by(f32::total_cmp);
     let sky = rim[rim.len() / 2];
-    let mut all = frame[..w * h].to_vec();
-    all.sort_by(f32::total_cmp);
-    let top = all[(w * h - 1) * 995 / 1000];
+    let [top] = crate::parx::rank::total(&frame[..w * h], [(w * h - 1) * 995 / 1000]);
     if top <= sky {
         return None;
     }

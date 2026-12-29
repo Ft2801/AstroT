@@ -194,8 +194,16 @@ fn plan_planes(e: &Engine) -> Result<Vec<Vec<f32>>> {
 
 /// The stars of one channel, in the engine's coordinates.
 fn channel_stars(e: &Engine, plane: &[f32], width: usize, height: usize) -> Vec<PsfStar> {
-    let (median, bgnoise, max) =
-        astrot_stats::channel_stats(plane, width, height, false).map(|s| (s.median, s.bgnoise, s.max)).unwrap_or((0.0, 1e-4, 1.0));
+    let (median, bgnoise, max) = match astrot_stats::median(plane) {
+        Some(m) => {
+            let highest = match crate::parx::extremes(plane).1 {
+                v if v.is_finite() => v,
+                _ => crate::parx::extremes(&astrot_stats::finite_samples(plane, false)).1,
+            };
+            (m, astrot_stats::bgnoise(plane, width, height), f64::from(highest))
+        }
+        None => (0.0, 1e-4, 1.0),
+    };
     let layer = astrot_register::Layer {
         data: plane,
         width,

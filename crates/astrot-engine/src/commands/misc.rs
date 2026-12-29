@@ -994,13 +994,14 @@ pub(super) fn exec_linear_match(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for (c, &(a, b)) in coeffs.iter().enumerate() {
         messages.push(format!("y_{c} = {} + {}*x_{c}", astrot_seq::cfmt::fmt_e(b, 6), astrot_seq::cfmt::fmt_e(a, 6)));
         if let Some(plane) = img.plane_mut(c) {
-            for v in plane.iter_mut().take(n) {
+            let n = n.min(plane.len());
+            crate::parx::each_mut(&mut plane[..n], |v| {
                 *v = if ushort {
                     f32::from(robust::round_to_word(f64::from(robust::word_of(*v)) * a + b * 65535.0)) / 65535.0
                 } else {
                     (f64::from(*v) * a + b) as f32
                 };
-            }
+            });
         }
     }
     Ok(Outcome { messages, data: Some(json!({"coefficients": coeffs})) })
@@ -1069,22 +1070,30 @@ fn rotate_quarter(img: &Image, plus90: bool) -> Result<Image> {
     Ok(res)
 }
 
-/// GSL `gsl_stats_*_median_from_sorted_data` for the first `n` sorted samples (float sums are
-/// done in single precision, as in GSL's float flavour).
-fn sorted_median_f32(a: &[f32], n: usize) -> f64 {
-    if n == 0 {
-        return 0.0;
-    }
-    let (lhs, rhs) = ((n - 1) / 2, n / 2);
-    if lhs == rhs { f64::from(a[lhs]) } else { f64::from(a[lhs] + a[rhs]) / 2.0 }
+/// GSL `gsl_stats_*_median_from_sorted_data` of the samples of `line` below `reject`, `None` without
+/// any: `middle` brings the two middle ones out of `buf` (float sums are done in single precision, as
+/// in GSL's float flavour).
+fn median_below<T: Copy + PartialOrd>(
+    line: impl Iterator<Item = T>,
+    reject: T,
+    buf: &mut Vec<T>,
+    middle: impl Fn(&mut [T]) -> Option<f64>,
+) -> Option<f64> {
+    buf.clear();
+    buf.extend(line.filter(|v| *v < reject));
+    middle(buf)
 }
 
-fn sorted_median_u16(a: &[u16], n: usize) -> f64 {
+/// The median of the words of `v`, which are reordered.
+fn middle_of_words(v: &mut [u16]) -> Option<f64> {
+    let n = v.len();
     if n == 0 {
-        return 0.0;
+        return None;
     }
-    let (lhs, rhs) = ((n - 1) / 2, n / 2);
-    if lhs == rhs { f64::from(a[lhs]) } else { f64::from(u32::from(a[lhs]) + u32::from(a[rhs])) / 2.0 }
+    let (left, hi, _) = v.select_nth_unstable(n / 2);
+    let hi = *hi;
+    let lo = if n % 2 == 1 { hi } else { left.iter().copied().max().unwrap_or(hi) };
+    Some(f64::from(u32::from(lo) + u32::from(hi)) / 2.0)
 }
 
 /// The engine `BandingEngine_float` / `BandingEngine_ushort` of 1.5: per channel, the median of
@@ -1100,20 +1109,31 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
         // histogram_median calls the sorting network below 10 samples
         return Err(Error::param("image", "Unsupported operation for very small images"));
     }
-    let mut work = if p.vertical { rotate_quarter(img, true)? } else { img.clone() };
+    let turned = if p.vertical { Some(rotate_quarter(img, true)?) } else { None };
+    let work = turned.as_ref().unwrap_or(img);
     let (w, h, c) = (work.width(), work.height(), work.channels());
-    let mut fix = vec![0f32; w * h * c];
+    let coeff = p.amount as f32;
+    // what is added to every row of every channel
+    let mut fix = Vec::with_capacity(h * c);
     for chan in 0..c {
         let plane = work.plane(chan).ok_or_else(|| Error::param("image", "missing channel"))?;
         let (background, mad) = if ushort {
-            let mut words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).filter(|&x| x != 0).collect();
+            let mut words: Vec<u16> = crate::parx::map_collect(plane, |&v| robust::word_of(v));
+            if crate::parx::count(&words, |&x| x == 0) > 0 {
+                words.retain(|&x| x != 0);
+            }
             if words.is_empty() {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));
             }
             let med = robust::histogram_median_u16(&mut words);
             (med, if protect { f64::from(robust::mad_u16(&words, med)) } else { 0.0 })
         } else {
-            let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
+            let empty = |v: &f32| *v == 0.0 || v.is_nan();
+            let good = if crate::parx::count(plane, empty) == 0 {
+                std::borrow::Cow::Borrowed(plane)
+            } else {
+                std::borrow::Cow::Owned(plane.iter().copied().filter(|v| !empty(v)).collect::<Vec<f32>>())
+            };
             if good.is_empty() {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));
             }
@@ -1127,15 +1147,12 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
             let protect_this = protect && reject != 65535;
             let eval = |buf: &mut Vec<u16>, (row, rv): (usize, &mut f64)| {
                 let line = &plane[row * w..(row + 1) * w];
-                buf.clear();
-                buf.extend(line.iter().map(|&v| robust::word_of(v)));
+                let words = line.iter().map(|&v| robust::word_of(v));
                 let row_median = if protect_this {
-                    buf.sort_unstable();
-                    match (0..w).rev().find(|&i| buf[i] < reject) {
-                        Some(i) => sorted_median_u16(buf, i + 1),
-                        None => background,
-                    }
+                    median_below(words, reject, buf, middle_of_words).unwrap_or(background)
                 } else {
+                    buf.clear();
+                    buf.extend(words);
                     robust::histogram_median_u16(buf)
                 };
                 *rv = background - row_median;
@@ -1155,13 +1172,10 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
             let eval = |buf: &mut Vec<f32>, (row, rv): (usize, &mut f64)| {
                 let line = &plane[row * w..(row + 1) * w];
                 let row_median = if protect_this {
-                    buf.clear();
-                    buf.extend_from_slice(line);
-                    buf.sort_unstable_by(f32::total_cmp);
-                    match (0..w).rev().find(|&i| buf[i] < reject) {
-                        Some(i) => sorted_median_f32(buf, i + 1),
-                        None => background,
-                    }
+                    let middle = |v: &mut [f32]| {
+                        crate::parx::mid_pair_total(v).map(|(lo, hi)| f64::from(if v.len() % 2 == 1 { hi } else { (lo + hi) / 2.0 }))
+                    };
+                    median_below(line.iter().copied(), reject, buf, middle).unwrap_or(background)
                 } else {
                     robust::histogram_median_f32(line)
                 };
@@ -1181,34 +1195,38 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
         for &rv in &rowvalue {
             minimum = minimum.min(rv);
         }
-        let chan_fix = &mut fix[chan * w * h..(chan + 1) * w * h];
-        crate::parx::chunks_exact_mut_enum(chan_fix, w, |row, drow| {
-            let rv = rowvalue[row];
-            let v = if ushort { f32::from(robust::round_to_word(rv - minimum)) } else { (rv - minimum) as f32 };
-            drow.fill(v);
-        });
+        fix.extend(rowvalue.iter().map(|&rv| {
+            if ushort {
+                let v = f32::from(robust::round_to_word(rv - minimum));
+                f32::from(robust::round_to_word(f64::from(v * coeff)))
+            } else {
+                (rv - minimum) as f32 * coeff
+            }
+        }));
     }
-    let coeff = p.amount as f32;
-    crate::parx::each_mut(&mut (fix)[..], |x| {
-        *x = if ushort { f32::from(robust::round_to_word(f64::from(*x * coeff))) } else { *x * coeff };
-    });
-    let d = work.data_mut();
-    crate::parx::each_mut_zip(&mut (d)[..], &(fix)[..], |a, &b| {
-        if ushort {
-            let s = i64::from(robust::word_of(*a)) + b as i64;
-            *a = f32::from(robust::truncate_to_word(s)) / 65535.0;
-        } else {
-            let mut r = *a + b;
-            if r > 1.0 {
-                r = 1.0;
+    let mut turned = turned;
+    let work = turned.as_mut().unwrap_or(img);
+    crate::parx::chunks_exact_mut_enum(work.data_mut(), w, |row, line| {
+        let b = fix[row];
+        for a in line {
+            if ushort {
+                let s = i64::from(robust::word_of(*a)) + b as i64;
+                *a = f32::from(robust::truncate_to_word(s)) / 65535.0;
+            } else {
+                let mut r = *a + b;
+                if r > 1.0 {
+                    r = 1.0;
+                }
+                if r < -1.0 {
+                    r = 0.0;
+                }
+                *a = r;
             }
-            if r < -1.0 {
-                r = 0.0;
-            }
-            *a = r;
         }
     });
-    *img = if p.vertical { rotate_quarter(&work, false)? } else { work };
+    if let Some(work) = turned {
+        *img = rotate_quarter(&work, false)?;
+    }
     Ok(())
 }
 

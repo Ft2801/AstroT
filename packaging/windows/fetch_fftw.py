@@ -19,21 +19,20 @@
 # This file is an original work of AstroT.
 # -----------------------------------------------------------------------------
 
-"""Fetch the FFTW libraries the Windows packages ship next to astrot.exe, in deps/fftw/.
+"""Fetch the FFTW library the Windows packages ship next to astrot.exe, in deps/fftw/.
 
 AstroT computes the Fourier transforms of its engine-compatible tools (fftd/ffti, wiener, rl, sb,
 the blind PSF estimators) with FFTW 3.3.11 in single precision, loaded at run time
 (crates/astrot-fftw). The Windows build of the reference engine uses the same MSYS2 UCRT64 binaries, so the
-packages are pinned by version and SHA-256 and the two FFTW libraries are checked against the
-hashes of the copies of the reference engine. Windows on ARM takes the build of the MSYS2 CLANGARM64 repository
-(the reference engine has none for it): the library and its POSIX threads variant, which need nothing but the C
-runtime of Windows.
+package is pinned by version and SHA-256 and the library is checked against the hash of the copy
+of the reference engine. Windows on ARM takes the build of the MSYS2 CLANGARM64 repository (the
+reference engine has none for it). Both need nothing but the C runtime of Windows.
 
     python packaging/windows/fetch_fftw.py [--target x86_64|aarch64] [--check]
 
-The result is deps/fftw/<target>/ with the DLLs and licenses/ with their licence texts. With
+The result is deps/fftw/<target>/ with the DLL and licenses/ with its licence text. With
 --check nothing is downloaded: the script only verifies an existing deps/fftw. Without the
-libraries AstroT still works, with its own transforms (not bit-identical to the reference engine).
+library AstroT still works, with its own transforms (not bit-identical to the reference engine).
 """
 
 from __future__ import annotations
@@ -59,34 +58,14 @@ PACKAGES_X64 = [
     (
         "mingw-w64-ucrt-x86_64-fftw-3.3.11-1-any.pkg.tar.zst",
         "5c3abee6745e13836db90179c1a6ec1b34c0f4988ebbf59974223bb53bffcfb3",
-        {"ucrt64/bin/libfftw3f-3.dll": "libfftw3f-3.dll", "ucrt64/bin/libfftw3f_omp-3.dll": "libfftw3f_omp-3.dll"},
-    ),
-    (
-        "mingw-w64-ucrt-x86_64-gcc-libs-16.1.0-5-any.pkg.tar.zst",
-        "4dab54c95756da3e18ca375ae4c7fdeb709fc04bf209eb131c120e27704fb5b3",
-        {
-            "ucrt64/bin/libgomp-1.dll": "libgomp-1.dll",
-            "ucrt64/share/licenses/gcc-libs/COPYING3": "licenses/gcc-libs/COPYING3",
-            "ucrt64/share/licenses/gcc-libs/COPYING.RUNTIME": "licenses/gcc-libs/COPYING.RUNTIME",
-        },
-    ),
-    (
-        "mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst",
-        "c35d6be83d141c8cfbb61f1637dd4b53aac8f5562d766aa26d0741c40bad4e4d",
-        {
-            "ucrt64/bin/libwinpthread-1.dll": "libwinpthread-1.dll",
-            "ucrt64/share/licenses/libwinpthread/COPYING": "licenses/libwinpthread/COPYING",
-        },
+        {"ucrt64/bin/libfftw3f-3.dll": "libfftw3f-3.dll"},
     ),
 ]
 PACKAGES_ARM64 = [
     (
         "mingw-w64-clang-aarch64-fftw-3.3.11-2-any.pkg.tar.zst",
         "6a7fb7e985f015d74bb07f94332394f84a275e742741ccbdff0cb360970aeafe",
-        {
-            "clangarm64/bin/libfftw3f-3.dll": "libfftw3f-3.dll",
-            "clangarm64/bin/libfftw3f_threads-3.dll": "libfftw3f_threads-3.dll",
-        },
+        {"clangarm64/bin/libfftw3f-3.dll": "libfftw3f-3.dll"},
     ),
 ]
 PACKAGES = {"x86_64": PACKAGES_X64, "aarch64": PACKAGES_ARM64}
@@ -100,14 +79,12 @@ FFTW_COPYING = (
 EXPECTED = {
     "x86_64": {
         "libfftw3f-3.dll": "8342e0ea84f21c00946a573232621f0fcdc6cd08b9a9dc98446828585dbe031e",
-        "libfftw3f_omp-3.dll": "fb11e9897d0c5c8c39b40b122327f8f1b5d882af71ce74dff4dbaa04e5548602",
-        "libgomp-1.dll": "f53cb4da77cd3ec8e9ec15c11a8fd5cfcff448e33b37da1e1eb225c455028037",
     },
     "aarch64": {},
 }
 REQUIRED = {
-    "x86_64": ["libfftw3f-3.dll", "libfftw3f_omp-3.dll", "libgomp-1.dll", "libwinpthread-1.dll", FFTW_COPYING[2]],
-    "aarch64": ["libfftw3f-3.dll", "libfftw3f_threads-3.dll", FFTW_COPYING[2]],
+    "x86_64": ["libfftw3f-3.dll", FFTW_COPYING[2]],
+    "aarch64": ["libfftw3f-3.dll", FFTW_COPYING[2]],
 }
 
 
@@ -187,8 +164,8 @@ def main() -> int:
             print(f"error: {p}", file=sys.stderr)
         return 1
     what = {
-        "x86_64": "FFTW 3.3.11 (the build of the reference engine), libgomp, libwinpthread and their licences",
-        "aarch64": "FFTW 3.3.11 (MSYS2 CLANGARM64) with its threads and its licence",
+        "x86_64": "FFTW 3.3.11 (the build of the reference engine) and its licence",
+        "aarch64": "FFTW 3.3.11 (MSYS2 CLANGARM64) and its licence",
     }[args.target]
     print(f"{dest.relative_to(ROOT)}: {what}")
     return 0

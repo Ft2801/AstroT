@@ -126,12 +126,10 @@ fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut modulus_planes = Vec::with_capacity(channels);
     let mut phase_planes = Vec::with_capacity(channels);
     let mut norm = Vec::with_capacity(channels);
-    // `fourier_transform`: the threads of the engine, the wisdom, plans estimated
-    let _session = fftwf::Session::begin(e.max_threads());
     for c in 0..channels {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "fftd".into(), message: format!("channel {c} is missing") })?;
-        let data: Vec<C32> = crate::parx::map_collect(plane, |&re| C32::new(re, 0.0));
-        let data = fftwf::dft_2d(&data, height, width, Dir::Forward);
+        let mut data: Vec<C32> = crate::parx::map_collect(plane, |&re| C32::new(re, 0.0));
+        fftwf::plane(&mut data, height, width, Dir::Forward);
         let (modulus, phase, maxi) = spectra(&data);
         norm.push(maxi);
         modulus_planes.push(roll(&modulus, width, height, true));
@@ -174,7 +172,6 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let centered = order_of(&modulus)?;
     let mut planes = Vec::with_capacity(channels);
     let mut norm = Vec::with_capacity(channels);
-    let _session = fftwf::Session::begin(e.max_threads());
     for c in 0..channels {
         let missing = || Error::Internal { op: "ffti".into(), message: format!("channel {c} is missing") };
         let (a, b) = (modulus.plane(c).ok_or_else(missing)?, phase.plane(c).ok_or_else(missing)?);
@@ -185,12 +182,12 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
         // precision, `as (cos p + i sin p)`, the backward transform divided by the sample count
         let pi = std::f32::consts::PI;
         let two_pi = 2.0f32 * pi;
-        let data: Vec<C32> = crate::parx::collect_range(a.len(), |i| {
+        let mut data: Vec<C32> = crate::parx::collect_range(a.len(), |i| {
             let m = (f64::from(a[i]) * scale) as f32;
             let ph = b[i] * two_pi - pi;
             C32::new(m * ph.cos(), m * ph.sin())
         });
-        let data = fftwf::dft_2d(&data, height, width, Dir::Backward);
+        fftwf::plane(&mut data, height, width, Dir::Backward);
         let n = (width * height) as f32;
         planes.push(crate::parx::map_collect(&data[..], |s| s.re / n));
     }

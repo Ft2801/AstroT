@@ -1415,12 +1415,12 @@ fn exec_star_halo_script(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let radius = get_f(p, "radius", 50.0);
     let strength = get_f(p, "strength", 1.0);
     let threshold = get_f(p, "threshold", 3.0);
-    let (finder, threads) = (e.starfinder, e.max_threads());
+    let finder = e.starfinder;
     let img = e.image_mut()?;
     let (w, h) = (img.width(), img.height());
     // The stars of the engine's findstar on the channel `threshold` names, as the script reads it.
     let layer = (threshold >= 0.0).then_some(threshold as usize);
-    let stars = super::stars::findstar_hq(img, layer, &finder, threads);
+    let stars = super::stars::findstar_hq(img, layer, &finder);
     let mut touched = 0usize;
     for star in &stars {
         let r = star.radius * radius * 0.1;
@@ -2000,8 +2000,7 @@ fn star_mask_at(img: &Image, tw: usize, th: usize) -> Vec<f32> {
         return vec![];
     }
     // The stars of the engine's findstar, with its default settings.
-    let threads = astrot_core::host::cores();
-    let stars = super::stars::findstar_hq(img, None, &astrot_register::FinderParams::default(), threads);
+    let stars = super::stars::findstar_hq(img, None, &astrot_register::FinderParams::default());
     astrot_ops::star_mask_hq(&stars, w, h, tw, th)
 }
 
@@ -2167,18 +2166,15 @@ fn mask_stats(plane: &[f32]) -> (f32, f32) {
     if plane.is_empty() {
         return (0.0, 0.001);
     }
-    let mut sorted = plane.to_vec();
-    crate::parx::sort_stable(&mut sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
-    let mut median = sorted[sorted.len() / 2];
+    let [mut median] = crate::parx::rank::nan_last(plane, [plane.len() / 2]);
     if median < 1e-6 {
         median = plane.iter().copied().sum::<f32>() / plane.len() as f32;
         if median < 1e-6 {
             median = 0.0001;
         }
     }
-    let mut dev: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
-    crate::parx::sort_stable(&mut dev[..], |a, b| crate::parx::cmp_nan_last(a, b));
-    let mut mad = dev[dev.len() / 2];
+    let dev: Vec<f32> = crate::parx::map_collect(plane, |v| (v - median).abs());
+    let [mut mad] = crate::parx::rank::nan_last(&dev, [dev.len() / 2]);
     if mad < 1e-9 {
         mad = 0.001;
     }

@@ -91,21 +91,21 @@ reject environment variables that override its Rust flags, and binary checks ins
 imports. The Python runtime carries the Visual C++ libraries its native modules load next to
 `python.exe`. The actual linkage must still be checked on the native Windows runner.
 
-The x86_64 packages also carry FFTW 3.3.11 next to the executables (`libfftw3f-3.dll`,
-`libfftw3f_omp-3.dll`, `libgomp-1.dll`, `libwinpthread-1.dll`). `python packaging\windows\fetch_fftw.py`
-downloads the pinned MSYS2 UCRT64 packages into `deps\fftw\x86_64` and checks every file by SHA-256: the
-two FFTW libraries and `libgomp` are byte for byte the ones the reference engine ships, which is what makes the
+The x86_64 packages also carry FFTW 3.3.11 next to the executables (`libfftw3f-3.dll`).
+`python packaging\windows\fetch_fftw.py`
+downloads the pinned MSYS2 UCRT64 package into `deps\fftw\x86_64` and checks the library by SHA-256: it is
+byte for byte the one the reference engine ships, which is what makes the
 Fourier tools (`fftd`, `ffti`, `wiener`, `rl`, `sb`, the blind PSF estimators) give the numbers of the reference engine.
 `--check` only verifies an existing folder. For tests, `ASTROT_FFTW_DIR` points the application at a
-folder holding these files; without them AstroT uses its own transforms. The ARM64 packages carry the
-build of MSYS2 CLANGARM64 (`fetch_fftw.py --target aarch64`: the library and its POSIX threads
-variant; there is no build of the reference engine for that architecture to match).
+folder holding the library; without it AstroT uses its own transforms. The ARM64 packages carry the
+build of MSYS2 CLANGARM64 (`fetch_fftw.py --target aarch64`; there is no build of the reference engine for that architecture to match).
 
 On Linux and macOS, `bash packaging/scripts/build_fftw.sh <target triple>` builds FFTW 3.3.11 from the
-official source (pinned by SHA-256) into `deps/fftw/<triple>`: single precision, POSIX threads, the
-SIMD kernels of the architecture, `$ORIGIN` run path on Linux, macOS 14 and `@loader_path` install
-names on macOS. `package_linux.sh` puts the libraries in `usr/lib/astrot` and `package_macos.sh` in
-`Contents/Frameworks`, where the application looks for them; the release workflow runs the build
+official source (pinned by SHA-256) into `deps/fftw/<triple>`: single precision, the SIMD kernels of
+the architecture, `$ORIGIN` run path on Linux, macOS 14 and an `@rpath` install name on macOS. AstroT
+shares out the transforms among the cores by itself, so the library of the threads is not needed.
+`package_linux.sh` puts the library in `usr/lib/astrot` and `package_macos.sh` in
+`Contents/Frameworks`, where the application looks for it; the release workflow runs the build
 before packaging.
 
 ## macOS (Apple Silicon and Intel)
@@ -127,7 +127,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.3.0 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.3.1 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -172,7 +172,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.3.0 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.3.1 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The

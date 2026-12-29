@@ -682,7 +682,7 @@ fn scale_to_unity(a: &mut [f32]) {
         }
     });
     let nan = a.iter().any(|v| v.is_nan());
-    let mx = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mx = crate::parx::extremes(a).1;
     if !nan && mx > 1.0 {
         crate::parx::each_mut(a, |v| *v /= mx);
     }
@@ -694,7 +694,7 @@ fn extract(planes: &[Vec<f32>], m: &Matrix, q: [f64; 2], match_median_on: bool) 
     let floor: Vec<f32> = planes
         .iter()
         .map(|p| {
-            let mn = p.iter().copied().fold(f32::INFINITY, f32::min);
+            let mn = crate::parx::extremes(p).0;
             if mn.is_finite() { mn } else { 0.0 }
         })
         .collect();

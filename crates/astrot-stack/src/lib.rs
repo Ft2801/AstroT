@@ -40,7 +40,7 @@ use astrot_stats::robust::{self, double_ushort_to_float_range, round_to_int, rou
 use rayon::prelude::*;
 
 use norm::{Coeffs, compute_normalization, compute_normalization_overlaps, compute_weights};
-use rejection::{RejectionParams, Scratch, mean_and_reject_f32, mean_and_reject_u16};
+use rejection::{RejectionParams, Scratch, mean_and_reject_f32, mean_and_reject_side_f32, mean_and_reject_u16};
 
 /// Pixel combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1127,7 +1127,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                         None => None,
                     };
                     let ahead_of = next_block(c, block).filter(|_| wpix.is_none());
-                    const TILE_F32: usize = 16;
+                    const TILE_F32: usize = rejection::SIDE;
                     let wl = weights.as_ref().map(|wv| wv[c].as_slice());
                     let (combined, ahead): (Combined, ReadAhead<f32>) = rayon::join(
                         || {
@@ -1139,10 +1139,11 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                             Scratch::<f32>::new(n),
                                             if masks.is_some() { vec![0.0f64; n] } else { Vec::new() },
                                             if wpix.is_some() { vec![0.0f32; n] } else { Vec::new() },
-                                            if plain_rows { vec![0.0f32; TILE_F32 * n] } else { Vec::new() },
+                                            if plain_rows { vec![[0.0f32; TILE_F32]; n] } else { Vec::new() },
+                                            (Vec::new(), Vec::new()),
                                         )
                                     },
-                                    |(sc, mw, dz, tile), r| {
+                                    |(sc, mw, dz, tile, (work, columns)), r| {
                                         crate::parx::simd(|| {
                                             let mut row = vec![0.0f32; w];
                                             let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
@@ -1155,9 +1156,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                         Normalization::None => {
                                                             for f in 0..n {
                                                                 let src = &pix[f][r * w + x0..r * w + x0 + tw];
-                                                                for dx in 0..tw {
-                                                                    tile[dx * n + f] = src[dx];
-                                                                }
+                                                                tile[f][..tw].copy_from_slice(src);
                                                             }
                                                         }
                                                         Normalization::Additive | Normalization::AdditiveScaling => {
@@ -1169,7 +1168,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                                 let off_f = offsets[f];
                                                                 for dx in 0..tw {
                                                                     let fp = src[dx];
-                                                                    tile[dx * n + f] = if fp != 0.0 {
+                                                                    tile[f][dx] = if fp != 0.0 {
                                                                         let tmp = f64::from(fp) * sc_f;
                                                                         (tmp - off_f) as f32
                                                                     } else {
@@ -1187,17 +1186,26 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                                 let mul_f = muls[f];
                                                                 for dx in 0..tw {
                                                                     let tmp = f64::from(src[dx]) * sc_f;
-                                                                    tile[dx * n + f] = (tmp * mul_f) as f32;
+                                                                    tile[f][dx] = (tmp * mul_f) as f32;
                                                                 }
                                                             }
                                                         }
                                                     }
+                                                    let mut rejected = [[0i32; 2]; TILE_F32];
+                                                    let mut means = [0.0f64; TILE_F32];
+                                                    if is_mean {
+                                                        // the places after the end of the row repeat its last pixel
+                                                        for line in tile.iter_mut() {
+                                                            let last = line[tw - 1];
+                                                            line[tw..].fill(last);
+                                                        }
+                                                        means =
+                                                            mean_and_reject_side_f32(&params, sc, tile, work, columns, wl, &mut rejected);
+                                                    }
                                                     for dx in 0..tw {
                                                         let x = x0 + dx;
-                                                        sc.stack[..n].copy_from_slice(&tile[dx * n..(dx + 1) * n]);
                                                         let result = if is_mean {
-                                                            let mut rej = [0i32; 2];
-                                                            let m = mean_and_reject_f32(&params, sc, wl, None, None, &mut rej);
+                                                            let rej = rejected[dx];
                                                             tot[0] += rej[0] as u64;
                                                             tot[1] += rej[1] as u64;
                                                             if want_maps {
@@ -1210,8 +1218,9 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                                     ]
                                                                 };
                                                             }
-                                                            m
+                                                            means[dx]
                                                         } else {
+                                                            sc.stack.iter_mut().zip(tile.iter()).for_each(|(s, line)| *s = line[dx]);
                                                             robust::quickmedian_f32(&mut sc.stack[..n])
                                                         };
                                                         row[x] = if use32 {

@@ -167,7 +167,7 @@ impl AstroTApp {
         let dims = [rendered.width, rendered.height];
         let color = crate::mdi::color_image(dims, &rendered.rgba);
         let tex = ctx.load_texture(format!("compare-{slot}"), color, egui::TextureOptions::LINEAR);
-        self.aux_textures.insert(slot, ViewTex { key, tex, image_size: [img.width(), img.height()] });
+        self.aux_textures.insert(slot, ViewTex { key, tex, image_size: [img.width(), img.height()], layers: None });
     }
 
     pub(crate) fn compare_window_ui(&mut self, ui: &mut egui::Ui, id: u64) {
