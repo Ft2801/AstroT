@@ -90,7 +90,8 @@ fn pedestal_scalar(values: &[f32], mode: PedestalMode) -> f32 {
     match mode {
         PedestalMode::Percentile(p) => percentile_f32(values, p),
         PedestalMode::FirstNonzero => {
-            values.iter().copied().filter(|&v| v > 0.0).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.min(v)))).unwrap_or(0.0)
+            let least = crate::parx::blocks(values, |_, part| part.iter().copied().filter(|&v| v > 0.0).reduce(f32::min));
+            least.into_iter().flatten().reduce(f32::min).unwrap_or(0.0)
         }
         PedestalMode::Min => crate::parx::extremes(values).0,
     }
@@ -100,7 +101,7 @@ fn pedestal_scalar(values: &[f32], mode: PedestalMode) -> f32 {
 pub fn remove_pedestal(planes: &mut [&mut [f32]], mode: PedestalMode, per_channel: bool) -> Vec<f32> {
     prep_float01(planes);
     let vals: Vec<f32> = if planes.len() == 1 || !per_channel {
-        let all: Vec<f32> = planes.iter().flat_map(|p| p.iter().copied()).collect();
+        let all: Vec<f32> = planes.concat();
         vec![pedestal_scalar(&all, mode); planes.len()]
     } else {
         crate::parx::tasks(&planes[..], |p| pedestal_scalar(p, mode))
@@ -429,8 +430,7 @@ pub fn color_matrix_white_balance(
     }
     let one_plus = (1.0 + target_slope * target_slope) as f32;
     let (keep_w, tilt_w) = ((1.0 - tilt) as f32, tilt32);
-    let mut dst = Vec::with_capacity(n);
-    for i in 0..n {
+    let dst: Vec<[f64; 3]> = crate::parx::collect_range(n, |i| {
         let (rb, gb) = (rb_m[i], gb_m[i]);
         let rb_t = (rb + slope32 * (gb - icpt32)) / one_plus;
         let gb_t = slope32 * rb_t + icpt32;
@@ -441,8 +441,8 @@ pub fn color_matrix_white_balance(
         let denom = 0.2126f32 * rb_target + 0.7152f32 * gb_target + 0.0722f32;
         let denom = if denom <= eps32 { eps32 } else { denom };
         let b_t = lum / f64::from(denom);
-        dst.push([f64::from(rb_target) * b_t, f64::from(gb_target) * b_t, b_t]);
-    }
+        [f64::from(rb_target) * b_t, f64::from(gb_target) * b_t, b_t]
+    });
     // The weighted neutral row: a mid grey must land on the locus neutral point.
     let neutral_weight = n as f64 * 2.0;
     // The augmented system: the stars, then the neutral row scaled by its weight. It is solved
@@ -501,7 +501,9 @@ pub fn color_matrix_white_balance(
         }
         o
     });
-    let max = out.iter().flat_map(|p| p.iter()).copied().filter(|v| !v.is_nan()).fold(f32::NEG_INFINITY, f32::max);
+    let max = crate::parx::blocks(&out[..], |_, part| part.as_flattened().iter().copied().fold(f32::NEG_INFINITY, f32::max))
+        .into_iter()
+        .fold(f32::NEG_INFINITY, f32::max);
     if f64::from(max) > 1.0 {
         let lum: Vec<f32> = crate::parx::map_collect(&out[..], |p| 0.2126f32 * p[0] + 0.7152f32 * p[1] + 0.0722f32 * p[2]);
         let pivot = median_f32(&lum);
@@ -755,23 +757,15 @@ pub const REC2020: [f32; 3] = [0.2627, 0.6780, 0.0593];
 
 /// `luminancerecombine._estimate_noise_sigma_per_channel`.
 pub fn estimate_noise_sigma(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
-    planes
-        .iter()
-        .map(|p| {
-            let mut sub = Vec::new();
-            for y in (0..h).step_by(4) {
-                for x in (0..w).step_by(4) {
-                    sub.push(p[y * w + x]);
-                }
-            }
-            let med = median_f32(&sub);
-            let dev: Vec<f32> = crate::parx::map_collect(&sub[..], |v| (v - med).abs());
-            let mad = median_f32(&dev);
-            // 1.4826 * mad: a Python float times a float32 array is a float32 product
-            let s = 1.4826f32 * mad;
-            if s <= 1e-12 { 1e-12 } else { s }
-        })
-        .collect()
+    crate::parx::tasks(planes, |p| {
+        let sub = crate::parx::gather_rows(h.div_ceil(4), w, |k, out| out.extend((0..w).step_by(4).map(|x| p[k * 4 * w + x])));
+        let med = median_f32(&sub);
+        let dev: Vec<f32> = crate::parx::map_collect(&sub[..], |v| (v - med).abs());
+        let mad = median_f32(&dev);
+        // 1.4826 * mad: a Python float times a float32 array is a float32 product
+        let s = 1.4826f32 * mad;
+        if s <= 1e-12 { 1e-12 } else { s }
+    })
 }
 
 /// `luminancerecombine.compute_luminance` on data clipped to [0, 1].
@@ -795,13 +789,20 @@ pub fn compute_luminance(planes: &[&[f32]], n: usize, method: &LumaMethod) -> Ve
             });
         }
         LumaMethod::Median => {
-            let mut t = vec![0.0f32; c];
-            for (i, o) in out.iter_mut().enumerate() {
-                for (k, tv) in t.iter_mut().enumerate() {
-                    *tv = at(k, i);
-                }
-                *o = median_f32(&t);
-            }
+            const PART: usize = 1 << 12;
+            crate::parx::chunks_mut_enum_init(
+                &mut out[..],
+                PART,
+                || vec![0.0f32; c],
+                |part, block, t| {
+                    for (i, o) in block.iter_mut().enumerate() {
+                        for (k, tv) in t.iter_mut().enumerate() {
+                            *tv = at(k, part * PART + i);
+                        }
+                        *o = median_f32(t);
+                    }
+                },
+            );
         }
         other => {
             let w: Vec<f32> = match other {
@@ -858,8 +859,8 @@ pub fn linear_fit_postprocess(planes: &mut [&mut [f32]], rescale: i32) {
             }
         }
         _ => {
-            let vals = planes.iter().flat_map(|p| p.iter()).copied().filter(|v| !v.is_nan());
-            let (mn, mx) = vals.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+            let ends = planes.iter().map(|p| crate::parx::extremes(p));
+            let (mn, mx) = ends.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), (lo, hi)| (a.min(lo), b.max(hi)));
             if mn >= 0.0 && mx <= 1.0 {
                 return;
             }
@@ -874,7 +875,7 @@ pub fn linear_fit_postprocess(planes: &mut [&mut [f32]], rescale: i32) {
 }
 
 fn nanmedian(v: &[f32]) -> f64 {
-    let f: Vec<f32> = v.iter().copied().filter(|x| !x.is_nan()).collect();
+    let f = crate::parx::gather(v, |_, x| (!x.is_nan()).then_some(*x));
     let m = median_f32(&f) as f64;
     if m.is_finite() { m } else { 0.0 }
 }
@@ -937,12 +938,12 @@ pub fn star_stretch(planes: &mut [&mut [f32]], amount: f64, sat: f64, scnr: bool
         let (rp, rest) = planes.split_at_mut(1);
         let (gp, bp) = rest.split_at_mut(1);
         let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-        for i in 0..rp.len() {
-            let mean = ((rp[i] + gp[i]) + bp[i]) / 3.0;
-            rp[i] = clip01(mean + (rp[i] - mean) * amt);
-            gp[i] = clip01(mean + (gp[i] - mean) * amt);
-            bp[i] = clip01(mean + (bp[i] - mean) * amt);
-        }
+        crate::parx::each_mut_enum3(rp, gp, bp, |_, r, g, b| {
+            let mean = ((*r + *g) + *b) / 3.0;
+            *r = clip01(mean + (*r - mean) * amt);
+            *g = clip01(mean + (*g - mean) * amt);
+            *b = clip01(mean + (*b - mean) * amt);
+        });
     }
     if scnr && planes.len() == 3 {
         let (rp, rest) = planes.split_at_mut(1);

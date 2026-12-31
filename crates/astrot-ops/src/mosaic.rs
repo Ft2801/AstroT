@@ -99,6 +99,17 @@ fn bilinear(plane: &[f32], w: usize, h: usize, fx: f64, fy: f64) -> f32 {
     (v00 * (1.0 - ax) + v10 * ax) * (1.0 - ay) + (v01 * (1.0 - ax) + v11 * ax) * ay
 }
 
+/// Runs `eval` on every row of the mosaic, on every core: its number, its weights and its samples in
+/// each plane of `data`.
+fn each_row(weight: &mut [f32], data: &mut [f32], w: usize, eval: impl Fn(usize, &mut [f32], &mut [&mut [f32]]) + Sync + Send) {
+    use rayon::prelude::*;
+    let mut rows: Vec<Vec<&mut [f32]>> = (0..weight.len() / w).map(|_| Vec::new()).collect();
+    for plane in data.chunks_exact_mut(weight.len()) {
+        rows.iter_mut().zip(plane.chunks_exact_mut(w)).for_each(|(row, part)| row.push(part));
+    }
+    weight.par_chunks_exact_mut(w).zip(&mut rows).enumerate().for_each(|(y, (weights, row))| eval(y, weights, row));
+}
+
 /// Build the mosaic. Each frame is resampled into the output grid through its WCS;
 /// the weight plane counts contributions so the normalised mosaic is the mean of the overlaps.
 pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
@@ -114,9 +125,10 @@ pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
             return Err(Error::param("mosaic", "an input frame has inconsistent dimensions"));
         }
     }
-    let mut bbox = frame_bbox(&inputs[0])?;
-    for input in inputs.iter().skip(1) {
-        let b = frame_bbox(input)?;
+    let mut boxes = crate::parx::tasks(inputs, frame_bbox).into_iter();
+    let mut bbox = boxes.next().ok_or_else(|| Error::param("mosaic", "no input frames were provided"))??;
+    for b in boxes {
+        let b = b?;
         bbox.ra_min = bbox.ra_min.min(b.ra_min);
         bbox.ra_max = bbox.ra_max.max(b.ra_max);
         bbox.dec_min = bbox.dec_min.min(b.dec_min);
@@ -168,34 +180,7 @@ pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
             }
         }
     };
-    if channels == 1 {
-        use rayon::prelude::*;
-        weight
-            .par_chunks_exact_mut(out_w)
-            .zip(data.par_chunks_exact_mut(out_w))
-            .enumerate()
-            .for_each(|(oy, (w_row, c0))| eval_row(oy, w_row, &mut [c0]));
-    } else if channels == 3 {
-        use rayon::prelude::*;
-        let (p0, rest) = data.split_at_mut(npix);
-        let (p1, p2) = rest.split_at_mut(npix);
-        weight
-            .par_chunks_exact_mut(out_w)
-            .zip(p0.par_chunks_exact_mut(out_w))
-            .zip(p1.par_chunks_exact_mut(out_w))
-            .zip(p2.par_chunks_exact_mut(out_w))
-            .enumerate()
-            .for_each(|(oy, (((w_row, c0), c1), c2))| eval_row(oy, w_row, &mut [c0, c1, c2]));
-    } else {
-        let mut planes: Vec<&mut [f32]> = data.chunks_exact_mut(npix).collect();
-        for oy in 0..out_h {
-            let mut row_slices: Vec<&mut [f32]> = Vec::with_capacity(channels);
-            for p in &mut planes {
-                row_slices.push(&mut p[oy * out_w..(oy + 1) * out_w]);
-            }
-            eval_row(oy, &mut weight[oy * out_w..(oy + 1) * out_w], &mut row_slices);
-        }
-    }
+    each_row(&mut weight, &mut data, out_w, eval_row);
     Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs: mosaic_wcs, weight })
 }
 
@@ -313,34 +298,7 @@ pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usi
             }
         }
     };
-    if channels == 1 {
-        use rayon::prelude::*;
-        weight
-            .par_chunks_exact_mut(out_w)
-            .zip(data.par_chunks_exact_mut(out_w))
-            .enumerate()
-            .for_each(|(y, (w_row, c0))| eval_row(y, w_row, &mut [c0]));
-    } else if channels == 3 {
-        use rayon::prelude::*;
-        let (p0, rest) = data.split_at_mut(npix);
-        let (p1, p2) = rest.split_at_mut(npix);
-        weight
-            .par_chunks_exact_mut(out_w)
-            .zip(p0.par_chunks_exact_mut(out_w))
-            .zip(p1.par_chunks_exact_mut(out_w))
-            .zip(p2.par_chunks_exact_mut(out_w))
-            .enumerate()
-            .for_each(|(y, (((w_row, c0), c1), c2))| eval_row(y, w_row, &mut [c0, c1, c2]));
-    } else {
-        let mut planes: Vec<&mut [f32]> = data.chunks_exact_mut(npix).collect();
-        for y in 0..out_h {
-            let mut row_slices: Vec<&mut [f32]> = Vec::with_capacity(channels);
-            for p in &mut planes {
-                row_slices.push(&mut p[y * out_w..(y + 1) * out_w]);
-            }
-            eval_row(y, &mut weight[y * out_w..(y + 1) * out_w], &mut row_slices);
-        }
-    }
+    each_row(&mut weight, &mut data, out_w, eval_row);
     Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs, weight })
 }
 

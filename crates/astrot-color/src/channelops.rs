@@ -95,29 +95,18 @@ fn nth(v: &mut [f32], k: usize) -> f32 {
 /// 4th row (every pixel below 10 px), floored at 1e-12.
 pub fn estimate_noise_sigma(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     let step = if w < 10 || h < 10 { 1 } else { 4 };
-    let mut out = Vec::with_capacity(planes.len());
-    for p in planes {
-        let mut sub = Vec::with_capacity((w / step + 1) * (h / step + 1));
-        for y in (0..h).step_by(step) {
-            for x in (0..w).step_by(step) {
-                sub.push(p[y * w + x]);
-            }
-        }
+    crate::parx::tasks(planes, |p| {
+        let mut sub = crate::parx::gather_rows(h.div_ceil(step), w, |k, out| out.extend((0..w).step_by(step).map(|x| p[k * step * w + x])));
         if sub.is_empty() {
-            out.push(1e-5);
-            continue;
+            return 1e-5;
         }
         let n = sub.len();
         let med = nth(&mut sub, n / 2);
         let mut dev: Vec<f32> = crate::parx::map_collect(&sub[..], |v| (v - med).abs());
         let mad = nth(&mut dev, n / 2);
-        let mut sigma = 1.4826f32 * mad;
-        if sigma < 1e-12 {
-            sigma = 1e-12;
-        }
-        out.push(sigma);
-    }
-    out
+        let sigma = 1.4826f32 * mad;
+        if sigma < 1e-12 { 1e-12 } else { sigma }
+    })
 }
 
 fn luma_weights(method: LumaMethod, custom: &[f32]) -> [f32; 3] {
@@ -231,12 +220,7 @@ pub fn recombine_luminance(planes: &mut [&mut [f32]], lum: &[f32], mode: ColorSp
     if planes.len() < 3 {
         return false;
     }
-    let mut lum_max = 0.0f32;
-    for &v in lum {
-        if v > lum_max {
-            lum_max = v;
-        }
-    }
+    let mut lum_max = crate::parx::extremes(lum).1.max(0.0);
     if lum_max < 1e-12 {
         lum_max = 1.0;
     }

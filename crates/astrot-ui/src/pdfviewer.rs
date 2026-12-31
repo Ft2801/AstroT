@@ -58,19 +58,18 @@ pub(crate) fn render_page(path: &str, page: usize, scale: f32) -> Result<Rendere
     let data = pixmap.data_as_u8_slice();
     // The rasteriser works in premultiplied RGBA; the page is drawn over white, so the alpha is
     // opaque and the components only need the division when it is not.
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    for px in data.as_chunks::<4>().0 {
+    let rgba = crate::parx::map_collect(data.as_chunks::<4>().0, |px| {
         let a = px[3];
         if a == 255 {
-            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            [px[0], px[1], px[2], 255]
         } else if a == 0 {
-            rgba.extend_from_slice(&[255, 255, 255, 255]);
+            [255, 255, 255, 255]
         } else {
             let un = |c: u8| ((u32::from(c) * 255) / u32::from(a)).min(255) as u8;
-            rgba.extend_from_slice(&[un(px[0]), un(px[1]), un(px[2]), 255]);
+            [un(px[0]), un(px[1]), un(px[2]), 255]
         }
-    }
-    Ok(RenderedPage { count, image: ColorImage::from_rgba_unmultiplied([w, h], &rgba) })
+    });
+    Ok(RenderedPage { count, image: ColorImage::from_rgba_unmultiplied([w, h], rgba.as_flattened()) })
 }
 
 impl AstroTApp {

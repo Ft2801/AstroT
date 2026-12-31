@@ -288,28 +288,34 @@ pub fn resize_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
     }
     let xtab = area_cells(sw, dw, scale_x);
     let ytab = area_cells(sh, dh, scale_y);
-    let mut buf = vec![0f32; dw];
-    let mut sum = vec![0f32; dw];
-    let mut prev_dy = ytab.first().map_or(0, |c| c.0);
-    for &(dy, sy, beta) in &ytab {
-        buf.fill(0.0);
-        let s = &src[sy * sw..(sy + 1) * sw];
-        for &(dxn, sx, alpha) in &xtab {
-            buf[dxn] += s[sx] * alpha;
-        }
-        if dy != prev_dy {
-            out[prev_dy * dw..(prev_dy + 1) * dw].copy_from_slice(&sum);
-            crate::parx::each_mut_zip(&mut (sum)[..], &(buf)[..], |d, b| {
-                *d = beta * *b;
-            });
-            prev_dy = dy;
-        } else {
-            crate::parx::each_mut_zip(&mut (sum)[..], &(buf)[..], |d, b| {
-                *d += beta * *b;
-            });
-        }
+    // the source rows of every output row, one after the other in the table
+    let mut of = vec![(0, 0); dh];
+    for (k, cell) in ytab.iter().enumerate() {
+        let (start, end): &mut (usize, usize) = &mut of[cell.0];
+        (*start, *end) = (if *start == *end { k } else { *start }, k + 1);
     }
-    out[prev_dy * dw..(prev_dy + 1) * dw].copy_from_slice(&sum);
+    let first = ytab.first().map_or(0, |c| c.0);
+    crate::parx::costly_rows_init(
+        &mut out,
+        dw.max(1),
+        sw * sh / dh.max(1),
+        || vec![0f32; dw],
+        |dy, sum, buf| {
+            for (k, &(_, sy, beta)) in ytab[of[dy].0..of[dy].1].iter().enumerate() {
+                buf.fill(0.0);
+                let s = &src[sy * sw..(sy + 1) * sw];
+                for &(dxn, sx, alpha) in &xtab {
+                    buf[dxn] += s[sx] * alpha;
+                }
+                // the first row of all is added to zeros, the first of the others is written
+                if k == 0 && dy != first {
+                    sum.iter_mut().zip(buf.iter()).for_each(|(d, b)| *d = beta * *b);
+                } else {
+                    sum.iter_mut().zip(buf.iter()).for_each(|(d, b)| *d += beta * *b);
+                }
+            }
+        },
+    );
     out
 }
 

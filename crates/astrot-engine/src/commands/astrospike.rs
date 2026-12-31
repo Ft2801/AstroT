@@ -156,10 +156,17 @@ pub fn spike_stars(img: &Image) -> Vec<SpikeStar> {
     });
     // A core and a fit are the same star when their centres (both on the core) nearly meet; the
     // cores no fit took are added, centred on their core like the fits.
+    let largest = stars.iter().map(|s| s.radius).fold(0.0f32, f32::max);
+    let mut places = astrot_core::near::Grid::new(24.0);
+    stars.iter().for_each(|s| places.push(s.x.into(), s.y.into()));
     let extra: Vec<SpikeStar> = cores
         .iter()
         .filter(|core| {
-            !stars.iter().any(|s| ((s.x - core.x).powi(2) + (s.y - core.y).powi(2)).sqrt() <= (0.15 * core.radius.max(s.radius)).max(3.0))
+            let reach = f64::from(0.15 * core.radius.max(largest)).max(3.0);
+            !places.any(core.x.into(), core.y.into(), reach, |i| {
+                let s = &stars[i];
+                ((s.x - core.x).powi(2) + (s.y - core.y).powi(2)).sqrt() <= (0.15 * core.radius.max(s.radius)).max(3.0)
+            })
         })
         .map(|core| {
             let (x, y) = core_centre(&lum, w, h, core.x, core.y, core.radius);

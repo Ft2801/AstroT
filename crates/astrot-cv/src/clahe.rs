@@ -102,12 +102,10 @@ pub fn clahe_8u(
     tiles_x: usize,
     tiles_y: usize,
 ) -> std::result::Result<(), &'static str> {
-    let src16: Vec<u16> = src.iter().map(|&v| u16::from(v)).collect();
+    let src16: Vec<u16> = crate::parx::map_collect(src, |&v| u16::from(v));
     let mut dst16 = vec![0u16; dst.len()];
     clahe_16u(&src16, &mut dst16, width, height, clip_limit, tiles_x, tiles_y, 256)?;
-    for (d, s) in dst.iter_mut().zip(dst16.iter()) {
-        *d = (*s).min(255) as u8;
-    }
+    crate::parx::each_mut_zip(dst, &dst16, |d, s| *d = (*s).min(255) as u8);
     Ok(())
 }
 

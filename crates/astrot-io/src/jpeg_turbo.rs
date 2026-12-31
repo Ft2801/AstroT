@@ -167,6 +167,9 @@ fn fdct_islow(d: &mut [i32; 64]) {
     }
 }
 
+/// Rows of coding units transformed together: their coefficients wait in memory for the coder.
+const ROWS: usize = 64;
+
 /// A plane of samples padded to whole blocks.
 struct Plane {
     w: usize,
@@ -177,12 +180,12 @@ impl Plane {
     /// The plane grown to `pw` x `ph` by repeating its last column and its last row.
     fn padded(data: &[u8], w: usize, h: usize, pw: usize, ph: usize) -> Self {
         let mut out = vec![0_u8; pw * ph];
-        for y in 0..ph {
-            let sy = y.min(h - 1);
-            for x in 0..pw {
-                out[y * pw + x] = data[sy * w + x.min(w - 1)];
+        crate::parx::chunks_exact_mut_enum(&mut out, pw, |y, row| {
+            let from = &data[y.min(h - 1) * w..][..w];
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = from[x.min(w - 1)];
             }
-        }
+        });
         Self { w: pw, data: out }
     }
 
@@ -337,18 +340,22 @@ pub fn encode(pixels: &[u8], width: usize, height: usize, channels: usize, quali
     let dcc = derive(&BITS_DC_CHROMINANCE, &VAL_DC_CHROMINANCE);
     let acc = derive(&BITS_AC_CHROMINANCE, &VAL_AC_CHROMINANCE);
     let mut bw = BitWriter { out: Vec::new(), acc: 0, n: 0 };
-    let mut coef = [0_i16; 64];
     if !color {
         let (bwid, bhei) = (width.div_ceil(8), height.div_ceil(8));
         let plane = Plane::padded(pixels, width, height, bwid * 8, bhei * 8);
         let mut last = 0;
-        for by in 0..bhei {
-            for bx in 0..bwid {
-                let mut b = plane.block(bx, by);
-                fdct_islow(&mut b);
-                quantize(&b, &divy, &mut coef);
-                encode_block(&mut bw, &coef, &mut last, &dcy, &acy);
-            }
+        // the blocks are transformed on every core, some rows of them at a time, and coded in order
+        for first in (0..bhei).step_by(ROWS) {
+            let blocks = crate::parx::gather_rows(ROWS.min(bhei - first), bwid * 64, |k, out| {
+                for bx in 0..bwid {
+                    let mut b = plane.block(bx, first + k);
+                    fdct_islow(&mut b);
+                    let mut coef = [0_i16; 64];
+                    quantize(&b, &divy, &mut coef);
+                    out.push(coef);
+                }
+            });
+            blocks.iter().for_each(|coef| encode_block(&mut bw, coef, &mut last, &dcy, &acy));
         }
     } else {
         // `rgb_ycc_convert`: the fixed-point tables of jccolor.c.
@@ -358,12 +365,12 @@ pub fn encode(pixels: &[u8], width: usize, height: usize, channels: usize, quali
         let (half, off) = (1_i64 << 15, 128_i64 << 16);
         let n = width * height;
         let (mut yp, mut cbp, mut crp) = (vec![0_u8; n], vec![0_u8; n], vec![0_u8; n]);
-        for i in 0..n {
+        crate::parx::each_mut_enum3(&mut yp, &mut cbp, &mut crp, |i, y, cb, cr| {
             let (r, g, b) = (i64::from(pixels[i * 3]), i64::from(pixels[i * 3 + 1]), i64::from(pixels[i * 3 + 2]));
-            yp[i] = ((fy[0] * r + fy[1] * g + fy[2] * b + half) >> 16) as u8;
-            cbp[i] = ((fcb[0] * r + fcb[1] * g + fcb[2] * b + off + half - 1) >> 16) as u8;
-            crp[i] = ((fcr[0] * r + fcr[1] * g + fcr[2] * b + off + half - 1) >> 16) as u8;
-        }
+            *y = ((fy[0] * r + fy[1] * g + fy[2] * b + half) >> 16) as u8;
+            *cb = ((fcb[0] * r + fcb[1] * g + fcb[2] * b + off + half - 1) >> 16) as u8;
+            *cr = ((fcr[0] * r + fcr[1] * g + fcr[2] * b + off + half - 1) >> 16) as u8;
+        });
         // Luma at full size, its last column and row repeated over the blocks; chroma from the
         // rows paired (the last one repeated) and the columns repeated up to twice the chroma
         // blocks, then `h2v2_downsample`, its last row repeated down to the block.
@@ -373,45 +380,52 @@ pub fn encode(pixels: &[u8], width: usize, height: usize, channels: usize, quali
         let down = |src: &[u8]| -> Plane {
             let (ow, oh) = (mcux * 8, height.div_ceil(2));
             let mut d = vec![0_u8; ow * oh];
-            for oy in 0..oh {
+            crate::parx::chunks_exact_mut_enum(&mut d, ow, |oy, row| {
                 let (r0, r1) = ((oy * 2).min(height - 1), (oy * 2 + 1).min(height - 1));
                 let mut bias = 1_u32;
-                for ox in 0..ow {
+                for (ox, v) in row.iter_mut().enumerate() {
                     let (x0, x1) = ((ox * 2).min(width - 1), (ox * 2 + 1).min(width - 1));
                     let s = u32::from(src[r0 * width + x0])
                         + u32::from(src[r0 * width + x1])
                         + u32::from(src[r1 * width + x0])
                         + u32::from(src[r1 * width + x1]);
-                    d[oy * ow + ox] = ((s + bias) >> 2) as u8;
+                    *v = ((s + bias) >> 2) as u8;
                     bias ^= 3;
                 }
-            }
+            });
             Plane::padded(&d, ow, oh, ow, mcuy * 8)
         };
         let (cb, cr) = (down(&cbp), down(&crp));
         let (mut ly, mut lcb, mut lcr) = (0, 0, 0);
-        for my in 0..mcuy {
-            for mx in 0..mcux {
-                for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                    let (bx, by) = (mx * 2 + dx, my * 2 + dy);
-                    if bx < ybw && by < ybh {
-                        let mut b = luma.block(bx, by);
-                        fdct_islow(&mut b);
-                        quantize(&b, &divy, &mut coef);
-                    } else {
-                        // `compress_data`: a dummy block keeps the DC of the block before it.
-                        let dc = coef[0];
-                        coef = [0; 64];
-                        coef[0] = dc;
-                    }
-                    encode_block(&mut bw, &coef, &mut ly, &dcy, &acy);
-                }
-                for (plane, last) in [(&cb, &mut lcb), (&cr, &mut lcr)] {
-                    let mut b = plane.block(mx, my);
+        // The four blocks of luma and the two of chroma of a unit. The first of luma always lies in
+        // the image.
+        let unit = |mx: usize, my: usize| -> [[i16; 64]; 6] {
+            let mut blocks = [[0_i16; 64]; 6];
+            for (k, (dy, dx)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+                let (bx, by) = (mx * 2 + dx, my * 2 + dy);
+                if bx < ybw && by < ybh {
+                    let mut b = luma.block(bx, by);
                     fdct_islow(&mut b);
-                    quantize(&b, &divc, &mut coef);
-                    encode_block(&mut bw, &coef, last, &dcc, &acc);
+                    quantize(&b, &divy, &mut blocks[k]);
+                } else {
+                    // `compress_data`: a dummy block keeps the DC of the block before it.
+                    blocks[k][0] = blocks[k - 1][0];
                 }
+            }
+            for (plane, out) in [&cb, &cr].into_iter().zip(&mut blocks[4..]) {
+                let mut b = plane.block(mx, my);
+                fdct_islow(&mut b);
+                quantize(&b, &divc, out);
+            }
+            blocks
+        };
+        for first in (0..mcuy).step_by(ROWS) {
+            let units =
+                crate::parx::gather_rows(ROWS.min(mcuy - first), mcux * 384, |k, out| out.extend((0..mcux).map(|mx| unit(mx, first + k))));
+            for blocks in &units {
+                blocks[..4].iter().for_each(|coef| encode_block(&mut bw, coef, &mut ly, &dcy, &acy));
+                encode_block(&mut bw, &blocks[4], &mut lcb, &dcc, &acc);
+                encode_block(&mut bw, &blocks[5], &mut lcr, &dcc, &acc);
             }
         }
     }

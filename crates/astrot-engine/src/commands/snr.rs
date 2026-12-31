@@ -76,21 +76,18 @@ fn median_std(v: &[f32]) -> (f64, f64) {
     let (lo, hi) = crate::parx::mid_pair_total(&mut s[..]).unwrap_or((f32::NAN, f32::NAN));
     let median = if n % 2 == 1 { hi } else { (lo + hi) / 2.0 };
     let mean = astrot_cv::fops::pairwise_sum(v) / n as f32;
-    let d: Vec<f32> = v.iter().map(|x| (x - mean) * (x - mean)).collect();
+    let d: Vec<f32> = crate::parx::map_collect(v, |x| (x - mean) * (x - mean));
     let var = astrot_cv::fops::pairwise_sum(&d) / (n as f32 - 1.0);
     (f64::from(median), f64::from(var.sqrt()))
 }
 
 /// `np.histogram(v, BINS, (lo, hi), density=True)`.
 fn density(v: &[f32], lo: f64, hi: f64) -> Vec<f64> {
-    let mut counts = vec![0u64; BINS];
     let norm = BINS as f64 / (hi - lo);
-    for &x in v {
-        let x = f64::from(x);
-        if x >= lo && x <= hi {
-            counts[(((x - lo) * norm) as usize).min(BINS - 1)] += 1;
-        }
-    }
+    let counts = crate::parx::histogram(v, BINS, |x| {
+        let x = f64::from(*x);
+        (x >= lo && x <= hi).then(|| (((x - lo) * norm) as usize).min(BINS - 1))
+    });
     let total: u64 = counts.iter().sum();
     let width = (hi - lo) / BINS as f64;
     counts.iter().map(|c| if total > 0 { *c as f64 / total as f64 / width } else { 0.0 }).collect()
@@ -141,20 +138,18 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages: Vec<String> = vec!["Calculating Improved SNR".to_string()];
     let mut channels = Vec::new();
     let (mut ratios, mut decibels) = (Vec::new(), Vec::new());
-    for (plane, name) in planes.iter().zip(names) {
-        let pick = |idx: &[usize]| -> Vec<f32> { idx.iter().map(|&i| plane[i]).collect() };
+    let measured = crate::parx::task_range(planes.len().min(names.len()), |c| {
+        let (plane, name) = (&planes[c], names[c]);
+        let pick = |idx: &[usize]| -> Vec<f32> { crate::parx::map_collect(idx, |&i| plane[i]) };
         let (obj, sky) = (pick(&roi), pick(&bg));
         let (stotal, _) = median_std(&obj);
         let (bmed, bstd) = median_std(&sky);
         let so = (stotal - bmed).max(0.0);
         let snr = so / bstd.max(EPS);
         let db = 10.0 * snr.max(EPS).log10();
-        ratios.push(snr);
-        decibels.push(db);
         // more digits than the window shows, so that they can be compared
-        messages.push(format!(
-            "{name}: Stotal(med)={stotal:.6}  B(med)={bmed:.6}  noise(std)={bstd:.6}  So={so:.6}  SNR={snr:.6e}  {db:.4} dB"
-        ));
+        let message =
+            format!("{name}: Stotal(med)={stotal:.6}  B(med)={bmed:.6}  noise(std)={bstd:.6}  So={so:.6}  SNR={snr:.6e}  {db:.4} dB");
         // the distributions of the two regions
         let mut all: Vec<f32> = obj.iter().chain(&sky).copied().collect();
         let lo = f64::from(astrot_ops::focal_plane::percentile_f32(&mut all, 0.5));
@@ -162,10 +157,17 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if hi <= lo {
             hi = lo + 1e-6;
         }
-        channels.push(json!({
+        let values = json!({
             "name": name, "signal": stotal, "background": bmed, "noise": bstd, "so": so, "snr": snr, "db": db,
             "lo": lo, "hi": hi, "object_density": density(&obj, lo, hi), "background_density": density(&sky, lo, hi),
-        }));
+        });
+        (snr, db, message, values)
+    });
+    for (snr, db, message, values) in measured {
+        ratios.push(snr);
+        decibels.push(db);
+        messages.push(message);
+        channels.push(values);
     }
     messages.push("Done.".to_string());
     Ok(Outcome {

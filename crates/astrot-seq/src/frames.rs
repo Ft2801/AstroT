@@ -234,7 +234,7 @@ impl Frame {
                     return Ok(words);
                 }
                 let v = r.read_rows(channel, y0, h)?;
-                v.into_iter().map(|x| x.clamp(0.0, 65535.0) as u16).collect()
+                crate::parx::map_collect(&v[..], |x| x.clamp(0.0, 65535.0) as u16)
             }
             FrameSource::Ser { reader, index } => reader.read_rows_u16(*index, channel, y0, h)?,
         };
@@ -264,11 +264,11 @@ impl Frame {
             FrameSource::Ser { reader, index } => return reader.read_rows_f32(*index, channel, y0, h),
         };
         match self.format {
-            SampleFormat::U8 => v.iter_mut().for_each(|x| *x *= plan_inv_uchar()),
-            SampleFormat::U16 | SampleFormat::I16 => v.iter_mut().for_each(|x| *x *= INV_USHRT_MAX_SINGLE),
+            SampleFormat::U8 => crate::parx::each_mut(&mut v[..], |x| *x *= plan_inv_uchar()),
+            SampleFormat::U16 | SampleFormat::I16 => crate::parx::each_mut(&mut v[..], |x| *x *= INV_USHRT_MAX_SINGLE),
             _ => {
                 if self.float_rescale {
-                    v.iter_mut().for_each(|x| *x *= INV_USHRT_MAX_SINGLE);
+                    crate::parx::each_mut(&mut v[..], |x| *x *= INV_USHRT_MAX_SINGLE);
                 }
             }
         }

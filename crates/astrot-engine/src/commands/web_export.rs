@@ -153,21 +153,19 @@ fn signed(img: Image, o: &WebOptions, path: &Path) -> Result<Image> {
 fn reduce_rgba(src: &[f32], w: usize, h: usize, nw: usize, nh: usize) -> Result<Vec<f32>> {
     let (px, n, m) = (src.as_chunks::<4>().0, w * h, nw * nh);
     let mut planes = vec![0.0f32; n * 4];
-    for (i, p) in px.iter().take(n).enumerate() {
-        for c in 0..3 {
-            planes[c * n + i] = p[c] * p[3];
-        }
-        planes[3 * n + i] = p[3];
-    }
+    crate::parx::each_mut_enum(&mut planes, |k, v| {
+        let (c, p) = (k / n, px[k % n]);
+        *v = if c < 3 { p[c] * p[3] } else { p[3] };
+    });
     let small = resample(&Image::from_planar(w, h, 4, planes)?, nw, nh, Interpolation::Area, false)?;
     let d = small.data();
-    Ok((0..m)
-        .flat_map(|i| {
-            let a = d[3 * m + i];
-            let c = |k: usize| if a > 0.0 { (d[k * m + i] / a).clamp(0.0, 1.0) } else { 0.0 };
-            [c(0), c(1), c(2), a]
-        })
-        .collect())
+    let mut out = vec![0.0f32; m * 4];
+    crate::parx::chunks_exact_mut_enum(&mut out, 4, |i, to| {
+        let a = d[3 * m + i];
+        let c = |k: usize| if a > 0.0 { (d[k * m + i] / a).clamp(0.0, 1.0) } else { 0.0 };
+        to.copy_from_slice(&[c(0), c(1), c(2), a]);
+    });
+    Ok(out)
 }
 
 /// How much of the gain of the HDR picture each pixel takes, from 0 at the level `from` to 1 at

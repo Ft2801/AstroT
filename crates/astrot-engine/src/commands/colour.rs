@@ -144,8 +144,7 @@ fn exec_scnr(e: &mut Engine, v: &Value) -> Result<Outcome> {
 /// last plane exchanged. Anything that is not a three-channel image is refused, and the message
 /// is the one of the original.
 fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    let name =
-        e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".to_string());
+    let name = e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "image".to_string());
     let img = e.image_mut()?;
     if img.channels() != 3 {
         // NumPy prints a mono image with two dimensions.
@@ -166,8 +165,7 @@ fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
 /// image repeated in the three channels. An image that is already RGB, or that has more than
 /// one channel, is refused, and the message is the one of the original.
 fn exec_mono_to_rgb(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    let name =
-        e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".to_string());
+    let name = e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "image".to_string());
     let img = e.image_mut()?;
     let shape = format!("({}, {}, {})", img.height(), img.width(), img.channels());
     if img.channels() == 3 {
@@ -421,9 +419,9 @@ fn colour_space(img: &astrot_core::Image, space: &str) -> Result<astrot_core::Im
     if space == "lab" {
         let fail = |err: String| Error::param("split", err);
         if words16 {
-            let mut words: Vec<u16> = img.data().iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            let mut words: Vec<u16> = crate::parx::map_collect(img.data(), |&v| astrot_stats::robust::word_of(v));
             astrot_color::icc::srgb_to_lab_words(&mut words).map_err(fail)?;
-            return img.with_data(w, h, 3, words.iter().map(|v| f32::from(*v) / 65535.0).collect());
+            return img.with_data(w, h, 3, crate::parx::map_collect(&words, |v| f32::from(*v) / 65535.0));
         }
         let mut data = img.data().to_vec();
         astrot_color::icc::srgb_to_lab(&mut data).map_err(fail)?;
@@ -643,11 +641,9 @@ pub fn compose_lrgb(lum: &Image, colours: &[Image], space: &str, sum: bool) -> R
         [r as f32, g as f32, b as f32]
     });
     let mut out = vec![0.0f32; 3 * n];
-    for (i, c) in px.iter().enumerate() {
-        out[i] = c[0];
-        out[n + i] = c[1];
-        out[2 * n + i] = c[2];
-    }
+    let (red, rest) = out.split_at_mut(n);
+    let (green, blue) = rest.split_at_mut(n);
+    crate::parx::each_mut_enum3(red, green, blue, |i, r, g, b| [*r, *g, *b] = px[i]);
     let mut img = Image::from_planar(w, h, 3, out)?;
     img.meta = lum.meta.clone();
     let frames: Vec<&Image> = std::iter::once(lum).chain(colours).collect();
@@ -663,8 +659,8 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let first = load_frame(e, names.first().copied().unwrap_or_default())?;
     let mut colours = vec![first];
     if colours[0].channels() != 3 {
-        for name in names.iter().skip(1).take(2) {
-            colours.push(load_frame(e, name)?);
+        for frame in crate::parx::tasks(&names[1..names.len().min(3)], |name| load_frame(e, name)) {
+            colours.push(frame?);
         }
     }
     let space = p.get("space").and_then(Value::as_str).unwrap_or("hsl");
@@ -693,7 +689,7 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
         None => Vec::new(),
     };
     if !layers.is_empty() {
-        let imgs = layers.iter().map(|l| load_frame(e, &l.file)).collect::<Result<Vec<_>>>()?;
+        let imgs = crate::parx::tasks(&layers, |l| load_frame(e, &l.file)).into_iter().collect::<Result<Vec<_>>>()?;
         let composed = compose_rgb_layers(&layers, &imgs)?;
         let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
         let path = if std::path::Path::new(out_name).extension().is_some() {
@@ -731,7 +727,7 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if files.len() != 3 {
         return Err(Error::param("rgbcomp", "the composition needs three mono frames: red, green and blue"));
     }
-    let imgs = files.iter().map(|f| load_frame(e, f)).collect::<Result<Vec<_>>>()?;
+    let imgs = crate::parx::tasks(&files, |f| load_frame(e, f)).into_iter().collect::<Result<Vec<_>>>()?;
     let refs: Vec<&Image> = imgs.iter().collect();
     let mut merged = astrot_ops::merge_channels(&refs)?;
     super::pixelmath::merge_headers(&mut merged, &refs, p.get("sum").and_then(Value::as_bool).unwrap_or(true));

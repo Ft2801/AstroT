@@ -249,14 +249,12 @@ impl Headless {
             }
             Some([x0, y0]) => {
                 if let Some(t) = self.textures.get_mut(&id) {
-                    for y in 0..h {
-                        for x in 0..w {
-                            let (dx, dy) = (x0 + x, y0 + y);
-                            if dx < t.w && dy < t.h {
-                                t.px[dy * t.w + dx] = px[y * w + x];
-                            }
+                    let wide = w.min(t.w.saturating_sub(x0));
+                    crate::parx::chunks_mut_enum(&mut t.px[..], t.w.max(1), |dy, row| {
+                        if dy >= y0 && dy < y0 + h && wide > 0 {
+                            row[x0..x0 + wide].copy_from_slice(&px[(dy - y0) * w..(dy - y0) * w + wide]);
                         }
-                    }
+                    });
                 }
             }
         }

@@ -197,7 +197,8 @@ pub(crate) fn luminance(r: &[f32], g: &[f32], b: &[f32], w: [f64; 3]) -> Vec<f32
 pub fn calculate_anchor(planes: &[&[f32]], size: usize) -> f32 {
     if planes.len() == 3 {
         let stride = (size / 500_000).max(1);
-        let floor = planes.iter().map(|p| np::percentile32(&np::strided(p, stride), 0.5)).fold(f32::INFINITY, f32::min);
+        let floor =
+            crate::parx::tasks(planes, |p| np::percentile32(&np::strided(p, stride), 0.5)).into_iter().fold(f32::INFINITY, f32::min);
         (floor - 0.00025f32).max(0.0)
     } else {
         let stride = (size / 200_000).max(1);
@@ -218,13 +219,7 @@ pub fn calculate_anchor_adaptive(planes: &[&[f32]], weights: [f64; 3]) -> f32 {
     let stride = (base.len() / 2_000_000).max(1);
     let sample = np::strided(base, stride);
     const BINS: usize = 65536;
-    let mut hist = vec![0u64; BINS];
-    for &v in &sample {
-        if (0.0..=1.0).contains(&v) {
-            let i = ((v * BINS as f32) as usize).min(BINS - 1);
-            hist[i] += 1;
-        }
-    }
+    let hist = crate::parx::histogram(&sample, BINS, |v| (0.0..=1.0).contains(v).then(|| ((v * BINS as f32) as usize).min(BINS - 1)));
     // np.convolve(hist, np.ones(50) / 50, mode='same'): out[i] = sum of hist[i-25 ..= i+24].
     let smooth: Vec<f64> = (0..BINS)
         .map(|i| {
@@ -288,7 +283,9 @@ fn linear_expansion(data: &mut [f64], w: usize, h: usize, factor: f64) {
         return;
     }
     let factor = factor.clamp(0.0, 1.0);
-    let abs_max = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let abs_max = crate::parx::blocks(data, |_, part| part.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max);
     let mut use_abs = false;
     if abs_max > 0.001 {
         let (y, x) = np::argmax2(data, w);
@@ -393,7 +390,7 @@ fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights:
     }
     let mut soft_ceil = if rgb {
         let stride = (planes[0].len() / 500_000).max(1);
-        let c: Vec<f32> = planes.iter().map(|p| np::percentile32(&np::strided(p, stride), 99.0)).collect();
+        let c: Vec<f32> = crate::parx::tasks(planes, |p| np::percentile32(&np::strided(p, stride), 99.0));
         let mut best = c[0];
         for v in &c[1..] {
             if *v > best {
@@ -457,9 +454,7 @@ fn soft_clip(planes: &mut [Vec<f32>]) {
 pub fn process(planes: &mut Vec<Vec<f32>>, w: usize, h: usize, p: &HmsParams, log_d: f64) {
     let weights = profile_weights(&p.working_space);
     let (color_grip, shadow_convergence, expansion) = p.effective();
-    for plane in planes.iter_mut() {
-        np::normalize_input(plane);
-    }
+    crate::parx::each_task(planes, |plane| np::normalize_input(plane));
     let rgb = planes.len() == 3;
     let n = w * h;
     let refs: Vec<&[f32]> = planes.iter().map(|v| v.as_slice()).collect();
@@ -554,9 +549,7 @@ fn star_pressure(l: &[f32]) -> f64 {
 pub fn auto_log_d(planes: &[Vec<f32>], w: usize, h: usize, p: &HmsParams) -> f64 {
     let weights = profile_weights(&p.working_space);
     let mut norm: Vec<Vec<f32>> = planes.to_vec();
-    for plane in norm.iter_mut() {
-        np::normalize_input(plane);
-    }
+    crate::parx::each_task(&mut norm, |plane| np::normalize_input(plane));
     let step = ((w * h) / 100_000).max(1);
     let sub: Vec<Vec<f32>> = norm.iter().map(|c| np::strided(c, step)).collect();
     let refs: Vec<&[f32]> = sub.iter().map(|v| v.as_slice()).collect();
@@ -601,7 +594,7 @@ pub fn auto_log_d(planes: &[Vec<f32>], w: usize, h: usize, p: &HmsParams) -> f64
 pub(crate) fn planes_of(img: &Image) -> Vec<Vec<f32>> {
     let n = img.width() * img.height();
     let used = if img.channels() >= 3 { 3 } else { 1 };
-    (0..used).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect()
+    crate::parx::task_range(used, |k| img.data()[k * n..(k + 1) * n].to_vec())
 }
 
 /// Write `planes` back into `img`.
@@ -609,7 +602,7 @@ pub(crate) fn store_planes(img: &mut Image, planes: &[Vec<f32>]) {
     let n = img.width() * img.height();
     let data = img.data_mut();
     for (k, plane) in planes.iter().enumerate() {
-        data[k * n..(k + 1) * n].copy_from_slice(plane);
+        crate::parx::each_mut_zip(&mut data[k * n..(k + 1) * n], plane, |to, v| *to = *v);
     }
 }
 

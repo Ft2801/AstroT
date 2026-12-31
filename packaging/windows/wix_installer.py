@@ -257,6 +257,10 @@ def stage(version: str, triple: str) -> Path:
     if (fftw / "licenses").is_dir():
         shutil.copytree(fftw / "licenses", STAGE / "docs/licenses", dirs_exist_ok=True)
 
+    target = "aarch64-pc-windows-msvc" if arm64 else "x86_64-pc-windows-msvc"
+    licences = STAGE / "docs/licenses/RUST-CRATES.txt"
+    subprocess.run([sys.executable, "packaging/scripts/crate_licenses.py", str(licences), target], cwd=ROOT, check=True)
+
     # The documents the user opens from the Start menu (docs) and the ones of the repository root.
     for name in DOCUMENTS:
         if (ROOT / name).is_file():

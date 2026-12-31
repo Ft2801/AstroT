@@ -22,7 +22,7 @@
 // in 2026.
 //
 // The algorithm is DA3D by Nicola Pierazzo and Joan Bruna (CMLA, ENS Cachan),
-// distributed inside Pipeline under `src/filters/da3d` (LICENSE: GPL-3.0).
+// distributed inside Siril under `src/filters/da3d` (LICENSE: GPL-3.0).
 // Original copyright (C) 2015 Nicola Pierazzo, Joan Bruna.
 // -----------------------------------------------------------------------------
 

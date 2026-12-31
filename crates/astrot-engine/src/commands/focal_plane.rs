@@ -336,7 +336,7 @@ fn exec_focal_plane(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let planes: Vec<&[f32]> = img.planes().collect();
             let n = planes.len() as f32;
             let gray: Vec<f32> = crate::parx::collect_range(w * h, |i| planes.iter().map(|p| p[i]).sum::<f32>() / n);
-            let mut sample: Vec<f32> = gray.iter().copied().filter(|v| v.is_finite()).collect();
+            let mut sample: Vec<f32> = crate::parx::gather(&gray, |_, v| v.is_finite().then_some(*v));
             let lo = fp::percentile_f32(&mut sample, 20.0);
             let hi = fp::percentile_f32(&mut sample, 99.3);
             let span = (hi - lo).max(1e-9);

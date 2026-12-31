@@ -135,15 +135,15 @@ fn script(text: &str, home: &Path, sample: u64) -> Option<Need> {
         .unwrap_or(sample);
     let mut bytes = 0;
     for name in crate::scriptrunner::frame_folders(text) {
-        let dir = home.join(name);
+        let dir = home.join(&name);
         let images = astrot_seq::convert::folder_images(&dir).1;
         let Some(first) = images.first().map(|n| dir.join(n)) else { continue };
         let (count, frame) = (images.len() as u64, Frame::of(&first)?);
         bytes += imported(&first, frame, count);
-        if name == "flats" {
+        if name.starts_with("flats") {
             bytes += frame.with(frame.channels, sample).bytes() * count;
         }
-        if name == "lights" {
+        if name.starts_with("lights") {
             let colour = lines.iter().any(|l| l.starts_with("calibrate ") && l.contains("-debayer"));
             let light = frame.with(if colour { 3 } else { frame.channels }, sample).bytes() * count;
             // every step that writes the frames again

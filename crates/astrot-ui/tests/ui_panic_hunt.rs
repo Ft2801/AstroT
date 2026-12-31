@@ -185,7 +185,7 @@ fn tour_applies_tstar_tools_through_menus() {
         ("Process/Stretch Tools/Histogram Transformation", "midtones", json!(0.3)),
         ("Process/Color Management/SCNR (Remove Green)", "amount", json!(0.8)),
         ("Process/Stretch Tools/GHS (Generalized Hyperbolic)", "d", json!(2.0)),
-        ("Process/Stretch Tools/Auto Stretch", "target_median", json!(0.2)),
+        ("Process/Stretch Tools/Auto Stretch", "median", json!(0.25)),
     ] {
         app.control("ui.menu.invoke", &json!({ "path": menu })).unwrap();
         let win = app.state.active.unwrap();
@@ -197,7 +197,7 @@ fn tour_applies_tstar_tools_through_menus() {
     }
     let d = app.session.doc(doc).unwrap();
     assert_eq!(d.history.len(), 5, "{:?}", d.history);
-    assert!(d.history[0].starts_with("asinh") && d.history[2].starts_with("scnr") && d.history[4].starts_with("stat_stretch"));
+    assert!(d.history[0].starts_with("asinh") && d.history[2].starts_with("scnr") && d.history[4].starts_with("astro_stretch"));
     // undo everything back to the original through the toolbar action
     for _ in 0..5 {
         app.control("ui.action", &json!({"name": "Undo"})).unwrap();

@@ -203,7 +203,7 @@ fn atrous_image(img: &mut Image, layers: usize, kind: i32, p: &AtrousParams) -> 
     let coef: Vec<f32> = crate::parx::map_collect(&p.coef[..], |&c| c as f32);
     for c in 0..img.channels().min(3) {
         let (mut data, ushort) = match cfa::plan_plane(img, c) {
-            Samples::Words(v) => (v.into_iter().map(f32::from).collect::<Vec<f32>>(), true),
+            Samples::Words(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x)), true),
             Samples::Floats(v) => (v, false),
         };
         if p.anscombe {

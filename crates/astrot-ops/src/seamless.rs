@@ -320,15 +320,14 @@ pub fn seamless_clone_normal(
         });
     }
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    for y in 0..src_h {
-        for x in 0..src_w {
-            if m[y * src_w + x] != 0 {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-        }
+    let ends = crate::parx::blocks(&m[..src_w * src_h], |first, part| {
+        part.iter().enumerate().filter(|(_, v)| **v != 0).fold((usize::MAX, usize::MAX, 0, 0), |b, (i, _)| {
+            let (x, y) = ((first + i) % src_w, (first + i) / src_w);
+            (x.min(b.0), y.min(b.1), x.max(b.2), y.max(b.3))
+        })
+    });
+    for b in ends {
+        (x0, y0, x1, y1) = (x0.min(b.0), y0.min(b.1), x1.max(b.2), y1.max(b.3));
     }
     if x0 == usize::MAX {
         return blend;
@@ -355,17 +354,13 @@ pub fn seamless_clone_normal(
     });
     let mut patch = vec![0.0f32; rw * rh * 3];
     let mut mroi = vec![0u8; rw * rh];
-    for y in 0..rh {
-        for x in 0..rw {
-            let sm = m[(y0 + y) * src_w + x0 + x];
-            mroi[y * rw + x] = sm;
-            if sm != 0 {
-                for c in 0..3 {
-                    patch[(y * rw + x) * 3 + c] = f32::from(src[((y0 + y) * src_w + x0 + x) * 3 + c]);
-                }
-            }
+    crate::parx::chunks_exact_mut_enum(&mut mroi, rw, |y, row| row.copy_from_slice(&m[(y0 + y) * src_w + x0..][..rw]));
+    crate::parx::chunks_exact_mut_enum(&mut patch, 3, |i, px| {
+        if mroi[i] != 0 {
+            let from = ((y0 + i / rw) * src_w + x0 + i % rw) * 3;
+            px.iter_mut().zip(&src[from..from + 3]).for_each(|(v, s)| *v = f32::from(*s));
         }
-    }
+    });
     if rw < 3 || rh < 3 {
         return blend;
     }
@@ -400,17 +395,11 @@ pub fn seamless_clone_normal(
         let lap_y = backward_y(&dgy, rw, rh);
         let img: Vec<u8> = crate::parx::map_collect(&plane_d[..], |v| *v as u8);
         let solved = poisson_channel(&img, &lap_x, &lap_y, rw, rh, &filter_x, &filter_y);
-        for i in 0..rw * rh {
-            out[i * 3 + c] = solved[i];
-        }
+        crate::parx::chunks_exact_mut_enum(&mut out, 3, |i, px| px[c] = solved[i]);
     }
-    for y in 0..rh {
-        for x in 0..rw {
-            for c in 0..3 {
-                blend[((t + y) * dst_w + l + x) * 3 + c] = out[(y * rw + x) * 3 + c];
-            }
-        }
-    }
+    crate::parx::chunks_exact_mut_enum(&mut blend[t * dst_w * 3..(t + rh) * dst_w * 3], dst_w * 3, |y, row| {
+        row[l * 3..(l + rw) * 3].copy_from_slice(&out[y * rw * 3..(y + 1) * rw * 3]);
+    });
     blend
 }
 

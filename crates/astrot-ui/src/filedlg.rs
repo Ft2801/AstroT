@@ -44,11 +44,7 @@ fn panel_hook(open: bool) {
     }
 }
 
-/// The RAW containers the reference lists in the Open dialog when it is built with LibRaw.
-const RAW_EXT: &[&str] = &[
-    "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "raf", "pef", "ptx", "raw", "rwl", "mrw", "srw", "erf", "mef",
-    "mos", "x3f", "3fr", "fff", "gpr", "kdc", "k25", "mdc", "ari", "obm", "r3d", "bay", "cap", "iiq", "eip", "srw2",
-];
+use astrot_io::raw::RAW_EXTENSIONS as RAW_EXT;
 
 /// The image formats of the "All Supported" filter of `MainWindow::openFile`.
 const IMAGE_EXT: &[&str] =
@@ -221,16 +217,22 @@ impl Waiting {
     }
 }
 
-/// The file name proposed for an image: its title in the application without the extension it was
-/// opened with, which the format chosen in the dialog replaces, and without what no file name holds.
-pub(crate) fn name_for(title: &str) -> String {
+/// The title of an image without its modified marker and the extension of the file it comes from;
+/// a dot of the name itself (`M42 1.5h`) stays.
+pub(crate) fn without_extension(title: &str) -> &str {
     let title = title.trim_end_matches('*').trim();
     // `M42.fit.fz` (a compressed FITS) has two
     let title = title.strip_suffix(".fz").unwrap_or(title);
-    let stem = match title.rsplit_once('.') {
-        Some((stem, ext)) if IMAGE_EXT.iter().chain(RAW_EXT).any(|e| ext.eq_ignore_ascii_case(e)) => stem,
+    match title.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && IMAGE_EXT.iter().chain(RAW_EXT).any(|e| ext.eq_ignore_ascii_case(e)) => stem.trim(),
         _ => title,
-    };
+    }
+}
+
+/// The file name proposed for an image: its title in the application without the extension it was
+/// opened with, which the format chosen in the dialog replaces, and without what no file name holds.
+pub(crate) fn name_for(title: &str) -> String {
+    let stem = without_extension(title);
     let clean: String = stem.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     clean.trim_matches([' ', '.']).to_string()
 }
@@ -335,6 +337,17 @@ mod tests {
         ] {
             assert_eq!(name_for(title), name);
         }
+        for (title, made) in [
+            ("Orion.xisf", "Orion_recomposed"),
+            ("Orion.FITS*", "Orion_recomposed"),
+            ("Orion.fit.fz", "Orion_recomposed"),
+            ("Orion.nef", "Orion_recomposed"),
+            ("Orion 1.5h", "Orion 1.5h_recomposed"),
+        ] {
+            assert_eq!(crate::mdi::child_title(title, "_recomposed"), made);
+        }
+        assert_eq!(crate::mdi::unique_title("Orion.xisf"), "Orion (2)");
+        assert_eq!(crate::mdi::unique_title("Orion (2)*"), "Orion (3)");
     }
 
     #[test]

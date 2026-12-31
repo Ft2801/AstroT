@@ -32,11 +32,11 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, LiveFrame, LiveFrameStatus, LiveStackState, Outcome, words};
 
 #[derive(Debug, Serialize, Deserialize)]
-struct RawParams {
+pub(super) struct RawParams {
     /// The command line words; a menu entry that runs the command with no values sends none, and
     /// the command then takes its defaults.
     #[serde(default)]
-    args: Vec<String>,
+    pub args: Vec<String>,
 }
 
 fn parse_any(args: &[String]) -> Result<Value> {
@@ -531,9 +531,24 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 out.messages.push("Did not specify an observatory code, using geocentric (500) by default".to_string());
                 "500"
             });
-            let rows = astrot_net::skybot_cone_search(ra_c, dec_c, radius * 3600.0, date_obs, obscode)
+            let rows = astrot_net::skybot_cone_search(ra_c, dec_c, radius, date_obs, obscode)
                 .map_err(|err| Error::param("conesearch", format!("the solsys query failed: {err}")))?;
-            items = net_rows_to_items(rows, "sso", "SSO");
+            items = rows
+                .into_iter()
+                .filter(|r| limit_mag.is_none_or(|l| r.mag.is_none_or(|m| m <= l)))
+                .map(|r| ConeItem {
+                    name: r.name,
+                    ra: r.ra,
+                    dec: r.dec,
+                    mag: r.mag,
+                    bmag: None,
+                    pmra: None,
+                    pmdec: None,
+                    teff: None,
+                    kind: "sso".into(),
+                    diameter_arcmin: None,
+                })
+                .collect();
         }
         other => {
             e.require_online("conesearch")?;
@@ -2026,7 +2041,7 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
     if !matches!(channels, 1 | 3) {
         return Err(Error::param("livestack", format!("light must be mono or RGB, not {channels} channels")));
     }
-    if img.data().iter().any(|v| !v.is_finite()) {
+    if crate::parx::any(img.data(), |v| !v.is_finite()) {
         return Err(Error::param("livestack", "light contains non-finite samples"));
     }
     if st.size.is_some_and(|size| size != (w, h)) || st.input_channels.is_some_and(|c| c != channels) {
@@ -2379,7 +2394,7 @@ fn live_master(e: &Engine, name: &str, what: &str) -> Result<(std::path::PathBuf
     if !matches!(master.channels, 1 | 3) {
         return Err(Error::param("start_ls", format!("{what} master must be mono or RGB, not {} channels", master.channels)));
     }
-    if master.data.iter().any(|v| !v.is_finite()) {
+    if crate::parx::any(&master.data, |v| !v.is_finite()) {
         return Err(Error::param("start_ls", format!("{what} master contains non-finite samples")));
     }
     Ok((path, master.width, master.height, master.channels, master.bayer.filter(|p| !p.trim().is_empty())))
@@ -2734,24 +2749,15 @@ fn exec_histogram(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut global_max = f32::NEG_INFINITY;
     for c in 0..channels {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "histogram".into(), message: format!("ch{c}") })?;
-        for &v in plane {
-            if v < global_min {
-                global_min = v;
-            }
-            if v > global_max {
-                global_max = v;
-            }
-        }
+        let (lo, hi) = crate::parx::extremes(plane);
+        (global_min, global_max) = (global_min.min(lo), global_max.max(hi));
     }
     let range = (global_max - global_min).max(1e-12);
     for c in 0..channels {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "histogram".into(), message: format!("ch{c}") })?;
-        let mut hist = vec![0_u64; bins];
-        for &v in plane {
-            let idx = ((v - global_min) / range * (bins - 1) as f32).round() as usize;
-            hist[idx.min(bins - 1)] += 1;
-        }
-        hists.push(hist);
+        hists.push(crate::parx::histogram(plane, bins, |v| {
+            Some((((v - global_min) / range * (bins - 1) as f32).round() as usize).min(bins - 1))
+        }));
     }
     let max_count = hists.iter().flat_map(|h| h.iter()).copied().max().unwrap_or(1).max(1);
     // Build SVG.
@@ -3079,12 +3085,10 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let mut messages = vec![format!("Image statistics: {w}x{h}, {c} channel(s)")];
     let mut planes = Vec::new();
-    for ch in 0..c {
-        let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "imgstats".into(), message: format!("channel {ch} missing") })?;
+    let channels: Vec<&[f32]> = img.planes().collect();
+    let measured = crate::parx::task_range(if w * h == 0 { 0 } else { c }, |ch| {
+        let plane = channels[ch];
         let n = plane.len();
-        if n == 0 {
-            continue;
-        }
         let [min, below, middle, max] = crate::parx::rank::nan_last(plane, [0, (n - 1) / 2, n / 2, n - 1]).map(f64::from);
         let mean = plane.iter().map(|v| f64::from(*v)).sum::<f64>() / n as f64;
         let var = plane.iter().map(|v| (f64::from(*v) - mean).powi(2)).sum::<f64>() / n as f64;
@@ -3093,12 +3097,16 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         let median = if n % 2 == 1 { middle } else { (below + middle) / 2.0 };
         let dev: Vec<f32> = crate::parx::map_collect(plane, |v| (f64::from(*v) - median).abs() as f32);
         let [mad] = crate::parx::rank::nan_last(&dev, [n / 2]).map(f64::from);
-        messages
-            .push(format!("  channel {ch}: min {min:.6}, max {max:.6}, mean {mean:.6}, median {median:.6}, std {std:.6}, MAD {mad:.6}"));
-        planes.push(json!({
+        let message = format!("  channel {ch}: min {min:.6}, max {max:.6}, mean {mean:.6}, median {median:.6}, std {std:.6}, MAD {mad:.6}");
+        let values = json!({
             "channel": ch, "min": min, "max": max, "mean": mean,
             "median": median, "stddev": std, "mad": mad,
-        }));
+        });
+        (message, values)
+    });
+    for (message, values) in measured {
+        messages.push(message);
+        planes.push(values);
     }
     // The header of the frame carries the pointing: it is part of the report.
     let ra = img.meta.get_f64("CRVAL1");

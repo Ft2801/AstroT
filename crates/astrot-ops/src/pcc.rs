@@ -315,8 +315,7 @@ pub fn repeated_median_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
     if n < 2 {
         return None;
     }
-    let mut point_medians = Vec::with_capacity(n);
-    for i in 0..n {
+    let point_medians: Vec<f64> = crate::parx::task_range(n, |i| {
         let mut slopes = Vec::with_capacity(n - 1);
         for j in 0..n {
             if i == j {
@@ -326,8 +325,8 @@ pub fn repeated_median_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
                 slopes.push((y[j] - y[i]) / (x[j] - x[i]));
             }
         }
-        point_medians.push(if slopes.is_empty() { 0.0 } else { median(&mut slopes) });
-    }
+        if slopes.is_empty() { 0.0 } else { median(&mut slopes) }
+    });
     let slope = median(&mut point_medians.clone());
     let mut intercepts: Vec<f64> = crate::parx::collect_range(n, |i| y[i] - slope * x[i]);
     let intercept = median(&mut intercepts);
@@ -455,12 +454,12 @@ pub fn apply(planes: [&mut [f32]; 3], k: [f32; 3], bg: [f32; 3]) {
 /// The robust background median of `get_stats_coefficients`: the median of the pixels within
 /// `t0` and `t1` standard deviations (MAD based) of the channel median.
 pub fn robust_background(plane: &[f32], t0: f64, t1: f64) -> f64 {
-    let mut values: Vec<f64> = plane.iter().map(|v| *v as f64).filter(|v| v.is_finite()).collect();
+    let values: Vec<f64> = crate::parx::gather(plane, |_, v| v.is_finite().then(|| f64::from(*v)));
     let med = median(&mut values.clone());
     let mut dev: Vec<f64> = crate::parx::map_collect(&values[..], |v| (v - med).abs());
     let sigma = 1.4826 * median(&mut dev);
     let (lo, hi) = (med + t0 * sigma, med + t1 * sigma);
-    let mut inside: Vec<f64> = values.drain(..).filter(|v| *v >= lo && *v <= hi).collect();
+    let mut inside: Vec<f64> = crate::parx::gather(&values, |_, v| (*v >= lo && *v <= hi).then_some(*v));
     if inside.is_empty() {
         return med;
     }

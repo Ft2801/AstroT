@@ -62,13 +62,9 @@ struct Header {
     temperature: Option<f64>,
 }
 
-/// The header of a frame, read without its pixels where the format allows it.
+/// The header of a frame, read without its pixels.
 fn header(path: &PathBuf) -> Option<Header> {
-    let ext = path.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let meta = match ext.as_str() {
-        "fit" | "fits" | "fts" | "fz" => astrot_fits::read_metadata(path).ok()?.0,
-        _ => astrot_io::load(path).ok()?.meta,
-    };
+    let (meta, ..) = astrot_io::read_header(path).ok()?;
     Some(Header {
         frame: frame_of(&meta),
         target: meta.get_str("OBJECT").map(astrot_core::names::object).unwrap_or_default(),

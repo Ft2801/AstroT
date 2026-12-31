@@ -297,11 +297,7 @@ fn warp_to_planar<T: TransformSample>(
     }
     if cn == 1 {
         if top_down {
-            let mut flipped = Vec::with_capacity(out.len());
-            for row in out.chunks_exact(target_w).rev() {
-                flipped.extend_from_slice(row);
-            }
-            return flipped;
+            crate::parx::flip_rows(&mut out, target_w);
         }
         return out;
     }

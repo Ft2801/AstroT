@@ -29,7 +29,7 @@ pub use lcms2::{Intent, Profile};
 /// The pieces of the bare library (a context of its own, without the fast float plug-in) the 8-bit
 /// conversions of the Soft Proof use.
 pub mod bare {
-    pub use lcms2::{Flags, PixelFormat, ThreadContext, Transform};
+    pub use lcms2::{DisallowCache, Flags, PixelFormat, ThreadContext, Transform};
 }
 
 /// The white point of D65, shared by every profile the engine builds.
@@ -428,26 +428,46 @@ pub fn proof(
 ) -> Result<(), String> {
     fast_float();
     let flags = if bpc { Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION } else { Flags::SOFT_PROOFING };
+    // without the memory of the last pixel the transform is shared by every core
+    let flags = Flags::NO_CACHE | flags;
     if channels == 3 {
-        let transform: Transform<[f32; 3], [f32; 3]> =
-            Transform::new_proofing(source, PixelFormat::RGB_FLT, source, PixelFormat::RGB_FLT, proof, intent, proof_intent, flags)
-                .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
+        let transform: Transform<[f32; 3], [f32; 3], lcms2::GlobalContext, lcms2::DisallowCache> = Transform::new_proofing_context(
+            lcms2::GlobalContext::new(),
+            source,
+            PixelFormat::RGB_FLT,
+            source,
+            PixelFormat::RGB_FLT,
+            proof,
+            intent,
+            proof_intent,
+            flags,
+        )
+        .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
         let pixels = data.len() / 3;
         let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
-        transform.transform_in_place(&mut triples);
-        for (i, t) in triples.iter().enumerate() {
-            data[i] = t[0].clamp(0.0, 1.0);
-            data[pixels + i] = t[1].clamp(0.0, 1.0);
-            data[2 * pixels + i] = t[2].clamp(0.0, 1.0);
-        }
+        crate::parx::chunks_mut(&mut triples, 1 << 14, |block| transform.transform_in_place(block));
+        let (r, rest) = data.split_at_mut(pixels);
+        let (g, b) = rest.split_at_mut(pixels);
+        crate::parx::each_mut_enum3(r, g, &mut b[..pixels], |i, r, g, b| {
+            [*r, *g, *b] = triples[i].map(|v| v.clamp(0.0, 1.0));
+        });
         return Ok(());
     }
     if channels == 1 {
-        let transform: Transform<f32, f32> =
-            Transform::new_proofing(source, PixelFormat::GRAY_FLT, source, PixelFormat::GRAY_FLT, proof, intent, proof_intent, flags)
-                .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
+        let transform: Transform<f32, f32, lcms2::GlobalContext, lcms2::DisallowCache> = Transform::new_proofing_context(
+            lcms2::GlobalContext::new(),
+            source,
+            PixelFormat::GRAY_FLT,
+            source,
+            PixelFormat::GRAY_FLT,
+            proof,
+            intent,
+            proof_intent,
+            flags,
+        )
+        .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
         let mut values: Vec<f32> = data.to_vec();
-        transform.transform_in_place(&mut values);
+        crate::parx::chunks_mut(&mut values, 1 << 16, |block| transform.transform_in_place(block));
         crate::parx::each_mut_zip(&mut (data)[..], &(values)[..], |dst, v| {
             *dst = v.clamp(0.0, 1.0);
         });

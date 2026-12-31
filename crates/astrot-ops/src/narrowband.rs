@@ -67,7 +67,7 @@ impl NbLayer {
         }
         let plane = mono_plane(mono);
         let (w, h) = (out.width(), out.height());
-        let mut levelled: Vec<f32> = plane.into_iter().map(|m| self.levels(m)).collect();
+        let mut levelled: Vec<f32> = crate::parx::map_collect(&plane[..], |&m| self.levels(m));
         // A layer of another size is resampled after its levels (`cv2.resize`, INTER_AREA).
         if (mono.width(), mono.height()) != (w, h) {
             levelled = astrot_cv::fops::resize_area_any(&levelled, mono.width(), mono.height(), w, h);

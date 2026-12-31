@@ -502,17 +502,8 @@ impl Mask {
             MaskData::F32(d) => d.clone(),
         };
         let (gx, gy) = sobel3_32f(&src, w, h);
-        let mut mag = vec![0.0f32; w * h];
-        let mut max_mag = 0.0f32;
-        crate::parx::simd(|| {
-            for i in 0..w * h {
-                let m = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
-                mag[i] = m;
-                if m > max_mag {
-                    max_mag = m;
-                }
-            }
-        });
+        let mag: Vec<f32> = crate::parx::collect_range(w * h, |i| (gx[i] * gx[i] + gy[i] * gy[i]).sqrt());
+        let max_mag = crate::parx::extremes(&mag).1.max(0.0);
         // "Warning: gradient magnitude is zero everywhere": the reference substitutes 1 so the
         // mask becomes all zeroes instead of dividing by zero.
         let divisor = if max_mag == 0.0 { 1.0 } else { max_mag };

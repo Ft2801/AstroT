@@ -88,12 +88,9 @@ pub fn normalize_channel(ch: &mut [f32], blackpoint: f32, mode: i32) {
     }
     let mut sorted = ch.to_vec();
     let med = nth(&mut sorted, n / 2);
-    let mut mn = ch[0];
-    for &v in ch.iter() {
-        if v < mn {
-            mn = v;
-        }
-    }
+    // a first sample that is not a number stays the minimum, and the maximum below
+    let first = ch[0];
+    let mn = if first.is_nan() { first } else { crate::parx::extremes(ch).0 };
     let m = mn + blackpoint * (med - mn);
     if mode == 1 {
         let mut denom = 1.0 - m;
@@ -108,12 +105,8 @@ pub fn normalize_channel(ch: &mut [f32], blackpoint: f32, mode: i32) {
             let d = *v - m;
             *v = if 0.0 < d { d } else { 0.0 };
         });
-        let mut mx = ch[0];
-        for &v in ch.iter() {
-            if mx < v {
-                mx = v;
-            }
-        }
+        let first = ch[0];
+        let mx = if first.is_nan() { first } else { crate::parx::extremes(ch).1 };
         if mx > 1e-9 {
             crate::parx::each_mut(&mut (ch)[..], |v| {
                 *v /= mx;
@@ -124,13 +117,13 @@ pub fn normalize_channel(ch: &mut [f32], blackpoint: f32, mode: i32) {
 
 /// `ChannelOps::applySCNR`: `g = min(g, (r + b) / 2)`.
 pub fn scnr_average_neutral(r: &[f32], g: &mut [f32], b: &[f32]) {
-    for i in 0..g.len() {
+    crate::parx::each_mut_enum(g, |i, g| {
         let neutral = (r[i] + b[i]) * 0.5;
         // std::min(g, neutral) = neutral < g ? neutral : g
-        if neutral < g[i] {
-            g[i] = neutral;
+        if neutral < *g {
+            *g = neutral;
         }
-    }
+    });
 }
 
 #[inline]
@@ -145,11 +138,7 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
     let mut oiii = oiii_in.to_vec();
     let mut sii = sii_in.to_vec();
     let is_hoo = p.scenario == 3;
-    for ch in [&mut ha, &mut oiii, &mut sii] {
-        if !ch.is_empty() {
-            normalize_channel(ch, p.blackpoint, p.mode);
-        }
-    }
+    crate::parx::each_task(&mut [&mut ha, &mut oiii, &mut sii], |ch| normalize_channel(ch, p.blackpoint, p.mode));
     let scale = |ch: &mut Vec<f32>, f: f32| {
         crate::parx::each_mut(&mut (ch)[..], |v| {
             *v = clamp01(*v * f);
@@ -263,13 +252,12 @@ pub fn adjust_saturation(r: &mut [f32], g: &mut [f32], b: &mut [f32], factor: f3
     if (factor - 1.0).abs() < 1e-6 {
         return;
     }
-    for i in 0..r.len() {
-        let (rr, gg, bb) = (r[i], g[i], b[i]);
-        let lum = rec709(rr, gg, bb);
-        r[i] = clamp01(lum + factor * (rr - lum));
-        g[i] = clamp01(lum + factor * (gg - lum));
-        b[i] = clamp01(lum + factor * (bb - lum));
-    }
+    crate::parx::each_mut_enum3(r, g, b, |_, r, g, b| {
+        let lum = rec709(*r, *g, *b);
+        *r = clamp01(lum + factor * (*r - lum));
+        *g = clamp01(lum + factor * (*g - lum));
+        *b = clamp01(lum + factor * (*b - lum));
+    });
 }
 
 /// `ChannelOps::combineNBtoRGBStars`. `osc` holds 0, 1 or 3 planes; without OSC data Ha and

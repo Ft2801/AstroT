@@ -141,7 +141,7 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         ("Process/Stretch Tools/ArcSinh Stretch", "asinh"),
         ("Process/Stretch Tools/GHS (Generalized Hyperbolic)", "ghs"),
         ("Process/Stretch Tools/Histogram Transformation", "mtf"),
-        ("Process/Stretch Tools/Auto Stretch", "stat_stretch"),
+        ("Process/Stretch Tools/Auto Stretch", "astro_stretch"),
         ("Process/Filters & Enhancement/Wavelets Processing", "wavelets"),
         ("Process/Stretch Tools/Star Stretch", "star_stretch"),
         ("Process/Filters & Enhancement/Unsharp Mask", "unsharp"),

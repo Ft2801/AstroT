@@ -348,7 +348,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("seqfindstar", "a sequence name is required"));
     };
     let p = WordsParams { words };
-    let seq = load_sequence(e, &first)?;
+    let mut seq = load_sequence(e, &first)?;
     let mut messages = Vec::new();
     let mut layer = if seq.nb_layers > 1 { 1usize } else { 0 };
     let mut max_stars = 0usize;
@@ -390,6 +390,7 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if out_given {
         messages.push("Option -out= is not available for sequences, ignoring".into());
     }
+    messages.extend(seq.leave_out_cut().1);
     let reference = seq.find_refimage();
     let header = seq.image_path(reference).is_some().then(|| seq.frame_header(reference)).transpose()?;
     if let Some((meta, size)) = &header
@@ -800,7 +801,7 @@ fn compute_max_drizzle_weights(
             let mut buf = vec![0.0f32; src_rx * src_ry];
             match cfa {
                 None => {
-                    let m = f.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let m = crate::parx::extremes(f).1;
                     // `!(m > 1e-3)` of the reference: a NaN statistic is invalid too
                     #[allow(clippy::neg_cmp_op_on_partial_ord)]
                     if !(m > 1e-3) {
@@ -811,13 +812,17 @@ fn compute_max_drizzle_weights(
                 }
                 Some(c) => {
                     // statistics(-(c + 1)): the maximum of each CFA channel of the flat
-                    let mut max = [f32::NEG_INFINITY; 3];
-                    for y in 0..fh {
-                        for x in 0..fw {
-                            let ch = astrot_ops::drizzle::fc(y as i32, x as i32, c) as usize;
-                            max[ch] = max[ch].max(f[y * fw + x]);
+                    let higher = |a: [f32; 3], b: [f32; 3]| [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])];
+                    let max = crate::parx::blocks(&f[..fw * fh], |first, part| {
+                        let mut max = [f32::NEG_INFINITY; 3];
+                        for (i, v) in part.iter().enumerate() {
+                            let ch = astrot_ops::drizzle::fc(((first + i) / fw) as i32, ((first + i) % fw) as i32, c) as usize;
+                            max[ch] = max[ch].max(*v);
                         }
-                    }
+                        max
+                    })
+                    .into_iter()
+                    .fold([f32::NEG_INFINITY; 3], higher);
                     for (k, m) in max.iter().enumerate() {
                         // a NaN statistic is invalid too, as in the reference
                         #[allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -844,7 +849,7 @@ fn compute_max_drizzle_weights(
     let n = res.rx as usize * res.ry as usize;
     let mut max = [1.0f32; 3];
     for c in 0..res.channels {
-        let m = res.counts[c * n..(c + 1) * n].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let m = crate::parx::extremes(&res.counts[c * n..(c + 1) * n]).1;
         if m <= 1e-3 {
             messages.push(format!("Max drizzle weight for layer {c} is invalid."));
             return Err(Error::param("seqapplyreg", "Could not init drizzle"));
@@ -900,7 +905,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
     astrot_core::live::progress("Registration: Applying existing data", 0.0);
     let p = WordsParams { words };
     let drizzle_sel = parse_drizzle_options(&p.words)?;
-    let mut messages = Vec::new();
+    let (cut, mut messages) = seq.leave_out_cut();
     // the engine CLI checks for -drizzle (`core/command.c`, `register` parsing).
     if drizzle_sel.is_some() {
         if seq.nb_layers != 1 {
@@ -1123,7 +1128,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         seq.reference_image = reference as i32;
         seq.write()?;
     }
-    let indices = crit.indices(&seq);
+    let mut indices = crit.indices(&seq);
+    indices.retain(|i| !cut.contains(i));
     // applyreg.c:1211-1237: on an ext_ref sequence the H matrices are absolute (wrt the ext
     // reference): Htransf is the identity. If the ext file cannot be read back, seqapplyreg
     // falls back on the internal reference image and the sequence forgets its ext_ref.
@@ -1276,8 +1282,9 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                 let mut per_frame: Vec<Option<DistoData>> = Vec::new();
                 if let Some(pattern) = pattern {
                     let mut found = false;
+                    let wanted: std::collections::HashSet<usize> = indices.iter().copied().collect();
                     for i in 0..n {
-                        if !indices.contains(&i) {
+                        if !wanted.contains(&i) {
                             per_frame.push(None);
                             continue;
                         }
@@ -1403,12 +1410,15 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
     let mut out_reg: Vec<RegParam> = Vec::new();
     let mut failed = 0usize;
     let mut new_ref_index: i32 = -1;
-    // generic_sequence_worker: the frames are transformed by parallel workers; a drizzle keeps its
-    // weights folder and its accumulators to one frame at a time.
+    // generic_sequence_worker: the frames are transformed by parallel workers, as many as the memory
+    // allows. A drizzle has its map of the coordinates (two numbers a pixel) and its weights as well.
+    let (out_w, out_h) = (fr.w.max(1) as usize, fr.h.max(1) as usize);
     let workers = if drizzle_sel.is_some() {
-        1
+        use astrot_seq::parallel::image_mb;
+        let layers = if driz_cfa.is_some() { 3 } else { seq.nb_layers.max(1) as usize };
+        let required = image_mb(seq.rx, seq.ry, 2 * layers + 2, 4) + 6 * image_mb(out_w, out_h, layers, 4);
+        astrot_seq::parallel::parallel_images(required, indices.len())
     } else {
-        let (out_w, out_h) = (fr.w.max(1) as usize, fr.h.max(1) as usize);
         let required = super::registration::registration_memory_mb(
             &seq,
             out_w.min(seq.rx),
@@ -1481,8 +1491,9 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             // The kernels multiply the samples by the square of the scale: at 2x whatever is above
             // 0.25 would be cut by the stacking. The frame gets the brightness it had back.
             let gain = 1.0f32 / (sel.params.scale * sel.params.scale);
-            let chans: Vec<Vec<f32>> =
-                crate::parx::task_range(res.channels, |c| res.data[c * ow * oh..(c + 1) * ow * oh].iter().map(|v| v * gain).collect());
+            let chans: Vec<Vec<f32>> = crate::parx::task_range(res.channels, |c| {
+                crate::parx::map_collect(&res.data[c * ow * oh..(c + 1) * ow * oh], |v| v * gain)
+            });
             let mut img = image_from_planes(&frm.img, &chans, ow, oh)?;
             if driz_cfa.is_some() {
                 // clear_Bayer_information: the output is debayered RGB.
@@ -1495,13 +1506,13 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
             let wname = super::seqproc::prefixed_name(seq, &prefix, seq.imgparam[i].filenum, ".fit");
             // applyreg.c:617-633: renormed to [0, 1] by the largest weight and saved in 8 bits,
             // unless the weights match the bit depth of the sequence
-            let mut counts = res.counts.clone();
+            let mut counts = res.counts;
             let byte_seq = seq.bitpix == 8;
             if !match_bitpix {
                 let np = ow * oh;
                 for c in 0..res.channels {
                     let factor = 1.0f32 / max_weight[c];
-                    counts[c * np..(c + 1) * np].iter_mut().for_each(|v| *v *= factor);
+                    crate::parx::each_mut(&mut counts[c * np..(c + 1) * np], |v| *v *= factor);
                 }
             }
             let wformat = if !match_bitpix || byte_seq { astrot_core::SampleFormat::U8 } else { astrot_core::SampleFormat::F32 };

@@ -301,15 +301,14 @@ fn remap_mask(m: &[bool], sw: usize, sh: usize, mx: &[f32], my: &[f32], w: usize
 
 /// `cv2.moments(mask, binaryImage=True)` centroid.
 fn mask_centroid(m: &[bool], w: usize) -> Option<(f64, f64)> {
-    let (mut m00, mut m10, mut m01) = (0.0f64, 0.0f64, 0.0f64);
-    for (i, &b) in m.iter().enumerate() {
-        if b {
-            m00 += 1.0;
-            m10 += (i % w) as f64;
-            m01 += (i / w) as f64;
-        }
-    }
-    (m00 > 1e-6).then_some((m10 / m00, m01 / m00))
+    // sums of whole numbers: exact in any order
+    let (m00, m10, m01) = crate::parx::blocks(m, |first, part| {
+        let on = part.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| first + i);
+        on.fold((0usize, 0usize, 0usize), |(n, x, y), i| (n + 1, x + i % w, y + i / w))
+    })
+    .into_iter()
+    .fold((0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    (m00 > 0).then_some((m10 as f64 / m00 as f64, m01 as f64 / m00 as f64))
 }
 
 /// The fixed-point source position of `cv2.warpAffine` for the translation `(dx, dy)` (the
@@ -474,11 +473,10 @@ fn side_by_side(l: &[u8], r: &[u8], w: usize, h: usize, swap: bool) -> (Vec<u8>,
     let gap = 16;
     let ow = 2 * w + gap;
     let mut out = vec![0u8; ow * h * 3];
-    for y in 0..h {
-        out[y * ow * 3..y * ow * 3 + w * 3].copy_from_slice(&a[y * w * 3..(y + 1) * w * 3]);
-        let o = y * ow * 3 + (w + gap) * 3;
-        out[o..o + w * 3].copy_from_slice(&b[y * w * 3..(y + 1) * w * 3]);
-    }
+    crate::parx::chunks_exact_mut_enum(&mut out, ow * 3, |y, row| {
+        row[..w * 3].copy_from_slice(&a[y * w * 3..(y + 1) * w * 3]);
+        row[(w + gap) * 3..].copy_from_slice(&b[y * w * 3..(y + 1) * w * 3]);
+    });
     (out, ow, h)
 }
 
@@ -502,7 +500,7 @@ fn pseudo_pair(img: &Rgb, p: &Params) -> (Vec<u8>, Vec<u8>) {
         lum
     };
     let med = median32(&lum_s);
-    let mut hgt: Vec<f32> = lum_s.iter().map(|&v| v - med).collect();
+    let mut hgt: Vec<f32> = crate::parx::map_collect(&lum_s, |&v| v - med);
     let g = p.ps_gamma.max(1e-6);
     if (g - 1.0).abs() > 1e-6 {
         let gf = g as f32;

@@ -214,7 +214,7 @@ fn matched(plane: &[f32], to: (f64, f64)) -> Vec<f32> {
 /// The colours `r`, `g`, `b` with the brightness of the luminance stack `l`: every pixel is scaled
 /// so that the mean of its three channels is the luminance; a pixel without colour takes it grey.
 fn with_luminance(l: &[f32], r: Vec<f32>, g: Vec<f32>, b: Vec<f32>) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let px: Vec<[f32; 3]> = crate::parx::map_collect(&(0..l.len()).collect::<Vec<_>>()[..], |&i| {
+    let px: Vec<[f32; 3]> = crate::parx::collect_range(l.len(), |i| {
         let mean = (r[i] + g[i] + b[i]) / 3.0;
         if mean > 1e-9 {
             let k = l[i] / mean;
@@ -223,7 +223,8 @@ fn with_luminance(l: &[f32], r: Vec<f32>, g: Vec<f32>, b: Vec<f32>) -> (Vec<f32>
             [l[i]; 3]
         }
     });
-    (px.iter().map(|p| p[0]).collect(), px.iter().map(|p| p[1]).collect(), px.iter().map(|p| p[2]).collect())
+    let plane = |c: usize| crate::parx::map_collect(&px[..], |p| p[c]);
+    (plane(0), plane(1), plane(2))
 }
 
 /// The colour image of the stacks of the filters (`(filter, mono stack)`), with `palette`.

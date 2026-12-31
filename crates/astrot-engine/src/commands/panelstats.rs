@@ -136,10 +136,8 @@ fn tstar_compute_noise(data: &[f32], width: usize, height: usize) -> f64 {
         return 0.0;
     }
     let step = if height > 1000 { height / 500 } else { 1 };
-    let mut row_noises: Vec<f64> = Vec::with_capacity(height / step);
-    let mut y = 0usize;
-    while y < height {
-        let row = &data[y * width..(y + 1) * width];
+    let mut row_noises = crate::parx::gather_rows(height.div_ceil(step), width, |k, row_noises: &mut Vec<f64>| {
+        let row = &data[k * step * width..(k * step + 1) * width];
         let mut diffs: Vec<f64> = Vec::with_capacity(width - 1);
         for x in 0..width - 1 {
             if row[x] != 0.0 && row[x + 1] != 0.0 {
@@ -175,8 +173,7 @@ fn tstar_compute_noise(data: &[f32], width: usize, height: usize) -> f64 {
                 row_noises.push(row_stdev);
             }
         }
-        y += step;
-    }
+    });
     if row_noises.is_empty() {
         0.0
     } else {
@@ -249,28 +246,24 @@ pub fn tstar_panel_stats(img: &Image) -> (PanelStats, PanelStatus) {
 
     if npix > 0 {
         // Statistics::minMax / meanAndStdDev / quickMedian / mad / avgDev / computeNoise
-        let mut min_val = f32::MAX;
-        let mut max_val = f32::MIN;
-        for &v in &lum {
-            if v < min_val {
-                min_val = v;
-            }
-            if v > max_val {
-                max_val = v;
-            }
-        }
+        let (min_val, max_val) = crate::parx::extremes(&lum);
+        let (min_val, max_val) = (min_val.min(f32::MAX), max_val.max(f32::MIN));
         out.global_min = f64::from(min_val);
         out.global_max = f64::from(max_val);
         let mean = lum.iter().map(|&v| f64::from(v)).sum::<f64>() / npix as f64;
         out.global_mean = mean;
-        out.global_stddev =
-            (lum.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / (npix.saturating_sub(1).max(1) as f64)).sqrt();
-        let mut copy = lum.clone();
-        let median = astrot_stats::median_inplace(&mut copy).unwrap_or(0.0);
-        out.global_median = median;
-        out.global_mad = astrot_stats::mad(&lum, median).unwrap_or(0.0);
-        out.global_avgdev = lum.iter().map(|&v| (f64::from(v) - median).abs()).sum::<f64>() / npix as f64;
-        out.global_noise = tstar_compute_noise(&lum, w, h);
+        // each sum keeps the order of the samples; the sums are worked out side by side
+        let spread = || (lum.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / (npix.saturating_sub(1).max(1) as f64)).sqrt();
+        let around = || {
+            let median = astrot_stats::median_inplace(&mut lum.clone()).unwrap_or(0.0);
+            let away = || lum.iter().map(|&v| (f64::from(v) - median).abs()).sum::<f64>() / npix as f64;
+            let (mad, avgdev) = rayon::join(|| astrot_stats::mad(&lum, median).unwrap_or(0.0), away);
+            (median, mad, avgdev)
+        };
+        let ((stddev, noise), (median, mad, avgdev)) = rayon::join(|| rayon::join(spread, || tstar_compute_noise(&lum, w, h)), around);
+        out.global_stddev = stddev;
+        out.global_noise = noise;
+        (out.global_median, out.global_mad, out.global_avgdev) = (median, mad, avgdev);
     }
 
     // ── AstroSpike-style detection for COUNT ONLY (blurred channel 0, 7x7) ──

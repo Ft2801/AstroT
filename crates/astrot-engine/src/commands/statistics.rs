@@ -281,9 +281,13 @@ fn exec_stat(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let ushort = is_ushort(img);
     let mut out = Outcome::default();
     let mut rows = Vec::new();
-    for layer in 0..nplane {
+    let selection = e.selection;
+    let measured = crate::parx::task_range(nplane, |layer| {
         let super_layer = if cfa_mode { -(layer as i32) - 1 } else { layer as i32 };
-        let (st, msg) = image_statistics(img, super_layer, e.selection, STATS_MAIN)?;
+        image_statistics(img, super_layer, selection, STATS_MAIN)
+    });
+    for (layer, measured) in measured.into_iter().enumerate() {
+        let (st, msg) = measured?;
         if let Some(m) = msg {
             out.messages.push(m);
         }
@@ -354,8 +358,10 @@ fn exec_bg(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         1.0
     };
     let mut vals = Vec::new();
-    for c in 0..img.channels() {
-        let (st, _) = image_statistics(img, c as i32, e.selection, STATS_BASIC)?;
+    let selection = e.selection;
+    let measured = crate::parx::task_range(img.channels(), |c| image_statistics(img, c as i32, selection, STATS_BASIC));
+    for (c, measured) in measured.into_iter().enumerate() {
+        let (st, _) = measured?;
         let bg = match st {
             Some(s) => s.median,
             None => {
@@ -383,8 +389,9 @@ fn exec_bgnoise(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     msgs.push("Noise standard deviation: calculating...".to_string());
     let ushort = is_ushort(img);
     let mut vals = Vec::new();
-    for c in 0..img.channels() {
-        let (st, _) = image_statistics(img, c as i32, None, STATS_SIGMEAN)?;
+    let measured = crate::parx::task_range(img.channels(), |c| image_statistics(img, c as i32, None, STATS_SIGMEAN));
+    for (c, measured) in measured.into_iter().enumerate() {
+        let (st, _) = measured?;
         let Some(s) = st else {
             msgs.push("Error: statistics computation failed.".into());
             return Ok(Outcome { messages: msgs, data: None });
@@ -454,8 +461,8 @@ fn entropy_layer(img: &Image, c: usize, sel: Option<Selection>) -> f32 {
     };
     let ranges = uniform_ranges(nbins, xmax);
     let values: Vec<f64> = match (&samples, sel) {
-        (Samples::Floats(v), None) => v.iter().filter(|x| **x != 0.0).map(|&x| f64::from(x)).collect(),
-        (Samples::Words(v), None) => v.iter().filter(|x| **x != 0).map(|&x| f64::from(x)).collect(),
+        (Samples::Floats(v), None) => crate::parx::gather(v, |_, &x| (x != 0.0).then(|| f64::from(x))),
+        (Samples::Words(v), None) => crate::parx::gather(v, |_, &x| (x != 0).then(|| f64::from(x))),
         (Samples::Floats(v), Some(s)) => imstats::select_area(v, rx, ry, s.x, s.y, s.w, s.h).into_iter().map(f64::from).collect(),
         (Samples::Words(v), Some(s)) => imstats::select_area(v, rx, ry, s.x, s.y, s.w, s.h).into_iter().map(f64::from).collect(),
     };

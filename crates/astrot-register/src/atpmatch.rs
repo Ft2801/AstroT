@@ -850,8 +850,12 @@ fn at_match_lists(list_a: &[SStar], list_b: &[SStar], radius: f64) -> (Vec<SStar
 
 /// `reset_A_coords`: original coordinates by id.
 fn reset_a_coords(post: &mut [SStar], pre: &[SStar]) -> bool {
+    let mut own = std::collections::HashMap::with_capacity(pre.len());
+    for q in pre {
+        own.entry(q.id).or_insert(q);
+    }
     for p in post.iter_mut() {
-        match pre.iter().find(|q| q.id == p.id) {
+        match own.get(&p.id) {
             Some(q) => {
                 p.x = q.x;
                 p.y = q.y;

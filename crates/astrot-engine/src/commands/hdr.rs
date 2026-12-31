@@ -65,10 +65,13 @@ pub(crate) struct HdrParams {
     pub(crate) files: Vec<String>,
     /// `struct hdr_params::feather`: growth and transition width of the saturation masks.
     pub(crate) feather: i64,
+    /// The file the result is written to, instead of becoming the current image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) out: Option<String>,
 }
 
 fn parse_hdr(args: &[String]) -> Result<Value> {
-    let mut p = HdrParams { files: Vec::new(), feather: HDR_DEFAULT_FEATHER };
+    let mut p = HdrParams { files: Vec::new(), feather: HDR_DEFAULT_FEATHER, out: None };
     for a in args {
         if let Some(v) = a.strip_prefix("-feather=") {
             let n: i64 = v.parse().map_err(|_| Error::param("-feather", format!("Invalid argument to {a}, aborting.")))?;
@@ -76,6 +79,11 @@ fn parse_hdr(args: &[String]) -> Result<Value> {
                 return Err(Error::param("-feather", format!("Invalid argument to {a}, aborting.")));
             }
             p.feather = n;
+        } else if let Some(v) = a.strip_prefix("-out=") {
+            if v.is_empty() {
+                return Err(Error::param("-out", format!("Missing argument to {a}, aborting.")));
+            }
+            p.out = Some(v.to_string());
         } else if a.starts_with('-') {
             return Err(Error::param("arguments", format!("Invalid argument {a}")));
         } else {
@@ -398,8 +406,8 @@ fn feather_mask(mask: &mut [u8], rx: usize, ry: usize, r: usize) -> Vec<f32> {
 }
 
 /// The median of the values of the pixels of one channel of the selection.
-fn channel_median(v: &[f32], chan: &[u8], n: usize, ch: u8) -> f32 {
-    let mut tmp: Vec<f32> = (0..n).filter(|&i| chan[i] == ch).map(|i| v[i]).collect();
+fn channel_median(v: &[f32], of: &[u32]) -> f32 {
+    let mut tmp: Vec<f32> = crate::parx::map_collect(of, |&i| v[i as usize]);
     if tmp.is_empty() {
         return 0.0;
     }
@@ -411,49 +419,53 @@ fn channel_median(v: &[f32], chan: &[u8], n: usize, ch: u8) -> f32 {
 /// on the regressor, which is also the less noisy.
 fn fit_pair(l: &HdrImage, s: &HdrImage, excl: &[u8], nch: usize, npix: usize, c0: f64) -> Option<(f64, [f64; 3], usize)> {
     let stride = npix / FIT_MAX_SAMPLES + 1;
-    let mut xs: Vec<f32> = Vec::new();
-    let mut ys: Vec<f32> = Vec::new();
-    let mut chan: Vec<u8> = Vec::new();
     let mut lo = [0.0f64; 3];
     let mut hi = [0.0f64; 3];
     for ch in 0..nch {
         lo[ch] = l.bg[ch] + FIT_LOW_SIGMA * l.s2[ch].sqrt();
         hi[ch] = FIT_HIGH * l.sat[ch];
     }
-    let mut p = 0;
-    while p < npix {
-        if excl.get(p).copied().unwrap_or(0) == 0 {
-            for ch in 0..nch {
-                let lv = l.planes[ch][p];
-                if f64::from(lv) > lo[ch] && f64::from(lv) < hi[ch] {
-                    xs.push(lv);
-                    ys.push(s.planes[ch][p]);
-                    chan.push(ch as u8);
+    // the samples of a block of pixels, the blocks in their order
+    const TOGETHER: usize = 4096;
+    let looked = npix.div_ceil(stride);
+    let pairs = crate::parx::gather_rows(looked.div_ceil(TOGETHER), TOGETHER * nch, |block, out: &mut Vec<(f32, f32, u8)>| {
+        for p in (block * TOGETHER..((block + 1) * TOGETHER).min(looked)).map(|k| k * stride) {
+            if excl.get(p).copied().unwrap_or(0) == 0 {
+                for ch in 0..nch {
+                    let lv = l.planes[ch][p];
+                    if f64::from(lv) > lo[ch] && f64::from(lv) < hi[ch] {
+                        out.push((lv, s.planes[ch][p], ch as u8));
+                    }
                 }
             }
         }
-        p += stride;
-    }
+    });
+    let xs: Vec<f32> = crate::parx::map_collect(&pairs, |p| p.0);
+    let ys: Vec<f32> = crate::parx::map_collect(&pairs, |p| p.1);
+    let chan: Vec<u8> = crate::parx::map_collect(&pairs, |p| p.2);
+    drop(pairs);
     let n = xs.len();
     if n < FIT_MIN_SAMPLES {
         return None;
     }
+    // where the samples of each channel are
+    let of: Vec<Vec<u32>> =
+        crate::parx::task_range(nch, |ch| crate::parx::gather(&chan, |i, c| (usize::from(*c) == ch).then_some(i as u32)));
 
     let mut c = c0;
     let mut d = [0.0f64; 3];
     if c <= 0.0 {
-        let mut ratios: Vec<f32> = (0..n)
-            .map(|i| {
-                let ch = usize::from(chan[i]);
-                ((f64::from(ys[i]) - s.bg[ch]) / (f64::from(xs[i]) - l.bg[ch])) as f32
-            })
-            .collect();
+        let mut ratios: Vec<f32> = crate::parx::collect_range(n, |i| {
+            let ch = usize::from(chan[i]);
+            ((f64::from(ys[i]) - s.bg[ch]) / (f64::from(xs[i]) - l.bg[ch])) as f32
+        });
         c = quickmedian_f32(&mut ratios);
     }
-    for (ch, slot) in d.iter_mut().enumerate().take(nch) {
-        let w: Vec<f32> = crate::parx::collect_range(n, |i| ys[i] - (c as f32) * xs[i]);
-        *slot = f64::from(channel_median(&w, &chan, n, ch as u8));
+    let level: Vec<f32> = crate::parx::collect_range(n, |i| ys[i] - (c as f32) * xs[i]);
+    for (slot, median) in d.iter_mut().zip(crate::parx::tasks(&of, |of| channel_median(&level, of))) {
+        *slot = f64::from(median);
     }
+    drop(level);
 
     let mut w = vec![0.0f32; n];
     for it in 0..50 {
@@ -461,29 +473,34 @@ fn fit_pair(l: &HdrImage, s: &HdrImage, excl: &[u8], nch: usize, npix: usize, c0
         crate::parx::each_mut_enum(&mut w[..n], |i, w_at| {
             (*w_at) = (f64::from(ys[i]) - (c * f64::from(xs[i]) + d[usize::from(chan[i])])).abs() as f32;
         });
-        for (ch, slot) in scale.iter_mut().enumerate().take(nch) {
-            *slot = 1.4826 * f64::from(channel_median(&w, &chan, n, ch as u8));
+        for (slot, median) in scale.iter_mut().zip(crate::parx::tasks(&of, |of| channel_median(&w, of))) {
+            *slot = 1.4826 * f64::from(median);
             if *slot <= 0.0 {
                 *slot = 1e-9;
             }
         }
-        let (mut sw, mut sx, mut sy) = ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3]);
-        for i in 0..n {
-            let ch = usize::from(chan[i]);
-            let rr = f64::from(w[i]) / (TUKEY_C * scale[ch]);
-            w[i] = if rr < 1.0 { ((1.0 - rr * rr) * (1.0 - rr * rr)) as f32 } else { 0.0 };
-            let wf = f64::from(w[i]);
-            sw[ch] += wf;
-            sx[ch] += wf * f64::from(xs[i]);
-            sy[ch] += wf * f64::from(ys[i]);
-        }
+        crate::parx::each_mut_enum(&mut w[..n], |i, w_at| {
+            let rr = f64::from(*w_at) / (TUKEY_C * scale[usize::from(chan[i])]);
+            *w_at = if rr < 1.0 { ((1.0 - rr * rr) * (1.0 - rr * rr)) as f32 } else { 0.0 };
+        });
+        // the sums of a channel run over its own samples, in their order
+        let sums = crate::parx::tasks(&of, |of| {
+            let (mut sw, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64);
+            for i in of.iter().map(|i| *i as usize) {
+                let wf = f64::from(w[i]);
+                sw += wf;
+                sx += wf * f64::from(xs[i]);
+                sy += wf * f64::from(ys[i]);
+            }
+            (sw, sx, sy)
+        });
         let (mut xm, mut ym) = ([0.0f64; 3], [0.0f64; 3]);
-        for ch in 0..nch {
-            if sw[ch] <= 0.0 {
+        for (ch, &(sw, sx, sy)) in sums.iter().enumerate() {
+            if sw <= 0.0 {
                 return None;
             }
-            xm[ch] = sx[ch] / sw[ch];
-            ym[ch] = sy[ch] / sw[ch];
+            xm[ch] = sx / sw;
+            ym[ch] = sy / sw;
         }
         let (mut num, mut den) = (0.0f64, 0.0f64);
         for i in 0..n {
@@ -509,7 +526,7 @@ fn fit_pair(l: &HdrImage, s: &HdrImage, excl: &[u8], nch: usize, npix: usize, c0
     if c <= 0.0 || !c.is_finite() {
         return None;
     }
-    let nused = w.iter().filter(|&&v| v > 0.0).count();
+    let nused = crate::parx::count(&w, |&v| v > 0.0);
     if nused < FIT_MIN_SAMPLES {
         return None;
     }
@@ -586,15 +603,11 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("arguments", "HDR composition needs at least two images"));
     }
     let mut messages = Vec::new();
-    let mut images = Vec::with_capacity(p.files.len());
-    for f in &p.files {
-        let path = e.resolve(f);
-        if !path.is_file() {
-            return Err(Error::param("file", format!("{} is not a FITS image", f)));
-        }
-        let img = astrot_io::load(&path)?;
-        images.push(img);
+    let paths: Vec<_> = p.files.iter().map(|f| e.resolve(f)).collect();
+    if let Some(k) = paths.iter().position(|path| !path.is_file()) {
+        return Err(Error::param("file", format!("{} is not a FITS image", p.files[k])));
     }
+    let images = crate::parx::tasks(&paths, |path| astrot_io::load(path)).into_iter().collect::<Result<Vec<_>>>()?;
     let (rx, ry, nch) = (images[0].width(), images[0].height(), images[0].channels());
     for (i, img) in images.iter().enumerate() {
         if img.width() != rx || img.height() != ry || img.channels() != nch {
@@ -606,14 +619,11 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let npix = rx * ry;
 
-    let mut ims: Vec<HdrImage> = Vec::with_capacity(images.len());
-    let mut known = true;
-    for (i, img) in images.iter().enumerate() {
+    let mut known = images.iter().all(|img| img.meta.exposure().unwrap_or(0.0) > 0.0);
+    let mut ims: Vec<HdrImage> = crate::parx::task_range(images.len(), |i| {
+        let img = &images[i];
         let exposure = img.meta.exposure().unwrap_or(0.0);
-        if exposure <= 0.0 {
-            known = false;
-        }
-        let planes: Vec<Vec<f32>> = crate::parx::task_range(nch, |c| img.plane(c).unwrap_or(&[]).to_vec());
+        let planes: Vec<Vec<f32>> = crate::parx::task_range(nch, |c| crate::parx::copied(img.plane(c).unwrap_or(&[])));
         let mut im = HdrImage {
             name: Path::new(&p.files[i]).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             planes,
@@ -633,8 +643,8 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
             h: None,
         };
         channel_stats(&mut im, nch, npix);
-        ims.push(im);
-    }
+        im
+    });
     if !known {
         messages.push("Exposure time missing from at least one header: images are ordered by signal level".into());
     } else {
@@ -647,12 +657,16 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // `cmp_hdr_img`: decreasing eff, ties by decreasing signal.
     crate::parx::sort_stable(&mut ims[..], |a, b| b.eff.total_cmp(&a.eff).then(b.signal.total_cmp(&a.signal)));
 
-    for (i, im) in ims.iter_mut().enumerate() {
-        let mut noise = 0.0f64;
-        let mut k = 0.0f64;
+    crate::parx::each_task(&mut ims, |im| {
         for ch in 0..nch {
             im.sat[ch] = SAT_LEVEL * im.max[ch];
             estimate_noise(im, ch, rx, ry);
+        }
+    });
+    for (i, im) in ims.iter().enumerate() {
+        let mut noise = 0.0f64;
+        let mut k = 0.0f64;
+        for ch in 0..nch {
             noise += im.s2[ch].sqrt() / nch as f64;
             k += im.k[ch] / nch as f64;
         }
@@ -757,15 +771,8 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let l = &mut before[i];
         let s = &after[0];
         flag_deficits(l, s, nch, npix);
-        let nmasked = l.mask.iter().filter(|&&m| m != 0).count();
-        messages.push(format!(
-            "{}: {} pixel{} ({:.3}%) {} saturated or non-linear",
-            l.name,
-            nmasked,
-            if nmasked == 1 { "" } else { "s" },
-            100.0 * nmasked as f64 / npix as f64,
-            if nmasked == 1 { "is" } else { "are" }
-        ));
+        let nmasked = crate::parx::count(&l.mask, |m| *m != 0);
+        messages.push(format!("{}: {nmasked} pixels ({:.3}%) saturated or non-linear", l.name, 100.0 * nmasked as f64 / npix as f64));
         let mut mask = l.mask.clone();
         l.h = Some(feather_mask(&mut mask, rx, ry, p.feather.max(0) as usize));
         l.mask = mask;
@@ -828,6 +835,12 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     composed.meta.source_format = None;
     composed.meta.remove("DATAMAX");
     composed.meta.remove("DATAMIN");
+    // the frames and the time of every image are in the result
+    let total = |key: &str| images.iter().map(|img| img.meta.get_f64(key)).sum::<Option<f64>>();
+    if let (Some(frames), Some(time)) = (total("STACKCNT"), total("LIVETIME")) {
+        composed.meta.set("STACKCNT", CardValue::Int(frames as i64), "Stack frames");
+        composed.meta.set("LIVETIME", CardValue::Real(time), "[s] Exposure time after deadtime correction");
+    }
     let mut tags = Vec::new();
     for im in &ims {
         if im.exposure > 0.0 {
@@ -843,11 +856,24 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     composed.meta.history.push(history);
     messages.push(if exposure > 0.0 {
-        format!("HDR composition done: dynamic range extended by a factor {:.1}, equivalent exposure {} s", ims[ims.len() - 1].a, exposure)
+        format!(
+            "HDR composition done: dynamic range extended by a factor {:.1}, equivalent exposure {:.1} s",
+            ims[ims.len() - 1].a,
+            exposure
+        )
     } else {
         format!("HDR composition done: dynamic range extended by a factor {:.1}", ims[ims.len() - 1].a)
     });
-    e.image = Some(composed);
+    if let Some(out) = &p.out {
+        let mut path = e.resolve(out);
+        if astrot_io::FileFormat::from_extension(path.extension().and_then(|x| x.to_str()).unwrap_or_default()).is_none() {
+            path = e.resolve(&format!("{out}.{}", e.fits_ext));
+        }
+        astrot_io::save(&path, &composed, &astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() })?;
+        messages.push(format!("Saving FITS: file {}, {nch} layer(s), {rx}x{ry} pixels, 32 bits", path.display()));
+    } else {
+        e.image = Some(composed);
+    }
     Ok(Outcome { messages, data: Some(json!({ "images": ims.len(), "max": maxv })) })
 }
 
@@ -855,7 +881,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "hdr",
         aliases: &[],
-        usage: "hdr file1 file2 [file3 ...] [-feather=value]",
+        usage: "hdr file1 file2 [file3 ...] [-feather=value] [-out=file]",
         summary: "Compose images of different exposure times into one with an extended dynamic range",
         origins: &[Origin::Engine],
         needs_image: false,
@@ -930,6 +956,12 @@ mod tests {
         let data = img.plane(0).expect("the plane");
         assert!(data.iter().all(|&v| (0.0..=1.0).contains(&v)), "values outside [0, 1]");
         assert!(data[0] < data[data.len() - 1], "the ramp is not increasing");
+        // with -out= the same pixels go to the file and the current image stays
+        let shown = data.to_vec();
+        e.image = None;
+        e.exec_line(&format!("hdr {long} {short} -out=merged")).expect("the composition in a file");
+        assert!(e.image.is_none());
+        assert_eq!(astrot_io::load(d.join("merged.fit")).expect("the file").data(), &shown[..]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

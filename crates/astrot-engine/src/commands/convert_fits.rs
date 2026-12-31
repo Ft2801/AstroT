@@ -89,28 +89,38 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut messages = Vec::new();
     let mut done = 0usize;
     let mut written = Vec::new();
-    for file in &files {
+    let place = |file: &String| {
         let input = e.resolve(file);
         let target_dir: PathBuf =
             if outdir.is_empty() { input.parent().map(Path::to_path_buf).unwrap_or_else(|| e.cwd.clone()) } else { e.resolve(&outdir) };
-        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "converted".into());
+        let stem = astrot_core::paths::image_stem(&input).unwrap_or_else(|| "converted".into());
         let output = target_dir.join(format!("{stem}.{ext}"));
-        let result = (|| -> Result<()> {
-            // A mosaic goes to the calibration, which needs the samples of the sensor with their
-            // offset: without it the noise of a dark or bias frame would be cut at zero.
-            let raw = if debayer { astrot_io::raw::RawOptions::default() } else { astrot_io::raw::RawOptions::CONVERSION };
-            let mut img = astrot_io::load_with(&input, raw)?;
-            if debayer && img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some() {
-                let mut log = Vec::new();
-                if let Some(rgb) = super::debayer::debayer_if_needed(&img, &prefs, true, &mut log)? {
-                    img = rgb;
-                }
+        (input, target_dir, output)
+    };
+    let jobs: Vec<(PathBuf, PathBuf, PathBuf)> = files.iter().map(place).collect();
+    // Two files that become the same one are converted in their order: the last one stays.
+    let outputs: std::collections::BTreeSet<_> = jobs.iter().map(|(_, _, output)| output.to_string_lossy().to_lowercase()).collect();
+    // A raw file keeps about one byte for each pixel; its three planes and what the interpolation
+    // and the writer hold take some forty.
+    let largest = jobs.iter().filter_map(|(input, ..)| std::fs::metadata(input).ok()).map(|m| m.len()).max().unwrap_or(0);
+    let workers = if outputs.len() < jobs.len() { 1 } else { astrot_seq::parallel::parallel_images((largest * 40) >> 20, jobs.len()) };
+    let results = astrot_seq::parallel::map_ordered(&jobs, workers, |(input, target_dir, output)| -> Result<()> {
+        // A mosaic goes to the calibration, which needs the samples of the sensor with their
+        // offset: without it the noise of a dark or bias frame would be cut at zero.
+        let raw = if debayer { astrot_io::raw::RawOptions::default() } else { astrot_io::raw::RawOptions::CONVERSION };
+        let mut img = astrot_io::load_with(input, raw)?;
+        if debayer && img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some() {
+            let mut log = Vec::new();
+            if let Some(rgb) = super::debayer::debayer_if_needed(&img, &prefs, true, &mut log)? {
+                img = rgb;
             }
-            std::fs::create_dir_all(&target_dir).map_err(|err| Error::io(&target_dir, err))?;
-            // a TIFF starts from the top row of the picture
-            let flip_rows = opts.format == Some(astrot_io::FileFormat::Tiff) && !img.meta.display_top_down;
-            astrot_io::save(&output, &img, &astrot_io::SaveOptions { flip_rows, ..opts.clone() })
-        })();
+        }
+        std::fs::create_dir_all(target_dir).map_err(|err| Error::io(target_dir, err))?;
+        // a TIFF starts from the top row of the picture
+        let flip_rows = opts.format == Some(astrot_io::FileFormat::Tiff) && !img.meta.display_top_down;
+        astrot_io::save(output, &img, &astrot_io::SaveOptions { flip_rows, ..opts.clone() })
+    });
+    for ((input, _, output), result) in jobs.iter().zip(results) {
         match result {
             Ok(()) => {
                 done += 1;
@@ -121,7 +131,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     }
     if done == 0 {
-        return Err(Error::param("convert_raw_fits", format!("none of the {} file(s) could be converted", files.len())));
+        // Every message is an error here: the first one tells why.
+        let why = messages.first().map(String::as_str).unwrap_or_default();
+        return Err(Error::param("convert_raw_fits", format!("none of the {} file(s) could be converted: {why}", files.len())));
     }
     messages.push(format!("Converted {done} of {} file(s)", files.len()));
     Ok(Outcome { messages, data: Some(json!({ "converted": done, "total": files.len(), "files": written })) })
@@ -161,6 +173,9 @@ mod tests {
         assert_eq!((back.width(), back.height()), (8, 8));
         assert!(e.exec_line("convert_raw_fits").is_err());
         assert!(e.exec_line("convert_raw_fits a.fit -bits=8").is_err());
+        std::fs::write(dir.join("cut.cr3"), b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom").unwrap();
+        let why = e.exec_line("convert_raw_fits cut.cr3").unwrap_err().to_string();
+        assert!(why.contains("the camera of this file is not supported, or the file is damaged"), "{why}");
     }
 
     #[test]

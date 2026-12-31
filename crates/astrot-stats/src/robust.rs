@@ -24,6 +24,11 @@
 // This file is derived from or incorporates code from librtprocess (hosted at
 // https://github.com/CarVac/librtprocess), which is licensed under
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.
+//
+// The noise and mean estimators are the ones of CFITSIO (hosted at
+// https://heasarc.gsfc.nasa.gov/fitsio/), Copyright (C) the United States
+// Government as represented by the Administrator of NASA, under the licence of
+// CFITSIO.
 // -----------------------------------------------------------------------------
 
 pub const USHRT_MAX_SINGLE: f32 = 65535.0;
@@ -535,6 +540,19 @@ pub fn find_min_max_percentile(data: &[f32], min_prct: f32, max_prct: f32) -> Op
     // The extremes start on the first number: a NaN in front would stay the minimum and the
     // maximum (every comparison with it is false) and the range would be NaN.
     let first = data.iter().position(|v| !v.is_nan())?;
+    if size >= ON_EVERY_CORE {
+        let start = (data[first], data[first]);
+        let wider = |(lo, hi): (f32, f32), (a, b): (f32, f32)| (if a < lo { a } else { lo }, if hi < b { b } else { hi });
+        let ends = astrot_par::blocks(data, |_, part| part.iter().fold(start, |ends, v| wider(ends, (*v, *v))));
+        let (min_val, max_val) = ends.into_iter().fold(start, wider);
+        let histo_size = size.min(65536);
+        if (max_val - min_val).abs() == 0.0 {
+            return Some((min_val, min_val));
+        }
+        let scale = (histo_size - 1) as f32 / (max_val - min_val);
+        let histo = astrot_par::histogram(data, histo_size, |v| Some((scale * (*v - min_val)) as u16 as usize));
+        return Some(percentile_of_counts(&histo, size, min_val, max_val, min_prct, max_prct));
+    }
     let (min_val, max_val) = if size >= 256 {
         astrot_par::simd(|| {
             let mut min_val = data[first];
@@ -899,14 +917,7 @@ pub fn bwmv_f32(data: &[f32], mad: f32, median: f32) -> f64 {
 pub fn ikss_lite(data: &mut [f32], median: f32, mad: f32) -> Option<(f64, f64)> {
     let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
     let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
-    let mut kept = 0usize;
-    for i in 0..data.len() {
-        let v = data[i];
-        if v >= xlow && v <= xhigh {
-            data[kept] = v;
-            kept += 1;
-        }
-    }
+    let kept = astrot_par::retain(data, |v| v >= xlow && v <= xhigh);
     if kept == 0 {
         return None;
     }
@@ -927,14 +938,7 @@ pub fn ikss_lite(data: &mut [f32], median: f32, mad: f32) -> Option<(f64, f64)> 
 pub fn ikss_lite_outcome(data: &mut [f32], median: f32, mad: f32) -> ((f64, f64), bool) {
     let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
     let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
-    let mut kept = 0usize;
-    for i in 0..data.len() {
-        let v = data[i];
-        if v >= xlow && v <= xhigh {
-            data[kept] = v;
-            kept += 1;
-        }
-    }
+    let kept = astrot_par::retain(data, |v| v >= xlow && v <= xhigh);
     if kept == 0 {
         return ((0.0, 1.0), false);
     }
@@ -957,6 +961,9 @@ pub fn ikss_lite_from(data: &[f32], median: f32, mad: f32) -> Option<(f64, f64)>
 pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32) -> Option<(f64, f64)> {
     let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
     let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
+    if data.len() >= ON_EVERY_CORE {
+        return ikss_lite(data, median, mad);
+    }
     let mut k = 0usize;
     let (mut min_val, mut max_val) = (f32::NAN, f32::NAN);
     for i in 0..data.len() {
@@ -1034,6 +1041,17 @@ pub fn mean_sigma_from(n: usize, sum: f64, sum2: f64) -> (usize, f64, f64) {
 
 /// CFITSIO `FnMeanSigma_ushort` (zeros excluded).
 pub fn fn_mean_sigma_u16(data: &[u16]) -> (usize, f64, f64) {
+    // The sums of whole numbers are exact in double precision up to 2^53, in any order.
+    if data.len() >= ON_EVERY_CORE {
+        let (n, sum, sum2) = astrot_par::blocks(data, |_, part| {
+            part.iter().fold((0usize, 0u64, 0u64), |(n, s, q), v| (n + usize::from(*v != 0), s + u64::from(*v), q + u64::from(*v).pow(2)))
+        })
+        .into_iter()
+        .fold((0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        if sum2 <= 1 << 53 {
+            return mean_sigma_from(n, sum as f64, sum2 as f64);
+        }
+    }
     let (mut n, mut sum, mut sum2) = (0usize, 0.0f64, 0.0f64);
     for &v in data {
         if v != 0 {

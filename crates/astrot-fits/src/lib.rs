@@ -598,7 +598,11 @@ fn rescale_physical(data: &mut [f32], meta: &mut Metadata, hdu: &Hdu) {
         (hdu.value("DATAMIN").and_then(CardValue::as_f64).unwrap_or(0.0), hdu.value("DATAMAX").and_then(CardValue::as_f64).unwrap_or(0.0));
     if maxi <= mini {
         // `fit_stats`: the range of the data
-        let (lo, hi) = data.iter().filter(|v| v.is_finite()).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        let (lo, hi) = crate::parx::blocks(data, |_, part| {
+            part.iter().filter(|v| v.is_finite()).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)))
+        })
+        .into_iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), (lo, hi)| (a.min(lo), b.max(hi)));
         if lo <= hi {
             (mini, maxi) = (f64::from(lo), f64::from(hi));
         }
@@ -766,7 +770,7 @@ pub fn read_image_index_bytes(bytes: &[u8], image_index: usize, raw_values: bool
 /// Unlike [`read_image`], this seeks to the selected HDU and reads only that frame's pixels.
 pub fn read_image_index(path: impl AsRef<Path>, image_index: usize, raw_values: bool) -> Result<Image> {
     let path = path.as_ref();
-    let mut reader = FitsImageReader::open_image_index(path, image_index)?;
+    let mut reader = FitsImageReader::open_image_index(path, image_index).map_err(|e| naming_cut_file(e, path))?;
     let (width, height, channels) = (reader.width(), reader.height(), reader.channels());
     let count =
         width.checked_mul(height).and_then(|n| n.checked_mul(channels)).ok_or_else(|| Error::format("FITS", "pixel count overflow"))?;
@@ -787,11 +791,22 @@ pub fn read_image_index(path: impl AsRef<Path>, image_index: usize, raw_values: 
     Ok(image)
 }
 
+/// The error of a file that ends before its pixels do, with the name of the file.
+fn naming_cut_file(error: Error, path: &Path) -> Error {
+    match error {
+        Error::Format { format, reason } if reason == "truncated data unit" => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Error::format(format, format!("the file {name} is incomplete, copy it again or leave it out"))
+        }
+        other => other,
+    }
+}
+
 /// Read the selected physical HDU from a FITS file, of which only that image is read.
 pub fn read_image(path: impl AsRef<Path>, opts: ReadOptions) -> Result<Image> {
     let path = path.as_ref();
     let mut file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
-    read_image_of(&mut Opened::new(&mut file, path)?, opts)
+    read_image_of(&mut Opened::new(&mut file, path)?, opts).map_err(|e| naming_cut_file(e, path))
 }
 
 /// Serialise an image to FITS bytes with the requested sample format.
@@ -1135,7 +1150,7 @@ impl FitsSequenceWriter {
         // rename still publishes it whole.
         file.flush().map_err(|e| Error::io(&self.path, e))?;
         drop(file);
-        self.staged.publish_quick()
+        self.staged.publish()
     }
 }
 

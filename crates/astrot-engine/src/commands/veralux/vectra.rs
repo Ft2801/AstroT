@@ -121,7 +121,7 @@ const DELTA: f64 = 6.0 / 29.0;
 
 /// `VectraCore.normalize_input` of a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
-    let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
+    let max = f64::from(planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max));
     if max <= 1.0 + 1e-5 {
         return;
     }
@@ -290,7 +290,7 @@ pub fn execute_vectra_on_image(img: &mut Image, p: &VectraParams) -> Result<()> 
     };
     normalize_input(&mut planes);
     let out = process_vectors(&planes, w, h, p);
-    *img = img.with_data(w, h, 3, out.concat())?;
+    *img = img.with_data(w, h, 3, crate::parx::concat(&out))?;
     Ok(())
 }
 

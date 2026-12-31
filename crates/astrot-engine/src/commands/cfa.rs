@@ -258,7 +258,7 @@ fn image_from(w: usize, h: usize, s: Samples, mut meta: Metadata) -> Result<Imag
     let data = match s {
         Samples::Words(v) => {
             meta.source_format = Some(SampleFormat::U16);
-            v.into_iter().map(|x| f32::from(x) / 65535.0).collect()
+            crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0)
         }
         Samples::Floats(v) => {
             meta.source_format = Some(SampleFormat::F32);
@@ -491,15 +491,10 @@ fn cfa_median_mad(s: &Samples, w: usize, h: usize, p: Bayer, filter: u8) -> Opti
     let pick = |y: usize, x: usize| p.cell(y, x) == filter;
     match s {
         Samples::Words(d) => {
-            let mut good: Vec<u16> = Vec::with_capacity((w * h) / 4 + 1);
-            for y in 0..h {
-                let row = &d[y * w..y * w + w];
-                for (x, &v) in row.iter().enumerate() {
-                    if v != 0 && pick(y, x) {
-                        good.push(v);
-                    }
-                }
-            }
+            let mut good = crate::parx::gather_rows(h, w, |y, out| {
+                let row = d[y * w..y * w + w].iter().enumerate();
+                out.extend(row.filter(|&(x, &v)| v != 0 && pick(y, x)).map(|(_, &v)| v));
+            });
             if good.is_empty() {
                 return None;
             }
@@ -508,15 +503,9 @@ fn cfa_median_mad(s: &Samples, w: usize, h: usize, p: Bayer, filter: u8) -> Opti
             Some((median, mad))
         }
         Samples::Floats(d) => {
-            let mut buf: Vec<f32> = Vec::with_capacity((w * h) / 4 + 1);
-            for y in 0..h {
-                let row = &d[y * w..y * w + w];
-                for (x, &v) in row.iter().enumerate() {
-                    if pick(y, x) {
-                        buf.push(v);
-                    }
-                }
-            }
+            let buf = crate::parx::gather_rows(h, w, |y, out| {
+                out.extend(d[y * w..y * w + w].iter().enumerate().filter(|&(x, _)| pick(y, x)).map(|(_, &v)| v));
+            });
             let n = buf.len();
             let st = astrot_seq::frames::stats_float(&buf, n, 1, 1.0, None, astrot_seq::StatsLevel::LiteNorm)?;
             Some((st.median, st.mad))
@@ -751,7 +740,7 @@ pub fn merge_cfa(c: [&Image; 4], p: Bayer) -> Result<Image> {
 /// Base name of the loaded file without its extension (the engine `remove_ext_from_filename` of
 /// `com.uniq->filename`, then `g_path_get_basename`).
 fn loaded_stem(e: &Engine) -> String {
-    e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "(null)".into())
+    e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "(null)".into())
 }
 
 /// the engine `save1fits16` / `save1fits32`: the type held in memory.
@@ -882,11 +871,9 @@ fn parse_merge_cfa(args: &[String]) -> Result<Value> {
 
 fn exec_merge_cfa(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mp: MergeParams = de(v)?;
-    let mut imgs = Vec::with_capacity(4);
-    for f in &mp.files {
-        let path = super::io::find_input(e, &super::io::expand_home(f)).map_err(|_| Error::param("files", "Error loading files!"))?;
-        imgs.push(astrot_io::load(&path)?);
-    }
+    let find = |f: &String| super::io::find_input(e, &super::io::expand_home(f)).map_err(|_| Error::param("files", "Error loading files!"));
+    let paths = mp.files.iter().map(find).collect::<Result<Vec<_>>>()?;
+    let imgs = crate::parx::tasks(&paths, |path| astrot_io::load(path)).into_iter().collect::<Result<Vec<_>>>()?;
     let out = merge_cfa([&imgs[0], &imgs[1], &imgs[2], &imgs[3]], mp.pattern)?;
     let msg = format!("Bayer pattern produced: 1 layer, {}x{} pixels", out.width(), out.height());
     e.image = Some(out);

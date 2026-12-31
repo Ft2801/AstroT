@@ -42,6 +42,11 @@
 
 mod commands;
 pub use astrot_calib::DARK_TEMPERATURE_TOLERANCE;
+pub mod frames;
+pub use commands::moving;
+pub use commands::period;
+pub use commands::solar_objects;
+pub use commands::timeseries;
 pub mod limits;
 mod live_watch;
 use astrot_par as parx;
@@ -232,6 +237,16 @@ pub struct Engine {
     /// The images a command makes beside the current one (the star mask of `starnet -mask`),
     /// each with the suffix of its title; the front ends open them as new views.
     pub extra_views: Vec<(String, Image)>,
+    /// What the last `sortframes` found, for its window.
+    pub frames: Option<frames::Sorted>,
+    /// What the last `light_curve` of a folder measured, for its window.
+    pub series: Option<timeseries::Series>,
+    /// The last period found by `light_period`.
+    pub folded: Option<period::Folded>,
+    /// The last objects found by `solar_objects`.
+    pub solar: Option<Vec<solar_objects::SolarObject>>,
+    /// The last objects measured by `moving_objects`.
+    pub moving: Option<moving::Moving>,
     /// Whether the mask is drawn over the image (`Show Overlay`).
     pub mask_visible: bool,
     /// Depth the mask weights are stored at (the engine `fit->mask->bitpix`): 8, 16 or 32 bits.
@@ -569,6 +584,11 @@ impl Engine {
             selection: None,
             mask: None,
             extra_views: Vec::new(),
+            frames: None,
+            series: None,
+            folded: None,
+            solar: None,
+            moving: None,
             mask_visible: false,
             mask_bitpix: 32,
             masks: std::collections::BTreeMap::new(),

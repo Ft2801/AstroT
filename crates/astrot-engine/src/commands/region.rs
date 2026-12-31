@@ -72,31 +72,33 @@ impl Region {
     /// The samples inside the region, row by row.
     pub(super) fn samples(&self, w: usize, h: usize) -> Vec<usize> {
         let (wi, hi) = (w as i64, h as i64);
+        // what `row` finds in each row from the first to the last, in their order
+        let rows = |first: i64, last: i64, width: i64, row: &(dyn Fn(i64, &mut Vec<usize>) + Sync)| {
+            crate::parx::gather_rows((last - first).max(0) as usize, width.max(1) as usize, |k, out| row(first + k as i64, out))
+        };
         match self {
             Region::Box([x, y, rw, rh]) => {
                 let (x0, x1) = ((*x).clamp(0, wi), (x + rw).clamp(0, wi));
                 let (y0, y1) = ((*y).clamp(0, hi), (y + rh).clamp(0, hi));
-                (y0..y1).flat_map(|r| (x0..x1).map(move |c| (r * wi + c) as usize)).collect()
+                rows(y0, y1, x1 - x0, &|r, out| out.extend((x0..x1).map(|c| (r * wi + c) as usize)))
             }
             Region::Ellipse([x, y, rw, rh]) => {
                 let (rx, ry) = (rw / 2.0, rh / 2.0);
                 let (cx, cy) = (x + rx, y + ry);
                 let (y0, y1) = ((y.floor() as i64).clamp(0, hi), ((y + rh).ceil() as i64).clamp(0, hi));
                 let (x0, x1) = ((x.floor() as i64).clamp(0, wi), ((x + rw).ceil() as i64).clamp(0, wi));
-                (y0..y1)
-                    .flat_map(|r| (x0..x1).map(move |c| (r, c)))
-                    .filter(|&(r, c)| {
-                        let (dx, dy) = ((c as f64 + 0.5 - cx) / rx, (r as f64 + 0.5 - cy) / ry);
+                rows(y0, y1, x1 - x0, &|r, out| {
+                    let inside = |c: &i64| {
+                        let (dx, dy) = ((*c as f64 + 0.5 - cx) / rx, (r as f64 + 0.5 - cy) / ry);
                         dx * dx + dy * dy <= 1.0
-                    })
-                    .map(|(r, c)| (r * wi + c) as usize)
-                    .collect()
+                    };
+                    out.extend((x0..x1).filter(inside).map(|c| (r * wi + c) as usize));
+                })
             }
             Region::Path(p) => {
-                let mut out = Vec::new();
                 let lo = p.iter().map(|q| q[1]).fold(f64::INFINITY, f64::min).floor().max(0.0) as i64;
                 let hi = (p.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max).ceil() as i64).min(hi);
-                for r in lo..hi {
+                rows(lo, hi, wi, &|r, out| {
                     // the crossings of the outline with the centres of the row, odd-even
                     let yc = r as f64 + 0.5;
                     let mut xs: Vec<f64> = (0..p.len())
@@ -111,8 +113,7 @@ impl Region {
                         let c1 = ((pair[1] - 0.5).ceil() as i64).clamp(0, wi);
                         out.extend((c0..c1).map(|c| (r * wi + c) as usize));
                     }
-                }
-                out
+                })
             }
         }
     }

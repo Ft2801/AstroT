@@ -263,6 +263,29 @@ pub fn chunks_exact_mut_enum_init<T: Send, S>(
     rows_init(s, n, true, &init, &f);
 }
 
+/// Like [`chunks_mut_enum_init`], for the rows whose work is greater than their length tells: `cost`
+/// is the number of samples a row goes through, and it decides how the rows are shared out.
+pub fn costly_rows_init<T: Send, S>(
+    s: &mut [T],
+    n: usize,
+    cost: usize,
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
+) {
+    stop::point();
+    if n == 0 {
+        return;
+    }
+    if s.len().div_ceil(n) * cost < MIN_LEN {
+        kernel_rows_init(s, n, 0, false, &mut init(), &f);
+    } else {
+        let per = (BLOCK / cost.max(1)).max(1);
+        s.par_chunks_mut(n * per)
+            .enumerate()
+            .for_each_init(&init, |scratch, (k, block)| kernel_rows_init(block, n, k * per, false, scratch, &f));
+    }
+}
+
 /// Row loop over two slices in lockstep, avoiding per-pixel index division and modulo.
 pub fn chunks_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], n: usize, f: impl Fn(usize, &mut [A], &mut [B]) + Sync + Send) {
     stop::point();
@@ -383,6 +406,23 @@ pub fn collect_range<U: Send + Clone + Default>(n: usize, f: impl Fn(usize) -> U
 pub fn map_collect<T: Sync, U: Send + Clone + Default>(s: &[T], f: impl Fn(&T) -> U + Sync + Send) -> Vec<U> {
     let mut out = vec![U::default(); s.len()];
     each_mut_zip(&mut out, s, |v, x| *v = f(x));
+    out
+}
+
+/// `s.to_vec()`, copied on every core.
+pub fn copied<T: Copy + Default + Send + Sync>(s: &[T]) -> Vec<T> {
+    map_collect(s, |v| *v)
+}
+
+/// `parts.concat()`, copied on every core: the planes of an image one after the other.
+pub fn concat<T: Copy + Default + Send + Sync>(parts: &[Vec<T>]) -> Vec<T> {
+    let mut out = vec![T::default(); parts.iter().map(Vec::len).sum()];
+    let mut rest = &mut out[..];
+    for part in parts {
+        let (to, after) = rest.split_at_mut(part.len());
+        each_mut_zip(to, part, |v, x| *v = *x);
+        rest = after;
+    }
     out
 }
 
@@ -514,6 +554,95 @@ pub fn extremes(s: &[f32]) -> (f32, f32) {
     if s.len() < MIN_LEN { of(s) } else { s.par_chunks(BLOCK).map(of).reduce(|| none, wider) }
 }
 
+/// What `of` finds in every block of `s`, in the order of the blocks: `of` gets the index of the first
+/// sample of the block and the block. For the sums and the searches whose result does not depend on
+/// how the samples are grouped (whole numbers, extremes, the first of the equals).
+pub fn blocks<T: Sync, R: Send>(s: &[T], of: impl Fn(usize, &[T]) -> R + Sync + Send) -> Vec<R> {
+    stop::point();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    if s.len() < MIN_LEN {
+        return vec![simd(|| of(0, s))];
+    }
+    let per = 1 << 16;
+    s.par_chunks(per).enumerate().map(|(k, part)| simd(|| of(k * per, part))).collect()
+}
+
+/// What `keep` makes of the samples it accepts, in their order.
+pub fn gather<T: Sync, U: Send + Copy>(s: &[T], keep: impl Fn(usize, &T) -> Option<U> + Sync + Send) -> Vec<U> {
+    let mut parts = blocks(s, |first, part| part.iter().enumerate().filter_map(|(i, v)| keep(first + i, v)).collect::<Vec<U>>());
+    if parts.len() == 1 { parts.pop().unwrap_or_default() } else { parts.concat() }
+}
+
+/// What `row` appends for each of `n` rows of about `width` samples, the rows in their order.
+pub fn gather_rows<U: Send + Copy>(n: usize, width: usize, row: impl Fn(usize, &mut Vec<U>) + Sync + Send) -> Vec<U> {
+    stop::point();
+    let some = |from: usize, to: usize| {
+        let mut out = Vec::new();
+        simd(|| (from..to).for_each(|y| row(y, &mut out)));
+        out
+    };
+    let per = ((1 << 16) / width.max(1)).max(1);
+    if n * width.max(1) < MIN_LEN || n <= per {
+        return some(0, n);
+    }
+    (0..n.div_ceil(per)).into_par_iter().map(|k| some(k * per, ((k + 1) * per).min(n))).collect::<Vec<_>>().concat()
+}
+
+/// Moves the samples `keep` accepts to the front of `s`, in their order, and tells how many they are.
+pub fn retain<T: Copy + Send>(s: &mut [T], keep: impl Fn(T) -> bool + Sync + Send) -> usize {
+    stop::point();
+    let pack = |part: &mut [T]| {
+        let mut n = 0;
+        for i in 0..part.len() {
+            let v = part[i];
+            if keep(v) {
+                part[n] = v;
+                n += 1;
+            }
+        }
+        n
+    };
+    if s.len() < MIN_LEN {
+        return pack(s);
+    }
+    let per = 1 << 16;
+    let kept: Vec<usize> = s.par_chunks_mut(per).map(pack).collect();
+    let mut n = 0;
+    for (k, count) in kept.into_iter().enumerate() {
+        s.copy_within(k * per..k * per + count, n);
+        n += count;
+    }
+    n
+}
+
+/// Whether `pred` holds for one sample at least.
+pub fn any<T: Sync>(s: &[T], pred: impl Fn(&T) -> bool + Sync + Send) -> bool {
+    stop::point();
+    if s.len() < MIN_LEN { s.iter().any(pred) } else { s.par_chunks(1 << 16).any(|part| part.iter().any(&pred)) }
+}
+
+/// Turns the rows of a plane upside down, in place.
+pub fn flip_rows<T: Send>(plane: &mut [T], width: usize) {
+    stop::point();
+    if width == 0 {
+        return;
+    }
+    let height = plane.len() / width;
+    let (top, rest) = plane[..height * width].split_at_mut(height / 2 * width);
+    let bottom = &mut rest[height % 2 * width..];
+    let per = (BLOCK / width).max(1);
+    if top.len() < MIN_LEN {
+        top.chunks_exact_mut(width).zip(bottom.chunks_exact_mut(width).rev()).for_each(|(a, b)| a.swap_with_slice(b));
+    } else {
+        top.par_chunks_exact_mut(width)
+            .zip(bottom.par_chunks_exact_mut(width).rev())
+            .with_min_len(per)
+            .for_each(|(a, b)| a.swap_with_slice(b));
+    }
+}
+
 /// How many samples `pred` holds for, counted on every core.
 pub fn count<T: Sync>(s: &[T], pred: impl Fn(&T) -> bool + Sync + Send) -> usize {
     stop::point();
@@ -535,6 +664,18 @@ pub fn cmp_nan_last<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planes_are_joined_in_their_order_and_costly_rows_see_their_index() {
+        let parts: Vec<Vec<u32>> = vec![(0..50_000).collect(), Vec::new(), (7..40_000).collect()];
+        assert_eq!(concat(&parts), parts.concat());
+        assert_eq!(copied(&parts[2]), parts[2]);
+        for cost in [1, 1 << 20] {
+            let mut rows = vec![0usize; 103];
+            costly_rows_init(&mut rows, 10, cost, || 1usize, |i, row, one| row.fill(i + *one));
+            assert!(rows.iter().enumerate().all(|(k, v)| *v == k / 10 + 1), "{rows:?}");
+        }
+    }
 
     #[test]
     fn the_extremes_leave_out_what_is_not_a_number() {
@@ -635,6 +776,31 @@ mod tests {
                 b[..full].iter().enumerate().all(|(i, &v)| v == i / w + 1) && b[full..].iter().all(|&v| v == 0),
                 "chunks_exact {len} {w}"
             );
+        }
+    }
+
+    #[test]
+    fn the_gathered_samples_keep_their_order() {
+        for n in LENS {
+            let src = sample(n);
+            let keep = |v: f32| v > 0.6 && v < 1.1;
+            let want: Vec<f32> = src.iter().copied().filter(|v| keep(*v)).collect();
+            assert_eq!(gather(&src, |i, v| keep(*v).then(|| src[i])), want, "gather {n}");
+            let mut packed = src.clone();
+            let kept = retain(&mut packed, keep);
+            assert_eq!(packed[..kept], want, "retain {n}");
+            assert_eq!(any(&src, |v| *v == src[n / 2]), n > 0, "any {n}");
+            assert!(!any(&src, |v| *v < 0.0), "any {n}");
+            let sum: usize = blocks(&src, |first, part| (first..first + part.len()).sum::<usize>()).into_iter().sum();
+            assert_eq!(sum, (0..n).sum::<usize>(), "blocks {n}");
+        }
+        for (h, w) in [(0usize, 5usize), (7, 3), (700, 311), (3, 90_001)] {
+            let src: Vec<usize> = (0..w * h).collect();
+            assert_eq!(gather_rows(h, w, |y, out| out.extend_from_slice(&src[y * w..(y + 1) * w])), src, "gather_rows {h} {w}");
+            let mut turned = src.clone();
+            flip_rows(&mut turned, w);
+            let want: Vec<usize> = src.chunks(w).rev().flatten().copied().collect();
+            assert_eq!(turned, want, "flip_rows {h} {w}");
         }
     }
 

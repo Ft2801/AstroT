@@ -42,18 +42,19 @@ pub struct ScriptRunnerForm {
     pub file: Option<String>,
 }
 
-/// The folders of the frames that the preprocessing scripts enter.
+/// The folders a script finds its frames in; a name can go on, as in `lights_short`.
 const FRAME_FOLDERS: [&str; 4] = ["biases", "darks", "flats", "lights"];
 
 /// The folders of frames that the text enters with `cd`.
-pub(crate) fn frame_folders(text: &str) -> Vec<&'static str> {
-    let entered = |name: &str| {
-        text.lines().any(|l| {
-            let mut words = l.split_whitespace();
-            words.next().is_some_and(|w| w.eq_ignore_ascii_case("cd")) && words.next() == Some(name)
-        })
-    };
-    FRAME_FOLDERS.into_iter().filter(|name| entered(name)).collect()
+pub(crate) fn frame_folders(text: &str) -> Vec<String> {
+    let mut entered: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().filter(|w| w.eq_ignore_ascii_case("cd")).and(l.split_whitespace().nth(1)))
+        .collect();
+    entered.sort_unstable();
+    entered.dedup();
+    let of = |kind: &str, name: &str| name.strip_prefix(kind).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+    entered.into_iter().filter(|name| FRAME_FOLDERS.iter().any(|kind| of(kind, name))).map(str::to_string).collect()
 }
 
 /// The scripts of the "Predefined" combo.
@@ -75,7 +76,7 @@ pub struct ScriptBrowserForm {
 
 impl ScriptRunnerForm {
     /// The folders of frames the script needs that are not in `root`, the working folder.
-    pub fn missing_folders(&self, root: &std::path::Path) -> Vec<&'static str> {
+    pub fn missing_folders(&self, root: &std::path::Path) -> Vec<String> {
         frame_folders(&self.text).into_iter().filter(|name| !root.join(name).is_dir()).collect()
     }
 
@@ -283,6 +284,13 @@ impl AstroTApp {
             if ui.button(crate::l10n::t("Save...")).clicked() {
                 save = true;
             }
+            let r = ui
+                .button(crate::l10n::t("Sort Frames..."))
+                .on_hover_text(crate::l10n::t("Makes the folders biases, darks, flats and lights from a folder of images in any order"));
+            self.note_rect(&format!("window.{id}.sort"), r.rect);
+            if r.clicked() {
+                self.pending.push(Pending::Ui(crate::menus::UiAction::SortFrames));
+            }
         });
         // The editor and the output share what the window has left once the other rows are in
         // (measured in the frame before), so the buttons end on the bottom edge whatever the size
@@ -384,7 +392,7 @@ impl AstroTApp {
                 f.log.push(("error".into(), format!("Missing folders in '{home}': {}", missing.join(", "))));
                 f.log.push((
                     "warn".into(),
-                    "Choose the folder that holds biases, darks, flats and lights with the house icon at the top left.".into(),
+                    "Choose the folder that holds biases, darks, flats and lights with the house icon at the top left. Sort Frames makes these folders from images in any order.".into(),
                 ));
             } else {
                 f.log.push(("info".into(), "Running script...".into()));
@@ -480,5 +488,8 @@ mod tests {
     fn the_scripts_of_the_application_enter_the_folders_of_the_frames() {
         assert_eq!(frame_folders(include_str!("../../../scripts/OSC_Preprocessing.atsf")), FRAME_FOLDERS);
         assert_eq!(frame_folders(include_str!("../../../scripts/OSC_Preprocessing_WithoutDBF.atsf")), ["lights"]);
+        let hdr = ["biases", "darks_long", "darks_short", "flats", "lights_long", "lights_short"];
+        assert_eq!(frame_folders(include_str!("../../../scripts/OSC_HDR_Preprocessing.atsf")), hdr);
+        assert_eq!(frame_folders(include_str!("../../../scripts/Mono_HDR_Preprocessing.atsf")), hdr);
     }
 }

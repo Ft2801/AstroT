@@ -73,21 +73,15 @@ fn histogram_median(plane: &[f32]) -> f32 {
     if plane.is_empty() {
         return 0.0;
     }
-    let mut histogram = vec![0_u32; BINS];
-    let mut counted = 0_u32;
-    for v in plane {
-        if !v.is_finite() {
-            continue;
-        }
-        let bin = ((v.clamp(0.0, 1.0) * (BINS as f32 - 1.0)).round() as usize).min(BINS - 1);
-        histogram[bin] += 1;
-        counted += 1;
-    }
+    let histogram = crate::parx::histogram(plane, BINS, |v| {
+        v.is_finite().then(|| ((v.clamp(0.0, 1.0) * (BINS as f32 - 1.0)).round() as usize).min(BINS - 1))
+    });
+    let counted: u64 = histogram.iter().sum();
     if counted == 0 {
         return 0.0;
     }
     let half = counted / 2;
-    let mut running = 0_u32;
+    let mut running = 0_u64;
     for (bin, count) in histogram.iter().enumerate() {
         running += *count;
         if running > half {

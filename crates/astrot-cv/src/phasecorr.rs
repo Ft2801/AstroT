@@ -775,32 +775,48 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
     crate::parx::chunks_mut(&mut data[..w * h], w.max(1), |line| ccs_idft(row, line));
 }
 
-/// Runs `f` on the slots of a packed spectrum, in the order of `mulSpectrums` and `divSpectrums`:
-/// a real slot comes with `None`, a complex one with the place of its imaginary part.
-fn for_each_slot(w: usize, h: usize, mut f: impl FnMut(usize, Option<usize>)) {
-    let edges = if w & 1 == 1 { 1 } else { 2 };
-    for k in 0..edges {
-        let x = if k == 1 { w - 1 } else { 0 };
-        f(x, None);
-        if h & 1 == 0 {
-            f((h - 1) * w + x, None);
-        }
-        let mut j = 1;
-        while j + 2 <= h {
-            f(j * w + x, Some((j + 1) * w + x));
-            j += 2;
-        }
-    }
-    let j1 = w - usize::from(w & 1 == 0);
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let mut j = 1;
-            while j < j1 {
-                f(y * w + j, Some(y * w + j + 1));
-                j += 2;
-            }
+/// A packed spectrum of width `w` and height `h` made slot by slot on every core: `real(o)` for the
+/// slots that hold a real number, `pair(o0, o1)` for those of a complex one.
+fn slots(w: usize, h: usize, real: impl Fn(usize) -> f32, pair: impl Fn(usize, usize) -> (f32, f32) + Sync + Send) -> Vec<f32> {
+    let mut c = vec![0f32; w * h];
+    // the pairs of a row lie side by side
+    let last = w - usize::from(w & 1 == 0);
+    crate::parx::chunks_mut_enum(&mut c, w.max(1), |y, line| {
+        for x in (1..last).step_by(2) {
+            (line[x], line[x + 1]) = pair(y * w + x, y * w + x + 1);
         }
     });
+    // those of the first column, and of the last of an even width, one below the other
+    for x in if w & 1 == 1 { vec![0] } else { vec![0, w - 1] } {
+        c[x] = real(x);
+        if h & 1 == 0 {
+            c[(h - 1) * w + x] = real((h - 1) * w + x);
+        }
+        for y in (1..h.saturating_sub(1)).step_by(2) {
+            (c[y * w + x], c[(y + 1) * w + x]) = pair(y * w + x, (y + 1) * w + x);
+        }
+    }
+    c
+}
+
+/// The product of a packed spectrum and the conjugate of another.
+fn product(fa: &[f32], fb: &[f32], w: usize, h: usize) -> Vec<f32> {
+    slots(
+        w,
+        h,
+        |o| fa[o] * fb[o],
+        |o0, o1| {
+            let (ar, ai, br, bi) = (f64::from(fa[o0]), f64::from(fa[o1]), f64::from(fb[o0]), f64::from(fb[o1]));
+            ((ar * br + ai * bi) as f32, (ai * br - ar * bi) as f32)
+        },
+    )
+}
+
+/// A `w` by `h` plane in the corner of one of `n` by `m` zeros.
+fn padded(src: &[f32], (w, h): (usize, usize), (n, m): (usize, usize)) -> Vec<f32> {
+    let mut out = vec![0f32; m * n];
+    crate::parx::chunks_mut_enum(&mut out[..h * n], n.max(1), |y, row| row[..w].copy_from_slice(&src[y * w..(y + 1) * w]));
+    out
 }
 
 /// `cv::phaseCorrelate(a, b, window, &response)`: returns `(dx, dy, response)`.
@@ -812,21 +828,13 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
 pub fn phase_correlate_each(a: &[f32], others: &[&[f32]], w: usize, h: usize, window: Option<&[f32]>) -> Vec<(f64, f64, f64)> {
     let m = optimal_dft_size(h);
     let n = optimal_dft_size(w);
-    let pad = |src: &[f32]| -> Vec<f32> {
-        let mut out = vec![0f32; m * n];
-        crate::parx::simd(|| {
-            for y in 0..h {
-                out[y * n..y * n + w].copy_from_slice(&src[y * w..(y + 1) * w]);
-            }
-        });
-        out
-    };
+    let pad = |src: &[f32]| padded(src, (w, h), (n, m));
     let window = window.map(pad);
     let (row, col) = (Plan::new(n), Plan::new(m));
     let spectrum = |src: &[f32]| -> Vec<f32> {
         let mut plane = pad(src);
         if let Some(window) = &window {
-            plane.iter_mut().zip(window).for_each(|(x, z)| *x *= *z);
+            crate::parx::each_mut_zip(&mut plane[..], &window[..], |x, z| *x *= *z);
         }
         let mut out = vec![0f32; m * n];
         dft_real_2d(&plane, n, m, &mut out, &row, &col);
@@ -839,25 +847,22 @@ pub fn phase_correlate_each(a: &[f32], others: &[&[f32]], w: usize, h: usize, wi
 /// The peak of the phase correlation of two spectra of `(n, m)` samples.
 fn peak_of(f1: &[f32], f2: &[f32], (n, m): (usize, usize), row: &Plan, col: &Plan) -> (f64, f64, f64) {
     // mulSpectrums(FFT1, FFT2, P, 0, conjB = true)
-    let mut c = vec![0f32; m * n];
-    for_each_slot(n, m, |o0, o1| match o1 {
+    let real = |o: usize| {
         // the magnitude of a real slot is its absolute value
-        None => {
-            let v = f1[o0] * f2[o0];
-            c[o0] = v / (v.abs() + f32::EPSILON);
-        }
-        Some(o1) => {
-            let (ar, ai, br, bi) = (f64::from(f1[o0]), f64::from(f1[o1]), f64::from(f2[o0]), f64::from(f2[o1]));
-            // the product goes through single precision before it is used again
-            let pr = f64::from((ar * br + ai * bi) as f32);
-            let pi = f64::from((ai * br - ar * bi) as f32);
-            // magSpectrums keeps the magnitude in the first slot of the pair and zero in the other
-            let mag = f64::from((pr * pr + pi * pi).sqrt() as f32);
-            let denom = mag * mag + f64::from(f32::EPSILON);
-            c[o0] = (pr * mag / denom) as f32;
-            c[o1] = (pi * mag / denom) as f32;
-        }
-    });
+        let v = f1[o] * f2[o];
+        v / (v.abs() + f32::EPSILON)
+    };
+    let pair = |o0: usize, o1: usize| {
+        let (ar, ai, br, bi) = (f64::from(f1[o0]), f64::from(f1[o1]), f64::from(f2[o0]), f64::from(f2[o1]));
+        // the product goes through single precision before it is used again
+        let pr = f64::from((ar * br + ai * bi) as f32);
+        let pi = f64::from((ai * br - ar * bi) as f32);
+        // magSpectrums keeps the magnitude in the first slot of the pair and zero in the other
+        let mag = f64::from((pr * pr + pi * pi).sqrt() as f32);
+        let denom = mag * mag + f64::from(f32::EPSILON);
+        ((pr * mag / denom) as f32, (pi * mag / denom) as f32)
+    };
+    let mut c = slots(n, m, real, pair);
     idft_ccs_2d(&mut c, n, m, row, col);
     // fftShift
     let (xm, ym) = (n >> 1, m >> 1);
@@ -871,12 +876,20 @@ fn peak_of(f1: &[f32], f2: &[f32], (n, m): (usize, usize), row: &Plan, col: &Pla
             }
         });
     }
-    let mut peak = 0usize;
-    for (i, v) in shifted.iter().enumerate() {
-        if *v > shifted[peak] {
-            peak = i;
-        }
-    }
+    // the first of the greatest samples
+    let highest = |found: Option<usize>, i: usize| match found {
+        Some(at) if shifted[i] <= shifted[at] || shifted[i].is_nan() => found,
+        _ => Some(i),
+    };
+    let peak = if shifted.first().is_none_or(|v| v.is_nan()) {
+        0
+    } else {
+        crate::parx::blocks(&shifted, |first, part| (first..first + part.len()).filter(|i| !shifted[*i].is_nan()).fold(None, highest))
+            .into_iter()
+            .flatten()
+            .fold(None, highest)
+            .unwrap_or(0)
+    };
     let (py, px) = ((peak / n) as i64, (peak % n) as i64);
     let (minr, maxr) = ((py - 2).max(0), (py + 2).min(m as i64 - 1));
     let (minc, maxc) = ((px - 2).max(0), (px + 2).min(n as i64 - 1));
@@ -897,26 +910,11 @@ fn peak_of(f1: &[f32], f2: &[f32], (n, m): (usize, usize), row: &Plan, col: &Pla
 fn dft_cross_corr(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> (Vec<f32>, usize, usize) {
     let m = optimal_dft_size(h);
     let n = optimal_dft_size(w);
-    let pad = |src: &[f32], sw: usize, sh: usize| -> Vec<f32> {
-        let mut out = vec![0f32; m * n];
-        for y in 0..sh {
-            out[y * n..y * n + sw].copy_from_slice(&src[y * sw..(y + 1) * sw]);
-        }
-        out
-    };
     let (row, col) = (Plan::new(n), Plan::new(m));
     let (mut fa, mut fb) = (vec![0f32; m * n], vec![0f32; m * n]);
-    dft_real_2d(&pad(img, w, h), n, m, &mut fa, &row, &col);
-    dft_real_2d(&pad(tpl, tw, th), n, m, &mut fb, &row, &col);
-    let mut c = vec![0f32; m * n];
-    for_each_slot(n, m, |o0, o1| match o1 {
-        None => c[o0] = fa[o0] * fb[o0],
-        Some(o1) => {
-            let (ar, ai, br, bi) = (f64::from(fa[o0]), f64::from(fa[o1]), f64::from(fb[o0]), f64::from(fb[o1]));
-            c[o0] = (ar * br + ai * bi) as f32;
-            c[o1] = (ai * br - ar * bi) as f32;
-        }
-    });
+    dft_real_2d(&padded(img, (w, h), (n, m)), n, m, &mut fa, &row, &col);
+    dft_real_2d(&padded(tpl, (tw, th), (n, m)), n, m, &mut fb, &row, &col);
+    let mut c = product(&fa, &fb, n, m);
     idft_ccs_2d(&mut c, n, m, &row, &col);
     (c, m, n)
 }
@@ -943,10 +941,7 @@ impl Correlator {
     /// The transform of a `w` by `h` plane.
     pub fn forward(&self, src: &[f32], w: usize, h: usize) -> Vec<f32> {
         let (n, m) = (self.width, self.height);
-        let mut pad = vec![0f32; m * n];
-        for y in 0..h {
-            pad[y * n..y * n + w].copy_from_slice(&src[y * w..(y + 1) * w]);
-        }
+        let pad = padded(src, (w, h), (n, m));
         let mut out = vec![0f32; m * n];
         dft_real_2d(&pad, n, m, &mut out, &self.row, &self.col);
         out
@@ -955,20 +950,10 @@ impl Correlator {
     /// The sums for two transforms: a negative shift is counted from the far edge.
     pub fn correlate(&self, fa: &[f32], fb: &[f32]) -> Vec<f32> {
         let (n, m) = (self.width, self.height);
-        let mut c = vec![0f32; m * n];
-        for_each_slot(n, m, |o0, o1| match o1 {
-            None => c[o0] = fa[o0] * fb[o0],
-            Some(o1) => {
-                let (ar, ai, br, bi) = (f64::from(fa[o0]), f64::from(fa[o1]), f64::from(fb[o0]), f64::from(fb[o1]));
-                c[o0] = (ar * br + ai * bi) as f32;
-                c[o1] = (ai * br - ar * bi) as f32;
-            }
-        });
+        let mut c = product(fa, fb, n, m);
         idft_ccs_2d(&mut c, n, m, &self.row, &self.col);
         let k = 1.0 / (n * m) as f32;
-        for v in &mut c {
-            *v *= k;
-        }
+        crate::parx::each_mut(&mut c, |v| *v *= k);
         c
     }
 }

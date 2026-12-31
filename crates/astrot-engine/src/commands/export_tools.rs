@@ -259,7 +259,6 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
     {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
-    let mut bytes: Vec<u8> = Vec::new();
     let mut entries: Vec<Value> = Vec::new();
     // The open view chosen in the window is appended to the frames of the list; `resolve_views`
     // has written its temporary FITS path into `view`.
@@ -270,29 +269,40 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if files.is_empty() {
         return Err(Error::param("fits_bundle", "There are no open image or table views to export."));
     }
-    for (index, file) in files.iter().enumerate() {
-        let path = e.resolve(file);
+    if p.separate
+        && let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+    }
+    let paths: Vec<(usize, std::path::PathBuf)> = files.iter().map(|file| e.resolve(file)).enumerate().collect();
+    // Frames of the same name write the same single file: the last one stays.
+    let titles: std::collections::BTreeSet<_> =
+        paths.iter().map(|(_, path)| astrot_core::paths::image_stem(path).map(|s| s.to_lowercase())).collect();
+    let workers = if p.separate && titles.len() < paths.len() { 1 } else { astrot_seq::parallel::max_threads().min(4) };
+    let encoded = astrot_seq::parallel::map_ordered(&paths, workers, |(index, path)| -> Result<(Vec<u8>, Value)> {
         let mut img =
-            astrot_io::load(&path).map_err(|err| Error::param("fits_bundle", format!("Could not read {}: {err}", path.display())))?;
-        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("IMAGE").to_string();
+            astrot_io::load(path).map_err(|err| Error::param("fits_bundle", format!("Could not read {}: {err}", path.display())))?;
+        let title = astrot_core::paths::image_stem(path).unwrap_or_else(|| "IMAGE".to_string());
         img.meta.set("EXTNAME", CardValue::Str(title.clone()), "name of this image");
-        let hdu = if index == 0 {
+        let hdu = if *index == 0 {
             astrot_fits::write_image_bytes(&img, sample)?
         } else {
             astrot_fits::write_image_extension_bytes(&img, sample)?
         };
-        bytes.extend_from_slice(&hdu);
         if p.separate {
             let dir = out.parent().unwrap_or(Path::new("."));
-            if let Some(parent) = out.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
-            }
             let single = dir.join(format!("{title}.fit"));
             astrot_fits::write_image_checksum(&single, &img, sample, false)?;
         }
-        entries.push(json!({ "ext": index, "name": title, "width": img.width(), "height": img.height(), "channels": img.channels() }));
+        let entry = json!({ "ext": index, "name": title, "width": img.width(), "height": img.height(), "channels": img.channels() });
+        Ok((hdu, entry))
+    });
+    let mut bytes: Vec<u8> = Vec::new();
+    for one in encoded {
+        let (hdu, entry) = one?;
+        bytes.extend_from_slice(&hdu);
+        entries.push(entry);
     }
     astrot_core::atomic::write_atomic(&out, &bytes)?;
     Ok(Outcome {

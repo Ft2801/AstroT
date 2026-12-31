@@ -39,6 +39,8 @@ pub mod avi;
 mod exif;
 pub mod export;
 pub mod gainmap;
+mod header;
+pub use header::read_header;
 pub mod jpeg;
 pub mod jpeg_turbo;
 mod picture;
@@ -447,11 +449,13 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
 /// sample above 10) keeps its values. `None` when there is nothing to change, the image and the
 /// number of samples changed otherwise.
 pub fn in_range(img: &Image, format: FileFormat) -> Option<(Image, usize)> {
-    let high = img.data().iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max);
+    let high = crate::parx::blocks(img.data(), |_, part| part.iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max))
+        .into_iter()
+        .fold(0.0, f32::max);
     let top = if high > 10.0 { f32::MAX } else { 1.0 };
     let low = if format == FileFormat::Fits || high > 10.0 { f32::MIN } else { 0.0 };
     let fits = |v: f32| v.is_finite() && v >= low && v <= top;
-    let changed = img.data().iter().filter(|v| !fits(**v)).count();
+    let changed = crate::parx::count(img.data(), |v| !fits(*v));
     if changed == 0 {
         return None;
     }
@@ -467,11 +471,7 @@ pub fn flip_rows(img: &mut Image) {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let data = img.data_mut();
     for ch in 0..c {
-        let plane = &mut data[ch * w * h..(ch + 1) * w * h];
-        for y in 0..h / 2 {
-            let (top, bottom) = plane.split_at_mut((h - 1 - y) * w);
-            top[y * w..(y + 1) * w].swap_with_slice(&mut bottom[..w]);
-        }
+        crate::parx::flip_rows(&mut data[ch * w * h..(ch + 1) * w * h], w);
     }
 }
 
@@ -493,6 +493,62 @@ fn tiff_limits(length: u64) -> tiff::decoder::Limits {
     limits
 }
 
+/// The samples of a decoded piece of a TIFF as the numbers of the engine, and the type they had.
+fn tiff_samples(decoded: tiff::decoder::DecodingResult) -> Option<(Vec<f32>, SampleFormat)> {
+    use tiff::decoder::DecodingResult;
+    Some(match decoded {
+        DecodingResult::U8(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 255.0), SampleFormat::U8),
+        DecodingResult::U16(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0), SampleFormat::U16),
+        DecodingResult::U32(v) => (crate::parx::map_collect(&v[..], |&x| (f64::from(x) / 4_294_967_295.0) as f32), SampleFormat::U32),
+        DecodingResult::F16(v) => (crate::parx::map_collect(&v[..], |x| x.to_f32()), SampleFormat::F16),
+        DecodingResult::F32(v) => (v, SampleFormat::F32),
+        DecodingResult::F64(v) => (crate::parx::map_collect(&v[..], |&x| x as f32), SampleFormat::F64),
+        _ => return None,
+    })
+}
+
+/// The strips of a large TIFF (rows of `row` samples side by side) read and unpacked on every core,
+/// each core with a reader of its own. `None` when the file is small, is not made of strips, or a
+/// strip cannot be read: the plain reading takes over, and reports what is wrong with the file.
+fn tiff_strips<R: std::io::Read + std::io::Seek>(
+    path: &Path,
+    dec: &mut tiff::decoder::Decoder<R>,
+    length: u64,
+    row: usize,
+    height: usize,
+) -> Option<(Vec<f32>, SampleFormat)> {
+    use tiff::decoder::{ChunkType, Decoder};
+    if row * height < 1 << 20 || !matches!(dec.get_chunk_type(), ChunkType::Strip) {
+        return None;
+    }
+    let (count, rows) = (dec.strip_count().ok()? as usize, dec.chunk_dimensions().1 as usize);
+    if count < 2 || rows == 0 || height.div_ceil(rows) != count {
+        return None;
+    }
+    let per = count.div_ceil(4 * astrot_core::host::cores());
+    let mut out = vec![0f32; row * height];
+    let mut parts: Vec<(usize, &mut [f32], Option<SampleFormat>)> =
+        out.chunks_mut(row * rows * per).enumerate().map(|(at, part)| (at, part, None)).collect();
+    let read = |part: &mut [f32], at: usize| -> Option<SampleFormat> {
+        let mut own = Decoder::new(BufReader::new(File::open(path).ok()?)).ok()?.with_limits(tiff_limits(length));
+        let mut found = None;
+        for (k, strip) in part.chunks_mut(row * rows).enumerate() {
+            let (samples, format) = tiff_samples(own.read_chunk((at * per + k) as u32).ok()?)?;
+            if samples.len() != strip.len() || found.is_some_and(|f| f != format) {
+                return None;
+            }
+            strip.copy_from_slice(&samples);
+            found = Some(format);
+        }
+        found
+    };
+    crate::parx::each_task(&mut parts, |(at, part, format)| *format = read(part, *at));
+    let format = parts.first()?.2?;
+    let whole = parts.iter().all(|(_, _, f)| *f == Some(format));
+    drop(parts);
+    whole.then_some((out, format))
+}
+
 fn read_tiff(path: &Path) -> Result<Image> {
     use tiff::ColorType;
     use tiff::decoder::{Decoder, DecodingResult};
@@ -511,16 +567,14 @@ fn read_tiff(path: &Path) -> Result<Image> {
     // A colour image may store each channel as a plane of its own (PlanarConfiguration 2): all
     // the planes are read, one after the other.
     let planar = spp > 1 && matches!(dec.get_tag_u32(tiff::tags::Tag::PlanarConfiguration), Ok(2));
-    let mut decoded = DecodingResult::U8(Vec::new());
-    dec.read_image_to_buffer(&mut decoded).map_err(tiff_err)?;
-    let (vals, fmt): (Vec<f32>, SampleFormat) = match decoded {
-        DecodingResult::U8(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 255.0), SampleFormat::U8),
-        DecodingResult::U16(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0), SampleFormat::U16),
-        DecodingResult::U32(v) => (crate::parx::map_collect(&v[..], |&x| (f64::from(x) / 4_294_967_295.0) as f32), SampleFormat::U32),
-        DecodingResult::F16(v) => (crate::parx::map_collect(&v[..], |x| x.to_f32()), SampleFormat::F16),
-        DecodingResult::F32(v) => (v, SampleFormat::F32),
-        DecodingResult::F64(v) => (crate::parx::map_collect(&v[..], |&x| x as f32), SampleFormat::F64),
-        _ => return Err(Error::unsupported("read TIFF", "sample type")),
+    let strips = if planar { None } else { tiff_strips(path, &mut dec, length, w as usize * spp, h as usize) };
+    let (vals, fmt) = match strips {
+        Some(read) => read,
+        None => {
+            let mut decoded = DecodingResult::U8(Vec::new());
+            dec.read_image_to_buffer(&mut decoded).map_err(tiff_err)?;
+            tiff_samples(decoded).ok_or_else(|| Error::unsupported("read TIFF", "sample type"))?
+        }
     };
     let np = w as usize * h as usize;
     if vals.len() < np * spp {
@@ -556,7 +610,7 @@ fn read_tiff(path: &Path) -> Result<Image> {
         Image::from_planar(w as usize, h as usize, keep, vals[..np * keep].to_vec())?
     } else {
         let interleaved = Image::from_interleaved(w as usize, h as usize, spp, &vals[..np * spp])?;
-        Image::from_planar(w as usize, h as usize, keep, interleaved.data()[..np * keep].to_vec())?
+        if keep == spp { interleaved } else { Image::from_planar(w as usize, h as usize, keep, interleaved.data()[..np * keep].to_vec())? }
     };
     img.meta.source_format = Some(fmt);
     img.meta.display_top_down = true;
@@ -783,10 +837,10 @@ fn read_png(path: &Path) -> Result<Image> {
     let (w, h) = (info.width as usize, info.height as usize);
     let (vals, fmt): (Vec<f32>, SampleFormat) = match info.bit_depth {
         png::BitDepth::Sixteen => (
-            buf[..info.buffer_size()].as_chunks::<2>().0.iter().map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / 65535.0).collect(),
+            crate::parx::map_collect(buf[..info.buffer_size()].as_chunks::<2>().0, |c| f32::from(u16::from_be_bytes(*c)) / 65535.0),
             SampleFormat::U16,
         ),
-        _ => (buf[..info.buffer_size()].iter().map(|&b| f32::from(b) / 255.0).collect(), SampleFormat::U8),
+        _ => (crate::parx::map_collect(&buf[..info.buffer_size()], |&b| f32::from(b) / 255.0), SampleFormat::U8),
     };
     let inter = Image::from_interleaved(w, h, spp, &vals)?;
     let keep = if spp == 2 {
@@ -821,12 +875,12 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
         let scale = if info.bit_depth == png::BitDepth::Sixteen { 65535.0 } else { 255.0 };
         let raw: Vec<f32> = match info.bit_depth {
             png::BitDepth::Sixteen => {
-                buf[..info.buffer_size()].as_chunks::<2>().0.iter().map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / scale).collect()
+                crate::parx::map_collect(buf[..info.buffer_size()].as_chunks::<2>().0, |c| f32::from(u16::from_be_bytes(*c)) / scale)
             }
-            _ => buf[..info.buffer_size()].iter().map(|&b| f32::from(b) / scale).collect(),
+            _ => crate::parx::map_collect(&buf[..info.buffer_size()], |&b| f32::from(b) / scale),
         };
         let mut out = vec![0.0f32; w * h * 4];
-        for i in 0..w * h {
+        crate::parx::chunks_exact_mut_enum(&mut out, 4, |i, to| {
             let px = &raw[i * spp..(i + 1) * spp];
             let (r, g, b, a) = match spp {
                 1 => (px[0], px[0], px[0], 1.0),
@@ -834,8 +888,8 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
                 3 => (px[0], px[1], px[2], 1.0),
                 _ => (px[0], px[1], px[2], px[3]),
             };
-            out[i * 4..i * 4 + 4].copy_from_slice(&[r, g, b, a]);
-        }
+            to.copy_from_slice(&[r, g, b, a]);
+        });
         return Ok((w, h, out));
     }
     let mut img = load(path)?;
@@ -844,15 +898,15 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
     }
     let (w, h, ch) = (img.width(), img.height(), img.channels());
     let mut out = vec![1.0f32; w * h * 4];
-    for i in 0..w * h {
+    crate::parx::chunks_exact_mut_enum(&mut out, 4, |i, to| {
         for c in 0..ch.min(3) {
-            out[i * 4 + c] = img.data()[c * w * h + i];
+            to[c] = img.data()[c * w * h + i];
         }
         if ch == 1 {
-            out[i * 4 + 1] = out[i * 4];
-            out[i * 4 + 2] = out[i * 4];
+            to[1] = to[0];
+            to[2] = to[0];
         }
-    }
+    });
     Ok((w, h, out))
 }
 
@@ -869,7 +923,7 @@ pub fn write_png_rgba(path: impl AsRef<Path>, width: usize, height: usize, data:
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().map_err(|e| Error::format("PNG", e.to_string()))?;
     let q = |v: f32| if v.is_nan() { 0u8 } else { (v * 255.0).round().clamp(0.0, 255.0) as u8 };
-    let bytes: Vec<u8> = data[..width * height * 4].iter().map(|&v| q(v)).collect();
+    let bytes: Vec<u8> = crate::parx::map_collect(&data[..width * height * 4], |&v| q(v));
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
     // `finish` writes the end of the file and closes the writer, which flushes the buffer
     w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
@@ -1216,5 +1270,24 @@ mod tests {
         assert!(limits.decoding_buffer_size > 6000 * 4000 * 3 * 4 && limits.intermediate_buffer_size > 6000 * 4000 * 3 * 4);
         // A tiny file does not ask for gigabytes.
         assert!(tiff_limits(1000).decoding_buffer_size <= 256 * 1024 * 1024);
+    }
+
+    /// A large file is unpacked strip by strip on every core, a small one is not: same samples.
+    #[test]
+    fn a_tiff_read_in_strips_holds_the_samples_written() {
+        let dir = std::env::temp_dir().join(format!("astrot_tiff_strips_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (w, h, c) in [(1031, 1021, 1), (700, 523, 3), (90, 41, 3)] {
+            let data: Vec<f32> = (0..w * h * c).map(|i| (i * 7919 % 65521) as f32 / 65535.0).collect();
+            let img = Image::from_planar(w, h, c, data).unwrap();
+            for (sample, tiff_deflate) in [(SampleFormat::F32, false), (SampleFormat::F32, true), (SampleFormat::U16, true)] {
+                let path = dir.join("t.tif");
+                save(&path, &img, &SaveOptions { sample, tiff_deflate, ..Default::default() }).unwrap();
+                let back = read_tiff(&path).unwrap();
+                let worst = back.data().iter().zip(img.data()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(back.channels() == c && worst < 1e-6, "{w}x{h}x{c} {sample:?} {worst}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

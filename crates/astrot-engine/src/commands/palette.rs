@@ -26,14 +26,15 @@
 //! with one of the palettes.
 //!
 //! As the reference runs it: every input is read top down (its loader turns a frame stored
-//! bottom up over), stretched when "Linear input" is on (`_stretch_input`: the statistical
-//! stretch of the suite, the colour frames unlinked), the colour frames are synthesised
+//! bottom up over), stretched when "Linear input" is on (the Auto Stretch, on every channel by
+//! itself), the colour frames are synthesised
 //! (`_ppp_synth`: red is hydrogen or sulphur, the mean of green and blue oxygen, half and half
 //! with a narrowband frame of the same line), the channels are scaled by the balancing factors
 //! (`_ppp_balance_compose`), mapped through the palette, divided by their maximum and clipped.
 
 use astrot_core::{Error, Image, Result};
 use astrot_ops::palette::{Channel, Channels, canonical_palette, render_palette, render_palette_balanced};
+use astrot_stretch::auto::{AutoStretchParams, MEDIAN_RANGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -64,7 +65,7 @@ struct PaletteParams {
     oiiifactor: f64,
     #[serde(default = "one")]
     siifactor: f64,
-    /// "Linear input (apply statistical stretch before build)", on by default.
+    /// "Linear input (stretch before build)", on by default.
     #[serde(default = "yes")]
     stretch: bool,
     /// The target median of that stretch.
@@ -129,8 +130,9 @@ fn parse_palette(args: &[String]) -> Result<Value> {
     if canonical_palette(&p.palette).is_none() {
         return Err(Error::param("perfectpalette", format!("unknown palette {}", p.palette)));
     }
-    if !(0.01..=0.99).contains(&p.target) {
-        return Err(Error::param("target", "the target median runs from 0.01 to 0.99"));
+    let (low, high) = MEDIAN_RANGE;
+    if !(f64::from(low)..=f64::from(high)).contains(&p.target) {
+        return Err(Error::param("target", format!("the target median runs from {low} to {high}")));
     }
     ser(&p)
 }
@@ -153,15 +155,18 @@ fn plane(img: &Image, c: usize) -> Vec<f32> {
     img.plane(c.min(img.channels().saturating_sub(1))).map(<[f32]>::to_vec).unwrap_or_default()
 }
 
-/// `_stretch_input`: a mono frame through `stretch_mono_image`, a colour one through the unlinked
-/// `stretch_color_image`, target median `target`, both clipped to [0, 1].
-fn stretch_input(img: &Image, target: f64) -> Vec<Vec<f32>> {
-    let planes: Vec<&[f32]> = img.planes().collect();
-    if planes.len() >= 3 {
-        astrot_cv::sasstretch::stretch_color(&planes[..3], target, false, 5.0)
-    } else {
-        vec![astrot_cv::sasstretch::stretch_mono(planes[0], target, 5.0)]
-    }
+/// The Auto Stretch of a frame: every channel of a colour one is a frame of its own, with its
+/// background at `target`.
+fn stretch_input(img: &Image, target: f64) -> Result<Vec<Vec<f32>>> {
+    let params = AutoStretchParams { median: target as f32, ..Default::default() };
+    let count = if img.channels() >= 3 { 3 } else { 1 };
+    (0..count)
+        .map(|c| {
+            let mut one = Image::from_planar(img.width(), img.height(), 1, plane(img, c))?;
+            astrot_stretch::auto::apply(&mut one, &params)?;
+            Ok(one.data().to_vec())
+        })
+        .collect()
 }
 
 /// `0.5 * a + 0.5 * b` of two float32 arrays.
@@ -181,10 +186,8 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if colour == 0 && narrow < 2 {
         return Err(Error::param("perfectpalette", "Load any two of Ha / OIII / SII, or one OSC image."));
     }
-    let mut frames: Vec<Option<Image>> = Vec::with_capacity(5);
-    for f in &files {
-        frames.push(f.as_deref().map(|path| read_top_down(e, path)).transpose()?);
-    }
+    let read = |f: &Option<String>| f.as_deref().map(|path| read_top_down(e, path)).transpose();
+    let frames = crate::parx::tasks(&files, read).into_iter().collect::<Result<Vec<Option<Image>>>>()?;
     let sizes: Vec<(usize, usize)> = frames.iter().flatten().map(|i| (i.width(), i.height())).collect();
     let (w, h) = sizes[0];
     if sizes.iter().any(|s| *s != (w, h)) {
@@ -196,13 +199,14 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
     }
     // `_picked_inputs`: the stretched copies when "Linear input" is on
-    let inputs: Vec<Option<Vec<Vec<f32>>>> = frames
+    let inputs = frames
         .iter()
         .map(|f| {
             f.as_ref()
-                .map(|img| if p.stretch { stretch_input(img, p.target) } else { (0..img.channels()).map(|c| plane(img, c)).collect() })
+                .map(|img| if p.stretch { stretch_input(img, p.target) } else { Ok((0..img.channels()).map(|c| plane(img, c)).collect()) })
+                .transpose()
         })
-        .collect();
+        .collect::<Result<Vec<Option<Vec<Vec<f32>>>>>>()?;
     let mono = |i: usize| inputs[i].as_ref().map(|planes| planes[0].clone());
     let (mut ha, mut oo, mut si) = (mono(0), mono(1), mono(2));
     // `_ppp_synth`
@@ -233,7 +237,7 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let balanced = [p.hafactor, p.oiiifactor, p.siifactor].iter().any(|f| *f != 1.0);
     let planes = if balanced { render_palette_balanced(name, &ch) } else { render_palette(name, &ch) }
         .ok_or_else(|| Error::param("perfectpalette", format!("Could not build palette {name}.")))?;
-    let mut out = Image::from_planar(w, h, 3, planes.concat())?;
+    let mut out = Image::from_planar(w, h, 3, crate::parx::concat(&planes))?;
     // the header of the current image, or of the first frame; rows stored as it stores them
     let template = e.image().ok().map(|img| img.meta.clone()).or_else(|| frames.iter().flatten().next().map(|img| img.meta.clone()));
     out.meta.display_top_down = true;

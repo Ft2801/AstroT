@@ -27,6 +27,8 @@
 
 use egui::{Color32, RichText, Vec2};
 
+use astrot_engine::frames::Shot;
+
 use crate::app::{AstroTApp, Pending};
 use crate::l10n::t;
 use crate::seqtools::{PrepForm, StackingForm};
@@ -214,17 +216,6 @@ pub(crate) fn sampling_of(file: &std::path::Path) -> Option<Sampling> {
     Some(Sampling { fwhm: widths[widths.len() / 2], frames: used.len(), moved: spread(|t| t.0).max(spread(|t| t.1)) })
 }
 
-/// What a header says about how a frame was taken.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Shot {
-    pub(crate) size: (usize, usize),
-    pub(crate) exposure: Option<f64>,
-    pub(crate) gain: Option<f64>,
-    pub(crate) offset: Option<f64>,
-    pub(crate) temperature: Option<f64>,
-    pub(crate) filter: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Masters {
     light: Shot,
@@ -232,22 +223,10 @@ pub(crate) struct Masters {
     flat: Option<Shot>,
 }
 
-/// The header of a FITS frame; the other formats do not carry these values.
-pub(crate) fn shot(path: &str) -> Option<Shot> {
-    let (meta, w, h) = astrot_fits::read_metadata(path).ok()?;
-    Some(shot_of(&meta, w, h))
-}
-
-pub(crate) fn shot_of(meta: &astrot_core::Metadata, w: usize, h: usize) -> Shot {
-    let first = |keys: &[&str]| keys.iter().find_map(|k| meta.get_f64(k));
-    Shot {
-        size: (w, h),
-        exposure: first(&["EXPTIME", "EXPOSURE"]).filter(|v| *v > 0.0),
-        gain: first(&["GAIN"]),
-        offset: first(&["OFFSET", "BLKLEVEL"]),
-        temperature: first(&["CCD-TEMP"]),
-        filter: meta.get_str("FILTER").map(|s| s.trim().to_string()).unwrap_or_default(),
-    }
+/// How the frame of a file was taken.
+fn shot(path: &str) -> Option<Shot> {
+    let (meta, w, h) = astrot_io::read_header(path).ok()?;
+    Some(astrot_engine::frames::shot_of(&meta, w, h))
 }
 
 /// Reads the masters in use and the first light.
@@ -255,6 +234,11 @@ fn read_masters(f: &PrepForm) -> Option<Masters> {
     let light = shot(&f.first_light()?)?;
     let master = |on: bool, path: &str| (on && !path.trim().is_empty()).then(|| shot(&f.master_path(path))).flatten();
     Some(Masters { light, dark: master(f.use_dark, &f.dark), flat: master(f.use_flat, &f.flat) })
+}
+
+/// Two frames of different sizes; the header of some formats does not tell it.
+fn other_size(a: &Shot, b: &Shot) -> bool {
+    a.size != b.size && a.size != (0, 0) && b.size != (0, 0)
 }
 
 /// The warnings about the masters of the Calibration window.
@@ -268,7 +252,7 @@ pub(crate) fn masters_advice(f: &PrepForm, m: &Masters) -> Vec<Advice> {
     let size = |s: &Shot| format!("{}x{}", s.size.0, s.size.1);
     if let Some(d) = m.dark.as_ref().filter(|_| f.use_dark) {
         let mut why = Vec::new();
-        if d.size != l.size {
+        if other_size(d, l) {
             why.push(pair("Size", size(d), size(l)));
         }
         if !f.dark_optim
@@ -292,7 +276,7 @@ pub(crate) fn masters_advice(f: &PrepForm, m: &Masters) -> Vec<Advice> {
     }
     if let Some(d) = m.flat.as_ref().filter(|_| f.use_flat) {
         let mut why = Vec::new();
-        if d.size != l.size {
+        if other_size(d, l) {
             why.push(pair("Size", size(d), size(l)));
         }
         if !d.filter.is_empty() && !l.filter.is_empty() && !d.filter.eq_ignore_ascii_case(&l.filter) {

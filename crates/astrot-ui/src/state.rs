@@ -157,6 +157,16 @@ pub enum WindowKind {
     Batch(Box<crate::batchwin::BatchForm>),
     /// The Multi-Night Stacking window: a folder for each night, one stack of all.
     Nights(Box<crate::nights::NightsForm>),
+    /// The Sort Frames window: the images of a folder divided for the scripts.
+    SortFrames(Box<crate::sortframes::SortForm>),
+    /// The Light Curve window: a star measured over the images of a folder.
+    LightCurve(Box<crate::lightcurvewin::LightForm>),
+    /// The asteroids and comets that are in the active image.
+    Solar(Box<crate::solarwin::SolarForm>),
+    /// The asteroids and comets that move over the images of a night.
+    Moving(Box<crate::movingwin::MovingForm>),
+    /// The period of a light curve.
+    Period(Box<crate::periodwin::PeriodForm>),
     /// SPCC Spectral Viewer plotting the selected SED, filter, and sensor QE curves.
     SpectralViewer(Box<crate::spectralview::SpectralViewerState>),
     /// Isophote Viewer plotting the intensity, ellipticity and position-angle profiles of a fit.

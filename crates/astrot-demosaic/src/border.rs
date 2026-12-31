@@ -40,7 +40,7 @@ pub fn bayerborder_demosaic(width: usize, height: usize, lborders: usize, raw: &
         let k = i * w + j;
         if k >= 0 { raw.get(k as usize).copied().unwrap_or(0.0) } else { 0.0 }
     };
-    let cell = |i: isize, j: isize, low_side: bool, out: &mut Rgb| {
+    let cell = |i: isize, j: isize, low_side: bool, [red, green, blue]: &mut [&mut [f32]; 3]| {
         let mut sum = [0.0f32; 6];
         for i1 in i - 1..i + 2 {
             for j1 in j - 1..j + 2 {
@@ -55,46 +55,38 @@ pub fn bayerborder_demosaic(width: usize, height: usize, lborders: usize, raw: &
         if i < 0 || j < 0 || i >= h || j >= w {
             return;
         }
-        let k = (i * w + j) as usize;
+        let k = j as usize;
         let v = flat(i, j);
         match fc(cfa, i, j) {
             1 => {
-                out.red[k] = sum[0] / sum[3];
-                out.green[k] = v;
-                out.blue[k] = sum[2] / sum[5];
+                red[k] = sum[0] / sum[3];
+                green[k] = v;
+                blue[k] = sum[2] / sum[5];
             }
             c => {
-                out.green[k] = sum[1] / sum[4];
+                green[k] = sum[1] / sum[4];
                 if c == 0 {
-                    out.red[k] = v;
-                    out.blue[k] = sum[2] / sum[5];
+                    red[k] = v;
+                    blue[k] = sum[2] / sum[5];
                 } else {
-                    out.red[k] = sum[0] / sum[3];
-                    out.blue[k] = v;
+                    red[k] = sum[0] / sum[3];
+                    blue[k] = v;
                 }
             }
         }
     };
-    crate::parx::simd(|| {
-        for i in 0..h {
-            for j in 0..bord {
-                cell(i, j, true, out);
-            }
-            for j in w - bord..w {
-                cell(i, j, false, out);
-            }
+    // every row is its own: its two ends, then the middle of the first and of the last rows
+    crate::parx::chunks_mut_enum3(&mut out.red, &mut out.green, &mut out.blue, w as usize, |y, r, g, b| {
+        let (i, mut row) = (y as isize, [r, g, b]);
+        (0..bord).for_each(|j| cell(i, j, true, &mut row));
+        (w - bord..w).for_each(|j| cell(i, j, false, &mut row));
+        if i < bord {
+            (bord..w - bord).for_each(|j| cell(i, j, true, &mut row));
+        }
+        if i >= h - bord {
+            (bord..w - bord).for_each(|j| cell(i, j, false, &mut row));
         }
     });
-    for i in 0..bord {
-        for j in bord..w - bord {
-            cell(i, j, true, out);
-        }
-    }
-    for i in h - bord..h {
-        for j in bord..w - bord {
-            cell(i, j, false, out);
-        }
-    }
     Ok(())
 }
 

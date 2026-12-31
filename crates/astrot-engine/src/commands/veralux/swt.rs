@@ -39,117 +39,90 @@ impl Sample for f32 {}
 
 impl Sample for f64 {}
 
-/// `downsampling_convolution_periodization` with a step of one; `fstep` is the spacing of the
-/// taps of the filter upsampled for the level.
-fn down_periodization<T: Sample>(inp: &[T], filt: &[T], fstep: usize, out: &mut [T]) {
-    let (n, f) = (inp.len(), filt.len());
-    let padding = 0usize;
+/// `downsampling_convolution_periodization` with a step of one: `tap(o, j, k)` for every product of
+/// the tap `j` and the sample `k` that the output `o` adds up, in the order of its sum. `f` is the
+/// length of the filter upsampled for the level, `fstep` the spacing of its taps.
+fn down_taps<F: FnMut(usize, usize, usize)>(n: usize, f: usize, fstep: usize, mut tap: F) {
     let below = |a: usize, b: usize| a.wrapping_sub(b);
     let (mut i, mut o) = (f / 2, 0usize);
     while i < f && i < n {
-        let mut s = T::default();
         let mut j = 0;
         while j <= i {
-            s = s + filt[j] * inp[i - j];
+            tap(o, j, i - j);
             j += fstep;
         }
         let k_start = if fstep > 1 { j - (i + 1) } else { 0 };
         while j < f {
             let mut k = k_start;
-            while k < padding && j < f {
-                s = s + filt[j] * inp[n - 1];
-                k += fstep;
-                j += fstep;
-            }
-            k = k_start;
             while k < n && j < f {
-                s = s + filt[j] * inp[n - 1 - k];
+                tap(o, j, n - 1 - k);
                 k += fstep;
                 j += fstep;
             }
         }
-        out[o] = s;
         i += 1;
         o += 1;
     }
     while i < n {
-        let mut s = T::default();
         let mut j = 0;
         while j < f {
-            s = s + inp[i - j] * filt[j];
+            tap(o, j, i - j);
             j += fstep;
         }
-        out[o] = s;
         i += 1;
         o += 1;
     }
-    let wrap = |s: &mut T, i: usize, j: &mut usize| {
+    let wrap = |tap: &mut F, o: usize, i: usize, j: &mut usize| {
         while below(i, *j) >= n {
             let mut k = 0;
-            while k < padding && below(i, *j) >= n {
-                *s = *s + filt[i - n - *j] * inp[n - 1];
-                k += 1;
-                *j += 1;
-            }
-            k = 0;
             while k < n && below(i, *j) >= n {
-                *s = *s + filt[i - n - *j] * inp[k];
+                tap(o, i - n - *j, k);
                 k += 1;
                 *j += 1;
             }
         }
     };
     while i < f && i < n + f / 2 {
-        let mut s = T::default();
         let mut j = 0usize;
-        wrap(&mut s, i, &mut j);
+        wrap(&mut tap, o, i, &mut j);
         if fstep > 1 {
             j += (fstep - j % fstep) % fstep;
         }
         while j <= i {
-            s = s + filt[j] * inp[i - j];
+            tap(o, j, i - j);
             j += fstep;
         }
         let k_start = if fstep > 1 { j - (i + 1) } else { 0 };
         while j < f {
             let mut k = k_start;
-            while k < padding && j < f {
-                s = s + filt[j] * inp[n - 1];
-                k += fstep;
-                j += fstep;
-            }
-            k = k_start;
             while k < n && j < f {
-                s = s + filt[j] * inp[n - 1 - k];
+                tap(o, j, n - 1 - k);
                 k += fstep;
                 j += fstep;
             }
         }
-        out[o] = s;
         i += 1;
         o += 1;
     }
     while i < n + f / 2 {
-        let mut s = T::default();
         let mut j = 0usize;
-        wrap(&mut s, i, &mut j);
+        wrap(&mut tap, o, i, &mut j);
         if fstep > 1 {
             j += (fstep - j % fstep) % fstep;
         }
         while j < f {
-            s = s + filt[j] * inp[i - j];
+            tap(o, j, i - j);
             j += fstep;
         }
-        out[o] = s;
         i += 1;
         o += 1;
     }
 }
 
-/// `upsampling_convolution_valid_sf_periodization`: adds the reconstruction of `inp` with
-/// `filt` into `out` (twice as long).
-fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
-    let (n, f) = (inp.len(), filt.len());
+/// `upsampling_convolution_valid_sf_periodization` of `n` samples: `tap(o, j, k)` for every product
+/// of the tap `j` and the sample `k` that the output `o` (one of `2 n`) receives, in their order.
+fn up_taps<F: FnMut(usize, usize, usize)>(n: usize, mut tap: F) {
+    let f = DB2_REC_LO.len();
     let start = f / 4;
     let mut i = start;
     let end = n + start - if (f / 2) % 2 == 1 { 0 } else { 1 };
@@ -161,22 +134,22 @@ fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
         while start >= 1 && j < start {
             let mut k = 0;
             while k < n && j < start {
-                out[2 * n - 1] += filt[2 * (start - 1 - j)] * inp[k];
-                out[0] += filt[2 * (start - 1 - j) + 1] * inp[k];
+                tap(2 * n - 1, 2 * (start - 1 - j), k);
+                tap(0, 2 * (start - 1 - j) + 1, k);
                 k += 1;
                 j += 1;
             }
         }
         while j < n + start && j < half {
-            out[2 * n - 1] += filt[2 * j] * inp[n + start - 1 - j];
-            out[0] += filt[2 * j + 1] * inp[n + start - 1 - j];
+            tap(2 * n - 1, 2 * j, n + start - 1 - j);
+            tap(0, 2 * j + 1, n + start - 1 - j);
             j += 1;
         }
         while j < half {
             let mut k = 0;
             while k < n && j < half {
-                out[2 * n - 1] += filt[2 * j] * inp[n - 1 - k];
-                out[0] += filt[2 * j + 1] * inp[n - 1 - k];
+                tap(2 * n - 1, 2 * j, n - 1 - k);
+                tap(0, 2 * j + 1, n - 1 - k);
                 k += 1;
                 j += 1;
             }
@@ -186,15 +159,15 @@ fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
     while i < half && i < n {
         let mut j = 0usize;
         while j <= i {
-            out[o] += filt[2 * j] * inp[i - j];
-            out[o + 1] += filt[2 * j + 1] * inp[i - j];
+            tap(o, 2 * j, i - j);
+            tap(o + 1, 2 * j + 1, i - j);
             j += 1;
         }
         while j < half {
             let mut k = 0;
             while k < n && j < half {
-                out[o] += filt[2 * j] * inp[n - 1 - k];
-                out[o + 1] += filt[2 * j + 1] * inp[n - 1 - k];
+                tap(o, 2 * j, n - 1 - k);
+                tap(o + 1, 2 * j + 1, n - 1 - k);
                 k += 1;
                 j += 1;
             }
@@ -204,18 +177,18 @@ fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
     }
     while i < n {
         for j in 0..half {
-            out[o] += filt[2 * j] * inp[i - j];
-            out[o + 1] += filt[2 * j + 1] * inp[i - j];
+            tap(o, 2 * j, i - j);
+            tap(o + 1, 2 * j + 1, i - j);
         }
         i += 1;
         o += 2;
     }
-    let wrap = |out: &mut [f64], o: usize, i: usize, j: &mut usize| {
+    let wrap = |tap: &mut F, o: usize, i: usize, j: &mut usize| {
         while below(i, *j) >= n {
             let mut k = 0;
             while k < n && below(i, *j) >= n {
-                out[o] += filt[2 * (i - n - *j)] * inp[k];
-                out[o + 1] += filt[2 * (i - n - *j) + 1] * inp[k];
+                tap(o, 2 * (i - n - *j), k);
+                tap(o + 1, 2 * (i - n - *j) + 1, k);
                 k += 1;
                 *j += 1;
             }
@@ -223,17 +196,17 @@ fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
     };
     while i < half && i < end {
         let mut j = 0usize;
-        wrap(out, o, i, &mut j);
+        wrap(&mut tap, o, i, &mut j);
         while j <= i && j < half {
-            out[o] += filt[2 * j] * inp[i - j];
-            out[o + 1] += filt[2 * j + 1] * inp[i - j];
+            tap(o, 2 * j, i - j);
+            tap(o + 1, 2 * j + 1, i - j);
             j += 1;
         }
         while j < half {
             let mut k = 0;
             while k < n && j < half {
-                out[o] += filt[2 * j] * inp[n - 1 - k];
-                out[o + 1] += filt[2 * j + 1] * inp[n - 1 - k];
+                tap(o, 2 * j, n - 1 - k);
+                tap(o + 1, 2 * j + 1, n - 1 - k);
                 k += 1;
                 j += 1;
             }
@@ -243,15 +216,22 @@ fn up_periodization(inp: &[f64], filt: &[f64; 4], out: &mut [f64]) {
     }
     while i < end {
         let mut j = 0usize;
-        wrap(out, o, i, &mut j);
+        wrap(&mut tap, o, i, &mut j);
         while j <= i && j < half {
-            out[o] += filt[2 * j] * inp[i - j];
-            out[o + 1] += filt[2 * j + 1] * inp[i - j];
+            tap(o, 2 * j, i - j);
+            tap(o + 1, 2 * j + 1, i - j);
             j += 1;
         }
         i += 1;
         o += 2;
     }
+}
+
+/// The taps of every output of `runs`, in the order of its sum.
+fn table(outputs: usize, runs: impl FnOnce(&mut dyn FnMut(usize, usize, usize))) -> Vec<Vec<(usize, usize)>> {
+    let mut of = vec![Vec::new(); outputs];
+    runs(&mut |o, j, k| of[o].push((j, k)));
+    of
 }
 
 /// A row-major `h x w` array.
@@ -264,41 +244,38 @@ pub(crate) struct Plane<T> {
 
 /// One level of `swtn` along one axis: the approximation and the detail of every line.
 fn swt_axis<T: Sample>(x: &Plane<T>, lo: &[T], hi: &[T], level: usize, axis: usize) -> (Plane<T>, Plane<T>) {
-    use rayon::prelude::*;
     let fstep = 1usize << (level - 1);
-    let up = |filt: &[T]| {
-        let mut e = vec![T::default(); filt.len() << (level - 1)];
-        for (i, v) in filt.iter().enumerate() {
-            e[i * fstep] = *v;
-        }
-        e
+    let f = lo.len() << (level - 1);
+    let n = if axis == 1 { x.w } else { x.h };
+    let taps = table(n, |tap| down_taps(n, f, fstep, tap));
+    // the taps between those of the filter are zero
+    let of = |filt: &[T], j: usize| if j.is_multiple_of(fstep) { filt[j / fstep] } else { T::default() };
+    // the outputs whose taps all lie inside the line
+    let inside = if n > f { f / 2..n - f / 2 } else { 0..0 };
+    let make = |filt: &[T]| {
+        let mut v = vec![T::default(); x.v.len()];
+        crate::parx::chunks_mut_enum(&mut v, x.w.max(1), |r, row| {
+            if axis == 0 {
+                for &(j, k) in &taps[r] {
+                    let tap = of(filt, j);
+                    row.iter_mut().zip(&x.v[k * x.w..(k + 1) * x.w]).for_each(|(s, v)| *s = *s + tap * *v);
+                }
+                return;
+            }
+            let line = &x.v[r * x.w..(r + 1) * x.w];
+            for (o, s) in row.iter_mut().enumerate().filter(|(o, _)| !inside.contains(o)) {
+                taps[o].iter().for_each(|&(j, k)| *s = *s + of(filt, j) * line[k]);
+            }
+            if inside.is_empty() {
+                return;
+            }
+            for (tap, j) in filt.iter().zip((0..f).step_by(fstep)) {
+                row[inside.clone()].iter_mut().zip(&line[inside.start + f / 2 - j..]).for_each(|(s, v)| *s = *s + *tap * *v);
+            }
+        });
+        Plane { w: x.w, h: x.h, v }
     };
-    let (elo, ehi) = (up(lo), up(hi));
-    let (lines, len) = if axis == 1 { (x.h, x.w) } else { (x.w, x.h) };
-    let results: Vec<(Vec<T>, Vec<T>)> = (0..lines)
-        .into_par_iter()
-        .map(|l| {
-            crate::parx::simd(|| {
-                let line: Vec<T> =
-                    if axis == 1 { x.v[l * x.w..(l + 1) * x.w].to_vec() } else { (0..x.h).map(|r| x.v[r * x.w + l]).collect() };
-                let mut a = vec![T::default(); len];
-                let mut d = vec![T::default(); len];
-                down_periodization(&line, &elo, fstep, &mut a);
-                down_periodization(&line, &ehi, fstep, &mut d);
-                (a, d)
-            })
-        })
-        .collect();
-    let mut a = Plane { w: x.w, h: x.h, v: vec![T::default(); x.v.len()] };
-    let mut d = a.clone();
-    for (l, (la, ld)) in results.into_iter().enumerate() {
-        for (k, (va, vd)) in la.into_iter().zip(ld).enumerate() {
-            let idx = if axis == 1 { l * x.w + k } else { k * x.w + l };
-            a.v[idx] = va;
-            d.v[idx] = vd;
-        }
-    }
-    (a, d)
+    rayon::join(|| make(lo), || make(hi))
 }
 
 /// The four sub-bands of one level of `swt2`: `aa`, then the details `da`, `ad`, `dd`.
@@ -314,12 +291,11 @@ pub(crate) fn swt2(data: &Plane<f32>, levels: usize) -> Vec<Level<f32, f32>> {
     let lo: Vec<f32> = DB2_DEC_LO.iter().map(|v| *v as f32).collect();
     let hi: Vec<f32> = DB2_DEC_HI.iter().map(|v| *v as f32).collect();
     let mut out = Vec::with_capacity(levels);
-    let mut cur = data.clone();
     for lvl in 0..levels {
-        let (a, d) = swt_axis(&cur, &lo, &hi, lvl + 1, 0);
+        let cur = out.last().map_or(data, |l: &Level<f32, f32>| &l.aa);
+        let (a, d) = swt_axis(cur, &lo, &hi, lvl + 1, 0);
         let (aa, ad) = swt_axis(&a, &lo, &hi, lvl + 1, 1);
         let (da, dd) = swt_axis(&d, &lo, &hi, lvl + 1, 1);
-        cur = aa.clone();
         out.push(Level { aa, da, ad, dd });
     }
     out.reverse();
@@ -328,47 +304,38 @@ pub(crate) fn swt2(data: &Plane<f32>, levels: usize) -> Vec<Level<f32, f32>> {
 
 /// The strided sub-array `[r0::rs, c0::cs]` of a plane.
 fn take(p: &Plane<f64>, r0: usize, rs: usize, c0: usize, cs: usize) -> Plane<f64> {
-    let rows: Vec<usize> = (r0..p.h).step_by(rs).collect();
-    let cols: Vec<usize> = (c0..p.w).step_by(cs).collect();
-    let mut v = Vec::with_capacity(rows.len() * cols.len());
-    for r in &rows {
-        for c in &cols {
-            v.push(p.v[r * p.w + c]);
-        }
-    }
-    Plane { w: cols.len(), h: rows.len(), v }
+    let (h, w) = ((r0..p.h).step_by(rs).len(), (c0..p.w).step_by(cs).len());
+    let mut v = vec![0f64; h * w];
+    crate::parx::chunks_mut_enum(&mut v, w.max(1), |r, row| {
+        let from = &p.v[(r0 + r * rs) * p.w..(r0 + r * rs + 1) * p.w];
+        row.iter_mut().zip(from[c0..].iter().step_by(cs)).for_each(|(v, x)| *v = *x);
+    });
+    Plane { w, h, v }
 }
 
 /// One axis of `idwtn` (periodization): every output line starts at zero and receives the
 /// approximation, then the detail.
 fn idwt_axis(a: &Plane<f64>, d: &Plane<f64>, axis: usize) -> Plane<f64> {
-    use rayon::prelude::*;
-    let (lines, len) = if axis == 1 { (a.h, a.w) } else { (a.w, a.h) };
-    let line = |p: &Plane<f64>, l: usize| -> Vec<f64> {
-        if axis == 1 { p.v[l * p.w..(l + 1) * p.w].to_vec() } else { (0..p.h).map(|r| p.v[r * p.w + l]).collect() }
-    };
-    let rows: Vec<Vec<f64>> = (0..lines)
-        .into_par_iter()
-        .map(|l| {
-            crate::parx::simd(|| {
-                let mut out = vec![0f64; 2 * len];
-                up_periodization(&line(a, l), &DB2_REC_LO, &mut out);
-                up_periodization(&line(d, l), &DB2_REC_HI, &mut out);
-                out
-            })
-        })
-        .collect();
+    let (w, h) = if axis == 1 { (2 * a.w, a.h) } else { (a.w, 2 * a.h) };
+    let mut v = vec![0f64; w * h];
     if axis == 1 {
-        Plane { w: 2 * len, h: lines, v: rows.concat() }
-    } else {
-        let mut v = vec![0f64; lines * 2 * len];
-        for (c, col) in rows.iter().enumerate() {
-            for (r, x) in col.iter().enumerate() {
-                v[r * lines + c] = *x;
+        crate::parx::chunks_mut_enum(&mut v, w.max(1), |r, row| {
+            for (p, filt) in [(a, &DB2_REC_LO), (d, &DB2_REC_HI)] {
+                let line = &p.v[r * p.w..(r + 1) * p.w];
+                up_taps(p.w, |o, j, k| row[o] += filt[j] * line[k]);
             }
-        }
-        Plane { w: lines, h: 2 * len, v }
+        });
+    } else {
+        let taps = table(h, |tap| up_taps(a.h, tap));
+        crate::parx::chunks_mut_enum(&mut v, w.max(1), |r, row| {
+            for (p, filt) in [(a, &DB2_REC_LO), (d, &DB2_REC_HI)] {
+                for &(j, k) in &taps[r] {
+                    row.iter_mut().zip(&p.v[k * w..(k + 1) * w]).for_each(|(s, v)| *s += filt[j] * *v);
+                }
+            }
+        });
     }
+    Plane { w, h, v }
 }
 
 /// `np.roll(x, 1, axis)`.
@@ -400,19 +367,17 @@ pub(crate) fn iswt2(approx: &Plane<f32>, details: impl ExactSizeIterator<Item = 
         let step = 1usize << (n - j - 1);
         let (sh0, sh1) = (det[0].h, det[0].w);
         // Each (f0, f1) pair reads and writes strictly disjoint residue classes (r % step == f0,
-        // c % step == f1), so a single snapshot per level suffices and all subgrids are independent.
-        let approx_snapshot = output.clone();
+        // c % step == f1), so all subgrids are independent.
         let tasks: Vec<(usize, usize)> = (0..step).flat_map(|f0| (0..step).map(move |f1| (f0, f1))).collect();
-        let subgrids: Vec<(Vec<usize>, Vec<usize>, Vec<f64>)> = tasks
+        let subgrids: Vec<(usize, Vec<f64>)> = tasks
             .into_par_iter()
             .map(|(f0, f1)| {
-                let rows: Vec<usize> = (f0..sh0).step_by(step).collect();
-                let cols: Vec<usize> = (f1..sh1).step_by(step).collect();
-                let mut acc = vec![0.0f64; rows.len() * cols.len()];
+                let (rows, cols) = ((f0..sh0).step_by(step).len(), (f1..sh1).step_by(step).len());
+                let mut acc = vec![0.0f64; rows * cols];
                 for (o0, o1) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)] {
                     let (r0, c0) = (f0 + o0 * step, f1 + o1 * step);
                     let sub = |p: &Plane<f64>| take(p, r0, 2 * step, c0, 2 * step);
-                    let (da, ad, dd, aa) = (sub(&det[0]), sub(&det[1]), sub(&det[2]), sub(&approx_snapshot));
+                    let (da, ad, dd, aa) = (sub(&det[0]), sub(&det[1]), sub(&det[2]), sub(&output));
                     let a = idwt_axis(&aa, &ad, 1);
                     let d = idwt_axis(&da, &dd, 1);
                     let mut x = idwt_axis(&a, &d, 0);
@@ -422,27 +387,20 @@ pub(crate) fn iswt2(approx: &Plane<f32>, details: impl ExactSizeIterator<Item = 
                     if o1 == 1 {
                         x = roll(&x, 1);
                     }
-                    for (ri, dst_row) in acc.chunks_exact_mut(cols.len()).enumerate() {
-                        let src_row = &x.v[ri * x.w..ri * x.w + cols.len()];
-                        for (dst, &sv) in dst_row.iter_mut().zip(src_row) {
-                            *dst += sv;
-                        }
-                    }
+                    crate::parx::chunks_mut_enum(&mut acc, cols.max(1), |r, row| {
+                        row.iter_mut().zip(&x.v[r * x.w..]).for_each(|(sum, v)| *sum += *v);
+                    });
                 }
-                for v in &mut acc {
-                    *v /= 4.0;
-                }
-                (rows, cols, acc)
+                crate::parx::each_mut(&mut acc, |v| *v /= 4.0);
+                (cols, acc)
             })
             .collect();
-        for (rows, cols, acc) in subgrids {
-            for (ri, &r) in rows.iter().enumerate() {
-                let srow = &acc[ri * cols.len()..(ri + 1) * cols.len()];
-                for (ci, &c) in cols.iter().enumerate() {
-                    output.v[r * sh1 + c] = srow[ci];
-                }
+        crate::parx::chunks_mut_enum(&mut output.v, sh1.max(1), |r, row| {
+            for (f1, (cols, acc)) in subgrids[r % step * step..][..step].iter().enumerate() {
+                let from = &acc[r / step * cols..][..*cols];
+                row[f1.min(sh1)..].iter_mut().step_by(step).zip(from).for_each(|(v, x)| *v = *x);
             }
-        }
+        });
     }
     output
 }

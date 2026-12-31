@@ -25,11 +25,6 @@
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
-//
-// This file is derived from or incorporates code from Seti Astro Suite
-// Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
-// 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
-// by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 #![forbid(unsafe_code)]
@@ -41,12 +36,12 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod asinh;
+pub mod auto;
 pub mod display;
 pub mod ghs_dialog;
 pub mod ght;
 pub mod mtf;
 use astrot_par as parx;
-pub mod statistical;
 pub mod stf;
 
 use serde::{Deserialize, Serialize};

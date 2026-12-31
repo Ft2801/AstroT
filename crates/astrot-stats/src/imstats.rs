@@ -24,6 +24,11 @@
 // This file reproduces the mathematics of the glibc libm (hosted at
 // https://www.gnu.org/software/libc/), which is licensed under
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
+//
+// The noise and mean estimators are the ones of CFITSIO (hosted at
+// https://heasarc.gsfc.nasa.gov/fitsio/), Copyright (C) the United States
+// Government as represented by the Administrator of NASA, under the licence of
+// CFITSIO.
 // -----------------------------------------------------------------------------
 
 use std::ops::Range;
@@ -460,14 +465,12 @@ pub fn bwmv_u16(data: &[u16], mad: f64, median: f64) -> f64 {
 /// starting value.
 pub fn minmax_f32(data: &[f32]) -> (f32, f32) {
     let Some(&first) = data.first() else { return (0.0, 0.0) };
-    let (mut mn, mut mx) = (first, first);
-    for &x in data {
-        if !x.is_nan() {
-            mn = if mn < x { mn } else { x };
-            mx = if mx > x { mx } else { x };
-        }
-    }
-    (mn, mx)
+    let wider = |(mn, mx): (f32, f32), (lo, hi): (f32, f32)| {
+        if lo.is_nan() { (mn, mx) } else { (if mn < lo { mn } else { lo }, if mx > hi { mx } else { hi }) }
+    };
+    crate::parx::blocks(data, |_, part| part.iter().fold((f32::NAN, f32::NAN), |ends, &x| wider(ends, (x, x))))
+        .into_iter()
+        .fold((first, first), wider)
 }
 
 /// [`minmax_f32`] and [`fn_mean_sigma_f32`] in one pass, each with its own order of operations.
@@ -501,12 +504,10 @@ fn minmax_mean_sigma_f32(data: &[f32]) -> ((f32, f32), (usize, f64, f64)) {
 /// `stats_ushort_minmax`.
 pub fn minmax_u16(data: &[u16]) -> (u16, u16) {
     let Some(&first) = data.first() else { return (0, 0) };
-    let (mut mn, mut mx) = (first, first);
-    for &x in data {
-        mn = mn.min(x);
-        mx = mx.max(x);
-    }
-    (mn, mx)
+    let wider = |(mn, mx): (u16, u16), (lo, hi): (u16, u16)| (mn.min(lo), mx.max(hi));
+    crate::parx::blocks(data, |_, part| part.iter().fold((first, first), |ends, &x| wider(ends, (x, x))))
+        .into_iter()
+        .fold((first, first), wider)
 }
 
 // ------------------------------------------------------------------------- sample selection
@@ -514,37 +515,30 @@ pub fn minmax_u16(data: &[u16]) -> (u16, u16) {
 /// `select_area_float` / `select_area_ushort`: the rows of a selection out of a plane held in
 /// the engine's memory order (`rx` x `ry`, row 0 at the bottom). `x`, `y` are the engine selection
 /// coordinates: `y` counts from the top of the displayed image.
-pub fn select_area<T: Copy>(plane: &[T], rx: usize, ry: usize, x: usize, y: usize, w: usize, h: usize) -> Vec<T> {
-    let mut out = Vec::with_capacity(w * h);
+pub fn select_area<T: Copy + Send + Sync>(plane: &[T], rx: usize, ry: usize, x: usize, y: usize, w: usize, h: usize) -> Vec<T> {
     if y + h > ry || x + w > rx {
-        return out;
+        return Vec::new();
     }
     let start = ry - y - h;
-    for row in start..start + h {
+    crate::parx::gather_rows(h, w, |k, out| {
+        let row = start + k;
         out.extend_from_slice(&plane[row * rx + x..row * rx + x + w]);
-    }
-    out
+    })
 }
 
 /// `extract_CFA_buffer_*` for a 2x2 Bayer matrix: the samples of filter `layer` (0 red,
 /// 1 green, 2 blue) in memory order. `pattern` holds the filter of each cell in memory order
 /// (row 0 then row 1), as `get_compiled_pattern` builds it.
-pub fn extract_cfa<T: Copy>(plane: &[T], rx: usize, ry: usize, pattern: [u8; 4], layer: u8) -> Vec<T> {
-    let mut out = Vec::with_capacity(rx * ry / 2 + 1);
-    for y in 0..ry {
+pub fn extract_cfa<T: Copy + Send + Sync>(plane: &[T], rx: usize, ry: usize, pattern: [u8; 4], layer: u8) -> Vec<T> {
+    crate::parx::gather_rows(ry, rx, |y, out| {
         let py = (y % 2) * 2;
-        for x in 0..rx {
-            if pattern[py + x % 2] == layer {
-                out.push(plane[y * rx + x]);
-            }
-        }
-    }
-    out
+        out.extend((0..rx).filter(|x| pattern[py + x % 2] == layer).map(|x| plane[y * rx + x]));
+    })
 }
 
 /// `extract_CFA_buffer_area_*`: as [`extract_cfa`] inside a selection (the engine coordinates).
 #[allow(clippy::too_many_arguments)]
-pub fn extract_cfa_area<T: Copy>(
+pub fn extract_cfa_area<T: Copy + Send + Sync>(
     plane: &[T],
     rx: usize,
     ry: usize,
@@ -555,34 +549,27 @@ pub fn extract_cfa_area<T: Copy>(
     w: usize,
     h: usize,
 ) -> Vec<T> {
-    let mut out = Vec::with_capacity(w * h / 2 + 1);
     if y + h > ry || x + w > rx {
-        return out;
+        return Vec::new();
     }
     let start_y = ry - y - h;
-    let mut pattern_y = start_y % 2;
-    for row in start_y..ry - y {
-        let py = pattern_y * 2;
-        for col in x..x + w {
-            if pattern[py + col % 2] == layer {
-                out.push(plane[row * rx + col]);
-            }
-        }
-        pattern_y = (pattern_y + 1) % 2;
-    }
-    out
+    crate::parx::gather_rows(h, w, |k, out| {
+        let row = start_y + k;
+        let py = (row % 2) * 2;
+        out.extend((x..x + w).filter(|col| pattern[py + col % 2] == layer).map(|col| plane[row * rx + col]));
+    })
 }
 
 // ------------------------------------------------------------------------- statistics
 
 fn nonnull_f32(data: &[f32], ngood: usize) -> Vec<f32> {
-    let mut out: Vec<f32> = data.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).take(ngood).collect();
+    let mut out = crate::parx::gather(data, |_, v| (*v != 0.0 && !v.is_nan()).then_some(*v));
     out.resize(ngood, 0.0);
     out
 }
 
 fn nonnull_u16(data: &[u16], ngood: usize) -> Vec<u16> {
-    let mut out: Vec<u16> = data.iter().copied().filter(|v| *v > 0).take(ngood).collect();
+    let mut out = crate::parx::gather(data, |_, v| (*v > 0).then_some(*v));
     out.resize(ngood, 0);
     out
 }
@@ -621,14 +608,7 @@ pub fn stats_float_in_place(data: &mut [f32], nx: usize, ny: usize, option: u32,
     let data = &mut data[..nx * ny];
     let ngood = usize::try_from(st.ngoodpix).ok()?.min(data.len());
     if wants_median(option) && st.total != st.ngoodpix {
-        let mut k = 0usize;
-        for i in 0..data.len() {
-            let v = data[i];
-            if v != 0.0 && !v.is_nan() && k < ngood {
-                data[k] = v;
-                k += 1;
-            }
-        }
+        let k = crate::parx::retain(data, |v| v != 0.0 && !v.is_nan()).min(ngood);
         data[k..ngood].fill(0.0);
     }
     let good = if wants_median(option) && st.total == st.ngoodpix { data } else { &mut data[..ngood] };
@@ -711,12 +691,13 @@ fn stats_robust(st: &mut ImStats, good: &[f32], range: Option<(f32, f32)>, optio
             _ => robust::histogram_median_f32(good),
         } * nv;
     }
-    if option & STATS_AVGDEV != 0 && is_null(st.avg_dev) {
-        st.avg_dev = absdev_m_f32(good, st.median / nv) * nv;
-    }
-    if option & (STATS_MAD | STATS_BWMV | STATS_IKSS) != 0 && is_null(st.mad) {
-        st.mad = robust::mad_f32(good, st.median / nv) * nv;
-    }
+    // the sum of the deviations keeps the order of the samples: the other figure is worked out beside it
+    let median = st.median / nv;
+    let avg_dev = || (option & STATS_AVGDEV != 0 && is_null(st.avg_dev)).then(|| absdev_m_f32(good, median) * nv);
+    let mad = || (option & (STATS_MAD | STATS_BWMV | STATS_IKSS) != 0 && is_null(st.mad)).then(|| robust::mad_f32(good, median) * nv);
+    let (avg_dev, mad) = if good.len() < crate::parx::MIN_LEN { (avg_dev(), mad()) } else { rayon::join(avg_dev, mad) };
+    st.avg_dev = avg_dev.unwrap_or(st.avg_dev);
+    st.mad = mad.unwrap_or(st.mad);
     if option & STATS_BWMV != 0 && is_null(st.sqrtbwmv) {
         let bwmv = robust::bwmv_f32(good, (st.mad / nv) as f32, (st.median / nv) as f32);
         st.sqrtbwmv = bwmv.sqrt() * nv;
@@ -773,7 +754,7 @@ pub fn stats_ushort(data: &[u16], nx: usize, ny: usize, option: u32, cached: Opt
     if option & STATS_IKSS != 0 && (is_null(st.location) || is_null(st.scale)) {
         let norm = if depth == Depth::Byte { 255.0 } else { 65535.0 };
         let inv = (1.0f64 / norm) as f32;
-        let mut newdata: Vec<f32> = good.iter().map(|&v| f32::from(v) * inv).collect();
+        let mut newdata: Vec<f32> = crate::parx::map_collect(&good[..], |&v| f32::from(v) * inv);
         let med = (st.median as f32) * inv;
         let mad = (st.mad as f32) * inv;
         let (loc, scale) = robust::ikss_lite(&mut newdata, med, mad)?;

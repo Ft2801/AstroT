@@ -410,7 +410,7 @@ pub fn resample(img: &Image, nw: usize, nh: usize, interp: Interpolation, clamp:
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let planes: Vec<&[f32]> = img.planes().collect();
     let res = cv_resize(&planes, w, h, nw, nh, interp.cv(), CvDepth::F32, clamp);
-    img.with_data(nw, nh, c, res.concat())
+    img.with_data(nw, nh, c, crate::parx::concat(&res))
 }
 
 /// The same on `CV_16U` data, the path the engine takes for images it holds as 16-bit integers.
@@ -424,7 +424,7 @@ pub fn resample_u16(img: &Image, nw: usize, nh: usize, interp: Interpolation, cl
         img.planes().map(|p| crate::parx::map_collect(p, |&v| (f64::from(v) * 65535.0).round().clamp(0.0, 65535.0) as f32)).collect();
     let planes: Vec<&[f32]> = adu.iter().map(Vec::as_slice).collect();
     let res = cv_resize(&planes, w, h, nw, nh, interp.cv(), CvDepth::U16, clamp);
-    img.with_data(nw, nh, c, res.concat().into_iter().map(|x| x / 65535.0).collect())
+    img.with_data(nw, nh, c, crate::parx::map_collect(&crate::parx::concat(&res), |x| x / 65535.0))
 }
 
 #[cfg(test)]

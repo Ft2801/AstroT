@@ -21,9 +21,75 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 898;
+pub(crate) const TOOLTIP_COUNT: usize = 887;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
+    (
+        "astro_stretch",
+        "median",
+        [
+            "How bright the background becomes. The subject and the stars follow; 0.2 suits most images.",
+            "Quanto diventa luminoso il fondo. Soggetto e stelle seguono; 0,2 va bene per la maggior parte delle immagini.",
+            "Qué tan brillante queda el fondo. El sujeto y las estrellas lo siguen; 0,2 sirve para la mayoría de las imágenes.",
+            "Luminosité du fond. Le sujet et les étoiles suivent ; 0,2 convient à la plupart des images.",
+            "Wie hell der Hintergrund wird. Motiv und Sterne folgen; 0,2 passt für die meisten Bilder.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "shadows",
+        [
+            "How much the darkest parts stand out from the background. Higher deepens the sky and the dark nebulae, and shows more noise.",
+            "Quanto le parti più scure si staccano dal fondo. Più alto rende più profondi il cielo e le nebulose oscure, e mostra più rumore.",
+            "Cuánto se separan del fondo las partes más oscuras. Más alto da profundidad al cielo y a las nebulosas oscuras, y muestra más ruido.",
+            "À quel point les parties les plus sombres se détachent du fond. Plus haut creuse le ciel et les nébuleuses obscures, et montre plus de bruit.",
+            "Wie stark sich die dunkelsten Teile vom Hintergrund abheben. Höher vertieft den Himmel und die Dunkelnebel und zeigt mehr Rauschen.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "highlights",
+        [
+            "How much of the bright cores is recovered. Higher shows the detail inside a nebula or a galaxy that would be white.",
+            "Quanto si recupera dei nuclei luminosi. Più alto mostra i dettagli dentro una nebulosa o una galassia che altrimenti sarebbero bianchi.",
+            "Cuánto se recupera de los núcleos brillantes. Más alto muestra los detalles de una nebulosa o una galaxia que quedarían blancos.",
+            "À quel point les noyaux brillants sont récupérés. Plus haut montre les détails d'une nébuleuse ou d'une galaxie qui seraient blancs.",
+            "Wie viel von den hellen Kernen zurückgeholt wird. Höher zeigt Details in einem Nebel oder einer Galaxie, die sonst weiß wären.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "contrast",
+        [
+            "How much the subject stands out. The brightness of the background does not change.",
+            "Quanto risalta il soggetto. La luminosità del fondo non cambia.",
+            "Cuánto destaca el sujeto. El brillo del fondo no cambia.",
+            "À quel point le sujet ressort. La luminosité du fond ne change pas.",
+            "Wie stark das Motiv hervortritt. Die Helligkeit des Hintergrunds ändert sich nicht.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "stars",
+        [
+            "How much the stars stand out. Lower leaves the scene to the nebula.",
+            "Quanto risaltano le stelle. Più basso lascia la scena alla nebulosa.",
+            "Cuánto destacan las estrellas. Más bajo deja el protagonismo a la nebulosa.",
+            "À quel point les étoiles ressortent. Plus bas laisse la vedette à la nébuleuse.",
+            "Wie stark die Sterne hervortreten. Niedriger überlässt dem Nebel die Bühne.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "color",
+        [
+            "Strength of the colors. 0.5 keeps those of the image, 0 makes it grey.",
+            "Intensità dei colori. 0,5 mantiene quelli dell'immagine, 0 la rende grigia.",
+            "Intensidad de los colores. 0,5 conserva los de la imagen, 0 la deja gris.",
+            "Intensité des couleurs. 0,5 garde celles de l'image, 0 la rend grise.",
+            "Stärke der Farben. 0,5 behält die des Bildes, 0 macht es grau.",
+        ],
+    ),
     (
         "binxy",
         "factor",
@@ -1070,171 +1136,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         ],
     ), // tip106
     (
-        "stat_stretch",
-        "linked",
-        [
-            "On: red, green and blue are brightened the same way, so the colours stay as they are. Off: each colour is brightened on its own, which can also fix a colour cast.",
-            "Attivo: rosso, verde e blu vengono schiariti allo stesso modo e i colori restano com'erano. Spento: ogni colore viene schiarito per conto suo, il che può anche correggere una dominante.",
-            "Activado: rojo, verde y azul se aclaran igual y los colores se mantienen. Desactivado: cada color se aclara por separado, lo que también puede corregir una dominante.",
-            "Activé : rouge, vert et bleu sont éclaircis de la même façon et les couleurs restent identiques. Désactivé : chaque couleur est éclaircie séparément, ce qui peut aussi corriger une dominante.",
-            "An: Rot, Grün und Blau werden gleich aufgehellt, die Farben bleiben erhalten. Aus: jede Farbe wird einzeln aufgehellt, was auch einen Farbstich beheben kann.",
-        ],
-    ), // tip107
-    (
-        "stat_stretch",
-        "no_black_clip",
-        [
-            "Keeps the darkest pixels instead of turning them pure black. Use it if the background looks too black or blotchy.",
-            "Conserva i pixel più scuri invece di renderli nero puro. Usalo se lo sfondo sembra troppo nero o a chiazze.",
-            "Conserva los píxeles más oscuros en lugar de volverlos negro puro. Úsalo si el fondo se ve demasiado negro o con manchas.",
-            "Garde les pixels les plus sombres au lieu de les rendre noir pur. À utiliser si le fond paraît trop noir ou taché.",
-            "Behält die dunkelsten Pixel, statt sie rein schwarz zu machen. Nützlich, wenn der Hintergrund zu schwarz oder fleckig wirkt.",
-        ],
-    ), // tip108
-    (
-        "stat_stretch",
-        "normalize",
-        [
-            "After brightening, makes the brightest point pure white, so the image uses the full range from black to white.",
-            "Dopo lo schiarimento rende bianco puro il punto più luminoso, così l'immagine usa tutta la scala dal nero al bianco.",
-            "Tras aclarar, vuelve blanco puro el punto más brillante, para que la imagen use toda la escala de negro a blanco.",
-            "Après l'éclaircissement, rend blanc pur le point le plus lumineux : l'image utilise toute l'échelle du noir au blanc.",
-            "Macht nach dem Aufhellen den hellsten Punkt rein weiß, damit das Bild den ganzen Bereich von Schwarz bis Weiß nutzt.",
-        ],
-    ), // tip109
-    (
-        "stat_stretch",
-        "apply_curves",
-        [
-            "Adds extra contrast: darks a bit darker, brights a bit brighter.",
-            "Aggiunge contrasto: gli scuri un po' più scuri, i chiari un po' più chiari.",
-            "Añade contraste: los oscuros algo más oscuros, los claros algo más claros.",
-            "Ajoute du contraste : les sombres un peu plus sombres, les clairs un peu plus clairs.",
-            "Fügt Kontrast hinzu: Dunkles etwas dunkler, Helles etwas heller.",
-        ],
-    ), // tip110
-    (
-        "stat_stretch",
-        "curves_boost",
-        [
-            "How much extra contrast to add. 0 adds none. Works only when the contrast option above is on.",
-            "Quanto contrasto aggiungere. 0 non ne aggiunge. Funziona solo se l'opzione del contrasto qui sopra è attiva.",
-            "Cuánto contraste añadir. 0 no añade nada. Solo funciona si la opción de contraste de arriba está activada.",
-            "Quantité de contraste ajoutée. 0 n'ajoute rien. Ne fonctionne que si l'option de contraste ci-dessus est activée.",
-            "Wie viel Kontrast hinzukommt. 0 fügt keinen hinzu. Wirkt nur, wenn die Kontrastoption oben aktiv ist.",
-        ],
-    ), // tip111
-    (
-        "stat_stretch",
-        "hdr_compress",
-        [
-            "Tames very bright areas (star cores, galaxy centres) so they do not turn into flat white blobs.",
-            "Attenua le zone molto luminose (nuclei di stelle e galassie) perché non diventino macchie bianche piatte.",
-            "Suaviza las zonas muy brillantes (núcleos de estrellas y galaxias) para que no se vuelvan manchas blancas planas.",
-            "Atténue les zones très lumineuses (cœurs d'étoiles et de galaxies) pour qu'elles ne deviennent pas des taches blanches.",
-            "Dämpft sehr helle Bereiche (Sternkerne, Galaxienzentren), damit sie nicht zu flachen weißen Flecken werden.",
-        ],
-    ), // tip112
-    (
-        "stat_stretch",
-        "hdr_amount",
-        [
-            "How strongly bright areas are tamed. 0 does nothing, 1 is the strongest.",
-            "Quanto vengono attenuate le zone luminose. 0 non fa nulla, 1 è il massimo.",
-            "Cuánto se suavizan las zonas brillantes. 0 no hace nada, 1 es el máximo.",
-            "Force de l'atténuation des zones lumineuses. 0 ne fait rien, 1 est le maximum.",
-            "Wie stark helle Bereiche gedämpft werden. 0 bewirkt nichts, 1 ist das Maximum.",
-        ],
-    ), // tip113
-    (
-        "stat_stretch",
-        "hdr_knee",
-        [
-            "From which brightness the taming starts. Lower values also affect less bright areas.",
-            "Da quale luminosità inizia l'attenuazione. Valori più bassi toccano anche le zone meno luminose.",
-            "A partir de qué brillo empieza la suavización. Valores más bajos afectan también a zonas menos brillantes.",
-            "Luminosité à partir de laquelle l'atténuation commence. Plus bas, elle touche aussi les zones moins lumineuses.",
-            "Ab welcher Helligkeit die Dämpfung beginnt. Niedrigere Werte betreffen auch weniger helle Bereiche.",
-        ],
-    ), // tip114
-    (
-        "stat_stretch",
-        "luma_only",
-        [
-            "Brightens only the light, not the colours, so star and nebula colours do not wash out.",
-            "Schiarisce solo la luminosità e non i colori, così i colori di stelle e nebulose non si sbiadiscono.",
-            "Aclara solo la luminosidad y no los colores, para que los colores de estrellas y nebulosas no se apaguen.",
-            "N'éclaircit que la luminosité, pas les couleurs : celles des étoiles et nébuleuses ne se délavent pas.",
-            "Hellt nur die Helligkeit auf, nicht die Farben, damit Stern- und Nebelfarben nicht verblassen.",
-        ],
-    ), // tip115
-    (
-        "stat_stretch",
-        "luma_mode",
-        [
-            "How brightness is computed from the colours. The default suits most images; change it only if you know you need to.",
-            "Come si calcola la luminosità dai colori. Il valore predefinito va bene per quasi tutte le immagini; cambialo solo se serve davvero.",
-            "Cómo se calcula el brillo a partir de los colores. El valor predeterminado sirve para casi todas las imágenes; cámbialo solo si lo necesitas.",
-            "Façon de calculer la luminosité à partir des couleurs. La valeur par défaut convient presque toujours ; ne la changez que si nécessaire.",
-            "Wie die Helligkeit aus den Farben berechnet wird. Der Standard passt für fast alle Bilder; nur ändern, wenn nötig.",
-        ],
-    ), // tip116
-    (
-        "stat_stretch",
-        "high_range",
-        [
-            "An extra step that keeps very bright parts from burning out while the background stays dark. Try it on bright targets like the Orion Nebula.",
-            "Un passaggio in più che evita di bruciare le parti molto luminose mentre lo sfondo resta scuro. Provalo su soggetti luminosi come la Nebulosa di Orione.",
-            "Un paso extra que evita quemar las partes muy brillantes mientras el fondo sigue oscuro. Pruébalo en objetos brillantes como la Nebulosa de Orión.",
-            "Une étape en plus qui évite de brûler les parties très lumineuses tout en gardant le fond sombre. À essayer sur des cibles brillantes comme la nébuleuse d'Orion.",
-            "Ein zusätzlicher Schritt, der sehr helle Teile vor dem Ausbrennen schützt, während der Hintergrund dunkel bleibt. Gut für helle Objekte wie den Orionnebel.",
-        ],
-    ), // tip117
-    (
-        "stat_stretch",
-        "hr_pedestal",
-        [
-            "Lifts the background a little. Higher values make the sky lighter grey.",
-            "Solleva un po' lo sfondo. Valori più alti rendono il cielo grigio più chiaro.",
-            "Levanta un poco el fondo. Valores más altos dejan el cielo gris más claro.",
-            "Relève un peu le fond. Plus haut, le ciel devient gris plus clair.",
-            "Hebt den Hintergrund etwas an. Höhere Werte machen den Himmel heller grau.",
-        ],
-    ), // tip118
-    (
-        "stat_stretch",
-        "hr_soft_ceil_pct",
-        [
-            "Where bright areas start to be gently compressed. Lower values compress more of the image.",
-            "Dove le zone luminose iniziano a essere compresse dolcemente. Valori più bassi comprimono una parte più ampia dell'immagine.",
-            "Dónde empiezan a comprimirse suavemente las zonas brillantes. Valores más bajos comprimen más parte de la imagen.",
-            "Où les zones lumineuses commencent à être compressées en douceur. Plus bas, une plus grande partie de l'image est compressée.",
-            "Wo helle Bereiche sanft komprimiert werden. Niedrigere Werte komprimieren einen größeren Teil des Bildes.",
-        ],
-    ), // tip119
-    (
-        "stat_stretch",
-        "hr_hard_ceil_pct",
-        [
-            "Which part of the brightest pixels becomes full white. Lower values make more of the image white.",
-            "Quale parte dei pixel più luminosi diventa bianco pieno. Valori più bassi rendono bianca una parte maggiore dell'immagine.",
-            "Qué parte de los píxeles más brillantes pasa a blanco total. Valores más bajos vuelven blanca más parte de la imagen.",
-            "Part des pixels les plus lumineux qui devient blanc pur. Plus bas, une plus grande partie de l'image devient blanche.",
-            "Welcher Teil der hellsten Pixel ganz weiß wird. Niedrigere Werte machen mehr vom Bild weiß.",
-        ],
-    ), // tip120
-    (
-        "stat_stretch",
-        "hr_softclip_threshold",
-        [
-            "From which brightness the last gentle rounding of the brights starts, so they do not end in a hard edge.",
-            "Da quale luminosità inizia l'ultimo arrotondamento dolce dei chiari, così non finiscono con un taglio netto.",
-            "A partir de qué brillo empieza el último redondeo suave de los claros, para que no terminen en un corte brusco.",
-            "Luminosité à partir de laquelle les clairs sont arrondis en douceur, pour éviter une coupure nette.",
-            "Ab welcher Helligkeit die hellen Werte sanft abgerundet werden, damit sie nicht hart abbrechen.",
-        ],
-    ), // tip121
-    (
         "temperature_tint",
         "temperature",
         [
@@ -1366,28 +1267,6 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Ein geöffnetes Bild, das an die Frames des Bundles angehängt wird",
         ],
     ), // tip133
-    (
-        "stat_stretch",
-        "target_median",
-        [
-            "How bright the background becomes. Higher makes the whole image brighter; 0.25 suits most photos.",
-            "Quanto diventa luminoso lo sfondo. Più alto rende tutta l'immagine più chiara; 0,25 va bene per la maggior parte delle foto.",
-            "Qué tan brillante queda el fondo. Más alto aclara toda la imagen; 0,25 sirve para la mayoría de las fotos.",
-            "Luminosité du fond après l'étirement. Plus haut éclaircit toute l'image ; 0,25 convient à la plupart des photos.",
-            "Wie hell der Hintergrund wird. Höher macht das ganze Bild heller; 0,25 passt für die meisten Fotos.",
-        ],
-    ), // tip134
-    (
-        "stat_stretch",
-        "blackpoint_sigma",
-        [
-            "How dark the background becomes. Higher makes the sky darker but can hide faint details.",
-            "Quanto diventa scuro lo sfondo. Più alto scurisce il cielo ma può nascondere i dettagli deboli.",
-            "Qué tan oscuro queda el fondo. Más alto oscurece el cielo pero puede ocultar detalles débiles.",
-            "Noirceur du fond. Plus haut assombrit le ciel mais peut masquer les détails faibles.",
-            "Wie dunkel der Hintergrund wird. Höher macht den Himmel dunkler, kann aber schwache Details verdecken.",
-        ],
-    ), // tip135
     (
         "asinh",
         "beta",

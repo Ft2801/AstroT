@@ -176,10 +176,10 @@ pub fn gauss_kernel(sigma: f64, radius: usize) -> Vec<f32> {
 pub fn atrous_decompose(src: &[f32], w: usize, h: usize, n_scales: usize, conv: Convolution) -> Vec<Vec<f32>> {
     let n = w * h;
     let mut planes = Vec::with_capacity(n_scales + 1);
-    let mut current = src[..n].to_vec();
+    let mut current = crate::parx::copied(&src[..n]);
     for s in 0..n_scales {
         let smooth = convolve_sep_reflect(&current, w, h, &B3, s, conv);
-        let detail: Vec<f32> = current.iter().zip(smooth.iter()).map(|(c, s)| c - s).collect();
+        let detail: Vec<f32> = crate::parx::collect_range(n, |i| current[i] - smooth[i]);
         planes.push(detail);
         current = smooth;
     }
@@ -205,7 +205,7 @@ pub enum Reconstruction {
 pub fn atrous_reconstruct(planes: &[Vec<f32>], w: usize, h: usize, rec: Reconstruction) -> Vec<f32> {
     let n = w * h;
     let mut out = match (rec, planes.last()) {
-        (Reconstruction::ResidualFirst, Some(last)) => last[..n].to_vec(),
+        (Reconstruction::ResidualFirst, Some(last)) => crate::parx::copied(&last[..n]),
         _ => vec![0f32; n],
     };
     for p in match rec {
@@ -409,14 +409,8 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
     // A mono image is read as r = g = b, exactly as the reference's worker and the engine do.
     let (p0, p1, p2) = (&*planes[0], planes.get(1).map_or(&*planes[0], |p| &**p), planes.get(2).map_or(&*planes[0], |p| &**p));
     // The per-pixel steps run on every core: each pixel only reads its own samples.
-    use rayon::prelude::*;
-    let converted: Vec<(f32, f32, f32)> = (0..n).into_par_iter().map(|i| to_lab(p0[i], p1[i], p2[i])).collect();
     let mut lab = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
-    for (i, (ll, la, lb)) in converted.into_iter().enumerate() {
-        lab.0[i] = ll;
-        lab.1[i] = la;
-        lab.2[i] = lb;
-    }
+    crate::parx::each_mut_enum3(&mut lab.0[..], &mut lab.1[..], &mut lab.2[..], |i, l, a, b| (*l, *a, *b) = to_lab(p0[i], p1[i], p2[i]));
     let mut planes_w = atrous_decompose(&lab.0, w, h, p.scales, p.conv);
     let mut mask = vec![0.0_f32; n];
     crate::parx::each_mut_zip(&mut mask[..], &lab.0[..], |m, &l| {
@@ -523,7 +517,7 @@ pub fn dse_luminance(planes: &[&[f32]], w: usize, h: usize, p: &DseParams) -> Ve
 pub fn dse_mask(l_scaled: &[f32], w: usize, h: usize, p: &DseParams) -> Vec<f32> {
     let mask = darkness_mask(l_scaled, w, h, p.mask_gamma, p);
     match &p.external_mask {
-        Some(m) if m.len() >= w * h => mask.iter().zip(m).map(|(a, b)| (a * b).clamp(0.0, 1.0)).collect(),
+        Some(m) if m.len() >= w * h => crate::parx::collect_range(mask.len(), |i| (mask[i] * m[i]).clamp(0.0, 1.0)),
         _ => mask,
     }
 }
@@ -550,7 +544,7 @@ fn darkness_mask(l: &[f32], w: usize, h: usize, gamma: f32, p: &DseParams) -> Ve
     crate::parx::each_mut(&mut (combined)[..], |c| {
         *c /= count;
     });
-    let max = combined.iter().copied().fold(0f32, f32::max);
+    let max = crate::parx::extremes(&combined).1.max(0.0);
     // `float(np.max(combined) + 1e-8)`: the sum happens in `f32`, the cast to double after it.
     let denom = (max + 1e-8f32) as f32;
     crate::parx::each_mut(&mut (combined)[..], |c| {
@@ -583,26 +577,17 @@ pub fn wavescale_dse(planes: &mut [&mut [f32]], w: usize, h: usize, p: &DseParam
         LabPath::Native => (rgb_to_lab, lab_to_rgb),
         LabPath::Direct => (rgb_to_lab_sas, lab_to_rgb_sas),
     };
-    let mut l: Vec<f32> = if rgb {
-        let mut l = vec![0f32; n];
-        crate::parx::each_mut_enum(&mut l[..n], |i, l_at| {
-            (*l_at) = to_lab(planes[0][i], planes[1][i], planes[2][i]).0;
-        });
-        l
-    } else {
-        planes[0][..n].to_vec()
-    };
+    let mut l: Vec<f32> = if rgb { vec![0f32; n] } else { crate::parx::copied(&planes[0][..n]) };
     let (mut a_plane, mut b_plane) = (vec![0f32; n], vec![0f32; n]);
     if rgb {
-        crate::parx::each_mut_enum2(&mut a_plane[..n], &mut b_plane[..n], |i, a_plane_at, b_plane_at| {
-            let (_, a, b) = to_lab(planes[0][i], planes[1][i], planes[2][i]);
-            (*a_plane_at) = a;
-            (*b_plane_at) = b;
+        crate::parx::each_mut_enum3(&mut l[..], &mut a_plane[..], &mut b_plane[..], |i, l, a, b| {
+            (*l, *a, *b) = to_lab(planes[0][i], planes[1][i], planes[2][i]);
         });
     }
     let top = if rgb { 100.0 } else { 1.0 };
     for _ in 0..p.iterations {
-        let scaled: Vec<f32> = if rgb { crate::parx::map_collect(&l[..], |&v| (v / 100.0).clamp(0.0, 1.0)) } else { l.clone() };
+        let scaled: Vec<f32> =
+            if rgb { crate::parx::map_collect(&l[..], |&v| (v / 100.0).clamp(0.0, 1.0)) } else { crate::parx::copied(&l) };
         let mask = dse_mask(&scaled, w, h, p);
         let gain = (p.boost - 1.0) as f32;
         let mut planes_w = atrous_decompose(&l, w, h, p.scales, p.conv);

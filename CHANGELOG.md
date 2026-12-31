@@ -5,6 +5,27 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.4.0
+
+- New Sort Frames: tells lights, darks, flats and bias of a folder apart from their headers and makes the folders for the scripts
+- Image Calibration finds by itself the masters that go with the lights, and Registration and Stacking the frames prepared by a script
+- New HDR preprocessing method in Multi-Night Stacking
+- New HDR preprocessing scripts for color and mono cameras
+- Fixed some camera RAW files that did not open
+- New shortcuts: Ctrl+D duplicates the image, Ctrl+E exports for the web, Ctrl+H opens the history, and Ctrl+F searches in place of Ctrl+K
+- New Auto Stretch engine in place of the previous one, for a real HDR stretch
+- New Light Curve: measures a variable star or a transit over the images of a night, registered or not, with comparison and check stars, plot, tables and AAVSO report
+- New Period Analysis: period of variable stars, binaries and asteroids from the curves of one or more nights, with periodogram and folded curve
+- New Asteroids and Comets: draws and lists the solar system objects that were in the image, with their magnitude
+- New Asteroid Measurement: finds the asteroids that move over the images of a night, known or not, measures them and writes the report for the Minor Planet Center
+- New search in Help & Tutorial, over the guide and the commands
+- Updated First Steps with a complete workflow, instead of 4 basic steps
+- Images that appear not complete or corrupted are left out and named in the whole preprocessing
+- Fewer problems with images on external disks: short interruptions are waited for, and copies are checked
+- Fixed the script console, which opened a second window of the image at every tool
+- Fixed PixelMath in the script console, which could not read other images nor expressions with spaces
+- Other minor fixes
+
 ## v1.3.1
 
 - Up to 10x faster processing across the whole application

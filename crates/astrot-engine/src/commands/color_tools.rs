@@ -581,7 +581,7 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     // `to_float01`: a float frame with samples outside [0, 1] is clipped.
     let mut src: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
-    if src.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+    if src.iter().any(|p| crate::parx::any(p, |v| !(0.0..=1.0).contains(v))) {
         for plane in &mut src {
             crate::parx::each_mut(&mut plane[..], |v| *v = v.clamp(0.0, 1.0));
         }
@@ -694,7 +694,7 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
                     let draw: Vec<f32> = rng.normal(0.0, 1.0, n * 3).into_iter().map(|v| v as f32).collect();
                     let mut planes: Vec<Vec<f32>> = (0..3).map(|c| crate::parx::collect_range(n, |i| draw[i * 3 + c])).collect();
                     if size > 0.01 {
-                        planes = planes.iter().map(|p| blur1(p)).collect();
+                        planes = crate::parx::tasks(&planes, |p| blur1(p));
                         // The deviation of the whole (h, w, 3) array, read in its interleaved order.
                         let inter: Vec<f32> = crate::parx::collect_range(n * 3, |j| planes[j % 3][j / 3]);
                         let d = fx_np_std(&inter) + 1e-6;
@@ -709,7 +709,9 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 let noise: Vec<Vec<f32>> = if img.meta.display_top_down {
                     noise
                 } else {
-                    noise.iter().map(|z| (0..h).rev().flat_map(|r| z[r * w..(r + 1) * w].iter().copied()).collect()).collect()
+                    let mut noise = noise;
+                    noise.iter_mut().for_each(|z| crate::parx::flip_rows(z, w));
+                    noise
                 };
                 let gain = intensity as f32;
                 for (plane, z) in src.iter_mut().zip(&noise) {

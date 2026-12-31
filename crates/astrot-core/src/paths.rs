@@ -132,9 +132,29 @@ fn path_end(rest: &str, quote: Option<u8>) -> usize {
     rest.len()
 }
 
+/// The name of an image file without its extension, both parts of it for a compressed FITS
+/// (`M42.fit.fz`): what the files made from it are named after.
+pub fn image_stem(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let packed = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fz"));
+    let inner = stem
+        .rsplit_once('.')
+        .filter(|(name, ext)| packed && !name.is_empty() && ["fit", "fits", "fts"].iter().any(|e| ext.eq_ignore_ascii_case(e)));
+    Some(inner.map_or(&*stem, |(name, _)| name).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_named_after_the_image_without_its_extension() {
+        for (file, stem) in
+            [("a/M42.fit", "M42"), ("M42.xisf", "M42"), ("M42.fits.fz", "M42"), ("M42 1.5h.fit", "M42 1.5h"), ("M42", "M42")]
+        {
+            assert_eq!(image_stem(Path::new(file)).as_deref(), Some(stem), "{file}");
+        }
+    }
 
     #[test]
     fn a_windows_path_has_one_kind_of_separator() {

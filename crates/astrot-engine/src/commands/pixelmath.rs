@@ -193,7 +193,7 @@ fn load_operand(e: &Engine, name: &str) -> Result<Operand> {
             Samples::Floats(v) => v,
             Samples::Words(v) => {
                 let inv = 1.0f32 / word_scale(&image);
-                v.into_iter().map(|w| f32::from(w) * inv).collect()
+                crate::parx::map_collect(&v[..], |&w| f32::from(w) * inv)
             }
         })
         .collect();
@@ -455,8 +455,8 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let gplanes: Vec<Vec<f64>> = match gfit {
         Some(g) => (0..channels)
             .map(|c| match cfa::plan_plane(g, c) {
-                Samples::Words(v) => v.into_iter().map(|w| f64::from(w) / f64::from(word_scale(g))).collect(),
-                Samples::Floats(v) => v.into_iter().map(f64::from).collect(),
+                Samples::Words(v) => crate::parx::map_collect(&v[..], |&w| f64::from(w) / f64::from(word_scale(g))),
+                Samples::Floats(v) => crate::parx::map_collect(&v[..], |&x| f64::from(x)),
             })
             .collect(),
         None => Vec::new(),
@@ -487,17 +487,26 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     if let Some((lo, hi)) = rescale {
         let (mut minimum, mut maximum) = (f32::MAX, -f32::MAX);
-        for v in out_f.iter().flatten() {
-            maximum = if maximum > *v { maximum } else { *v };
-            minimum = if minimum < *v { minimum } else { *v };
+        // a sample that is not a number starts the search again: only then its order counts
+        if out_f.iter().any(|plane| crate::parx::any(plane, |v| v.is_nan())) {
+            for v in out_f.iter().flatten() {
+                maximum = if maximum > *v { maximum } else { *v };
+                minimum = if minimum < *v { minimum } else { *v };
+            }
+        } else {
+            for (lo, hi) in out_f.iter().map(|plane| crate::parx::extremes(plane)) {
+                (minimum, maximum) = (minimum.min(lo), maximum.max(hi));
+            }
         }
-        for v in out_f.iter_mut().flatten() {
-            *v = if force16 {
-                let (lo, hi) = (lo * 65535.0, hi * 65535.0);
-                f32::from(astrot_stats::robust::roundf_to_word((hi - lo) * (*v - minimum) / (maximum - minimum) + lo))
-            } else {
-                ((hi - lo) * (*v - minimum)) / (maximum - minimum) + lo
-            };
+        for plane in &mut out_f {
+            crate::parx::each_mut(plane, |v| {
+                *v = if force16 {
+                    let (lo, hi) = (lo * 65535.0, hi * 65535.0);
+                    f32::from(astrot_stats::robust::roundf_to_word((hi - lo) * (*v - minimum) / (maximum - minimum) + lo))
+                } else {
+                    ((hi - lo) * (*v - minimum)) / (maximum - minimum) + lo
+                };
+            });
         }
     }
 
@@ -519,7 +528,7 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
         merge_headers(&mut out, &sources, do_sum);
     }
     for (c, plane) in out_f.into_iter().enumerate() {
-        let s = if force16 { Samples::Words(plane.into_iter().map(|v| v as u16).collect()) } else { Samples::Floats(plane) };
+        let s = if force16 { Samples::Words(crate::parx::map_collect(&plane, |v| *v as u16)) } else { Samples::Floats(plane) };
         cfa::set_plan_plane(&mut out, c, &s);
     }
     let summary = json!({ "expression": exprs.first(), "images": names, "rescale": rescale, "sum": do_sum });
@@ -547,6 +556,31 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_star_reduction_is_the_same_with_files_and_with_references() {
+        let dir = std::env::temp_dir().join(format!("astrot_star_reduction_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        // from black to white, the stars never under their background
+        let (w, h) = (97, 53);
+        let starless: Vec<f32> = (0..w * h * 3).map(|i| ((i * 7919) % 1001) as f32 / 1000.0).collect();
+        let whole: Vec<f32> = starless.iter().enumerate().map(|(i, v)| v + (1.0 - v) * ((i * 31) % 11) as f32 / 10.0).collect();
+        let opts = astrot_io::SaveOptions { sample: SampleFormat::F32, ..Default::default() };
+        for (name, data) in [("a.fit", &whole), ("starless_a.fit", &starless)] {
+            astrot_io::save(dir.join(name), &Image::from_planar(w, h, 3, data.clone()).unwrap(), &opts).unwrap();
+        }
+        e.exec_line("load a").unwrap();
+        e.exec_line("pm \"~((~mtf(~0.20,$a$)/~mtf(~0.20,$starless_a$))*~$starless_a$)\"").unwrap();
+        let files = e.image.clone().unwrap();
+        e.exec_line("load a").unwrap();
+        e.exec_line("pixel_math \"~((~mtf(~0.2, I1) / ~mtf(~0.2, I2)) * ~I2)\" -ref=a.fit -ref=starless_a.fit").unwrap();
+        let refs = e.image.clone().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(files.data().iter().zip(refs.data()).all(|(a, b)| a.clamp(0.0, 1.0).to_bits() == b.to_bits()));
+        assert!(refs.data() != &whole[..]);
+    }
 
     #[test]
     fn an_eight_bit_frame_keeps_its_level() {

@@ -186,7 +186,7 @@ pub(crate) fn interpolate_nongreen(v: &mut [f32], w: usize, h: usize, pattern: [
 /// The detection layer as the engine holds it, as floats (WORD values unchanged).
 pub(crate) fn layer_samples(img: &Image, layer: usize) -> (Vec<f32>, bool) {
     match cfa::plan_plane(img, layer) {
-        Samples::Words(v) => (v.into_iter().map(f32::from).collect(), true),
+        Samples::Words(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x)), true),
         Samples::Floats(v) => (v, false),
     }
 }
@@ -858,7 +858,7 @@ fn exec_star_stats(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (w, h) = (img.width(), img.height());
     let mono: Vec<f32> = if img.channels() >= 3 {
         match (img.plane(0), img.plane(1), img.plane(2)) {
-            (Some(r), Some(g), Some(b)) => r.iter().zip(g).zip(b).map(|((r, g), b)| 0.2126 * r + 0.7152 * g + 0.0722 * b).collect(),
+            (Some(r), Some(g), Some(b)) => crate::parx::collect_range(r.len(), |i| 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]),
             _ => Vec::new(),
         }
     } else {
@@ -1569,11 +1569,11 @@ fn exec_setphot(e: &mut Engine, v: &Value) -> Result<Outcome> {
 /// A box in the engine selection coordinates that may hang out of the image while it is being moved
 /// by the registration data, as the engine's `rectangle` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PsfBox {
-    pub(super) x: i64,
-    pub(super) y: i64,
-    pub(super) w: i64,
-    pub(super) h: i64,
+pub(crate) struct PsfBox {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) w: i64,
+    pub(crate) h: i64,
 }
 
 impl PsfBox {
@@ -1687,7 +1687,7 @@ fn parse_at(v: &str) -> Option<(i64, i64)> {
 
 /// The partial image of one frame: the box `a` of layer `layer`, as the engine's partial read gives
 /// it to the hook (one plane, the rows in the order of the frame).
-fn partial_frame(img: &Image, layer: usize, a: PsfBox) -> Result<Image> {
+pub(crate) fn partial_frame(img: &Image, layer: usize, a: PsfBox) -> Result<Image> {
     let row = engine_to_tstar(img, a.y as usize, a.h as usize)?;
     let crop = astrot_ops::crop(img, Rect::new(a.x as usize, row, a.w as usize, a.h as usize))?;
     let np = crop.width() * crop.height();

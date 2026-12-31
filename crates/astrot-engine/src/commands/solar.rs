@@ -304,7 +304,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         _ => stages.output,
     };
     let meta = img.meta.clone();
-    let mut result = Image::from_planar(w, h, c, out.concat())?;
+    let mut result = Image::from_planar(w, h, c, crate::parx::concat(&out))?;
     result.meta = meta;
     // the colour of the finish: a mono stack takes the three planes of the palette
     if !p.palette.is_empty() && p.stage == "final" {

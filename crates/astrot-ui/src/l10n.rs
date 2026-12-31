@@ -263,6 +263,8 @@ fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
                 let bucket = match pieces[0].as_bytes() {
                     [a, b, c, ..] => [*a, *b, *c],
                     [] if pieces[1].len() >= 3 || pieces.iter().map(|p| p.len()).sum::<usize>() >= 8 => [0, 0, 0],
+                    // A row of a list opens with spaces and its number.
+                    [b' ', ..] if pieces.iter().map(|p| p.trim().len()).sum::<usize>() >= 8 => [0, 0, 0],
                     _ => continue,
                 };
                 map.entry(bucket).or_default().push(Template { pieces, slots, row });
@@ -400,7 +402,15 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
                     && tpl.pieces[1].starts_with(": ")
                     && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             };
-            if !(tpl.slots.len() > 3 && letters > 12) && !values.first().is_some_and(|v| known(v) || command(v)) {
+            // The whole path of a file ("C:\\night\\result.fit has been saved.").
+            let path = |v: &str| {
+                let b = v.as_bytes();
+                letters >= 10
+                    && !tpl.pieces[1].starts_with(": ")
+                    && (v.starts_with('/') || (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')))
+                    && !v.contains(": ")
+            };
+            if !(tpl.slots.len() > 3 && letters > 12) && !values.first().is_some_and(|v| known(v) || command(v) || path(v)) {
                 continue;
             }
         }
@@ -664,6 +674,15 @@ mod tests {
                 "ABE: degree 2, 120 samples, down 4, patch 15, RBF smooth 0.10",
                 "ABE: grado 2, 120 campioni, riduzione 4, riquadro 15, levigatura RBF 0.10",
             ),
+            ("long.fit: 459 pixels (1.304%) saturated or non-linear", "long.fit: 459 pixel (1.304%) saturi o non lineari"),
+            (
+                "Warning: image 5 is left out, its file l_00005.fit is incomplete",
+                "Attenzione: l'immagine 5 è lasciata fuori, il suo file l_00005.fit è incompleto",
+            ),
+            (
+                "malformed FITS data: the file l_00005.fit is incomplete, copy it again or leave it out",
+                "dati FITS non validi: il file l_00005.fit è incompleto, copialo di nuovo o lascialo fuori",
+            ),
             ("M42: 20% - 50 frames stacked (640x480, 3 s)", "M42: 20% - 50 frame sommati (640x480, 3 s)"),
             (
                 "Stars: 90, Truncated mean[FWHM]: 3.10, Sensor tilt[FWHM]: 0.20 (6%), Off-axis aberration[FWHM]: 0.10",
@@ -672,6 +691,19 @@ mod tests {
         ] {
             assert_eq!(piece_in(Lang::It, line, 0).to_lowercase(), it.to_lowercase());
         }
+        assert_eq!(
+            piece_in(Lang::It, r"C:\my nights\light_curve.csv has been saved.", 0),
+            r"C:\my nights\light_curve.csv è stato salvato."
+        );
+        assert_eq!(
+            piece_in(Lang::It, "  2  unknown  G 16.79  80.7\"/h towards 120\u{b0}  10 images", 0),
+            "  2  sconosciuto  G 16.79  80.7\"/h verso 120\u{b0}  10 immagini"
+        );
+        assert_eq!(
+            piece_in(Lang::It, "  1  (28316) 1999 CK101  G 16.11  17.4\"/h towards 266\u{b0}  12 images  O-C -0.07\" +0.00\"", 0),
+            "  1  (28316) 1999 CK101  G 16.11  17.4\"/h verso 266\u{b0}  12 immagini  O-C -0.07\" +0.00\""
+        );
+        assert_eq!(piece_in(Lang::De, "/home/a/result.fit has been saved.", 0), "/home/a/result.fit wurde gespeichert.");
         assert_eq!(tr(Lang::Fr, "Waiting for second image"), "En attente de la deuxième image");
         for row in ENGINE {
             fn slots(s: &str) -> Vec<&str> {

@@ -45,13 +45,12 @@ pub fn star_stretch(planes: &mut [&mut [f32]], amount: f32, color_boost: f32, sc
         let (rp, rest) = planes.split_at_mut(1);
         let (gp, bp) = rest.split_at_mut(1);
         let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-        for i in 0..rp.len() {
-            let (r, g, b) = (rp[i], gp[i], bp[i]);
-            let mean = (r + g + b) / 3.0;
-            rp[i] = clamp01(mean + (r - mean) * color_boost);
-            gp[i] = clamp01(mean + (g - mean) * color_boost);
-            bp[i] = clamp01(mean + (b - mean) * color_boost);
-        }
+        crate::parx::each_mut_enum3(rp, gp, bp, |_, r, g, b| {
+            let mean = (*r + *g + *b) / 3.0;
+            *r = clamp01(mean + (*r - mean) * color_boost);
+            *g = clamp01(mean + (*g - mean) * color_boost);
+            *b = clamp01(mean + (*b - mean) * color_boost);
+        });
     }
     if c == 3 && scnr {
         let (rp, rest) = planes.split_at_mut(1);

@@ -8,6 +8,7 @@ here is enforced or documented elsewhere in the repository.
 
 - [Ground rules](#ground-rules)
 - [The verification gate](#the-verification-gate)
+- [The fixtures of the tile-compressed reader](#the-fixtures-of-the-tile-compressed-reader)
 - [Copyright headers](#copyright-headers)
 - [Adding a command](#adding-a-command)
 - [Style](#style)
@@ -67,14 +68,12 @@ python3 dev/scripts/check_fits_external.py --cli target/debug/astrot-cli
 
 Every file of the repository opens with the same licence block, followed by the attribution of the
 projects whose code the file really carries, or the line "This file is an original work of AstroT." A rule
-closes the block and an empty line follows it: `cargo xtask headers` checks the shape. A new file is written with the same block as the files of its directory, and the block is identical in
-every language of the repository.
+closes the block and an empty line follows it: `cargo xtask headers` checks the shape. A new file is
+written with the same block as the files of its directory, and the block is identical in every
+language of the repository.
 
 A copyright notice states a fact: if a new file ports code of another project, its attribution
 block names the project.
-
-A file that carries the code of another project names it in the attribution block; a file that
-carries only the code of AstroT says so.
 
 ## Adding a command
 
@@ -106,6 +105,7 @@ carries only the code of AstroT says so.
 
 ## Pull requests
 
+- The CI starts on a push to `main` only, not on a pull request: run the gate on your computer.
 - One topic per pull request, with the evidence: gate output, tests added, and a before/after
   screenshot for interface changes (the snapshot tool in `astrot-cli` renders dialogs headlessly).
 - Say what the change does to a saved file, to a script and to the command line, not only to the

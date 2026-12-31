@@ -56,7 +56,7 @@ fn webp_icc(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn read_webp(path: &Path) -> Result<Image> {
-    read_webp_bytes(path, &std::fs::read(path).map_err(|e| Error::io(path, e))?)
+    read_webp_bytes(path, &astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?)
 }
 
 /// A WebP in memory; `path` names it in the errors.
@@ -74,7 +74,7 @@ pub fn read_webp_bytes(path: &Path, data: &[u8]) -> Result<Image> {
 }
 
 pub fn read_bmp(path: &Path) -> Result<Image> {
-    let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let data = astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?;
     let px = image::load_from_memory_with_format(&data, image::ImageFormat::Bmp)
         .map_err(|e| Error::format("BMP", format!("{}: {e}", path.display())))?
         .into_rgb8();
@@ -85,7 +85,7 @@ pub fn read_bmp(path: &Path) -> Result<Image> {
 /// A NetPBM picture: grey or colour, 8 or 16 bits.
 pub fn read_pnm(path: &Path) -> Result<Image> {
     let bad = |why: String| Error::format("NetPBM", format!("{}: {why}", path.display()));
-    let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let data = astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), image::ImageFormat::Pnm);
     // The memory a header may ask for goes with the size of the file (a black and white picture
     // holds eight pixels in a byte), not with what a damaged header says.
@@ -96,7 +96,7 @@ pub fn read_pnm(path: &Path) -> Result<Image> {
     let (w, h) = (px.width() as usize, px.height() as usize);
     let (grey, deep) = (!px.color().has_color(), px.color().bytes_per_pixel() / px.color().channel_count() > 1);
     let (spp, samples) = if grey { (1, px.into_luma16().into_raw()) } else { (3, px.into_rgb16().into_raw()) };
-    let values: Vec<f32> = samples.iter().map(|&v| f32::from(v) / 65535.0).collect();
+    let values: Vec<f32> = crate::parx::map_collect(&samples[..], |&v| f32::from(v) / 65535.0);
     let mut img = Image::from_interleaved(w, h, spp, &values)?;
     img.meta.source_format = Some(if deep { SampleFormat::U16 } else { SampleFormat::U8 });
     img.meta.display_top_down = true;

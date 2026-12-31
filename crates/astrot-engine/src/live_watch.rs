@@ -28,8 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const STABLE_FOR: Duration = Duration::from_secs(2);
-const FRAME_EXTENSIONS: &[&str] =
-    &["fit", "fits", "fts", "fz", "xisf", "tif", "tiff", "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2"];
+const FRAME_EXTENSIONS: &[&str] = &["fit", "fits", "fts", "fz", "xisf", "tif", "tiff"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Fingerprint {
@@ -66,7 +65,9 @@ fn candidate_name(path: &Path) -> bool {
     if lower.starts_with('.') || own {
         return false;
     }
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| FRAME_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| FRAME_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()) || astrot_io::raw::is_raw_ext(e))
 }
 
 impl LiveWatch {

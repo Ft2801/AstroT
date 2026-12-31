@@ -122,12 +122,37 @@ pub(crate) fn seq_frames(dir: &std::path::Path, seq: &str) -> Vec<String> {
 /// the registered ones.
 fn steps_in(dir: &std::path::Path) -> Vec<String> {
     let own = format!("{STACK_SEQ}_");
-    let mut out: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".seq").map(str::to_string)).collect())
-        .unwrap_or_default();
-    out.retain(|s| *s != own && s.ends_with(&own) && !seq_frames(dir, s).is_empty());
+    let mut out: Vec<String> = astrot_core::disk::entries(dir)
+        .iter()
+        .filter_map(|p| p.file_name()?.to_string_lossy().strip_suffix(".seq").map(str::to_string))
+        .collect();
+    // the scripts call the lights `light`
+    let step = |s: &str| ["pp_", "bkg_", REGISTER_PREFIX].iter().any(|made| s.starts_with(made)) && s.ends_with("light_");
+    out.retain(|s| ((*s != own && s.ends_with(&own)) || step(s)) && !seq_frames(dir, s).is_empty());
     out.sort();
     out
+}
+
+/// The `process` folder where a script left the calibrated or registered lights of `folder`, the
+/// working folder of the script or its `lights`.
+fn script_steps(folder: &str) -> Option<String> {
+    let folder = std::path::Path::new(folder);
+    let own = folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case("lights")).then(|| folder.parent()).flatten();
+    own.into_iter().chain([folder]).map(|d| d.join("process")).find(|d| !steps_in(d).is_empty()).map(|d| d.display().to_string())
+}
+
+/// The working folder of the earlier steps on `folder`: the one of the window, or the one of a
+/// script when the window has done none. The one found for another folder is left.
+fn work_of(folder: &str, work: &str, usual: &std::path::Path) -> Option<String> {
+    let script = std::path::Path::new(work.trim()).file_name().is_some_and(|n| n == "process");
+    let found =
+        (work.trim().is_empty() || script).then(|| steps_in(usual).is_empty() || script).filter(|v| *v).and_then(|_| script_steps(folder));
+    if script || found.is_some() { Some(found.unwrap_or_default()) } else { None }
+}
+
+/// The line of the log that says where the frames of a script are.
+fn script_line(work: &str) -> String {
+    crate::l10n::t("Frames prepared by a script found in %1").replace("%1", work)
 }
 
 /// What the "Frames:" list of the windows calls a sequence.
@@ -538,6 +563,12 @@ impl StackingForm {
     /// The frames to stack: the registered ones when there are some, else the calibrated ones,
     /// else the images of the folder.
     pub fn scan(&mut self) {
+        if let Some(work) = work_of(&self.folder, &self.work, std::path::Path::new(&abs_from(&self.folder, STACK_WORKDIR)))
+            && work != self.work
+        {
+            self.log.extend((!work.is_empty()).then(|| script_line(&work)));
+            self.work = work;
+        }
         self.steps = steps_in(std::path::Path::new(&self.work_dir()));
         let registered = self.steps.iter().filter(|s| s.starts_with(REGISTER_PREFIX)).max_by_key(|s| s.len());
         self.seq = registered.or(self.steps.first()).cloned().unwrap_or_default();
@@ -568,8 +599,9 @@ impl StackingForm {
         if self.files.iter().map(|f| &f.0).eq(old.iter().map(|f| &f.0)) {
             (self.table_sel, self.plot) = (row, plot);
         }
+        let ticked: std::collections::HashMap<&str, bool> = old.iter().map(|o| (o.0.as_str(), o.1)).collect();
         for f in &mut self.files {
-            f.1 = old.iter().find(|o| o.0 == f.0).is_none_or(|o| o.1);
+            f.1 = ticked.get(f.0.as_str()).copied().unwrap_or(true);
         }
         let place = |name: Option<String>| name.and_then(|n| self.files.iter().position(|f| f.0 == n));
         let (reference, picks) = (place(reference), picks.map(place));
@@ -1177,8 +1209,9 @@ impl PlanetForm {
         let old = self.files.clone();
         let reference = self.reference.and_then(|i| old.get(i)).map(|f| f.0.clone());
         self.scan();
+        let ticked: std::collections::HashMap<&str, bool> = old.iter().map(|o| (o.0.as_str(), o.1)).collect();
         for f in &mut self.files {
-            f.1 = old.iter().find(|o| o.0 == f.0).is_none_or(|o| o.1);
+            f.1 = ticked.get(f.0.as_str()).copied().unwrap_or(true);
         }
         self.reference = reference.and_then(|n| self.files.iter().position(|f| f.0 == n));
     }
@@ -1417,6 +1450,9 @@ pub struct PrepForm {
     /// The folder [`PrepForm::match_masters`] looks in.
     #[serde(default)]
     pub masters_dir: String,
+    /// The lights whose masters were already looked for.
+    #[serde(skip)]
+    pub searched: Option<String>,
     pub use_bias: bool,
     pub use_dark: bool,
     pub use_flat: bool,
@@ -1488,6 +1524,7 @@ impl PrepForm {
             dark: String::new(),
             flat: String::new(),
             masters_dir: String::new(),
+            searched: None,
             use_bias: true,
             use_dark: true,
             use_flat: true,
@@ -1779,6 +1816,12 @@ impl RegisterForm {
     /// `RegistrationDialog::onLoadSequence`: the calibrated frames when there are some, else the
     /// images of the folder.
     pub fn scan(&mut self) {
+        if let Some(work) = work_of(&self.folder, &self.output_dir, &std::path::Path::new(&self.folder).join(STACK_WORKDIR))
+            && work != self.output_dir
+        {
+            self.log.extend((!work.is_empty()).then(|| script_line(&work)));
+            self.output_dir = work;
+        }
         self.steps = steps_in(&self.work_path());
         self.steps.retain(|s| !s.starts_with(REGISTER_PREFIX));
         self.seq = self.steps.first().cloned().unwrap_or_default();
@@ -1888,11 +1931,9 @@ pub(crate) const SMART_SCRIPTS: [(&str, &str); 2] = [("Seestar", "Seestar_Prepro
 /// file (`TELESCOP`, `INSTRUME`, `CREATOR`, `CAMERA`): 1 a Seestar, 2 a DWARF, 0 another one;
 /// with the number of JPG files of the folder, which the conversion would take as frames too.
 pub(crate) fn smart_telescope(folder: &std::path::Path) -> (usize, usize) {
-    let Ok(rd) = std::fs::read_dir(folder) else { return (0, 0) };
     let mut fits: Vec<std::path::PathBuf> = Vec::new();
     let mut jpgs = 0;
-    for entry in rd.flatten() {
-        let path = entry.path();
+    for path in astrot_core::disk::entries(folder) {
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
         match ext.as_str() {
             "fit" | "fits" | "fts" | "fz" => fits.push(path),
@@ -1902,34 +1943,32 @@ pub(crate) fn smart_telescope(folder: &std::path::Path) -> (usize, usize) {
     }
     fits.sort();
     let Some(first) = fits.first() else { return (0, jpgs) };
-    let Ok(cards) = astrot_fits::read_header_cards(first) else { return (0, jpgs) };
-    let kind = cards
-        .iter()
-        .filter(|c| ["TELESCOP", "INSTRUME", "CREATOR", "CAMERA"].contains(&c.key.as_str()))
-        .filter_map(|c| c.value.as_str())
-        .map(|v| v.trim().to_ascii_uppercase())
-        .find_map(|v| {
-            if v.contains("SEESTAR") || v.starts_with("S50") || v.starts_with("S30") {
-                Some(1)
-            } else if v.contains("DWARF") {
-                Some(2)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
+    let Ok((meta, ..)) = astrot_fits::read_metadata(first) else { return (0, jpgs) };
+    let kind = match astrot_engine::frames::smart_of(&meta) {
+        Some(astrot_engine::frames::Smart::Seestar) => 1,
+        Some(astrot_engine::frames::Smart::Dwarf) => 2,
+        None => 0,
+    };
     (kind, jpgs)
 }
 
 impl AstroTApp {
+    /// The Script Runner on a script of the application, by its name.
+    pub(crate) fn open_script_named(&mut self, script: &str) -> bool {
+        let Some((_, path)) = self.scan_scripts().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(script)) else {
+            self.session.log(crate::session::LogLevel::Error, format!("The script {script} was not found."));
+            return false;
+        };
+        self.open_script_file(&path);
+        true
+    }
+
     /// The Script Runner on the script of a smart telescope, set to the frames of `folder`: the
     /// script enters that folder instead of `lights`, so its results land beside it.
     fn open_smart_script(&mut self, script: &str, folder: &str) {
-        let Some((_, path)) = self.scan_scripts().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(script)) else {
-            self.session.log(crate::session::LogLevel::Error, format!("The script {script} was not found."));
+        if !self.open_script_named(script) {
             return;
-        };
-        self.open_script_file(&path);
+        }
         if let Some(w) = self.state.windows.iter_mut().find(|w| matches!(w.kind, WindowKind::ScriptRunner(_)))
             && let WindowKind::ScriptRunner(r) = &mut w.kind
         {
@@ -2874,6 +2913,7 @@ impl AstroTApp {
         let mut start = false;
         let mut pick: Option<String> = None;
         f.detect();
+        self.look_for_masters(ui.ctx(), id, &mut f);
         // The frames chosen for a master arrive one by one: once the file browser is gone they
         // are all here, and the master is stacked from them.
         let browsing = self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Browser { .. }));
@@ -3940,7 +3980,7 @@ impl AstroTApp {
                 f.log.extend(out.into_iter().filter(|l| l != crate::linejobs::STOPPED_LINE));
                 f.read_results();
                 let done = f.results.iter().filter(|r| r.is_some()).count();
-                f.progress = 1.0;
+                f.progress = if failed || out_stopped { 0.0 } else { 1.0 };
                 f.summary = if out_stopped {
                     "Stopped by the user.".to_string()
                 } else if failed {

@@ -320,6 +320,7 @@ class PackagingFixtures(unittest.TestCase):
         self.make_file("docs/licenses/python-build-standalone/licenses/LICENSE.openssl-3.txt", "fixture licence")
         self.make_file("packaging/scripts/make_assets.py", "# fixture\n")
         self.make_file("packaging/scripts/make_text_assets.py", "# fixture\n")
+        self.make_file("packaging/scripts/crate_licenses.py", "# fixture\n")
         for size in (16, 24, 32, 48, 64, 128, 256, 512):
             self.make_file(f"packaging/assets/astrot-{size}.png", "fixture")
         for name in ("astrot.desktop", "AppRun", "astrot.metainfo.xml.in", "astrot.mime.xml"):

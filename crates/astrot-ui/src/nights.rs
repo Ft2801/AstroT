@@ -64,6 +64,10 @@ pub struct NightFolder {
     pub filters: Vec<String>,
     /// The lights are undebayered colour frames.
     pub mosaic: bool,
+    /// The exposure time of the lights in seconds; zero when their headers do not tell it.
+    pub exposure: f64,
+    /// The folder holds lights of other exposure times too, which are a row of their own.
+    pub shared_folder: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -71,6 +75,8 @@ pub struct NightsForm {
     pub nights: Vec<NightFolder>,
     /// A folder with the calibration frames the nights do not have of their own.
     pub shared: String,
+    /// The lights of each exposure time are stacked by themselves and the stacks merged in HDR.
+    pub hdr: bool,
     /// The folder of the results; empty: `astrot_nights` beside the first night.
     pub out: String,
     pub log: Vec<String>,
@@ -79,21 +85,19 @@ pub struct NightsForm {
 
 /// The kind of frames a folder or a file is named after; `Some(None)` for the lights.
 fn kind_of(name: &str) -> Option<Option<usize>> {
-    let s = name.to_lowercase();
-    let has = |w: &str| s.contains(w);
-    match (has("dark"), has("flat")) {
-        (true, true) => Some(Some(DARK_FLAT)),
-        (true, false) => Some(Some(DARK)),
-        (false, true) => Some(Some(FLAT)),
-        _ if has("bias") || has("offset") => Some(Some(BIAS)),
-        _ if has("light") => Some(None),
-        _ => None,
-    }
+    use astrot_engine::frames::FrameKind;
+    astrot_engine::frames::kind_in(name).map(|kind| match kind {
+        FrameKind::Light => None,
+        FrameKind::Dark => Some(DARK),
+        FrameKind::Flat => Some(FLAT),
+        FrameKind::DarkFlat => Some(DARK_FLAT),
+        FrameKind::Bias => Some(BIAS),
+    })
 }
 
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> =
-        std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    let mut out = astrot_core::disk::entries(dir);
+    out.retain(|p| p.is_dir());
     out.sort_by(|a, b| astrot_seq::convert::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
     out
 }
@@ -115,6 +119,46 @@ fn lights_in(dir: &Path) -> Vec<PathBuf> {
         !name.contains("master") && !name.starts_with("stacked")
     });
     found
+}
+
+/// The exposure time a header tells, zero when it does not.
+fn exposure_of(file: &Path) -> f64 {
+    astrot_engine::acquisition_summary(&[file.to_path_buf()]).seconds
+}
+
+/// Two exposure times that count as the same one.
+fn same_time(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 0.02 * a.max(b)
+}
+
+/// `300 s`, `0.5 s`.
+fn seconds(time: f64) -> String {
+    format!("{} s", (time * 1000.0).round() / 1000.0)
+}
+
+/// The images among `files` taken with `exposure`.
+fn of_time(files: Vec<PathBuf>, exposure: f64) -> Vec<PathBuf> {
+    let times = astrot_seq::parallel::map_ordered(&files, 16, |f| exposure_of(f));
+    files.into_iter().zip(times).filter(|(_, t)| same_time(*t, exposure)).map(|(f, _)| f).collect()
+}
+
+/// The darks of `dir` for lights of `exposure`, when it holds darks of more than one time: a master,
+/// a folder of its own, or the frames of a folder that mixes them.
+fn darks_of(dir: &Path, exposure: f64) -> Option<Source> {
+    let named = |f: &PathBuf| kind_of(&name_of(f)) == Some(Some(DARK));
+    let folders: Vec<PathBuf> = subfolders(dir).into_iter().filter(named).collect();
+    let masters: Vec<PathBuf> = std::iter::once(dir.to_path_buf())
+        .chain(subfolders(dir).into_iter().filter(|f| name_of(f).to_lowercase().starts_with("master")))
+        .flat_map(|d| images(&d))
+        .filter(|f| name_of(f).to_lowercase().contains("master") && named(f))
+        .collect();
+    if let Some(master) = of_time(masters, exposure).first() {
+        return Some(Source::Master(master.display().to_string()));
+    }
+    folders.into_iter().find_map(|folder| {
+        let found = of_time(images(&folder), exposure).len();
+        (found > 1).then(|| Source::Frames(folder.display().to_string(), found))
+    })
 }
 
 /// The calibration frames of `dir`: its folders named after a kind, and the masters among its
@@ -146,31 +190,74 @@ fn calibration_in(dir: &Path) -> [Source; 4] {
 }
 
 impl NightFolder {
-    /// The night of `folder`: its `lights` folder, or the images of the folder itself.
-    pub fn read(folder: &Path) -> Result<Self, String> {
+    /// The night of `folder`: its `lights` folder, or the images of the folder itself. Lights of
+    /// several exposure times are a row for each time, the longest first.
+    pub fn read(folder: &Path) -> Result<Vec<Self>, String> {
         let lights = subfolders(folder).into_iter().find(|f| kind_of(&name_of(f)) == Some(None)).unwrap_or_else(|| folder.to_path_buf());
         let found = lights_in(&lights);
         let Some(first) = found.first() else {
             return Err(t("There are no lights in %1: put them in the folder, or in a lights folder inside it.")
                 .replace("%1", &folder.display().to_string()));
         };
-        let mut filters: Vec<String> = astrot_engine::acquisition_summary(&found).filters.into_iter().map(|f| f.name).collect();
+        let summary = astrot_engine::acquisition_summary(&found);
+        let mut times: Vec<(f64, usize)> = Vec::new();
+        for (n, time) in summary.filters.iter().flat_map(|f| f.exposures.iter().copied()) {
+            match times.iter_mut().find(|t| same_time(t.0, time)) {
+                Some(known) => known.1 += n,
+                None => times.push((time, n)),
+            }
+        }
+        times.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // a header that does not tell its time leaves the lights together
+        if times.len() < 2 || times.iter().any(|t| t.0 <= 0.0) || times.iter().map(|t| t.1).sum::<usize>() != found.len() {
+            times = vec![(times.first().map_or(0.0, |t| t.0), found.len())];
+        }
+        let mut filters: Vec<String> = summary.filters.into_iter().map(|f| f.name).collect();
         filters.retain(|f| !f.is_empty());
-        Ok(Self {
+        let calibration = calibration_in(folder);
+        let night = |&(exposure, frames): &(f64, usize)| Self {
             folder: folder.display().to_string(),
             lights: lights.display().to_string(),
-            frames: found.len(),
-            calibration: calibration_in(folder),
-            filters,
+            frames,
+            calibration: calibration.clone(),
+            filters: filters.clone(),
             mosaic: frame_mosaic(first).0,
-        })
+            exposure,
+            shared_folder: times.len() > 1,
+        };
+        Ok(times.iter().map(night).map(Self::with_its_darks).collect())
+    }
+
+    /// The darks of the time of the lights, where the folder has them.
+    fn with_its_darks(mut self) -> Self {
+        if self.calibration[DARK] != Source::None
+            && self.exposure > 0.0
+            && let Some(darks) = darks_of(Path::new(&self.folder), self.exposure)
+        {
+            self.calibration[DARK] = darks;
+        }
+        self
+    }
+
+    /// The lights of this row.
+    fn files(&self) -> Vec<PathBuf> {
+        let found = lights_in(Path::new(&self.lights));
+        if self.shared_folder { of_time(found, self.exposure) } else { found }
     }
 }
 
 impl NightsForm {
     /// The calibration of a night: its own frames, else the shared ones.
     fn calibration(&self, night: &NightFolder) -> [Source; 4] {
-        let shared = if self.shared.trim().is_empty() { Default::default() } else { calibration_in(Path::new(self.shared.trim())) };
+        let from = Path::new(self.shared.trim());
+        let mut shared = if self.shared.trim().is_empty() { Default::default() } else { calibration_in(from) };
+        if shared[DARK] != Source::None
+            && night.calibration[DARK] == Source::None
+            && night.exposure > 0.0
+            && let Some(darks) = darks_of(from, night.exposure)
+        {
+            shared[DARK] = darks;
+        }
         std::array::from_fn(|k| if night.calibration[k] == Source::None { shared[k].clone() } else { night.calibration[k].clone() })
     }
 
@@ -190,17 +277,44 @@ impl NightsForm {
     /// when they lie beside other images, as the import takes a whole folder.
     fn lights_dir(&self, night: usize) -> PathBuf {
         let own = PathBuf::from(&self.nights[night].lights);
-        if lights_in(&own).len() == images(&own).len() { own } else { self.work_dir(night).join("lights") }
+        if !self.nights[night].shared_folder && lights_in(&own).len() == images(&own).len() {
+            own
+        } else {
+            self.work_dir(night).join("lights")
+        }
     }
 
     pub fn result(&self) -> PathBuf {
         self.out_dir().join("stacked.fit")
     }
 
+    /// The exposure times of the rows, the longest first, with the rows of each.
+    fn times(&self) -> Vec<(f64, Vec<usize>)> {
+        let mut out: Vec<(f64, Vec<usize>)> = Vec::new();
+        for (k, n) in self.nights.iter().enumerate() {
+            match out.iter_mut().find(|t| same_time(t.0, n.exposure)) {
+                Some(known) => known.1.push(k),
+                None => out.push((n.exposure, vec![k])),
+            }
+        }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out
+    }
+
+    /// The rows have different exposure times, all of them known.
+    fn several_times(&self) -> bool {
+        self.nights.iter().all(|n| n.exposure > 0.0) && self.times().len() > 1
+    }
+
+    /// The stack of one exposure time, beside the result.
+    fn stack_of(&self, exposure: f64) -> PathBuf {
+        self.out_dir().join(format!("stacked_{}.fit", seconds(exposure).replace(' ', "").replace('.', "_")))
+    }
+
     /// Why the run cannot start.
     pub fn refusal(&self) -> Option<String> {
         if self.nights.len() < 2 {
-            return Some(t("Add at least two nights.").into());
+            return Some(t("Add at least two nights, or a folder with lights of different exposure times.").into());
         }
         let mut filters: Vec<&str> = self.nights.iter().flat_map(|n| n.filters.iter().map(String::as_str)).collect();
         filters.sort_unstable();
@@ -233,8 +347,13 @@ impl NightsForm {
                 Source::Frames(folder, _) => {
                     let seq = ["bias", "darkflat", "dark", "flat"][kind];
                     // the flats of a night are taken off with its own bias
-                    let key =
+                    let mut key =
                         (kind, if kind == FLAT { format!("{folder}|{:?}", (&masters[BIAS], &masters[DARK_FLAT])) } else { folder.clone() });
+                    let (mut folder, apart) = (folder, work.join("darks"));
+                    if kind == DARK && apart.is_dir() {
+                        key.1 += &seconds(night.exposure);
+                        folder = apart.display().to_string();
+                    }
                     let master = made.entry(key).or_insert_with(|| {
                         let master = work.join(format!("master_{seq}.fit"));
                         lines.extend([cd(&folder), import_line(&folder, seq, &to), cd(&work.display().to_string())]);
@@ -296,11 +415,31 @@ impl NightsForm {
         let (dir, seq) = self.registered(0)?;
         let reference = dir.join(seq_frames(&dir, &seq).first()?);
         let mut lines: Vec<String> = (1..self.nights.len()).flat_map(|k| self.night_lines(k, Some(&reference), made)).collect();
-        let all: Vec<String> = (0..self.nights.len()).map(|k| q(&self.work_dir(k).join(&seq).display().to_string())).collect();
+        let hdr = self.hdr && self.several_times();
+        // the ratio of the exposures is measured between the stacks, which keep their own scale
+        let own = StackingForm { output_norm: !hdr, equalize_rgb: !hdr, ..StackingForm::new(String::new()) };
+        let words = own.stack_words();
+        let groups = if hdr { self.times() } else { vec![(0.0, (0..self.nights.len()).collect())] };
         lines.push(format!("cd {}", q(&self.out_dir().display().to_string())));
-        lines.push(format!("merge {} all", all.join(" ")));
-        let words = StackingForm::new(String::new()).stack_words();
-        lines.push(format!("stack all_ {words} {}", q(&format!("-out={}", self.result().display()))));
+        let mut stacks = Vec::new();
+        for (i, (exposure, rows)) in groups.iter().enumerate() {
+            let sequences: Vec<String> = rows.iter().map(|k| self.work_dir(*k).join(&seq).display().to_string()).collect();
+            let name = if hdr { format!("all_{}_", i + 1) } else { "all_".to_string() };
+            // a single sequence is stacked where it is
+            let from = if let [one] = sequences.as_slice() {
+                q(one)
+            } else {
+                let from: Vec<String> = sequences.iter().map(|s| q(s)).collect();
+                lines.push(format!("merge {} {}", from.join(" "), name.trim_end_matches('_')));
+                name
+            };
+            let to = if hdr { self.stack_of(*exposure) } else { self.result() }.display().to_string();
+            lines.push(format!("stack {from} {words} {}", q(&format!("-out={to}"))));
+            stacks.push(q(&to));
+        }
+        if hdr {
+            lines.push(format!("hdr {} {}", stacks.join(" "), q(&format!("-out={}", self.result().display()))));
+        }
         Some(lines)
     }
 
@@ -318,19 +457,37 @@ impl NightsForm {
                 std::fs::remove_dir_all(&apart)?;
             }
             if self.lights_dir(k) == apart {
-                std::fs::create_dir_all(&apart)?;
-                for file in lights_in(Path::new(&self.nights[k].lights)) {
-                    let to = apart.join(name_of(&file));
-                    // another name of the same file, which takes no room; a copy on another disk
-                    if std::fs::hard_link(&file, &to).is_err() {
-                        std::fs::copy(&file, &to)?;
-                    }
-                }
+                set_apart(&self.nights[k].files(), &apart)?;
+            }
+            // the darks of one time, out of a folder that mixes them
+            let apart = dir.join("darks");
+            if apart.is_dir() {
+                std::fs::remove_dir_all(&apart)?;
+            }
+            if let Source::Frames(folder, n) = &self.calibration(&self.nights[k])[DARK]
+                && images(Path::new(folder)).len() != *n
+            {
+                set_apart(&of_time(images(Path::new(folder)), self.nights[k].exposure), &apart)?;
             }
         }
         clear_seq(&self.out_dir(), "all_");
+        for i in 0..self.nights.len() {
+            clear_seq(&self.out_dir(), &format!("all_{}_", i + 1));
+        }
         Ok(())
     }
+}
+
+/// Gives the files a second name in `folder`, which takes no room; a copy on another disk.
+fn set_apart(files: &[PathBuf], folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    for file in files {
+        let to = folder.join(name_of(file));
+        if std::fs::hard_link(file, &to).is_err() {
+            astrot_core::disk::copy(file, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// What the row of a night says of its calibration: `Bias (20), Darks (master), no Flats`.
@@ -372,9 +529,9 @@ impl AstroTApp {
     pub(crate) fn add_nights(&mut self, id: u64, folder: &str) {
         let dir = Path::new(folder);
         let mut found = match NightFolder::read(dir) {
-            Ok(night) => vec![night],
+            Ok(rows) => rows,
             Err(e) => {
-                let inside: Vec<NightFolder> = subfolders(dir).iter().filter_map(|d| NightFolder::read(d).ok()).collect();
+                let inside: Vec<NightFolder> = subfolders(dir).iter().filter_map(|d| NightFolder::read(d).ok()).flatten().collect();
                 if inside.is_empty() {
                     if let Some(f) = self.nights_form(id) {
                         f.log.push(format!("error: {e}"));
@@ -386,7 +543,12 @@ impl AstroTApp {
         };
         if let Some(f) = self.nights_form(id) {
             found.retain(|n| !f.nights.iter().any(|o| o.folder == n.folder));
+            let before = f.several_times();
             f.nights.append(&mut found);
+            // lights of different times are taken to be merged
+            if !before && f.several_times() {
+                f.hdr = true;
+            }
             f.done = false;
         }
     }
@@ -431,7 +593,7 @@ impl AstroTApp {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     if f.nights.is_empty() {
-                                        let text = "Add the folder of each night, with its lights, darks, flats and bias in folders of their own. A folder that holds several nights adds them all.";
+                                        let text = "Add the folder of each night, with its lights, darks, flats and bias in folders of their own. A folder that holds several nights adds them all. Lights of different exposure times can be merged in HDR.";
                                         ui.add(egui::Label::new(t(text)).wrap());
                                     }
                                     for (i, n) in f.nights.iter().enumerate() {
@@ -442,7 +604,10 @@ impl AstroTApp {
                                                 remove = Some(i);
                                             }
                                         let name = name_of(Path::new(&n.folder));
-                                            let line = format!("{name}: {}", t("%1 lights").replace("%1", &n.frames.to_string()));
+                                            let mut line = format!("{name}: {}", t("%1 lights").replace("%1", &n.frames.to_string()));
+                                            if n.exposure > 0.0 {
+                                                line += &format!(", {}", seconds(n.exposure));
+                                            }
                                             let width = ui.available_width();
                                             qt::name_row(ui, false, &line, None, width).on_hover_text(&n.folder);
                                             });
@@ -462,6 +627,12 @@ impl AstroTApp {
                             browse = Some(("night", near.unwrap_or_default()));
                         }
                     });
+                    if f.several_times() {
+                        let r = ui.checkbox(&mut f.hdr, t("Merge the exposure times in HDR")).on_hover_text(t(
+                            "Stacks the lights of each exposure time by themselves and merges the stacks: what is burnt out in the long exposures comes from the short ones",
+                        ));
+                        self.note_rect(&format!("window.{id}.hdr"), r.rect);
+                    }
                     qt::group(ui, "Folders", |ui| {
                         let w = ["Shared frames:", "Save in:"].iter().map(|l| qt::text_width(ui, t(l))).fold(0.0, f32::max).ceil() + 8.0;
                         let out = if f.nights.is_empty() { String::new() } else { f.out_dir().display().to_string() };
@@ -680,6 +851,47 @@ mod tests {
         };
         let (a, b) = (sky(25, 55), sky(W - 55, W - 25));
         assert!((a / b - 1.0).abs() < 0.05, "the sky is level: {a} {b}");
+        if std::env::var_os("KEEP").is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Lights of two times in one folder, with their darks mixed in another: a row for each time, a
+    /// stack for each one, and a result where the star that burns out in the long ones is whole.
+    #[test]
+    fn two_exposure_times_are_merged_in_hdr() {
+        let dir = std::env::temp_dir().join(format!("astrot nights hdr {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (time, gain) in [(300.0f32, 1.0f32), (30.0, 0.1)] {
+            for i in 0..4usize {
+                let at = dir.join(format!("M42/lights/l_{time}_{i}.fit"));
+                light(&at, i + time as usize, i as f64 * 1.3, i as f64 * -0.7, &|_, _| 1.0);
+                let mut img = astrot_io::load(&at).unwrap();
+                // the sensor is full at one
+                img.data_mut().iter_mut().for_each(|v| *v = ((*v - 0.1) * 3.0 * gain + 0.1 + time / 10_000.0).min(1.0));
+                save(&at, img.data().to_vec(), &[("EXPTIME", &time.to_string())]);
+                let noise = |k: usize| ((k * 48_271 + i * 7_919) % 1009) as f32 / 1009.0 * 0.002;
+                let dark = (0..W * H).map(|k| 0.1 + time / 10_000.0 + noise(k)).collect();
+                save(&dir.join(format!("M42/darks/d_{time}_{i}.fit")), dark, &[("EXPTIME", &time.to_string())]);
+            }
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let id = app.open_nights();
+        app.add_nights(id, &dir.join("M42").display().to_string());
+        let f = app.nights_form(id).unwrap();
+        assert_eq!(f.nights.iter().map(|n| (n.frames, n.exposure)).collect::<Vec<_>>(), [(4, 300.0), (4, 30.0)]);
+        assert!(f.hdr && f.refusal().is_none());
+        assert!(f.nights.iter().all(|n| matches!(n.calibration[DARK], Source::Frames(_, 4))));
+        app.nights_start(id);
+        let f = app.nights_form(id).unwrap().clone();
+        assert!(f.done, "{:#?}", f.log);
+        let highest = |path: PathBuf| {
+            let img = astrot_io::load(path).unwrap();
+            let top = crate::parx::extremes(img.data()).1;
+            img.data().iter().filter(|v| **v > 0.98 * top).count()
+        };
+        let (long, merged) = (highest(f.stack_of(300.0)), highest(f.result()));
+        assert!(long > 20 && merged < 6, "burnt pixels: {long} in the long stack, {merged} in the result");
         if std::env::var_os("KEEP").is_none() {
             let _ = std::fs::remove_dir_all(&dir);
         }

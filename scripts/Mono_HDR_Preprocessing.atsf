@@ -1,0 +1,86 @@
+#####################################################################
+# This script is derived from original Siril scripts
+# (hosted at https://gitlab.com/free-astro/siril-scripts).
+# Modified by Ft2801 in 2026.
+# Original copyright (c) 2012-2026 team free-astro.
+# Released under the GNU General Public License v3.0.
+#####################################################################
+
+############################################
+# AstroT Script: Mono HDR Preprocessing (long and short exposures)
+#
+# This script calibrates Monochrome camera images taken with
+# two exposure times, stacks each time by itself and merges the two
+# stacks: the core that is burnt out in the long exposures comes from
+# the short ones.
+#
+# Folder structure (in Home Directory):
+#   biases/        - Bias frames
+#   flats/         - Flat frames
+#   darks_long/    - Dark frames of the long exposures
+#   darks_short/   - Dark frames of the short exposures
+#   lights_long/   - Light frames with the long exposure
+#   lights_short/  - Light frames with the short exposure
+############################################
+
+# ==========================================
+# STEP 1: Create Master Bias
+# ==========================================
+cd biases
+convert bias -out=../process
+cd ../process
+stack bias rej 3 3 -nonorm -out=../masters/bias_stacked
+cd ..
+
+# ==========================================
+# STEP 2: Create Master Darks
+# ==========================================
+cd darks_long
+convert dark_long -out=../process
+cd ../process
+stack dark_long rej 3 3 -nonorm -out=../masters/dark_long_stacked
+cd ..
+
+cd darks_short
+convert dark_short -out=../process
+cd ../process
+stack dark_short rej 3 3 -nonorm -out=../masters/dark_short_stacked
+cd ..
+
+# ==========================================
+# STEP 3: Create Master Flat
+# ==========================================
+cd flats
+convert flat -out=../process
+cd ../process
+calibrate flat -bias=../masters/bias_stacked
+stack pp_flat rej 3 3 -norm=mul -out=../masters/pp_flat_stacked
+cd ..
+
+# ==========================================
+# STEP 4: Long Exposures
+# ==========================================
+cd lights_long
+convert long -out=../process
+cd ../process
+calibrate long -dark=../masters/dark_long_stacked -flat=../masters/pp_flat_stacked
+register pp_long
+stack r_pp_long rej 3 3 -norm=addscale -32b -out=../result_long
+cd ..
+
+# ==========================================
+# STEP 5: Short Exposures, on the Same Framing
+# ==========================================
+cd lights_short
+convert short -out=../process
+cd ../process
+calibrate short -dark=../masters/dark_short_stacked -flat=../masters/pp_flat_stacked
+register pp_short -extref=../result_long.fit
+stack r_pp_short rej 3 3 -norm=addscale -32b -out=../result_short
+cd ..
+
+# ==========================================
+# STEP 6: Merge the Two Stacks
+# ==========================================
+hdr result_long.fit result_short.fit
+save result

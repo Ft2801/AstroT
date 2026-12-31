@@ -668,8 +668,7 @@ pub fn auto_gradient_channel(image: &mut [f64], w: usize, h: usize, p: &AutoGrad
 /// the model back, or divide by it (clamped at `1e-6`) and scale to that median.
 pub fn correct(image: &mut [f64], bg: &[f32], mode: Correction) {
     let n = image.len().min(bg.len());
-    let mut sortbuf = bg[..n].to_vec();
-    let level = quickmedian_f32(&mut sortbuf);
+    let level = quickmedian_f32(&mut crate::parx::copied(&bg[..n]));
     match mode {
         Correction::Divide => {
             crate::parx::each_mut_enum(&mut image[..n], |i, image_at| {
@@ -698,9 +697,11 @@ pub fn apply(
     messages: &mut Vec<String>,
 ) -> Result<(), String> {
     let nch = p.channels();
-    for c in 0..nch {
-        let mut img = channel_image(p, w, h, c, dither.as_deref_mut());
-        auto_gradient_channel(&mut img, w, h, auto, mode).map_err(|e| e.to_string())?;
+    // the dithering draws its numbers channel after channel; the models are independent
+    let mut images: Vec<_> = (0..nch).map(|c| (channel_image(p, w, h, c, dither.as_deref_mut()), Ok(()))).collect();
+    crate::parx::each_task(&mut images, |(img, done)| *done = auto_gradient_channel(img, w, h, auto, mode));
+    for (c, (img, done)) in images.into_iter().enumerate() {
+        done.map_err(|e| e.to_string())?;
         messages.push(format!("Automatic gradient removed from {} channel.", crate::channel_name(c, nch)));
         store_channel(&img, p, w, h, c);
     }

@@ -80,7 +80,7 @@ pub(crate) fn parse_revela(args: &[String]) -> Result<Value> {
 
 /// `StructureCore.normalize_input` of a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
-    let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
+    let max = f64::from(planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max));
     if max > 1.0 + 1e-5 && max <= 65535.0 {
         for p in planes.iter_mut() {
             crate::parx::each_mut(p, |v| *v /= 65535.0);
@@ -90,9 +90,9 @@ fn normalize_input(planes: &mut [Vec<f32>]) {
 
 /// `StructureCore.atrous_decomposition`: the detail planes and the residual of the B3 spline
 /// transform, each scale a `sepFilter2D` with the kernel dilated by `2^s` (`BORDER_REFLECT`).
-fn atrous(img: &[f32], w: usize, h: usize, scales: usize) -> (Vec<Vec<f32>>, Vec<f32>) {
+fn atrous(img: Vec<f32>, w: usize, h: usize, scales: usize) -> (Vec<Vec<f32>>, Vec<f32>) {
     let kernel = [1.0f32 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
-    let mut current = img.to_vec();
+    let mut current = img;
     let mut planes = Vec::with_capacity(scales);
     for s in 0..scales {
         let step = 1usize << s;
@@ -169,10 +169,10 @@ fn star_protection(planes: &[Vec<f32>], w: usize, h: usize) -> Vec<f32> {
 
 /// `StructureCore.process_structure` of the lightness `l` (0 .. 100): the new lightness, or the
 /// structure mask with `return_mask`.
-fn process_lightness(l: &[f32], w: usize, h: usize, p: &RevelaParams) -> Vec<f32> {
-    let (mut planes, residual) = atrous(l, w, h, 6);
+fn process_lightness(l: Vec<f32>, w: usize, h: usize, p: &RevelaParams) -> Vec<f32> {
     let sigma_thresh = p.shadow_auth as f64 * 0.12 - 3.0;
-    let signal = signal_mask(l, w, h, sigma_thresh);
+    let signal = signal_mask(&l, w, h, sigma_thresh);
+    let (mut planes, mut residual) = atrous(l, w, h, 6);
     let (tex_mask, str_mask): (Vec<f32>, Vec<f32>) = if p.protect_stars {
         let star = star_protection(&planes, w, h);
         let tex = crate::parx::collect_range(signal.len(), |i| signal[i] * star[i]);
@@ -193,13 +193,15 @@ fn process_lightness(l: &[f32], w: usize, h: usize, p: &RevelaParams) -> Vec<f32
     for k in 2..5 {
         crate::parx::each_mut_zip(&mut planes[k], &str_mask, |v, m| *v *= 1.0 + sg * *m);
     }
-    crate::parx::collect_range(w * h, |i| {
+    drop((tex_mask, str_mask));
+    crate::parx::each_mut_enum(&mut residual, |i, r| {
         let mut sum = planes[0][i];
         for plane in &planes[1..] {
             sum += plane[i];
         }
-        (residual[i] + sum).clamp(0.0, 100.0)
-    })
+        *r = (*r + sum).clamp(0.0, 100.0);
+    });
+    residual
 }
 
 pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> {
@@ -209,7 +211,7 @@ pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> 
         let mut planes = vec![img.data()[..n].to_vec()];
         normalize_input(&mut planes);
         let l: Vec<f32> = crate::parx::map_collect(&planes[0], |v| v * 100.0);
-        let mut out = process_lightness(&l, w, h, p);
+        let mut out = process_lightness(l, w, h, p);
         if !p.return_mask {
             crate::parx::each_mut(&mut out, |v| *v /= 100.0);
         }
@@ -225,10 +227,12 @@ pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> 
         px[1] = p1[i];
         px[2] = p0[i];
     });
+    drop(planes);
     let mut lab = vec![0f32; n * 3];
     astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, n);
+    drop(bgr);
     let l: Vec<f32> = crate::parx::collect_range(n, |i| lab[i * 3]);
-    let new_l = process_lightness(&l, w, h, p);
+    let new_l = process_lightness(l, w, h, p);
     if p.return_mask {
         *img = img.with_data(w, h, 1, new_l)?;
         return Ok(());
@@ -236,8 +240,10 @@ pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> 
     crate::parx::chunks_exact_mut_enum(&mut lab, 3, |i, px| {
         px[0] = new_l[i];
     });
+    drop(new_l);
     let mut out = vec![0f32; n * 3];
     astrot_cv::lab::lab_to_bgr_32f_rows(&lab, &mut out, w, h);
+    drop(lab);
     let mut data = vec![0f32; n * 3];
     let (r_out, rest) = data.split_at_mut(n);
     let (g_out, b_out) = rest.split_at_mut(n);

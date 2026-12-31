@@ -18,167 +18,67 @@
 // This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
-//! The images and the projects opened last, newest first, for the Open and Project menus of
-//! the toolbar. They live in `recent.json` beside the settings, apart from them: the Settings
+//! The masters taken like the lights of the Calibration window, chosen from what their headers
+//! say: size, exposure, gain, offset, temperature and filter, and the night for the flats. The
+//! ones beside the lights are found by themselves.
 
-//! The masters of a folder that were taken like the lights of the Calibration window, chosen
-//! from what their headers say: size, exposure, gain, offset, temperature and filter, and the
-//! night for the flats.
-
+use crate::app::AstroTApp;
 use crate::l10n::t;
 use crate::seqtools::PrepForm;
-use crate::stack_advice::{Shot, shot_of};
+use astrot_engine::frames::{Frame, FrameKind, Shot, day_of, distance, masters_in, read_frame};
 use std::path::{Path, PathBuf};
-
-/// How many files are read at most, and how deep the folders are followed.
-const MAX_FILES: usize = 5000;
-const MAX_DEPTH: usize = 4;
-/// The temperatures of a dark and of the lights that still go together, in degrees.
-const WARMER: f64 = 5.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Bias,
-    Dark,
-    Flat,
-}
-
-#[derive(Debug, Clone)]
-struct Master {
-    path: PathBuf,
-    kind: Kind,
-    shot: Shot,
-    /// The day it was taken, counted from a fixed one.
-    day: Option<i64>,
-    /// The header or the name says that it is a stack.
-    stacked: bool,
-}
-
-/// The kind a header value or a name tells. A dark of the flats is none of the three.
-fn kind_of(text: &str) -> Option<Option<Kind>> {
-    let s = text.to_lowercase();
-    match (s.contains("dark"), s.contains("flat")) {
-        (true, true) => Some(None),
-        (true, false) => Some(Some(Kind::Dark)),
-        (false, true) => Some(Some(Kind::Flat)),
-        _ if s.contains("bias") || s.contains("zero") || s.contains("offset") => Some(Some(Kind::Bias)),
-        _ if s.contains("light") => Some(None),
-        _ => None,
-    }
-}
-
-fn day_of(date: &str) -> Option<i64> {
-    let day = chrono::NaiveDate::parse_from_str(date.trim().get(..10)?, "%Y-%m-%d").ok()?;
-    Some(chrono::Datelike::num_days_from_ce(&day).into())
-}
+use std::sync::{Arc, Mutex};
 
 fn is_fits(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["fit", "fits", "fts", "fz"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-fn files_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for p in paths {
-        if out.len() >= MAX_FILES {
-            return;
-        }
-        if p.is_dir() {
-            if depth < MAX_DEPTH {
-                files_in(&p, depth + 1, out);
-            }
-        } else if is_fits(&p) {
-            out.push(p);
-        }
-    }
+/// The masters that go with a light: how it was taken and what was found.
+struct Found {
+    light: Frame,
+    masters: Vec<Frame>,
 }
 
-fn read(path: &Path) -> Option<Master> {
-    let (meta, w, h) = astrot_fits::read_metadata(path).ok()?;
-    let name = path.file_stem()?.to_string_lossy().to_lowercase();
-    let folder = path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let header = meta.get_str("IMAGETYP").or_else(|| meta.get_str("FRAMETYP")).and_then(kind_of);
-    // the dark of the flats often says only "dark" in its header
-    let kind = match kind_of(&name) {
-        Some(None) => None,
-        named => header.or(named).or_else(|| kind_of(&folder)).flatten(),
-    }?;
-    let mut shot = shot_of(&meta, w, h);
-    if shot.filter.is_empty()
-        && kind == Kind::Flat
-        && let Some(f) = name.split(|c: char| !c.is_alphanumeric()).find(|w| FILTERS.contains(w))
-    {
-        shot.filter = f.to_string();
-    }
-    let count = ["STACKCNT", "NCOMBINE"].iter().find_map(|k| meta.get_i64(k)).unwrap_or(1);
-    Some(Master {
-        path: path.to_path_buf(),
-        kind,
-        shot,
-        day: meta.get_str("DATE-OBS").and_then(day_of),
-        stacked: count > 1 || name.contains("master") || name.contains("stack"),
-    })
+/// The search of the masters beside the lights, on a thread of its own.
+pub(crate) struct Search {
+    window: u64,
+    lights: String,
+    found: Arc<Mutex<Option<Found>>>,
 }
 
-/// The names of filters looked for in the name of a flat whose header has none.
-const FILTERS: [&str; 14] = ["l", "r", "g", "b", "lum", "luminance", "red", "green", "blue", "ha", "oiii", "o3", "sii", "s2"];
-
-/// The masters of `dir`. Three files alike or more, none of them a stack, are single frames.
-fn masters_in(dir: &Path) -> Vec<Master> {
-    let mut files = Vec::new();
-    files_in(dir, 0, &mut files);
-    let all: Vec<Master> = crate::parx::tasks(&files[..], |p| read(p)).into_iter().flatten().collect();
-    let alike = |a: &Master, b: &Master| {
-        a.kind == b.kind
-            && !b.stacked
-            && Shot { temperature: None, ..a.shot.clone() } == Shot { temperature: None, ..b.shot.clone() }
-            && a.shot.temperature.zip(b.shot.temperature).is_none_or(|(a, b)| (a - b).abs() < 1.5)
-    };
-    all.iter().filter(|m| m.stacked || all.iter().filter(|o| alike(m, o)).count() < 3).cloned().collect()
+/// The masters near the folder of the lights: the ones of the masters folder, of a `masters`
+/// folder, and the files named as masters in the folders beside.
+fn near(library: &str, folder: &str) -> Vec<Frame> {
+    let lights = PathBuf::from(folder);
+    let around: Vec<PathBuf> = std::iter::once(lights.clone()).chain(lights.parent().map(Path::to_path_buf)).collect();
+    let mut dirs: Vec<PathBuf> = around.iter().map(|d| d.join("masters")).collect();
+    if !library.trim().is_empty() {
+        dirs.insert(0, PathBuf::from(library.trim()));
+    }
+    dirs.retain(|d| d.is_dir());
+    let mut out: Vec<Frame> = dirs.iter().flat_map(|d| masters_in(d)).collect();
+    let beside = around.iter().flat_map(|d| astrot_core::disk::entries(d)).filter(|p| p.is_dir() && !dirs.contains(p));
+    for dir in around.iter().cloned().chain(beside) {
+        let mut files = astrot_core::disk::entries(&dir);
+        files.retain(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            is_fits(p) && (name.contains("master") || name.contains("stacked"))
+        });
+        out.extend(files.iter().filter_map(|p| read_frame(p, &dir).ok()).filter(|f| f.kind.is_some_and(|k| k != FrameKind::Light)));
+    }
+    out.retain(|f| is_fits(&f.path));
+    out
 }
 
-/// How far `m` is from the lights, `None` when it does not go with them. A value missing in one
-/// of the two headers weighs more than any difference allowed.
-fn distance(m: &Master, light: &Shot, day: Option<i64>, any_exposure: bool) -> Option<f64> {
-    const UNKNOWN: f64 = 1000.0;
-    let s = &m.shot;
-    if s.size != light.size {
-        return None;
+fn describe(s: &Shot, kind: FrameKind) -> String {
+    let mut out = Vec::new();
+    if s.size != (0, 0) {
+        out.push(format!("{}x{}", s.size.0, s.size.1));
     }
-    let near = |a: Option<f64>, b: Option<f64>, by: f64| match a.zip(b) {
-        Some((a, b)) => ((a - b).abs() <= by).then(|| (a - b).abs()),
-        None => Some(UNKNOWN),
-    };
-    let mut d = m.day.zip(day).map_or(0.0, |(a, b)| (a - b).abs() as f64 / 365.0);
-    if m.kind == Kind::Flat {
-        return match (s.filter.is_empty(), light.filter.is_empty()) {
-            (false, false) => s.filter.eq_ignore_ascii_case(&light.filter).then_some(d),
-            (true, true) => Some(d),
-            _ => Some(d + UNKNOWN),
-        };
-    }
-    d += near(s.gain, light.gain, 0.5)? + near(s.offset, light.offset, 0.5)?;
-    if m.kind == Kind::Bias {
-        // the bias changes little with the temperature
-        return Some(d + s.temperature.zip(light.temperature).map_or(0.0, |(a, b)| (a - b).abs()));
-    }
-    d += near(s.temperature, light.temperature, WARMER)?;
-    d += match s.exposure.zip(light.exposure) {
-        // a dark that is scaled is better longer than the lights than shorter
-        Some((a, b)) if any_exposure => 100.0 * (a - b).abs() / a.max(b) + if a < b { 50.0 } else { 0.0 },
-        Some((a, b)) => ((a - b).abs() <= 0.05 * b).then(|| 100.0 * (a - b).abs() / b)?,
-        None => UNKNOWN,
-    };
-    Some(d)
-}
-
-fn describe(s: &Shot, kind: Kind) -> String {
-    let mut out = vec![format!("{}x{}", s.size.0, s.size.1)];
-    if let Some(v) = s.exposure.filter(|_| kind == Kind::Dark) {
+    if let Some(v) = s.exposure.filter(|_| kind == FrameKind::Dark) {
         out.push(format!("{v} s"));
     }
-    if kind == Kind::Flat {
+    if kind == FrameKind::Flat {
         if !s.filter.is_empty() {
             out.push(s.filter.clone());
         }
@@ -204,35 +104,91 @@ impl PrepForm {
             self.log = vec![format!("error: {}", t("The masters folder does not exist: %1").replace("%1", &dir.display().to_string()))];
             return;
         }
-        let light = self.first_light().and_then(|p| astrot_fits::read_metadata(&p).ok());
-        let Some((meta, w, h)) = light else {
-            self.log = vec![format!("error: {}", t("Choose the lights first: the masters are matched to the header of a FITS light"))];
+        let light = self.first_light().and_then(|p| read_frame(Path::new(&p), Path::new(&self.lights_folder)).ok());
+        let Some(light) = light else {
+            self.log = vec![format!("error: {}", t("Choose the lights first: the masters are matched to the header of the first one"))];
             return;
         };
-        let (shot, day) = (shot_of(&meta, w, h), meta.get_str("DATE-OBS").and_then(day_of));
-        let masters = masters_in(&dir);
         self.log = Vec::new();
-        for (kind, name) in [(Kind::Bias, "Bias"), (Kind::Dark, "Dark"), (Kind::Flat, "Flat")] {
-            let best = masters
+        let mut masters = masters_in(&dir);
+        masters.retain(|m| is_fits(&m.path));
+        self.use_masters(&Found { light, masters }, false);
+    }
+
+    /// Fills the fields with the masters closest to the light. `empty`: only the fields with
+    /// nothing in them, without a word on what is missing.
+    fn use_masters(&mut self, found: &Found, empty: bool) {
+        let (shot, day) = (&found.light.shot, day_of(&found.light.night));
+        let mut lines = Vec::new();
+        for (kind, name) in [(FrameKind::Bias, "Bias"), (FrameKind::Dark, "Dark"), (FrameKind::Flat, "Flat")] {
+            let best = found
+                .masters
                 .iter()
-                .filter(|m| m.kind == kind)
-                .filter_map(|m| distance(m, &shot, day, self.dark_optim).map(|d| (d, m)))
+                .filter(|m| m.kind == Some(kind))
+                .filter_map(|m| distance(kind, &m.shot, day_of(&m.night), shot, day, self.dark_optim).map(|d| (d, m)))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, m)| m);
+            let (field, on) = match kind {
+                FrameKind::Bias => (&mut self.bias, &mut self.use_bias),
+                FrameKind::Dark => (&mut self.dark, &mut self.use_dark),
+                _ => (&mut self.flat, &mut self.use_flat),
+            };
+            if empty && !field.trim().is_empty() {
+                continue;
+            }
             let Some(m) = best else {
-                let text = t("%1: no master in the folder goes with the lights (%2)");
-                self.log.push(text.replace("%1", name).replace("%2", &describe(&shot, kind)));
+                if !empty {
+                    let text = t("%1: no master in the folder goes with the lights (%2)");
+                    lines.push(text.replace("%1", name).replace("%2", &describe(shot, kind)));
+                }
                 continue;
             };
-            let path = m.path.display().to_string();
             let file = m.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            self.log.push(format!("{name}: {file} ({})", describe(&m.shot, kind)));
-            let (field, on) = match kind {
-                Kind::Bias => (&mut self.bias, &mut self.use_bias),
-                Kind::Dark => (&mut self.dark, &mut self.use_dark),
-                Kind::Flat => (&mut self.flat, &mut self.use_flat),
+            lines.push(format!("{name}: {file} ({})", describe(&m.shot, kind)));
+            (*field, *on) = (m.path.display().to_string(), true);
+        }
+        if empty && !lines.is_empty() {
+            self.log.push(t("Masters found for these lights:").to_string());
+        }
+        self.log.extend(lines);
+    }
+}
+
+impl AstroTApp {
+    /// Looks for the masters of the lights of the Calibration window `id` when they change, and
+    /// puts the ones found in its empty fields.
+    pub(crate) fn look_for_masters(&mut self, ctx: &egui::Context, id: u64, f: &mut PrepForm) {
+        let lights = f.lights.first().unwrap_or(&f.lights_folder).clone();
+        if f.searched.as_ref() != Some(&lights) {
+            f.searched = Some(lights.clone());
+            self.masters_search = None;
+            let Some(first) = f.first_light().map(PathBuf::from) else { return };
+            // lights chosen one by one can be out of the folder of the window
+            let folder = first.parent().map(|p| p.display().to_string()).unwrap_or_default();
+            let library = f.masters_dir.clone();
+            let work = move || {
+                let light = read_frame(&first, Path::new(&folder)).ok()?;
+                Some(Found { light, masters: near(&library, &folder) })
             };
-            (*field, *on) = (path, true);
+            let found = Arc::new(Mutex::new(None));
+            if self.background_jobs {
+                let (there, ctx) = (found.clone(), ctx.clone());
+                let _ = std::thread::Builder::new().name("astrot-masters".into()).spawn(move || {
+                    let result = work();
+                    if let Ok(mut place) = there.lock() {
+                        *place = result;
+                    }
+                    ctx.request_repaint();
+                });
+            } else if let Ok(mut place) = found.lock() {
+                *place = work();
+            }
+            self.masters_search = Some(Search { window: id, lights: lights.clone(), found });
+        }
+        let ready = self.masters_search.as_ref().filter(|s| s.window == id && s.lights == lights);
+        if let Some(found) = ready.and_then(|s| s.found.lock().ok()?.take()) {
+            self.masters_search = None;
+            f.use_masters(&found, true);
         }
     }
 }
@@ -312,7 +268,37 @@ mod tests {
         let found = masters_in(&dir);
         assert_eq!(found.len(), 1);
         // the size is the one of the image, not of the table that holds it
-        assert!(found[0].kind == Kind::Dark && found[0].shot.size == (64, 48));
+        assert!(found[0].kind == Some(FrameKind::Dark) && found[0].shot.size == (64, 48));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The masters beside the lights fill the empty fields when the lights change, and the choices
+    /// of the user stay.
+    #[test]
+    fn the_masters_beside_the_lights_are_found() {
+        let dir = std::env::temp_dir().join(format!("astrot_beside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cam = |kind: &'static str| [("IMAGETYP", kind), ("EXPTIME", "300.0"), ("GAIN", "100")];
+        fits(&dir.join("lights/l1.fit"), &cam("'LIGHT   '"));
+        fits(&dir.join("masters/dark_stacked.fit"), &cam("'DARK    '"));
+        fits(&dir.join("masters/pp_flat_stacked.fit"), &cam("'FLAT    '"));
+        fits(&dir.join("biases/master_bias.fit"), &cam("'BIAS    '"));
+        let mut app = AstroTApp::new();
+        app.settings.masters_dir = String::new();
+        let mut f = PrepForm::new(dir.join("lights").display().to_string());
+        f.flat = "mine.fit".into();
+        app.look_for_masters(&egui::Context::default(), 1, &mut f);
+        assert!(f.dark.ends_with("dark_stacked.fit") && f.bias.ends_with("master_bias.fit"), "{} {}", f.dark, f.bias);
+        assert_eq!((f.flat.as_str(), f.log.len()), ("mine.fit", 3), "{:?}", f.log);
+        // the master of the flats calibrated by a script
+        f.flat.clear();
+        f.searched = None;
+        app.look_for_masters(&egui::Context::default(), 1, &mut f);
+        assert!(f.flat.ends_with("pp_flat_stacked.fit"), "{}", f.flat);
+        // a field emptied by hand stays empty
+        f.dark.clear();
+        app.look_for_masters(&egui::Context::default(), 1, &mut f);
+        assert!(f.dark.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

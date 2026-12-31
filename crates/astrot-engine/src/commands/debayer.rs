@@ -229,15 +229,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
                 [word_samples(img, rgb.red), word_samples(img, rgb.green), word_samples(img, rgb.blue)]
             }
             Samples::Floats(mut raw) => {
-                let (mut min, mut max) = (f32::MAX, -f32::MAX);
-                for &value in &raw {
-                    if value > max {
-                        max = value;
-                    }
-                    if value < min {
-                        min = value;
-                    }
-                }
+                let (min, max) = crate::parx::extremes(&raw);
                 let range = max - min;
                 if range == 0.0 {
                     return Err(cannot());
@@ -274,23 +266,15 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
             let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, name, 65535.0).map_err(|_| cannot())?;
             let byte = matches!(img.meta.source_format, Some(astrot_core::SampleFormat::U8)) && !img.meta.plan_float;
             let round = |p: &[f32]| -> Vec<u16> {
-                p.iter()
-                    .map(|&f| if byte { u16::from((f + 0.5).clamp(0.0, 255.0) as u8) } else { astrot_stats::robust::roundf_to_word(f) })
-                    .collect()
+                crate::parx::map_collect(p, |&f| {
+                    if byte { u16::from((f + 0.5).clamp(0.0, 255.0) as u8) } else { astrot_stats::robust::roundf_to_word(f) }
+                })
             };
             [Samples::Words(round(&out.red)), Samples::Words(round(&out.green)), Samples::Words(round(&out.blue))]
         }
         Samples::Floats(mut buf) => {
             let normvalue = if m == Method::Amaze { 1.0f32 } else { 65535.0 };
-            let (mut min, mut max) = (f32::MAX, -f32::MAX);
-            for &v in &buf {
-                if v > max {
-                    max = v;
-                }
-                if v < min {
-                    min = v;
-                }
-            }
+            let (min, max) = crate::parx::extremes(&buf);
             let range = max - min;
             if range == 0.0 {
                 return Err(cannot());
@@ -303,19 +287,13 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
             let out = astrot_demosaic::demosaic_plan(m, w, h, &buf, name, 1.0).map_err(|_| cannot())?;
             // The planes are scaled back in place and laid out once in the output buffer (what
             // `set_plan_plane` does for float samples, rows back in AstroT's order).
-            let mut data = Vec::with_capacity(w * h * 3);
-            for mut plane in [out.red, out.green, out.blue] {
-                crate::parx::each_mut(&mut plane[..], |x| {
-                    *x = *x * invfactor + min;
-                });
-                if img.meta.display_top_down {
-                    for row in plane.chunks_exact(w).rev() {
-                        data.extend_from_slice(row);
-                    }
-                } else {
-                    data.extend_from_slice(&plane);
-                }
-            }
+            let planes = [out.red, out.green, out.blue];
+            let mut data = vec![0.0f32; w * h * 3];
+            crate::parx::chunks_exact_mut_enum(&mut data, w, |k, row| {
+                let (c, y) = (k / h, k % h);
+                let from = if img.meta.display_top_down { h - 1 - y } else { y } * w;
+                row.iter_mut().zip(&planes[c][from..from + w]).for_each(|(v, x)| *v = *x * invfactor + min);
+            });
             let mut out = img.with_data(w, h, 3, data)?;
             out.meta.remove("BAYERPAT");
             out.meta.remove("XBAYROFF");

@@ -109,7 +109,7 @@ fn autostretch_channels(channels: &mut [Vec<f32>], width: usize, height: usize) 
     if channels.is_empty() || width == 0 || height == 0 {
         return;
     }
-    let Ok(img) = Image::from_planar(width, height, channels.len(), channels.concat()) else {
+    let Ok(img) = Image::from_planar(width, height, channels.len(), crate::parx::concat(channels)) else {
         return;
     };
     let p = astrot_stretch::stf::plan_params(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true).first().copied().unwrap_or_default();
@@ -168,22 +168,22 @@ fn exec_mask_autostretch(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     // image, and `fits_to_mask` narrows it back. A 32-bit mask is a float image.
     let (w, h) = (m.width, m.height);
     let words: Option<Vec<u16>> = match &m.data {
-        astrot_ops::mask::MaskData::U8(d) => Some(d.iter().map(|&v| (u16::from(v) << 8) | u16::from(v)).collect()),
+        astrot_ops::mask::MaskData::U8(d) => Some(crate::parx::map_collect(d, |&v| (u16::from(v) << 8) | u16::from(v))),
         astrot_ops::mask::MaskData::U16(d) => Some(d.clone()),
         astrot_ops::mask::MaskData::F32(_) => None,
     };
     match words {
         None => m.autostretch(linked_mtf_mono),
         Some(words) => {
-            let mut img = Image::from_planar(w, h, 1, words.iter().map(|&v| f32::from(v) / 65535.0).collect())?;
+            let mut img = Image::from_planar(w, h, 1, crate::parx::map_collect(&words, |&v| f32::from(v) / 65535.0))?;
             img.meta.source_format = Some(astrot_core::SampleFormat::U16);
             img.meta.plan_float = false;
             let params = astrot_stretch::stf::plan_params_typed(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true, true);
             astrot_stretch::mtf::apply_per_channel(&mut img, &params)?;
-            let out: Vec<u16> = img.planes().next().unwrap_or(&[]).iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            let out: Vec<u16> = crate::parx::map_collect(img.planes().next().unwrap_or(&[]), |&v| astrot_stats::robust::word_of(v));
             m.data = match m.data {
                 astrot_ops::mask::MaskData::U8(_) => {
-                    astrot_ops::mask::MaskData::U8(out.iter().map(|&v| ((u32::from(v) * 255 + 32895) >> 16) as u8).collect())
+                    astrot_ops::mask::MaskData::U8(crate::parx::map_collect(&out, |&v| ((u32::from(v) * 255 + 32895) >> 16) as u8))
                 }
                 _ => astrot_ops::mask::MaskData::U16(out),
             };

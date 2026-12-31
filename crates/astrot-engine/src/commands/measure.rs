@@ -342,7 +342,11 @@ fn fetch_online(e: &Engine, img: &Image, wcs: &astrot_core::wcs::Wcs, (bv, red, 
         astrot_net::cone_search_exact(table, ra, dec, radius * 1.05, limit).map_err(|err| fail(format!("the {who} query failed: {err}")))
     };
     let bv = ask(bv)?;
-    let red = ask(red).unwrap_or_default();
+    // the first row at each position
+    let mut red_of = std::collections::HashMap::new();
+    for r in ask(red).unwrap_or_default() {
+        red_of.entry(sky_key(r.ra, r.dec)).or_insert(r.mag);
+    }
     Ok(bv
         .iter()
         .filter_map(|row| {
@@ -353,7 +357,7 @@ fn fetch_online(e: &Engine, img: &Image, wcs: &astrot_core::wcs::Wcs, (bv, red, 
             if !(0.0..w).contains(&x) || !(0.0..h).contains(&yr) {
                 return None;
             }
-            let r = red.iter().find(|r| r.ra == row.ra && r.dec == row.dec).and_then(|r| r.mag);
+            let r = red_of.get(&sky_key(row.ra, row.dec)).copied().flatten();
             // SIMBAD keeps the objects with a spectral type, or with B and V to guess one; APASS
             // keeps every star, a star without a magnitude still takes part in the matching
             if who == "SIMBAD" {
@@ -372,6 +376,11 @@ fn fetch_online(e: &Engine, img: &Image, wcs: &astrot_core::wcs::Wcs, (bv, red, 
         .collect())
 }
 
+/// A position as the key of a table; the two zeros are the same place.
+fn sky_key(ra: f64, dec: f64) -> (u64, u64) {
+    ((ra + 0.0).to_bits(), (dec + 0.0).to_bits())
+}
+
 const APASS: (&str, &str, &str) = ("apass", "apass_r", "APASS");
 const SIMBAD: (&str, &str, &str) = ("simbad_bv", "simbad_r", "SIMBAD");
 
@@ -379,9 +388,10 @@ const SIMBAD: (&str, &str, &str) = ("simbad_bv", "simbad_r", "SIMBAD");
 /// arc seconds are added.
 fn merge_stars(stars: &mut Vec<CatalogStar>, more: Vec<CatalogStar>, wcs: &astrot_core::wcs::Wcs) {
     let near = 2.0 / wcs.pixel_scale()[0].abs().max(1e-6);
-    let own = stars.len();
+    let mut places = astrot_core::near::Grid::new(near.max(16.0));
+    stars.iter().for_each(|s| places.push(s.x, s.y));
     for s in more {
-        if !stars[..own].iter().any(|g| (g.x - s.x).hypot(g.y - s.y) <= near) {
+        if !places.any(s.x, s.y, near, |i| (stars[i].x - s.x).hypot(stars[i].y - s.y) <= near) {
             stars.push(s);
         }
     }

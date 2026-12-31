@@ -252,10 +252,7 @@ fn laplacian_1_u16_f32_reference(src: &[u16], width: usize, height: usize, dst: 
 pub fn convert_scale_abs_f32_u8(src: &[f32], dst: &mut [u8], alpha: f32) {
     assert_eq!(src.len(), dst.len());
     let a = f64::from(alpha);
-    for (s, d) in src.iter().zip(dst.iter_mut()) {
-        let v = (f64::from(*s) * a).abs();
-        *d = cv_round(v).clamp(0, 255) as u8;
-    }
+    crate::parx::each_mut_zip(dst, src, |d, s| *d = cv_round((f64::from(*s) * a).abs()).clamp(0, 255) as u8);
 }
 
 /// `cv::meanStdDev` on CV_8U / CV_16U / CV_32F - sums in double, population stddev.
@@ -301,22 +298,16 @@ impl MeanStdSample for i32 {
 }
 
 /// `cv::minMaxLoc` returning (min, max, minIndex, maxIndex) - first-hit tiebreak.
-pub fn min_max_loc<T: Copy + PartialOrd + IntoMinMax>(data: &[T]) -> (T, T, usize, usize) {
-    let mut mn = data[0];
-    let mut mx = data[0];
-    let mut imn = 0usize;
-    let mut imx = 0usize;
-    for (i, &v) in data.iter().enumerate() {
-        if v.less_than(mn) {
-            mn = v;
-            imn = i;
-        }
-        if v.greater_than(mx) {
-            mx = v;
-            imx = i;
-        }
-    }
-    (mn, mx, imn, imx)
+pub fn min_max_loc<T: Copy + PartialOrd + IntoMinMax + Send + Sync>(data: &[T]) -> (T, T, usize, usize) {
+    let start = (data[0], data[0], 0usize, 0usize);
+    let wider = |best: (T, T, usize, usize), (lo, hi, at_lo, at_hi): (T, T, usize, usize)| {
+        let (mn, imn) = if lo.less_than(best.0) { (lo, at_lo) } else { (best.0, best.2) };
+        let (mx, imx) = if hi.greater_than(best.1) { (hi, at_hi) } else { (best.1, best.3) };
+        (mn, mx, imn, imx)
+    };
+    crate::parx::blocks(data, |first, part| part.iter().enumerate().fold(start, |best, (i, &v)| wider(best, (v, v, first + i, first + i))))
+        .into_iter()
+        .fold(start, wider)
 }
 
 pub trait IntoMinMax: Copy {
@@ -387,14 +378,17 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
     if rw * rh > 16 {
         let sw = w + 1;
         let mut sat2 = vec![0f64; sw * (h + 1)];
-        for y in 0..h {
+        // the running sums of the rows, then each row added to the one above
+        crate::parx::chunks_exact_mut_enum(&mut sat2[sw..], sw, |y, out| {
             let mut run2 = 0f64;
-            let row = &img[y * w..(y + 1) * w];
-            for x in 0..w {
-                let v = f64::from(row[x]);
-                run2 += v * v;
-                sat2[(y + 1) * sw + x + 1] = sat2[y * sw + x + 1] + run2;
+            for (o, v) in out[1..].iter_mut().zip(&img[y * w..(y + 1) * w]) {
+                run2 += f64::from(*v) * f64::from(*v);
+                *o = run2;
             }
+        });
+        for y in 1..h {
+            let (above, row) = sat2.split_at_mut((y + 1) * sw);
+            row[..sw].iter_mut().zip(&above[y * sw..]).for_each(|(v, a)| *v += *a);
         }
         let eval = |y: usize, x: usize| -> f32 {
             let mut num = 0f64;
@@ -717,10 +711,7 @@ fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, c
 /// `getThreshVal_Otsu_8u` (the largest between-class variance over the histogram, the first
 /// level on ties) and the binary image, 255 above it.
 pub fn threshold_otsu_u8(src: &[u8]) -> (u8, Vec<u8>) {
-    let mut hist = [0u64; 256];
-    for &v in src {
-        hist[v as usize] += 1;
-    }
+    let hist = crate::parx::histogram(src, 256, |v| Some(usize::from(*v)));
     let scale = 1.0 / src.len().max(1) as f64;
     let mut mu = 0.0f64;
     for (i, &h) in hist.iter().enumerate() {
@@ -747,7 +738,7 @@ pub fn threshold_otsu_u8(src: &[u8]) -> (u8, Vec<u8>) {
         }
     }
     let t = max_val as u8;
-    (t, src.iter().map(|&v| if v > t { 255 } else { 0 }).collect())
+    (t, crate::parx::map_collect(src, |&v| if v > t { 255 } else { 0 }))
 }
 
 /// One component of [`connected_components_stats_8`]: pixel count, bounding box and centroid.
@@ -898,20 +889,12 @@ pub fn resize_linear_channels_f32(src: &[f32], sw: usize, sh: usize, channels: u
     if channels == 1 {
         return resize_linear_f32(src, sw, sh, dw, dh);
     }
-    let mut planes: Vec<Vec<f32>> = (0..channels).map(|_| Vec::with_capacity(sw * sh)).collect();
-    for (i, &v) in src.iter().enumerate() {
-        planes[i % channels].push(v);
-    }
-    let mut dst_planes: Vec<Vec<f32>> = Vec::new();
-    for p in &planes {
-        dst_planes.push(resize_linear_f32(p, sw, sh, dw, dh));
-    }
+    let planes = crate::parx::task_range(channels, |c| {
+        let plane = crate::parx::collect_range(sw * sh, |i| src[i * channels + c]);
+        resize_linear_f32(&plane, sw, sh, dw, dh)
+    });
     let mut dst = vec![0f32; dw * dh * channels];
-    for i in 0..dw * dh {
-        for c in 0..channels {
-            dst[i * channels + c] = dst_planes[c][i];
-        }
-    }
+    crate::parx::chunks_exact_mut_enum(&mut dst, channels, |i, px| px.iter_mut().zip(&planes).for_each(|(v, plane)| *v = plane[i]));
     dst
 }
 
@@ -920,20 +903,12 @@ pub fn resize_cubic_channels_f32(src: &[f32], sw: usize, sh: usize, channels: us
     if channels == 1 {
         return resize_cubic_f32(src, sw, sh, dw, dh);
     }
-    let mut planes: Vec<Vec<f32>> = (0..channels).map(|_| Vec::with_capacity(sw * sh)).collect();
-    for (i, &v) in src.iter().enumerate() {
-        planes[i % channels].push(v);
-    }
-    let mut dst_planes: Vec<Vec<f32>> = Vec::new();
-    for p in &planes {
-        dst_planes.push(resize_cubic_f32(p, sw, sh, dw, dh));
-    }
+    let planes = crate::parx::task_range(channels, |c| {
+        let plane = crate::parx::collect_range(sw * sh, |i| src[i * channels + c]);
+        resize_cubic_f32(&plane, sw, sh, dw, dh)
+    });
     let mut dst = vec![0f32; dw * dh * channels];
-    for i in 0..dw * dh {
-        for c in 0..channels {
-            dst[i * channels + c] = dst_planes[c][i];
-        }
-    }
+    crate::parx::chunks_exact_mut_enum(&mut dst, channels, |i, px| px.iter_mut().zip(&planes).for_each(|(v, plane)| *v = plane[i]));
     dst
 }
 

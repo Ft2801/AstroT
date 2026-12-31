@@ -399,14 +399,15 @@ impl FitsImageReader {
         let bps = bytes_per_sample(self.bitpix)?;
         let first = (channel * self.height + y0) * self.width;
         let n = h * self.width;
-        self.file.seek(SeekFrom::Start(self.data_offset + (first * bps) as u64)).map_err(|e| Error::io(&self.path, e))?;
+        let mut from = self.data_offset + (first * bps) as u64;
         // The samples are read a slice at a time into one small buffer and decoded straight into
         // the result, without a second copy of the rows in their file encoding.
         let mut out = vec![0.0f32; n];
         let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * bps];
         for part in out.chunks_mut(CHUNK_SAMPLES) {
             let buf = &mut raw[..part.len() * bps];
-            self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
+            astrot_core::disk::read_at(&mut self.file, &self.path, from, buf).map_err(|e| Error::io(&self.path, e))?;
+            from += buf.len() as u64;
             crate::decode_samples(buf, part, self.bitpix, self.bscale, self.bzero)?;
         }
         Ok(out)
@@ -437,13 +438,14 @@ impl FitsImageReader {
         }
         let first = (channel * self.height + y0) * self.width;
         let n = h * self.width;
-        self.file.seek(SeekFrom::Start(self.data_offset + (first * 2) as u64)).map_err(|e| Error::io(&self.path, e))?;
+        let mut from = self.data_offset + (first * 2) as u64;
         let mut out = vec![T::default(); n];
         let zero = self.bzero as i32;
         let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * 2];
         for part in out.chunks_mut(CHUNK_SAMPLES) {
             let buf = &mut raw[..part.len() * 2];
-            self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
+            astrot_core::disk::read_at(&mut self.file, &self.path, from, buf).map_err(|e| Error::io(&self.path, e))?;
+            from += buf.len() as u64;
             for (o, b) in part.iter_mut().zip(buf.as_chunks::<2>().0.iter()) {
                 *o = map(i32::from(i16::from_be_bytes([b[0], b[1]])) + zero);
             }

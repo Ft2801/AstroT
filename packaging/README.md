@@ -11,6 +11,7 @@ Windows MSI installs the uninstaller and can create a desktop shortcut.
 
 | Path                           | Role                                                                                                      |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `scripts/crate_licenses.py`    | writes the licence texts of the Rust crates in one file of the package                                    |
 | `scripts/make_assets.py`       | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application |
 | `scripts/make_text_assets.py`  | writes `generated/LICENSE.txt`, `LICENSE.rtf` and `CHANGELOG.txt`, the pages the Windows MSI shows        |
 | `assets/AstroT.ico`            | multi-size icon of Windows (16 to 256 px)                                                                 |
@@ -56,9 +57,9 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT-1.3.1-windows-x86_64.msi` and `AstroT-1.3.1-windows-x86_64-portable.zip`,
-`AstroT-1.3.1-macos-arm64.dmg` and `AstroT-1.3.1-macos-arm64-portable.zip`, `AstroT-1.3.1-x86_64.AppImage` and
-`AstroT-1.3.1-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
+The results land in `dist/`: `AstroT-1.4.0-windows-x86_64.msi` and `AstroT-1.4.0-windows-x86_64-portable.zip`,
+`AstroT-1.4.0-macos-arm64.dmg` and `AstroT-1.4.0-macos-arm64-portable.zip`, `AstroT-1.4.0-x86_64.AppImage` and
+`AstroT-1.4.0-linux-x86_64.deb`, and the same names for the other architecture of each system. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 

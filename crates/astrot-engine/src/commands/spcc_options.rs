@@ -189,6 +189,12 @@ fn surface(plane: &[f32], w: usize, h: usize, degree: u8) -> Option<Vec<f32>> {
     Some(out)
 }
 
+/// A model with its mean.
+fn levelled(m: Vec<f32>) -> (Vec<f32>, f32) {
+    let level = m.iter().map(|v| f64::from(*v)).sum::<f64>() / m.len().max(1) as f64;
+    (m, level as f32)
+}
+
 /// Removes the background model from the three planes, keeping the level of each channel: only
 /// the variation of the model across the frame is taken away. Returns whether a model was
 /// removed on every channel.
@@ -196,18 +202,12 @@ pub fn remove_background(planes: &mut [&mut [f32]; 3], w: usize, h: usize, metho
     let Some(degree) = method.degree() else {
         return false;
     };
-    let mut models = Vec::with_capacity(3);
-    for p in planes.iter() {
-        match surface(p, w, h, degree) {
-            Some(m) => models.push(m),
-            None => return false,
-        }
-    }
-    for (p, m) in planes.iter_mut().zip(&models) {
-        let level = m.iter().map(|v| f64::from(*v)).sum::<f64>() / m.len().max(1) as f64;
-        crate::parx::each_mut_zip(p, m, |v, s| {
-            *v -= *s - level as f32;
-        });
+    let Some(models) = crate::parx::tasks(&planes[..], |p| surface(p, w, h, degree).map(levelled)).into_iter().collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    for (p, (m, level)) in planes.iter_mut().zip(&models) {
+        crate::parx::each_mut_zip(p, m, |v, s| *v -= *s - level);
     }
     true
 }
@@ -261,32 +261,28 @@ pub fn fit_matrix(samples: &[Sample], wrg: f64, wbg: f64) -> Option<[[f64; 3]; 3
 
 /// Applies the matrix to the three planes, the background `bg` of each channel kept in place.
 pub fn apply_matrix(planes: &mut [&mut [f32]; 3], m: &[[f64; 3]; 3], bg: [f64; 3]) {
-    let n = planes[0].len();
-    for i in 0..n {
-        let v = [f64::from(planes[0][i]) - bg[0], f64::from(planes[1][i]) - bg[1], f64::from(planes[2][i]) - bg[2]];
-        for ((plane, row), offset) in planes.iter_mut().zip(m).zip(bg) {
-            plane[i] = (row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + offset) as f32;
+    let [red, green, blue] = planes;
+    crate::parx::each_mut_enum3(red, green, blue, |_, r, g, b| {
+        let v = [f64::from(*r) - bg[0], f64::from(*g) - bg[1], f64::from(*b) - bg[2]];
+        for ((to, row), offset) in [r, g, b].into_iter().zip(m).zip(bg) {
+            *to = (row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + offset) as f32;
         }
-    }
+    });
 }
 
 /// Removes the chromatic gradient: the smooth variation of the R/G and B/G ratios across the
 /// frame, fitted as a surface of the given degree and taken out of the red and blue channels.
 pub fn remove_chromatic_gradient(planes: &mut [&mut [f32]; 3], w: usize, h: usize, degree: u8) -> bool {
     let green: Vec<f32> = planes[1].to_vec();
-    let mut models = Vec::new();
-    for c in [0usize, 2] {
-        let ratio: Vec<f32> = planes[c].iter().zip(&green).map(|(x, g)| if *g > 1e-6 { x / g } else { f32::NAN }).collect();
-        match surface(&ratio, w, h, degree.max(1)) {
-            Some(m) => models.push((c, m)),
-            None => return false,
-        }
-    }
-    for (c, m) in models {
-        let level = m.iter().map(|v| f64::from(*v)).sum::<f64>() / m.len().max(1) as f64;
-        for ((v, g), s) in planes[c].iter_mut().zip(&green).zip(&m) {
-            *v -= *g * (*s - level as f32);
-        }
+    let found = crate::parx::tasks(&[0usize, 2], |&c| {
+        let ratio = crate::parx::collect_range(green.len(), |i| if green[i] > 1e-6 { planes[c][i] / green[i] } else { f32::NAN });
+        surface(&ratio, w, h, degree.max(1)).map(|m| (c, levelled(m)))
+    });
+    let Some(models) = found.into_iter().collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    for (c, (m, level)) in models {
+        crate::parx::each_mut_enum(planes[c], |i, v| *v -= green[i] * (m[i] - level));
     }
     true
 }

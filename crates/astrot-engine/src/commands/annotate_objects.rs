@@ -183,6 +183,8 @@ fn designations(o: &CatalogObject) -> Vec<String> {
 fn deduplicate(current: &mut Vec<CatalogObject>, incoming: Vec<CatalogObject>, radius: f64) {
     /// Two entries under one designation farther apart than this are not one object (degrees).
     const NAMED: f64 = 1.0;
+    /// The height of a band of declination (degrees).
+    const BAND: f64 = 0.01;
     /// Two sizes are alike up to this ratio.
     const ALIKE: f64 = 3.0;
     let mut names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -195,16 +197,27 @@ fn deduplicate(current: &mut Vec<CatalogObject>, incoming: Vec<CatalogObject>, r
         let across = ((a.ra - b.ra + 540.0).rem_euclid(360.0) - 180.0) * (0.5 * (a.dec + b.dec)).to_radians().cos();
         across.hypot(a.dec - b.dec)
     };
+    // the entries in bands of declination: only the ones as high as the new entry are compared
+    let band = |dec: f64| (dec / BAND).floor() as i64;
+    let mut bands: std::collections::BTreeMap<i64, Vec<usize>> = std::collections::BTreeMap::new();
+    for (k, c) in current.iter().enumerate() {
+        bands.entry(band(c.dec)).or_default().push(k);
+    }
     for n in incoming {
         let ids = designations(&n);
         let named = ids.iter().filter_map(|id| names.get(id).copied()).find(|k| apart(&current[*k], &n) < NAMED);
         let same = named.or_else(|| {
-            current.iter().position(|c| {
+            let reach = radius.max(0.25 * n.diameter / 60.0);
+            let near = bands.range(band(n.dec - reach) - 1..=band(n.dec + reach) + 1).flat_map(|(_, found)| found.iter().copied());
+            // the first of the list, as they came
+            near.filter(|&k| {
+                let c = &current[k];
                 let d = apart(c, &n);
                 let (small, large) = (c.diameter.min(n.diameter), c.diameter.max(n.diameter));
                 let extended = c.kind != n.kind && !ids.is_empty() && c.kind != "Star" && small > 0.0 && large <= ALIKE * small;
                 d < radius || extended && d < 0.25 * small / 60.0
             })
+            .min()
         });
         let k = match same {
             Some(k) => {
@@ -219,6 +232,7 @@ fn deduplicate(current: &mut Vec<CatalogObject>, incoming: Vec<CatalogObject>, r
                 k
             }
             None => {
+                bands.entry(band(n.dec)).or_default().push(current.len());
                 current.push(n);
                 current.len() - 1
             }

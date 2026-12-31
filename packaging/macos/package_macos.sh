@@ -166,6 +166,7 @@ else
     cp "${inputs[0]}" "${CONTENTS}/Frameworks/${lib}"
 fi
 cp -R "deps/fftw/${FFTW_TRIPLES[0]}/licenses/fftw" "${CONTENTS}/Resources/docs/licenses/"
+python3 packaging/scripts/crate_licenses.py "${CONTENTS}/Resources/docs/licenses/RUST-CRATES.txt" aarch64-apple-darwin x86_64-apple-darwin
 
 sed -e "s/__VERSION__/${VERSION}/g" -e "s/__YEAR__/$(date -u +%Y)/g" packaging/macos/Info.plist.in > "${CONTENTS}/Info.plist"
 printf 'APPL????' > "${CONTENTS}/PkgInfo"

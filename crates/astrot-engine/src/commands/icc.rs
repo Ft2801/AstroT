@@ -170,12 +170,10 @@ pub(super) fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> 
         let channels = img.channels();
         if super::plan_ushort(img) {
             // An image held as 16-bit integers goes through a 16-bit transform.
-            let mut words: Vec<u16> = img.data().iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            let mut words: Vec<u16> = crate::parx::map_collect(img.data(), |&v| astrot_stats::robust::word_of(v));
             astrot_color::icc::convert_words(&mut words, channels, &exact_source, &exact_target, intent)
                 .map_err(|err| Error::param("icc_convert_to", err))?;
-            for (dst, w) in img.data_mut().iter_mut().zip(&words) {
-                *dst = f32::from(*w) / 65535.0;
-            }
+            crate::parx::each_mut_zip(img.data_mut(), &words, |dst, w| *dst = f32::from(*w) / 65535.0);
         } else {
             astrot_color::icc::convert_exact(img.data_mut(), channels, &exact_source, &exact_target, intent)
                 .map_err(|err| Error::param("icc_convert_to", err))?;

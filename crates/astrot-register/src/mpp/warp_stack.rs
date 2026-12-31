@@ -197,12 +197,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     // Shared identity maps.
     let mut row_idx = vec![0f32; d_y * d_x];
     let mut col_idx = vec![0f32; d_y * d_x];
-    for y in 0..d_y {
-        for x in 0..d_x {
-            row_idx[y * d_x + x] = y as f32;
-            col_idx[y * d_x + x] = x as f32;
-        }
-    }
+    crate::parx::each_mut_enum2(&mut row_idx, &mut col_idx, |i, row, col| (*row, *col) = ((i / d_x) as f32, (i % d_x) as f32));
 
     let work: Vec<usize> = (0..n).filter(|&f| included.is_none_or(|inc| f >= inc.len() || inc[f] != 0)).collect();
 

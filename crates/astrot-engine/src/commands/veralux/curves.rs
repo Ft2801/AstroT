@@ -415,9 +415,7 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
             px[1] = s.lut.blend(px[1], mask.as_ref().map(|m| m[i])).clamp(0.0, 1.0);
         });
         let rgb = astrot_cv::ocv::hsv_to_rgb_f32(&hsv);
-        for (o, v) in img.iter_mut().zip(rgb) {
-            *o = v.clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut_zip(img, &rgb, |o, v| *o = v.clamp(0.0, 1.0));
     }
     if let Some(s) = stage(&p.c, &p.range_c)? {
         let mask = mask_of(img, &s);

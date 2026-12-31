@@ -23,7 +23,6 @@
 
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use astrot_core::{Error, Result};
@@ -67,8 +66,7 @@ impl Source for Opened<'_> {
             return Err(Error::format("FITS", what));
         }
         let mut bytes = vec![0u8; end - start];
-        self.file.seek(SeekFrom::Start(start as u64)).map_err(|e| Error::io(self.path, e))?;
-        self.file.read_exact(&mut bytes).map_err(|e| Error::io(self.path, e))?;
+        astrot_core::disk::read_at(self.file, self.path, start as u64, &mut bytes).map_err(|e| Error::io(self.path, e))?;
         Ok(Cow::Owned(bytes))
     }
 }

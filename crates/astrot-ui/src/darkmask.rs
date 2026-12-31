@@ -182,16 +182,13 @@ impl AstroTApp {
             }
         }
         let mask = astrot_color::wavescale::dse_mask(&scaled, pw, ph, &params);
-        let peak = mask.iter().fold(0f32, |a, &v| a.max(v));
+        let peak = crate::parx::extremes(&mask).1.max(0.0);
         let norm = if peak > 1e-6 { 1.0 / peak } else { 1.0 };
         let mut rgba = vec![0u8; pw * ph * 4];
-        for (i, &m) in mask.iter().enumerate() {
-            let v = (m * norm * 255.0).clamp(0.0, 255.0) as u8;
-            rgba[i * 4] = v;
-            rgba[i * 4 + 1] = v;
-            rgba[i * 4 + 2] = v;
-            rgba[i * 4 + 3] = 255;
-        }
+        crate::parx::chunks_exact_mut_enum(&mut rgba, 4, |i, px| {
+            let v = (mask[i] * norm * 255.0).clamp(0.0, 255.0) as u8;
+            px.copy_from_slice(&[v, v, v, 255]);
+        });
         let _ = values;
         let img = crate::mdi::color_image([pw, ph], &rgba);
         Ok((ui.ctx().load_texture(format!("darkmask.{}", doc.id), img, TextureOptions::LINEAR), note))

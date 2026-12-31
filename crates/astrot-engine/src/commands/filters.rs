@@ -220,7 +220,7 @@ fn exec_find_hot(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (st, _) = image_statistics(img, 0, None, STATS_BASIC)?;
     let (values, is_float) = match cfa::plan_plane(img, 0) {
         Samples::Floats(v) => (v, true),
-        Samples::Words(v) => (v.into_iter().map(f32::from).collect(), false),
+        Samples::Words(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x)), false),
     };
     let list = match st {
         Some(st) => cosmetic::deviant_pixels(&values, w, h, st.median, st.sigma, [p.cold, p.hot], is_float),
@@ -624,7 +624,7 @@ pub(crate) fn parse_wavelet(args: &[String]) -> Result<Value> {
 /// `(float) WORD` for 16-bit images, the stored floats otherwise.
 fn wavelet_input(img: &Image, c: usize) -> (Vec<f32>, bool) {
     match cfa::plan_plane(img, c) {
-        Samples::Words(v) => (v.into_iter().map(f32::from).collect(), true),
+        Samples::Words(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x)), true),
         Samples::Floats(v) => (v, false),
     }
 }
@@ -789,8 +789,10 @@ fn exec_extract(e: &mut Engine, v: &Value) -> Result<Outcome> {
             .ok_or_else(|| Error::param("NbPlans", "wavelet_transform_data: bad plane number"))?;
         transforms.push((t, ushort));
     }
-    let mut names = Vec::new();
-    for k in 0..planes {
+    // each layer being written is an image and its plane: as many at once as the memory holds
+    let each = 2 * astrot_seq::parallel::image_mb(w, h, img.channels(), 4);
+    let order: Vec<usize> = (0..planes).collect();
+    let names = astrot_seq::parallel::map_ordered(&order, astrot_seq::parallel::parallel_images(each, planes), |&k| {
         let mut out = img.clone();
         for (c, (t, ushort)) in transforms.iter().enumerate() {
             let plane = t.plane(k);
@@ -799,8 +801,10 @@ fn exec_extract(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         let name = format!("layer{k:02}.{}", e.fits_ext);
         astrot_fits::write_image(e.resolve(&name), &out, seqproc::data_type_format(&out))?;
-        names.push(name);
-    }
+        Ok(name)
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
     Ok(Outcome { messages: vec![format!("Saved {}", names.join(", "))], data: None })
 }
 
@@ -1094,16 +1098,14 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
                 px[2] = planes[0][i].min(255) as u8;
             });
             let mut lab = astrot_cv::lab::bgr_to_lab_srgb_8u(&bgr);
-            let light: Vec<u8> = lab.as_chunks::<3>().0.iter().map(|px| px[0]).collect();
+            let light: Vec<u8> = crate::parx::map_collect(lab.as_chunks::<3>().0, |px| px[0]);
             let mut equalised = vec![0u8; w * h];
             astrot_cv::clahe::clahe_8u(&light, &mut equalised, w, h, clip, size, size)
                 .map_err(|reason| Error::param("tileSize", reason))?;
-            for (px, &e) in lab.as_chunks_mut::<3>().0.iter_mut().zip(equalised.iter()) {
-                px[0] = e;
-            }
+            crate::parx::each_mut_zip(lab.as_chunks_mut::<3>().0, &equalised, |px, e| px[0] = *e);
             let out = astrot_cv::lab::lab_to_bgr_srgb_8u(&lab);
             for c in 0..3 {
-                let plane: Vec<u16> = out.as_chunks::<3>().0.iter().map(|px| u16::from(px[2 - c])).collect();
+                let plane: Vec<u16> = crate::parx::map_collect(out.as_chunks::<3>().0, |px| u16::from(px[2 - c]));
                 cfa::set_plan_plane(img, c, &Samples::Words(plane));
             }
             return Ok(());
@@ -2372,7 +2374,7 @@ fn exec_unclipstars(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     // A star given its peak back can go over one: everything comes down by as much.
     let over = {
         let img = e.image()?;
-        img.planes().fold(1.0f32, |m, p| p.iter().fold(m, |m, &v| if v > m { v } else { m }))
+        img.planes().fold(1.0f32, |m, p| m.max(crate::parx::extremes(p).1))
     };
     if over > 1.0 {
         let scale = 1.0 / over;
@@ -2541,7 +2543,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
             buf.push(plane.to_vec());
         }
     }
-    let bufmax = buf.iter().flat_map(|p| p.iter().copied()).fold(1.0f32, |m, v| if v > m { v } else { m });
+    let bufmax = buf.iter().fold(1.0f32, |m, p| m.max(crate::parx::extremes(p).1));
     for plane in &mut buf {
         crate::parx::each_mut(plane, |v| {
             *v /= bufmax;
@@ -2570,11 +2572,8 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     let avg_beta = if gaussian { 0.0 } else { stars.iter().map(|s| s.beta).sum::<f64>() / stars.len() as f64 };
     let mut drawn = 0usize;
     let step = (stars.len() / 100).max(1);
-    for (n, star) in stars.iter().enumerate() {
-        if n % step == 0 {
-            astrot_core::stop::point();
-            astrot_core::live::progress("Star synthesis: drawing the stars", 0.4 + 0.5 * n as f64 / stars.len() as f64);
-        }
+    // The model of a star, worked out by itself; the models are then added in the order of the stars.
+    let model = |star: &astrot_register::PsfStar| -> Option<(Vec<f32>, usize)> {
         // generate_synthstars: the amplitude, the offsets and the widths are floats.
         let mut lum = star.a as f32;
         if lum < 0.0 {
@@ -2585,9 +2584,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         }
         let xoff = star.xpos as f32 - (star.xpos as i32) as f32;
         let yoff = star.ypos as f32 - (star.ypos as i32) as f32;
-        let Some(size) = synthstar_size(star.fwhmx, star.fwhmy, gaussian, star.beta) else {
-            continue;
-        };
+        let size = synthstar_size(star.fwhmx, star.fwhmy, gaussian, star.beta)?;
         let minfwhm = star.fwhmx.min(star.fwhmy) as f32;
         let beta = if gaussian {
             8.0f32
@@ -2602,6 +2599,16 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         } else {
             make_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
         }
+        Some((psf, size))
+    };
+    let batch = astrot_core::host::cores() * 16;
+    let models = stars.chunks(batch).flat_map(|some| crate::parx::tasks(some, model));
+    for (n, (star, made)) in stars.iter().zip(models).enumerate() {
+        if n % step == 0 {
+            astrot_core::stop::point();
+            astrot_core::live::progress("Star synthesis: drawing the stars", 0.4 + 0.5 * n as f64 / stars.len() as f64);
+        }
+        let Some((psf, size)) = made else { continue };
         // the positions are passed as floats to the `int x, int y` of add_star_to_*_buffer.
         add_star_to_buffer(
             &mut lsynth,
@@ -2621,7 +2628,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     astrot_core::live::progress("Star synthesis: writing the image", 0.92);
     if channels == 3 {
         // The luminance is brought back under one before the colour is put on it again.
-        let lmax = lsynth.iter().copied().fold(1.0f32, |m, v| if v > m { v } else { m });
+        let lmax = crate::parx::extremes(&lsynth).1.max(1.0);
         crate::parx::each_mut(&mut (lsynth)[..], |v| {
             *v /= lmax;
         });

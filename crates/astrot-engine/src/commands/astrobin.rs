@@ -220,7 +220,7 @@ fn frame_files(e: &Engine, p: &Value) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
     if let Some(dir) = p.get("frames_dir").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
         let dir = e.resolve(dir.trim());
-        files.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
+        files.extend(astrot_core::disk::entries(&dir).into_iter().filter(|p| {
             p.extension()
                 .is_some_and(|x| matches!(x.to_string_lossy().to_ascii_lowercase().as_str(), "fit" | "fits" | "fts" | "fz" | "xisf"))
         }));
@@ -275,8 +275,8 @@ fn exec_astrobin(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut frames = Vec::new();
     let mut messages = Vec::new();
     let mut failed = 0;
-    for f in &files {
-        match read_frame(f) {
+    for (f, read) in files.iter().zip(astrot_seq::parallel::map_ordered(&files, 16, |f| read_frame(f))) {
+        match read {
             Ok(frame) => frames.push(frame),
             Err(err) => {
                 failed += 1;

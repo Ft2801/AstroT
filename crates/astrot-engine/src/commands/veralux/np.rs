@@ -30,12 +30,14 @@ use crate::parx::taps::{Tap, plane};
 
 /// `a.flatten()[::stride]`.
 pub(crate) fn strided(a: &[f32], stride: usize) -> Vec<f32> {
-    a.iter().step_by(stride.max(1)).copied().collect()
+    let stride = stride.max(1);
+    crate::parx::collect_range(a.len().div_ceil(stride), |i| a[i * stride])
 }
 
 /// `a.flatten()[::stride]` of a double precision array.
 pub(crate) fn strided64(a: &[f64], stride: usize) -> Vec<f64> {
-    a.iter().step_by(stride.max(1)).copied().collect()
+    let stride = stride.max(1);
+    crate::parx::collect_range(a.len().div_ceil(stride), |i| a[i * stride])
 }
 
 /// The rank and the weight of the linear method (`(n - 1) * q / 100`).
@@ -134,13 +136,9 @@ pub(crate) fn std64(a: &[f64]) -> f64 {
 }
 
 /// `np.argmax` of a row-major `h x w` array (the first maximum) as (row, column).
-pub(crate) fn argmax2<T: PartialOrd + Copy>(a: &[T], w: usize) -> (usize, usize) {
-    let mut best = 0;
-    for (i, v) in a.iter().enumerate() {
-        if *v > a[best] {
-            best = i;
-        }
-    }
+pub(crate) fn argmax2<T: PartialOrd + Copy + Sync>(a: &[T], w: usize) -> (usize, usize) {
+    let higher = |best: usize, i: usize| if a[i] > a[best] { i } else { best };
+    let best = crate::parx::blocks(a, |first, part| (first..first + part.len()).fold(0, higher)).into_iter().fold(0, higher);
     (best / w.max(1), best % w.max(1))
 }
 

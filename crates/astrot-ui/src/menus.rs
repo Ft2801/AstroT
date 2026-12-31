@@ -78,9 +78,19 @@ pub enum UiAction {
     CompareImages,
     ExportAnimation,
     ExportWeb,
+    /// A copy of the active image, in a window of its own.
+    DuplicateImage,
+    /// Shows the History panel, or hides it.
+    ToggleHistory,
     BatchProcessing,
     /// A folder for each night, calibrated on its own, and one stack of all.
     MultiNight,
+    /// The images of a folder divided for the scripts.
+    SortFrames,
+    LightCurve,
+    SolarObjects,
+    MovingObjects,
+    Period,
     TileGrid,
     TileVertical,
     TileHorizontal,
@@ -171,7 +181,7 @@ pub const MENU: &[MenuItem] = &[
     m("Project/Export Metadata as JSON", Tool("jsonmetadata")),
     m("Project/Export FITS Bundle...", Tool("fits_bundle")),
     // --- Process/Stretch Tools: the reference entries in the reference order, then the other tools ---
-    m("Process/Stretch Tools/Auto Stretch", Tool("stat_stretch")),
+    m("Process/Stretch Tools/Auto Stretch", Tool("astro_stretch")),
     m("Process/Stretch Tools/ArcSinh Stretch", Tool("asinh")),
     m("Process/Stretch Tools/Curves Transformation", Tool("curves")),
     m("Process/Stretch Tools/Histogram Transformation", Tool("mtf")),
@@ -258,6 +268,10 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Astrometry & Photometry/Field Rotation (Alt-Az)...", Tool("field_rotation")),
     sep("Process/Astrometry & Photometry/Catalogue Export...", Tool("catalogue_export")),
     m("Process/Astrometry & Photometry/Gaia Local Library...", Tool("gaia_library")),
+    m("Process/Astrometry & Photometry/Asteroids and Comets...", Ui(UiAction::SolarObjects)),
+    m("Process/Astrometry & Photometry/Asteroid Measurement...", Ui(UiAction::MovingObjects)),
+    m("Process/Astrometry & Photometry/Light Curve...", Ui(UiAction::LightCurve)),
+    m("Process/Astrometry & Photometry/Period Analysis...", Ui(UiAction::Period)),
     m("Process/Astrometry & Photometry/Magnitude Tool...", Tool("magnitude_measure")),
     m("Process/Astrometry & Photometry/SNR Tool", Tool("snr_tool")),
     m("Process/Astrometry & Photometry/Supernova Hunter", Tool("supernova_scan")),
@@ -302,6 +316,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Effects/AstroSpike (Diffraction Spikes)", Tool("astrospike")),
     m("Process/Effects/Signature Insert...", Tool("signature_insert")),
     // --- Stacking: the reference entries in the reference order, then the other tools ---
+    m("Stacking/Sort Frames...", Ui(UiAction::SortFrames)),
     m("Stacking/Convert RAW to FITS...", Ui(UiAction::ConvertRaw)),
     sep("Stacking/Preprocessing (Calibration)...", Ui(UiAction::Preprocessing)),
     m("Stacking/Registration (Star Alignment)...", Ui(UiAction::Registration)),
@@ -396,6 +411,17 @@ pub fn children(prefix: &str) -> Vec<(&'static str, bool, Option<&'static MenuIt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_readme_lists_every_entry() {
+        let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
+        for item in MENU {
+            let (menu, name) = item.path.rsplit_once('/').unwrap_or(("", item.path));
+            let line = format!("- **{}**: ", menu.replace('/', " > "));
+            let names = readme.split_once(&line).map(|(_, rest)| rest.split_once(" - **").map_or(rest, |(names, _)| names));
+            assert!(names.is_some_and(|names| names.contains(name.trim_end_matches('.'))), "README.md does not list {}", item.path);
+        }
+    }
 
     #[test]
     fn process_menu_has_tstar_submenus_in_order() {

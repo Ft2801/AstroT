@@ -160,7 +160,7 @@ fn fit_rbf(points: &[(f32, f32)], values: &[Vec<f32>], smooth: f32) -> RbfModel 
             *out = v;
         }
     });
-    let b: Vec<Vec<f64>> = values.iter().map(|v| v.iter().step_by(step).map(|v| f64::from(*v)).collect()).collect();
+    let b: Vec<Vec<f64>> = values.iter().map(|v| crate::parx::collect_range(v.len().div_ceil(step), |i| f64::from(v[i * step]))).collect();
     let Some(weights) = solve_linear(n, &a, &b) else {
         return RbfModel::default();
     };

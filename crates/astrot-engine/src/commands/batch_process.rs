@@ -38,8 +38,6 @@ use crate::{Engine, Outcome, words};
 const NAME: &str = "batch_process";
 const USAGE: &str = "batch_process folder {-steps=file | -bundle=name} [-out=folder] [-format=same|fit|xisf|tif|png|jpg] [-bits=16|32] [-suffix=text] [-overwrite]";
 const FORMATS: [&str; 6] = ["same", "fit", "xisf", "tif", "png", "jpg"];
-/// The camera files read beside the image formats.
-const RAW: [&str; 14] = ["cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "rw2", "raf", "pef", "srw", "x3f", "3fr"];
 
 /// One step: a command with its parameters, left out when it is not enabled.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,10 +122,9 @@ pub fn bundles_file() -> PathBuf {
 pub fn images_of(folder: &Path) -> Vec<PathBuf> {
     let known = |p: &Path| {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-        FileFormat::from_extension(&ext).is_some() || RAW.contains(&ext.as_str()) || (ext == "fz" && split_name(p).1 == "fit")
+        FileFormat::from_extension(&ext).is_some() || astrot_io::raw::is_raw_ext(&ext) || (ext == "fz" && split_name(p).1 == "fit")
     };
-    let mut out: Vec<PathBuf> =
-        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_file() && known(p)).collect();
+    let mut out: Vec<PathBuf> = astrot_core::disk::entries(folder).into_iter().filter(|p| p.is_file() && known(p)).collect();
     out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     out
 }

@@ -82,8 +82,9 @@ fn write_plane(img: &mut Image, c: usize, p: &[f32]) {
 pub fn cosmetic_correction(img: &mut Image, hot_sigma: f32, cold_sigma: f32, protect_sigma: f32) {
     let (w, h, ch) = (img.width(), img.height(), img.channels());
     let np = w * h;
-    for c in 0..ch {
-        let p = plane_of(img, c);
+    let source = &*img;
+    let corrected = crate::parx::task_range(ch, |c| {
+        let p = plane_of(source, c);
         let med_val = median_f32(&p);
         let avg_dev = p.iter().map(|v| (v - med_val).abs()).sum::<f32>() / np as f32;
         let gs = (w.min(h) / 100).max(1);
@@ -179,7 +180,10 @@ pub fn cosmetic_correction(img: &mut Image, hot_sigma: f32, cold_sigma: f32, pro
                 };
             }
         });
-        write_plane(img, c, &out_p);
+        out_p
+    });
+    for (c, plane) in corrected.iter().enumerate() {
+        write_plane(img, c, plane);
     }
 }
 

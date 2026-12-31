@@ -458,6 +458,21 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // colour space combo
     // Blend slider 0..100 (/100, default 100).
     ParamTable {
+        command: "light_period",
+        defaults: "curve.csv",
+        params: &[text("args", "Words:", "", true, "the files of the light curve and the limits of the search")],
+    },
+    ParamTable {
+        command: "moving_objects",
+        defaults: "-folder=night",
+        params: &[text("args", "Words:", "", true, "the folder with the images of the night and what to look for")],
+    },
+    ParamTable {
+        command: "moving_report",
+        defaults: "report -observer=Smith -design=Reflector -aperture=0.2",
+        params: &[text("args", "Words:", "", true, "the file of the report, the observer and the telescope")],
+    },
+    ParamTable {
         command: "recombine_luminance",
         defaults: "luminance",
         params: &[
@@ -516,6 +531,25 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     // The engine Swap R/B: no parameter
     // the operation is the exchange of the two planes.
+    ParamTable {
+        command: "solar_objects",
+        defaults: "",
+        params: &[
+            f("limit", "Magnitude limit:", 5.0, 25.0, 20.0, 0.5, 1, "The faintest objects to show"),
+            text("obscode", "Observatory code:", "500", false, "Code of the Minor Planet Center; 500 is the centre of the Earth"),
+            f(
+                "hours",
+                "Time correction:",
+                -14.0,
+                14.0,
+                0.0,
+                0.5,
+                2,
+                "Hours added to the time in the image, when the camera wrote the local time instead of the universal one",
+            ),
+            text("out", "Output file:", "", false, "The table of the objects; empty writes none"),
+        ],
+    },
     ParamTable { command: "swap_rb", defaults: "", params: &[] },
     // The engine Mono to RGB: no parameter
     // the operation is the repetition of the only plane.
@@ -2036,42 +2070,17 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("contrast", "Contrast", -0.2, 0.2, 0.0, 0.005, 3, "Sigmoid contrast anchored on the band."),
         ],
     },
-    // The reference StretchDialog ("Auto Stretch" menu entry): statistical stretch.
+    // Auto Stretch
     ParamTable {
-        command: "stat_stretch",
+        command: "astro_stretch",
         defaults: "",
         params: &[
-            f("target_median", "Target Median", 0.01, 0.99, 0.25, 0.01, 2, "Target median brightness after stretch (0.25 = typical astro)"),
-            f(
-                "blackpoint_sigma",
-                "Black Point Sigma",
-                0.0,
-                10.0,
-                5.0,
-                0.1,
-                1,
-                "Sigma multiplier for black point calculation (higher = darker backgrounds)",
-            ),
-            b("linked", "Link Channels", true, ""),
-            b("no_black_clip", "No Clipping", false, ""),
-            b("normalize", "Normalize", false, ""),
-            b("apply_curves", "Apply S-Curve Boost", false, ""),
-            f("curves_boost", "Curve Strength", 0.0, 1.0, 0.0, 0.05, 2, ""),
-            b("hdr_compress", "HDR Highlight Compression", false, ""),
-            f("hdr_amount", "Amount", 0.0, 1.0, 0.5, 0.05, 2, ""),
-            f("hdr_knee", "Knee Point", 0.5, 0.99, 0.75, 0.01, 2, ""),
-            b("luma_only", "Luminance-Only Mode", false, ""),
-            Param {
-                key: "luma_mode",
-                label: "Formula",
-                kind: ParamKind::IntChoice { options: &[(0, "Rec.709 (sRGB)"), (1, "Rec.601 (SD)"), (2, "Rec.2020 (HDR)")], default: 0 },
-                tooltip: "",
-            },
-            b("high_range", "High-Range Rescaling (VeraLux)", false, ""),
-            f("hr_pedestal", "Pedestal", 0.0, 0.05, 0.001, 0.001, 3, ""),
-            f("hr_soft_ceil_pct", "Soft Ceiling %", 90.0, 99.9, 99.0, 0.1, 1, ""),
-            f("hr_hard_ceil_pct", "Hard Ceiling %", 99.0, 100.0, 99.99, 0.01, 2, ""),
-            f("hr_softclip_threshold", "Softclip Start", 0.9, 0.999, 0.98, 0.001, 3, ""),
+            f("median", "Median", 0.02, 0.5, 0.2, 0.01, 2, ""),
+            f("shadows", "Shadows", 0.0, 1.0, 0.5, 0.01, 2, ""),
+            f("highlights", "Highlights", 0.0, 1.0, 0.5, 0.01, 2, ""),
+            f("contrast", "Contrast", 0.0, 1.0, 0.5, 0.01, 2, ""),
+            f("stars", "Stars", 0.0, 1.0, 0.5, 0.01, 2, ""),
+            f("color", "Color", 0.0, 1.0, 0.5, 0.01, 2, ""),
         ],
     },
     // The reference HistogramStretchDialog: shadows / midtones / highlights.
@@ -2273,6 +2282,21 @@ Essential for linear images.",
                 tooltip: "How the channels of a colour image are processed",
             },
             b("gpu", "Use GPU Acceleration", true, "Run the models on the GPU"),
+        ],
+    },
+    ParamTable {
+        command: "sortframes",
+        defaults: "",
+        params: &[
+            text(
+                "folder",
+                "Images in:",
+                ".",
+                false,
+                "The folder with the images, in any order and in any folder inside it: FITS, XISF, TIFF and RAW files",
+            ),
+            text("out", "Save in:", "", false, "Where the folders of the scripts are made; the originals stay where they are"),
+            b("list", "Only show what is found", false, "Reads the headers without making the folders"),
         ],
     },
     // `open_project`: the only widget of the window is the project folder.
@@ -2775,8 +2799,8 @@ Essential for linear images.",
             f("q", "Q-Factor", 0.1, 2.0, 0.8, 0.05, 2, "Scale of the broadband subtraction"),
             f("threshold", "WB Star Threshold", 0.5, 50.0, 5.0, 0.5, 1, "Sigma threshold of the stars that balance the colours"),
             b("linear", "Output Linear Image Only", true, "Leave the result linear; unchecked, it is stretched"),
-            f("target", "Target median", 0.01, 0.99, 0.25, 0.01, 2, "Median of the stretched result"),
-            f("curves", "Curves Boost", 0.0, 1.0, 0.5, 0.05, 2, "Strength of the curves step of the stretched result"),
+            f("target", "Target median", 0.02, 0.5, 0.1, 0.01, 2, "Brightness of the background in the stretched result"),
+            f("contrast", "Contrast", 0.0, 1.0, 0.5, 0.05, 2, "How much the subject stands out in the stretched result"),
             b("denoise", "Denoise with Cosmic Clarity", false, "Cleans the noise with Cosmic Clarity before the image is brightened."),
         ],
     },
@@ -3070,7 +3094,7 @@ Essential for linear images.",
             f("hafactor", "Ha intensity:", 0.0, 2.0, 1.0, 0.01, 2, "Hydrogen channel multiplier before the mapping"),
             f("oiiifactor", "OIII intensity:", 0.0, 2.0, 1.0, 0.01, 2, "Oxygen channel multiplier before the mapping"),
             f("siifactor", "SII intensity:", 0.0, 2.0, 1.0, 0.01, 2, "Sulphur channel multiplier before the mapping"),
-            b("stretch", "Auto stretch channels", true, "Statistical stretch of every frame to the shared target median"),
+            b("stretch", "Auto stretch channels", true, "Auto Stretch of every channel to the same background, before the palette"),
             f("target", "Target median:", 0.10, 0.50, 0.25, 0.01, 2, "Median every frame lands on after the auto stretch"),
         ],
     },

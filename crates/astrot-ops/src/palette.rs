@@ -64,7 +64,7 @@ pub fn foraxx_gate(x: f32) -> f32 {
 }
 
 fn mix(a: &[f32], wa: f32, b: &[f32], wb: f32) -> Vec<f32> {
-    a.iter().zip(b).map(|(x, y)| wa * x + wb * y).collect()
+    crate::parx::collect_range(a.len().min(b.len()), |i| wa * a[i] + wb * b[i])
 }
 
 fn clip01(v: &[f32]) -> Vec<f32> {
@@ -133,12 +133,10 @@ pub fn map_channels(name: &str, ch: &Channels<'_>) -> Option<(Vec<f32>, Vec<f32>
         "FORAXX" => {
             if has_real_ha && ch.oiii.is_some() && !has_real_si {
                 // Bicolor: hydrogen in red, oxygen in blue, the gate of their product between.
-                let g: Vec<f32> = (0..n)
-                    .map(|i| {
-                        let t = foraxx_gate(h[i] * o[i]);
-                        t * h[i] + (1.0 - t) * o[i]
-                    })
-                    .collect();
+                let g = crate::parx::collect_range(n, |i| {
+                    let t = foraxx_gate(h[i] * o[i]);
+                    t * h[i] + (1.0 - t) * o[i]
+                });
                 Some((h.clone(), g, o.clone()))
             } else if has_real_si && ch.oiii.is_some() {
                 // Tricolor: sulphur and hydrogen blended in red by the gate of the oxygen.
@@ -182,9 +180,9 @@ pub fn map_channels(name: &str, ch: &Channels<'_>) -> Option<(Vec<f32>, Vec<f32>
 pub fn render_palette(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<f32>>> {
     let (r, g, b) = map_channels(name, ch)?;
     let (r, g, b) = (clip01(&r), clip01(&g), clip01(&b));
-    let mx = r.iter().chain(&g).chain(&b).fold(0.0f32, |m, v| m.max(*v));
+    let mx = [&r, &g, &b].into_iter().fold(0.0f32, |m, p| m.max(crate::parx::extremes(p).1));
     let scale = if mx == 0.0 { 1.0 } else { mx };
-    let div = |v: Vec<f32>| v.into_iter().map(|x| x / scale).collect::<Vec<f32>>();
+    let div = |v: Vec<f32>| crate::parx::map_collect(&v[..], |x| x / scale);
     Some(vec![div(r), div(g), div(b)])
 }
 
@@ -193,7 +191,7 @@ pub fn render_palette(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<f32>>> {
 /// come (no clip first), then clipped to `0..=1`.
 pub fn render_palette_balanced(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<f32>>> {
     let (r, g, b) = map_channels(name, ch)?;
-    let mx = r.iter().chain(&g).chain(&b).fold(f32::NEG_INFINITY, |m, v| m.max(*v));
+    let mx = [&r, &g, &b].into_iter().fold(f32::NEG_INFINITY, |m, p| m.max(crate::parx::extremes(p).1));
     let scale = if mx == 0.0 || !mx.is_finite() { 1.0 } else { mx };
     let div = |v: Vec<f32>| crate::parx::map_collect(&v[..], |x| (x / scale).clamp(0.0, 1.0));
     Some(vec![div(r), div(g), div(b)])

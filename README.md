@@ -71,22 +71,28 @@ planet rotation and refines detail, and can calibrate the video with a dark and 
 images, camera RAW and SER/AVI sources are all supported, and every step can be replayed from a
 script or the CLI.
 
-To run a preprocessing script, put the frames in folders named `biases`, `darks`, `flats` and
-`lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
+**Stacking > Sort Frames** takes a folder of images in any order, tells the lights, darks, flats, dark
+flats and bias apart from their headers, and makes the folders for the scripts, with the calibration
+frames that go with each group of lights; the originals stay where they are. To make them by hand, put
+the frames in folders named `biases`, `darks`, `flats` and `lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
 Run Script and pick a script such as `OSC_Preprocessing` (colour cameras) or `Mono_Preprocessing`.
 For a mosaic, `OSC_Mosaic_Preprocessing` and `Mono_Mosaic_Preprocessing` place every panel on the sky
 by plate solving and blend their edges: the lights need approximate coordinates, focal length and
 pixel size in their header. For a Seestar or a DWARF, `Seestar_Preprocessing` and `Dwarf_Preprocessing`
-need only the lights, and the Stacking window offers them when it recognises the frames. The stacked image, `result.fit`, is written in the same folder. The Calibration, Registration and
-Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
+need only the lights, and the Stacking window offers them when it recognises the frames. The stacked
+image, `result.fit`, is written in the same folder. A file that is damaged, or whose copy
+was interrupted, is left out of the stack and named, and the others go on. The Calibration, Registration and Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
 
 The Blink Comparator runs the frames of a folder like a film, to discard the bad ones before the
 stacking. **Multi-Night Stacking** takes one folder for each night, calibrates every night with its
 own darks, flats and bias, aligns them all and makes one stack; nights already registered can also
-be added in the Stacking window. The summary at the end says how much the noise would drop with more
-hours. A long run can be stopped at any time, and the images not saved yet are offered again after a
-crash.
+be added in the Stacking window. Lights of different exposure times are calibrated with the darks of
+their own time, stacked by themselves and merged in HDR, so that the core of a bright nebula is not
+burnt out; `OSC_HDR_Preprocessing` and `Mono_HDR_Preprocessing` do the same as scripts, from the
+folders `lights_long`, `lights_short`, `darks_long` and `darks_short`. The summary at the end says
+how much the noise would drop with more hours. A long run can be stopped at any time, and the images
+not saved yet are offered again after a crash.
 
 ### History
 
@@ -128,6 +134,29 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   comparison, metadata, tables and the VeraLux tools.
 - **Effects**: applies RawEditor adjustments, Orton/bloom/vignette effects, diffraction spikes and
   signature overlays.
+
+### Every entry of the menus
+
+<details>
+<summary>The full list</summary>
+
+- **Project**: New Workspace Project, Open Workspace Project, Save Workspace Project, Save Workspace Project As, Close Workspace Project, Delete Workspace Project, Save Checkpoint, Export Metadata as JSON, Export FITS Bundle.
+- **Process > Stretch Tools**: Auto Stretch, ArcSinh Stretch, Curves Transformation, Histogram Transformation, GHS (Generalized Hyperbolic), Star Stretch, Threshold (clamp, clip, zero, binary).
+- **Process > Color Management**: Auto Background Extraction (ABE), Catalog Background Extraction (CBE), Photometric Color Calibration, Spectrophotometric Color Calibration (SPCC), Background Neutralization, SCNR (Remove Green), Magenta Correction, Saturation, Selective Color Correction, Selective Luminance Correction, Temperature & Tint, White Balance, Digital Development (DDP), HiPS Survey Reference, ICC Profile Tool, Soft Proofing.
+- **Process > AI Processing**: Cosmic Clarity, GraXpert, StarNet++, Aberration Remover, RCAstro.
+- **Process > Channel Operations**: Extract Channels, Combine Channels, Align Channels, Linear Fit, Extract Luminance, Recombine Luminance, Remove Pedestal (Auto), Star Recomposition, Image Blending, Perfect Palette Picker, Debayer, Continuum Subtraction, Narrowband Normalization, Narrowband Extraction, Narrowband Integration, NB -> RGB Stars, Swap Red and Blue, Mono to RGB.
+- **Process > Filters & Enhancement**: Deconvolution (RL, Split Bregman, Wiener, Van Cittert), Denoise (VST, DA3D or SOS), Unsharp Mask, Wavelets Processing, Frequency Separation, Edge Preserving Filter, Banding Reduction, Linear Defect Removal, Cosmetic Correction, Isophote Modeler, Negative Processing, Wavescale HDR, WaveScale Dark Structure Enhance, CLAHE, Star Halo Removal, Morphology, Multiscale Decomposition.
+- **Process > Stars, PSF & Optics**: Star Analysis, Aberration Inspector (9-Points), Star Synthesis, PSF Kernel, Dynamic PSF, Dither Analysis, Focal Plane and Sensor Tilt Analysis, Intensity Plot.
+- **Process > Astrometry & Photometry**: Plate Solving, Image Annotator, WCS Mosaic Builder, Copy Astrometric Solution, Astrometric Distortion, Unwarp (Remove SIP Distortion), Crop to Equatorial Rectangle, Field Rotation (Alt-Az), Catalogue Export, Gaia Local Library, Asteroids and Comets, Asteroid Measurement, Light Curve, Period Analysis, Magnitude Tool, SNR Tool, Supernova Hunter.
+- **Process > Planetary & Solar**: Solar Lunar and Planetary (SLaP), Planet Derotation, Planetary Wavelets, Solar Post-Processing, Lunar & Solar Mosaic, Planet Projection.
+- **Process > Utilities**: Pixel Math, Binning, Upscale, Resize Canvas, Auto Crop, Exposure Merge, Correction Brush, FITS Header Editor, Batch Modify FITS Headers, Batch Rename FITS Files, Blink Comparator, Bundles and Workflows, AstroBin Exporter, Batch Processing, Export for the Web, Export Animation.
+- **Process > Utilities > VeraLux**: VeraLux Alchemy (Narrowband), VeraLux Curves, VeraLux HyperMetric Stretch, VeraLux Nox (Gradient & Background), VeraLux Revela (Structure), VeraLux Silentium (Denoise), VeraLux StarComposer, VeraLux Vectra (Color Grading).
+- **Process > Effects**: RawEditor (Light and Color), FX (Orton, Bloom, Vignette), AstroSpike (Diffraction Spikes), Signature Insert.
+- **Stacking**: Sort Frames, Convert RAW to FITS, Preprocessing (Calibration), Registration (Star Alignment), Stacking, Multi-Night Stacking, Run Script, Planet Stacking, Live Stacking, Convert Images to Sequence.
+- **Mask**: Create Mask, Apply Mask, Remove Mask, Invert Mask, Show Overlay.
+- **View**: Tile Images (Smart Grid), Tile Images Vertical, Tile Images Horizontal, Compare Images, Toggle WCS Grid & Compass, Save Display Snapshot (PNG), Copy Display Snapshot to Clipboard, PDF Viewer, Script Console, All Commands.
+
+</details>
 
 ### Scripting
 
@@ -177,8 +206,10 @@ it, and look at the result. See [Control protocol](docs/control-protocol.md).
 
 ## External integrations
 
-AstroT orchestrates the following third-party programs. They are optional, are not bundled, and
-are never contacted without an explicit request. Configure paths in Settings or install models
+AstroT orchestrates the following third-party programs and services. They are optional and are never
+started or contacted without an explicit request; the programs are not bundled, except the Cosmic
+Clarity package and the worker of the Aberration Remover (their models are
+downloaded). Configure paths in Settings or install models
 with the commands shown.
 
 - **ASTAP**: external plate solver, alternative to the built-in native solver.
@@ -197,7 +228,7 @@ with the commands shown.
   tool runs, the package's own installer sets up its AI runtime (PyTorch) and downloads the
   proprietary models, with the progress on the console. Settings > Cosmic Clarity can install them
   in advance or repair the runtime.
-- **Aberration Remover**: ONNX residual-aberration removal run by AstroT's worker;
+- **Aberration Remover**: ONNX aberration removal run by AstroT's worker;
   `models get rar` installs the bundle.
 - **RCAstro**: BlurXTerminator, StarXTerminator and NoiseXTerminator through the external
   `RCAstro` CLI, installed separately. The licenses are activated once with RCAstro itself
@@ -206,8 +237,8 @@ with the commands shown.
   in Settings (`rcastro.exe_path`, `ASTROT_RCASTRO_EXE`).
 - **Local astrometry.net**: optional blind/local solving with `solve-field`, configured through
   `core.asnet_dir` or `ASTROT_ASNET_DIR`.
-- **HiPS surveys**: DSS2 and NSNS references for Catalog Background Extraction, and `hips_fetch` to
-  save them; authors and terms are in [ATTRIBUTION.md](ATTRIBUTION.md).
+- **HiPS surveys**: DSS2, Northern Sky Narrowband Survey, Pan-STARRS and unWISE pictures of the field,
+  as references for Catalog Background Extraction or saved by `hips_fetch`; authors and terms are in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 AI model bundles are downloaded on demand, verified by size and SHA-256, and kept outside the
 repository. See [Model bundles](docs/models.md).
@@ -231,7 +262,7 @@ Always verify a downloaded package against the checksum published with its relea
 - The latest stable Rust (`rustup update stable`), including `rustfmt` and `clippy`: the same one the
   CI and the releases build with.
 - A host-appropriate C toolchain and linker.
-- Python 3 for data, localization, and packaging helpers.
+- Python 3.10 or newer for the data, localization and packaging helpers.
 - Git for runtime-data refresh operations.
 
 See [Building from source](BUILDING.md) for supported build hosts and package-production instructions.
@@ -259,6 +290,22 @@ The desktop application accepts image paths as positional arguments:
 ```bash
 ./target/release/astrot path/to/image.fit
 ```
+
+### Keyboard shortcuts
+
+| Keys                           | Action                      |
+| ------------------------------ | --------------------------- |
+| Ctrl+O, Ctrl+S                 | Open, save                  |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo                  |
+| Ctrl+D                         | Duplicate the active image  |
+| Ctrl+E                         | Export for the Web          |
+| Ctrl+H                         | History                     |
+| Ctrl+F                         | Search the tools            |
+| Ctrl+plus, Ctrl+minus, Ctrl+1  | Zoom in, zoom out, 100%     |
+| Ctrl+0                         | Fit the image to its window |
+| Ctrl+W                         | Close the active window     |
+
+The complete list is in Help, under Keyboard Shortcuts.
 
 ## Command-line use
 

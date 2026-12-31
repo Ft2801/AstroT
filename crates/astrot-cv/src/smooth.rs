@@ -235,8 +235,11 @@ pub fn median_blur_32f_wide(src: &[f32], dst: &mut [f32], width: usize, height: 
     assert_eq!(src.len(), width * height);
     assert_eq!(dst.len(), width * height);
     assert!(ksize % 2 == 1);
-    let finite = src.iter().filter(|v| v.is_finite());
-    let (low, high) = finite.fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+    let none = (f32::INFINITY, f32::NEG_INFINITY);
+    let wider = |(l, h): (f32, f32), (a, b): (f32, f32)| (l.min(a), h.max(b));
+    let (low, high) = crate::parx::blocks(src, |_, part| part.iter().filter(|v| v.is_finite()).fold(none, |ends, v| wider(ends, (*v, *v))))
+        .into_iter()
+        .fold(none, wider);
     if low >= high {
         dst.copy_from_slice(src);
         return;
@@ -604,9 +607,7 @@ pub fn gaussian_blur_16u_ksize_shl(src: &[u16], dst: &mut [u16], width: usize, h
     assert_eq!(dst.len(), width * height);
     let kw = (ksize.max(1)) | 1;
     if kw == 1 {
-        for (d, &s) in dst.iter_mut().zip(src) {
-            *d = s << shl;
-        }
+        crate::parx::each_mut_zip(dst, src, |d, s| *d = s << shl);
         return;
     }
     let k = gaussian_kernel_fixed(kw, sigma);
@@ -799,12 +800,12 @@ pub fn gaussian_blur_plane_16u(src: &[u16], dst: &mut [u16], width: usize, heigh
     let n = width.max(height);
     let k = gaussian_kernel_fixed(kw.max(kh), sigma);
     let half = k.len() / 2;
-    for (i, o) in dst.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(dst, |i, o| {
         let sum: u64 =
             k.iter().enumerate().map(|(j, tap)| u64::from(*tap) * u64::from(src[reflect101(i as i64 + j as i64 - half as i64, n)])).sum();
         // the pass left out has the single tap 1.0, sixteen fractional bits
         *o = (((sum << 16) + (1_u64 << 31)) >> 32).min(u64::from(u16::MAX)) as u16;
-    }
+    });
 }
 
 /// The whole `cvUnsharpFilter`: blur the plane, then blend it back into the source as

@@ -74,7 +74,7 @@ fn collect_files(dir: &Path, mask: &str, out: &mut Vec<PathBuf>, depth: usize) -
     entries.sort();
     for path in entries {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with('.') {
+        if astrot_core::disk::hidden(name) {
             continue;
         }
         if path.is_dir() {
@@ -442,8 +442,9 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("dest", format!("{} is not a folder", d.display())));
     }
     let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (i, file) in files.iter().enumerate() {
-        let cards = astrot_fits::read_header_cards(file)?;
+    let headers = astrot_seq::parallel::map_ordered(&files, 16, |file| astrot_fits::read_header_cards(file));
+    for ((i, file), cards) in files.iter().enumerate().zip(headers) {
+        let cards = cards?;
         let mut base = render_pattern(&p.pattern, &cards, i, p.start, file)?;
         if p.keep_ext && !p.pattern.contains("{ext}") && !extension_of(file).is_empty() {
             base.push('.');
@@ -464,9 +465,12 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut rows = Vec::with_capacity(planned.len());
     let mut collisions = 0usize;
     let mut overwrites = 0usize;
+    let mut takers: std::collections::HashMap<&Path, usize> = std::collections::HashMap::new();
+    for (_, new) in &planned {
+        *takers.entry(new.as_path()).or_default() += 1;
+    }
     for (old, new) in &planned {
-        let count = planned.iter().filter(|(_, other)| other == new).count();
-        let status = if count > 1 {
+        let status = if takers.get(new.as_path()).is_some_and(|n| *n > 1) {
             collisions += 1;
             "name collision"
         } else if new.exists() && new != old {
@@ -644,8 +648,8 @@ fn exec_header_batch(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut updated = 0usize;
     let mut failed = 0usize;
     let mut rows = Vec::with_capacity(files.len());
-    for file in &files {
-        let (outcome, note) = apply_header_edit(file, &p, &key);
+    let edited = astrot_seq::parallel::map_ordered(&files, astrot_seq::parallel::max_threads(), |file| apply_header_edit(file, &p, &key));
+    for (file, (outcome, note)) in files.iter().zip(edited) {
         match outcome {
             Ok(changed) => {
                 if changed > 0 {

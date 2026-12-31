@@ -122,7 +122,7 @@ const M_INV: [[f32; 3]; 3] = [[3.2404542, -1.5371385, -0.4985314], [-0.9692660, 
 
 /// `np.einsum('ij,jhw->ihw', M, x)`: `(m0 r + m1 g) + m2 b` in single precision.
 fn einsum(m: &[[f32; 3]; 3], x: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    m.iter().map(|row| (0..x[0].len()).map(|i| row[0] * x[0][i] + row[1] * x[1][i] + row[2] * x[2][i]).collect()).collect()
+    m.iter().map(|row| crate::parx::collect_range(x[0].len(), |i| row[0] * x[0][i] + row[1] * x[1][i] + row[2] * x[2][i])).collect()
 }
 
 /// `ColorSpace.rgb_to_lab`.
@@ -204,8 +204,8 @@ fn estimate_noise_map(ch: &Plane<f32>) -> Vec<f32> {
             map.chunks_mut(w * BLOCK).enumerate().for_each(fill_band);
         }
     }
-    if map.iter().any(|v| *v <= 0.0) {
-        let positive: Vec<f32> = map.iter().copied().filter(|v| *v > 0.0).collect();
+    if crate::parx::any(&map, |v| *v <= 0.0) {
+        let positive: Vec<f32> = crate::parx::gather(&map, |_, v| (*v > 0.0).then_some(*v));
         let fill = if positive.is_empty() { 1e-6f32 } else { np::median32(&positive) };
         crate::parx::each_mut(&mut map[..], |v| {
             if *v <= 0.0 {
@@ -220,7 +220,7 @@ fn estimate_noise_map(ch: &Plane<f32>) -> Vec<f32> {
 /// median (0 on the background, 1 on safe signal).
 fn signal_probability(ch: &[f32]) -> Vec<f32> {
     let med = f64::from(np::median32(ch));
-    let dev: Vec<f32> = ch.iter().map(|v| (v - med as f32).abs()).collect();
+    let dev = crate::parx::map_collect(ch, |v| (v - med as f32).abs());
     let mad = f64::from(np::median32(&dev));
     let sigma = if mad > 0.0 { 1.4826 * mad } else { 1e-6 };
     let low = med + 1.0 * sigma;
@@ -230,14 +230,14 @@ fn signal_probability(ch: &[f32]) -> Vec<f32> {
         diff = 1e-9;
     }
     let (low, diff) = (low as f32, diff as f32);
-    ch.iter().map(|v| ((v - low) / diff).clamp(0.0, 1.0)).collect()
+    crate::parx::map_collect(ch, |v| ((v - low) / diff).clamp(0.0, 1.0))
 }
 
 /// `SilentiumCore._auto_stretch_proxy`: the engine's auto-stretch of one channel (the transfer
 /// function runs in double precision, its midtone being a NumPy double).
 fn auto_stretch_proxy(img: &[f32]) -> Vec<f32> {
     let median = f64::from(np::median32(img));
-    let dev: Vec<f32> = img.iter().map(|v| (v - median as f32).abs()).collect();
+    let dev: Vec<f32> = crate::parx::map_collect(img, |v| (v - median as f32).abs());
     let mut mad = f64::from(np::median32(&dev)) * 1.4826;
     if mad == 0.0 {
         mad = 0.001;
@@ -256,20 +256,18 @@ fn auto_stretch_proxy(img: &[f32]) -> Vec<f32> {
     };
     let m = midtones.clamp(0.01, 0.99);
     let (sh, span) = (shadows as f32, (highlights - shadows + 1e-9) as f32);
-    img.iter()
-        .map(|v| {
-            let n = f64::from(((v - sh) / span).clamp(0.0, 1.0));
-            let r = ((m - 1.0) * n) / ((2.0 * m - 1.0) * n - m);
-            let r = if r.is_nan() || r == f64::NEG_INFINITY {
-                0.0
-            } else if r == f64::INFINITY {
-                1.0
-            } else {
-                r
-            };
-            r as f32
-        })
-        .collect()
+    crate::parx::map_collect(img, |v| {
+        let n = f64::from(((v - sh) / span).clamp(0.0, 1.0));
+        let r = ((m - 1.0) * n) / ((2.0 * m - 1.0) * n - m);
+        let r = if r.is_nan() || r == f64::NEG_INFINITY {
+            0.0
+        } else if r == f64::INFINITY {
+            1.0
+        } else {
+            r
+        };
+        r as f32
+    })
 }
 
 /// `scipy.signal.convolve2d(x, k, mode='same', boundary='symm')` of a 3 x 3 kernel, in single
@@ -378,31 +376,37 @@ fn star_mask(list: &(usize, Vec<ListStar>), w: usize, h: usize) -> Option<Vec<f3
         return None;
     }
     let mut mask = vec![0f32; w * h];
-    for s in list.1.iter().filter(|s| s.full) {
-        let _ = (s.a, s.b);
-        let (cx, cy) = (s.x.round_ties_even() as i64, s.y.round_ties_even() as i64);
-        let (rad_x, rad_y) = ((4.0 * s.fwhmx / 2.355) as i64, (4.0 * s.fwhmy / 2.355) as i64);
-        let (y0, y1) = ((cy - rad_y).max(0), (cy + rad_y + 1).min(h as i64));
-        let (x0, x1) = ((cx - rad_x).max(0), (cx + rad_x + 1).min(w as i64));
-        if y0 >= y1 || x0 >= x1 {
-            continue;
-        }
-        let theta = s.angle * (std::f64::consts::PI / 180.0);
-        let (ct, st) = (theta.cos(), theta.sin());
-        let (sx, sy) = (s.fwhmx / 2.355, s.fwhmy / 2.355);
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let (dx, dy) = ((xx - cx) as f64, (yy - cy) as f64);
-                let xr = dx * ct - dy * st;
-                let yr = dx * st + dy * ct;
-                let (u, v) = (xr / sx, yr / sy);
-                let g = (-0.5 * (u * u + v * v)).exp() as f32;
-                let at = &mut mask[yy as usize * w + xx as usize];
-                *at = at.max(g);
+    // The highest of the stars that cover a pixel does not depend on their order: a band of rows for
+    // each core, with the stars that reach it.
+    const BAND: usize = 64;
+    crate::parx::chunks_mut_enum(&mut mask, w * BAND, |k, band| {
+        let (top, bottom) = ((k * BAND) as i64, (k * BAND + band.len() / w) as i64);
+        for s in list.1.iter().filter(|s| s.full) {
+            let _ = (s.a, s.b);
+            let (cx, cy) = (s.x.round_ties_even() as i64, s.y.round_ties_even() as i64);
+            let (rad_x, rad_y) = ((4.0 * s.fwhmx / 2.355) as i64, (4.0 * s.fwhmy / 2.355) as i64);
+            let (y0, y1) = ((cy - rad_y).max(top), (cy + rad_y + 1).min(bottom));
+            let (x0, x1) = ((cx - rad_x).max(0), (cx + rad_x + 1).min(w as i64));
+            if y0 >= y1 || x0 >= x1 {
+                continue;
+            }
+            let theta = s.angle * (std::f64::consts::PI / 180.0);
+            let (ct, st) = (theta.cos(), theta.sin());
+            let (sx, sy) = (s.fwhmx / 2.355, s.fwhmy / 2.355);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let (dx, dy) = ((xx - cx) as f64, (yy - cy) as f64);
+                    let xr = dx * ct - dy * st;
+                    let yr = dx * st + dy * ct;
+                    let (u, v) = (xr / sx, yr / sy);
+                    let g = (-0.5 * (u * u + v * v)).exp() as f32;
+                    let at = &mut band[(yy - top) as usize * w + xx as usize];
+                    *at = at.max(g);
+                }
             }
         }
-    }
-    let mx = mask.iter().copied().fold(0f32, f32::max);
+    });
+    let mx = crate::parx::extremes(&mask).1.max(0.0);
     if mx > 0.0 {
         crate::parx::each_mut(&mut mask[..], |v| {
             *v /= mx;
@@ -691,17 +695,20 @@ fn apply_noise_reduction(
             let (y0, y1) = (y.saturating_sub(PAD), (y + TILE + PAD).min(h));
             let (x0, x1) = (x.saturating_sub(PAD), (x + TILE + PAD).min(w));
             let (tw, th) = (x1 - x0, y1 - y0);
-            let cut = |v: &[f32]| -> Vec<f32> { (y0..y1).flat_map(|r| v[r * w + x0..r * w + x1].iter().copied()).collect() };
+            let cut = |v: &[f32]| -> Vec<f32> {
+                let mut part = vec![0f32; tw * th];
+                crate::parx::chunks_mut_enum(&mut part, tw, |r, row| row.copy_from_slice(&v[(y0 + r) * w + x0..(y0 + r) * w + x1]));
+                part
+            };
             let tile: Vec<Vec<f32>> = img.iter().map(|c| cut(c)).collect();
             let mask = star_mask.map(cut);
             let res = process_chunk(&tile, tw, th, p, mask.as_deref(), stars);
             let (vy, vx) = (y - y0, x - x0);
             let (oh, ow) = (TILE.min(h - y), TILE.min(w - x));
             for c in 0..3 {
-                for r in 0..oh {
-                    let src = &res[c][(vy + r) * tw + vx..(vy + r) * tw + vx + ow];
-                    out[c][(y + r) * w + x..(y + r) * w + x + ow].copy_from_slice(src);
-                }
+                crate::parx::chunks_mut_enum(&mut out[c][y * w..(y + oh) * w], w, |r, row| {
+                    row[x..x + ow].copy_from_slice(&res[c][(vy + r) * tw + vx..(vy + r) * tw + vx + ow]);
+                });
             }
         }
     }
@@ -710,13 +717,13 @@ fn apply_noise_reduction(
 
 /// `SilentiumCore.normalize_input` of a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
-    let max = planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+    let max = planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max);
     if f64::from(max) <= 1.0 + 1e-5 {
         return;
     }
     let div = if f64::from(max) <= 65535.0 { 65535.0f32 } else { max.max(1e-6) };
-    for v in planes.iter_mut().flatten() {
-        *v /= div;
+    for p in planes.iter_mut() {
+        crate::parx::each_mut(p, |v| *v /= div);
     }
 }
 
@@ -724,7 +731,7 @@ fn normalize_input(planes: &mut [Vec<f32>]) {
 pub fn silentium(img: &Image, p: &SilentiumParams, list_text: Option<&str>) -> Result<Image> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let n = w * h;
-    let mut planes: Vec<Vec<f32>> = (0..c.min(3)).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect();
+    let mut planes: Vec<Vec<f32>> = (0..c.min(3)).map(|k| crate::parx::copied(&img.data()[k * n..(k + 1) * n])).collect();
     normalize_input(&mut planes);
     let rgb: Vec<Vec<f32>> = if planes.len() == 3 { planes } else { vec![planes[0].clone(); 3] };
     let list = list_text.map(read_list);
@@ -733,7 +740,7 @@ pub fn silentium(img: &Image, p: &SilentiumParams, list_text: Option<&str>) -> R
         mask = None;
     }
     let out = apply_noise_reduction(&rgb, w, h, p, mask.as_deref(), list.as_ref());
-    if c < 3 { img.with_data(w, h, 1, out[0].clone()) } else { img.with_data(w, h, 3, out.concat()) }
+    if c < 3 { img.with_data(w, h, 1, out[0].clone()) } else { img.with_data(w, h, 3, crate::parx::concat(&out)) }
 }
 
 pub(crate) fn exec_silentium(e: &mut Engine, p: &Value) -> Result<Outcome> {

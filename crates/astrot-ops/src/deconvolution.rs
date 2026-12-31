@@ -188,7 +188,19 @@ fn sum(v: &[f32]) -> f32 {
 
 /// `img_t::max`: the fold of `a > b ? a : b` from zero.
 fn max_fold(v: &[f32]) -> f32 {
-    v.iter().fold(0.0f32, |acc, &x| if acc > x { acc } else { x })
+    last_best(v, |a, b| a > b)
+}
+
+/// The fold of `if wins(kept, sample) { kept } else { sample }` from zero over the samples in their
+/// order: a sample that is not a number takes the place of the one kept, and so does the one after
+/// it. Every block is folded by itself; one that holds such a sample forgets the blocks before it.
+pub(crate) fn last_best(v: &[f32], wins: impl Fn(f32, f32) -> bool + Sync + Send) -> f32 {
+    crate::parx::blocks(v, |_, part| {
+        let kept = part.iter().fold(part[0], |a, &b| if wins(a, b) { a } else { b });
+        (kept, part.iter().any(|x| x.is_nan()))
+    })
+    .into_iter()
+    .fold(0.0f32, |a, (b, forgets)| if !forgets && wins(a, b) { a } else { b })
 }
 
 /// `img_t::sanitize` of a real plane: NaN and zero become `1e-9`.
@@ -1069,7 +1081,7 @@ fn check_dimensions(image: &[f32], width: usize, height: usize, kernel: &[f32], 
     if kernel_size == 0 || kernel_size.is_multiple_of(2) || kernel_size * kernel_size != kernel.len() {
         return Err(Error::param("PSF", "kernel must be a non-empty odd square"));
     }
-    if image.iter().any(|v| !v.is_finite()) {
+    if crate::parx::any(image, |v| !v.is_finite()) {
         return Err(Error::param("image", "the image plane contains non-finite samples"));
     }
     if kernel.iter().any(|v| !v.is_finite()) {
@@ -1104,7 +1116,7 @@ fn driver(
     let mut k: Vec<f32> = kernel.iter().map(|&v| v / ks).collect();
     let max = max_fold(image);
     // a black plane has no maximum to be scaled by, and nothing to restore
-    if scale_zero && max == 0.0 && image.iter().all(|v| *v == 0.0) {
+    if scale_zero && max == 0.0 && !crate::parx::any(image, |v| *v != 0.0) {
         return Ok((image.to_vec(), None));
     }
     // wiener divides only by a maximum other than 0 and 1, the iterative ones by any but 1

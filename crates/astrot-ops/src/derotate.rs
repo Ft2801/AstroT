@@ -158,7 +158,7 @@ pub fn derotate_lonshift(planes: &[&[f32]], width: usize, height: usize, p: &Der
         });
         out
     };
-    planes.iter().map(derotated).collect()
+    crate::parx::tasks(planes, derotated)
 }
 
 #[cfg(test)]

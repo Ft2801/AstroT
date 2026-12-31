@@ -68,24 +68,16 @@ fn robust_stats(data: &[f32], w: usize, h: usize, channels: usize, channel: usiz
     if total > 4_000_000.0 {
         step = (total / 4_000_000.0).sqrt().max(1.0) as usize;
     }
-    let mut samples: Vec<f32> = Vec::with_capacity(w * h / (step * step) + 1000);
-    for y in (0..h).step_by(step) {
-        for x in (0..w).step_by(step) {
-            let v = data[(y * w + x) * channels + channel];
-            if (0.0..=1.0).contains(&v) {
-                samples.push(v);
-            }
-        }
-    }
+    let mut samples = crate::parx::gather_rows(h.div_ceil(step), w, |k, out| {
+        out.extend((0..w).step_by(step).map(|x| data[(k * step * w + x) * channels + channel]).filter(|v| (0.0..=1.0).contains(v)));
+    });
     if samples.is_empty() {
         return (0.0, 0.0);
     }
     let mid = samples.len() / 2;
     let (_, median, _) = samples.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
     let median = *median;
-    for s in &mut samples {
-        *s = (*s - median).abs();
-    }
+    crate::parx::each_mut(&mut samples, |s| *s = (*s - median).abs());
     let (_, mad, _) = samples.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
     (median, *mad * MAD_NORM)
 }
@@ -305,14 +297,18 @@ pub fn detect_stars_hq(data: &[f32], w: usize, h: usize, channels: usize, channe
     // Brightest first, then the stars that fall inside one another are dropped: the first of
     // a group is the one that stays.
     crate::parx::sort_stable(&mut stars[..], |a, b| b.brightness.total_cmp(&a.brightness));
+    let largest = stars.iter().map(|s| s.radius).fold(0.0_f32, f32::max);
+    let mut places = astrot_core::near::Grid::new(24.0);
     let mut merged: Vec<HqStar> = Vec::with_capacity(stars.len());
     for s in stars {
-        let duplicate = merged.iter().any(|e| {
+        let duplicate = places.any(s.x.into(), s.y.into(), f64::from(largest + s.radius), |i| {
+            let e = &merged[i];
             let (dx, dy) = (s.x - e.x, s.y - e.y);
             let merge_r = (e.radius + s.radius) * 0.9_f32;
             dx * dx + dy * dy < merge_r * merge_r
         });
         if !duplicate {
+            places.push(s.x.into(), s.y.into());
             merged.push(s);
         }
     }

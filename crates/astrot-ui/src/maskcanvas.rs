@@ -341,12 +341,9 @@ impl crate::app::AstroTApp {
                         let cached_is_sel = self.mask_canvases.applymask_tex.get(&id).map(|(k, _)| k == &sel).unwrap_or(false);
                         if !cached_is_sel {
                             let mut rgb = vec![0_u8; mw * mh * 3];
-                            for (i, v) in data.iter().enumerate() {
-                                let g = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                                rgb[i * 3] = g;
-                                rgb[i * 3 + 1] = g;
-                                rgb[i * 3 + 2] = g;
-                            }
+                            crate::parx::chunks_exact_mut_enum(&mut rgb, 3, |i, px| {
+                                px.fill((data[i].clamp(0.0, 1.0) * 255.0).round() as u8);
+                            });
                             let img = egui::ColorImage::from_rgb([mw, mh], &rgb);
                             let tex = ui.ctx().load_texture(format!("applymask.{id}"), img, TextureOptions::LINEAR);
                             self.mask_canvases.applymask_tex.insert(id, (sel.clone(), tex));
@@ -783,17 +780,16 @@ impl crate::app::AstroTApp {
 
         if self.mask_canvases.preview_keys.get(&id) != Some(&key) {
             let mask = astrot_engine::generate_tstar_mask(&doc.image, &shapes, &pack.params, sw, sh, pack.blur).unwrap_or_default();
-            let empty = mask.is_empty() || mask.iter().all(|v| *v <= 0.0);
+            let empty = mask.is_empty() || !crate::parx::any(&mask, |v| *v > 0.0);
             self.mask_canvases.preview_keys.insert(id, key);
             if !empty || !self.mask_canvases.preview_tex.contains_key(&id) {
                 // LUT of the dialog Stretch combo on the mask plane (monochrome -> one LUT).
                 let planes: [&[f32]; 1] = [&mask];
                 let luts = astrot_engine::tstar_display_luts(pack.stretch, &planes);
-                let mut rgb = Vec::with_capacity(sw * sh * 3);
-                for v in &mask {
-                    let gray = (astrot_engine::tstar_lut_lookup(&luts[0], *v).clamp(0.0, 1.0) * 255.0) as u8;
-                    rgb.extend_from_slice(&[gray, gray, gray]);
-                }
+                let mut rgb = vec![0u8; mask.len() * 3];
+                crate::parx::chunks_exact_mut_enum(&mut rgb, 3, |i, px| {
+                    px.fill((astrot_engine::tstar_lut_lookup(&luts[0], mask[i]).clamp(0.0, 1.0) * 255.0) as u8);
+                });
                 let img = egui::ColorImage::from_rgb([sw, sh], &rgb);
                 let tex = ui.ctx().load_texture(format!("maskpreview.{id}"), img, TextureOptions::LINEAR);
                 self.mask_canvases.preview_tex.insert(id, tex);

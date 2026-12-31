@@ -838,7 +838,7 @@ pub(super) fn solve_single(e: &Engine, img: &Image, request: &SingleSolve<'_>, l
 const SEARCH_STARS: usize = 400;
 
 /// The distance between two positions, in degrees.
-fn separation(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(super) fn separation(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (d1, d2) = (a.1 * DEGTORAD, b.1 * DEGTORAD);
     let half = |v: f64| (v * 0.5).sin().powi(2);
     2.0 * (half(d1 - d2) + d1.cos() * d2.cos() * half((a.0 - b.0) * DEGTORAD)).clamp(0.0, 1.0).sqrt().asin() * RADTODEG

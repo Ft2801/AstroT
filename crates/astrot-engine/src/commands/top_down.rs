@@ -152,14 +152,7 @@ fn flipped(cards: &[Card], card: &Card, h: usize) -> Option<CardValue> {
 }
 
 fn flip_mask(mask: &mut [f32], w: usize) {
-    if w == 0 {
-        return;
-    }
-    let h = mask.len() / w;
-    for y in 0..h / 2 {
-        let (top, bottom) = mask.split_at_mut((h - 1 - y) * w);
-        top[y * w..y * w + w].swap_with_slice(&mut bottom[..w]);
-    }
+    crate::parx::flip_rows(mask, w);
 }
 
 /// The commands of [`TOP_DOWN_VIEW`] that draw something with an up and a down (a signature) or

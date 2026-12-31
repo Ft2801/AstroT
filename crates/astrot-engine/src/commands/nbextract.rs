@@ -648,19 +648,19 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines, table: &[astrot_ops::spcc_gai
 
 /// `np.nanmedian` of single precision samples.
 fn nanmedian(v: &[f32]) -> f32 {
-    let t: Vec<f32> = v.iter().copied().filter(|x| !x.is_nan()).collect();
-    astrot_cv::sasstretch::np_median(&t)
+    let t = crate::parx::gather(v, |_, x| (!x.is_nan()).then_some(*x));
+    astrot_cv::fops::np_median(&t)
 }
 
 /// `match_median_linear`: one gain brings the median (the mean of the positive pixels when the
 /// median is zero) to the target.
 fn match_median(a: &mut [f32], target: f64) {
-    if !target.is_finite() || target <= 0.0 || !a.iter().any(|v| v.is_finite()) {
+    if !target.is_finite() || target <= 0.0 || !crate::parx::any(a, |v| v.is_finite()) {
         return;
     }
     let mut med = f64::from(nanmedian(a));
     if !med.is_finite() || med <= 0.0 {
-        let pos: Vec<f32> = a.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
+        let pos = crate::parx::gather(a, |_, v| (v.is_finite() && *v > 0.0).then_some(*v));
         med = if pos.is_empty() { 0.0 } else { f64::from(astrot_cv::fops::pairwise_sum(&pos) / pos.len() as f32) };
         if med <= 0.0 {
             return;
@@ -681,7 +681,7 @@ fn scale_to_unity(a: &mut [f32]) {
             *v = v.max(0.0);
         }
     });
-    let nan = a.iter().any(|v| v.is_nan());
+    let nan = crate::parx::any(a, |v| v.is_nan());
     let mx = crate::parx::extremes(a).1;
     if !nan && mx > 1.0 {
         crate::parx::each_mut(a, |v| *v /= mx);
@@ -850,13 +850,12 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if let Some(out) = lines_out {
         let img = e.image()?;
         let stem = if p.out.trim().is_empty() {
-            e.image_path.as_ref().and_then(|f| f.file_stem()).map_or("image".to_string(), |s| s.to_string_lossy().into_owned())
+            e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "image".to_string())
         } else {
             p.out.clone()
         };
-        let mut files = Vec::new();
-        for (k, plane) in out.into_iter().enumerate() {
-            let mut mono = Image::from_planar(w, h, 1, plane)?;
+        let written: Vec<Result<_>> = crate::parx::task_range(out.len(), |k| {
+            let mut mono = Image::from_planar(w, h, 1, crate::parx::copied(&out[k]))?;
             mono.meta = img.meta.clone();
             mono.meta.source_format = Some(astrot_core::SampleFormat::F32);
             mono.meta.set("NBE_LINE", CardValue::Str(l.names[k].clone()), "Extracted emission line");
@@ -867,6 +866,11 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
             let path = e.resolve(&format!("{stem}_{}.{}", safe(&l.names[k]), e.fits_ext));
             astrot_io::save(&path, &mono, &astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() })?;
+            Ok(path)
+        });
+        let mut files = Vec::new();
+        for (k, path) in written.into_iter().enumerate() {
+            let path = path?;
             messages.push(format!("{} written to {}", l.names[k], path.display()));
             files.push(path.display().to_string());
         }

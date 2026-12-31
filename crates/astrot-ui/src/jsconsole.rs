@@ -2720,6 +2720,13 @@ fn build_process(cx: &mut Context, spec: &'static ProcSpec) -> JsResult<JsValue>
         obj.create_data_property(js_string!(p.name), default_value(p), cx)?;
     }
     install_process_methods(&obj, cx)?;
+    if spec.id == "PixelMath" {
+        let refs = ObjectInitializer::new(cx).build();
+        let hidden = |v: JsValue| PropertyDescriptor::builder().value(v).writable(false).enumerable(false).configurable(false);
+        obj.define_property_or_throw(js_string!(REFERENCES), hidden(refs.into()), cx)?;
+        let set = NativeFunction::from_fn_ptr(proc_set_reference).to_js_function(cx.realm());
+        obj.define_property_or_throw(js_string!("setReference"), hidden(set.into()), cx)?;
+    }
     Ok(JsValue::from(obj))
 }
 
@@ -2805,6 +2812,42 @@ fn find_spec_from(this: &JsValue, cx: &mut Context) -> JsResult<&'static ProcSpe
     PROCESSES.iter().find(|p| p.id == name).ok_or_else(|| native_err("not a process object"))
 }
 
+/// The property of a `PixelMath` that keeps its reference images.
+const REFERENCES: &str = "__references";
+
+/// `pm.setReference("I1", image)`: an image or a view the expression reads as `I1` (to `I10`).
+fn proc_set_reference(this: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let obj = this.as_object().ok_or_else(|| native_err("setReference called on non-object"))?;
+    let name = a.first().map(js_to_string).unwrap_or_default();
+    let n = name.trim().to_ascii_uppercase().strip_prefix('I').and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=10).contains(n));
+    let n = n.ok_or_else(|| native_err("setReference: the name is one of I1 to I10"))?;
+    let image =
+        a.get(1).filter(|v| v.is_object()).cloned().ok_or_else(|| native_err("setReference: the second value is an image or a view"))?;
+    let refs = obj.get(js_string!(REFERENCES), cx)?;
+    let refs = refs.as_object().ok_or_else(|| native_err("setReference: not a PixelMath"))?;
+    refs.set(js_string!(format!("I{n}").as_str()), image, true, cx)?;
+    js_undefined()
+}
+
+/// The images given with `setReference`, each in a file, in the order of their names.
+fn reference_files(obj: &JsObject, cx: &mut Context) -> JsResult<Vec<String>> {
+    let refs = obj.get(js_string!(REFERENCES), cx)?;
+    let Some(refs) = refs.as_object() else { return Ok(Vec::new()) };
+    let mut images = Vec::new();
+    for n in 1..=10 {
+        images.push(refs.get(js_string!(format!("I{n}").as_str()), cx)?);
+    }
+    let count = images.iter().rposition(JsValue::is_object).map_or(0, |i| i + 1);
+    let mut files = Vec::new();
+    for (i, image) in images[..count].iter().enumerate() {
+        if !image.is_object() {
+            return Err(native_err(&format!("PixelMath: I{} has no image (setReference)", i + 1)));
+        }
+        files.push(image_arg_to_file(image, "", cx)?);
+    }
+    Ok(files)
+}
+
 /// `proc.name()` - Q_INVOKABLE on JSProcessBase.
 fn proc_name(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let spec = find_spec_from(this, cx)?;
@@ -2843,6 +2886,9 @@ fn proc_execute_on(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResu
         std::fs::create_dir_all(&dir).map_err(|e| native_err(&e.to_string()))?;
         let out = dir.join(format!("RGB_Combination_{}.fit", N.fetch_add(1, Ordering::SeqCst)));
         line.push_str(&format!(" \"-out={}\"", out.to_string_lossy()));
+    }
+    for file in reference_files(&obj, cx)? {
+        line.push_str(&format!(" \"-ref={file}\""));
     }
     if view_id >= DETACHED_BASE {
         let text = exec_detached(view_id, |e| e.exec_line(&line))?;
@@ -3095,7 +3141,6 @@ fn is_channel_prop(cmd: &str, prop: &str) -> bool {
     let lp = prop.to_ascii_lowercase();
     match cmd {
         "ghs" | "mtf" | "curves" => matches!(lp.as_str(), "red" | "green" | "blue"),
-        "stat_stretch" => true,
         "spcc" => matches!(lp.as_str(), "rungradient" | "gradientmethod"),
         "extract_luminance" => matches!(lp.as_str(), "weightr" | "weightg" | "weightb"),
         "continuum_subtract" => matches!(lp.as_str(), "redfactor" | "greenfactor" | "bluefactor"),
@@ -3118,53 +3163,6 @@ fn push_channel_word(cmd: &str, values: &[(&str, String)], parts: &mut Vec<Strin
             }
             if !word.is_empty() && word != "rgb" {
                 positional.push(word);
-            }
-        }
-        // `JSStretchProcess`: the curves and the HDR compression need their switch and an
-        // amount above zero (`performTrueStretch`), the high-range values their switch.
-        "stat_stretch" => {
-            let num = |n: &str| get(n).parse::<f64>().unwrap_or(0.0);
-            let on = |n: &str| get(n) == "true";
-            if !get("targetMedian").is_empty() {
-                parts.push(format!("-target={}", get("targetMedian")));
-            }
-            if get("linked") == "false" {
-                parts.push("-unlinked".into());
-            }
-            if on("normalize") {
-                parts.push("-normalize".into());
-            }
-            if on("applyCurves") && num("curvesBoost") > 0.0 {
-                parts.push(format!("-curves={}", get("curvesBoost")));
-            }
-            if !get("blackpointSigma").is_empty() {
-                parts.push(format!("-bpsigma={}", get("blackpointSigma")));
-            }
-            if on("noBlackClip") {
-                parts.push("-noblackclip".into());
-            }
-            if on("hdrCompress") && num("hdrAmount") > 0.0 {
-                parts.push(format!("-hdr={}", get("hdrAmount")));
-                if !get("hdrKnee").is_empty() {
-                    parts.push(format!("-knee={}", get("hdrKnee")));
-                }
-            }
-            if on("lumaOnly") {
-                parts.push("-luma".into());
-                parts.push(format!("-lumamode={}", num("lumaMode").clamp(0.0, 2.0) as u8));
-            }
-            if on("highRange") {
-                parts.push("-highrange".into());
-                for (prop, flag) in [
-                    ("hrPedestal", "hrpedestal"),
-                    ("hrSoftCeilPct", "hrsoftceil"),
-                    ("hrHardCeilPct", "hrhardceil"),
-                    ("hrSoftclipThreshold", "hrsoftclip"),
-                ] {
-                    if !get(prop).is_empty() {
-                        parts.push(format!("-{flag}={}", get(prop)));
-                    }
-                }
             }
         }
         // The reference SPCC: the gradient surface runs only with its switch, of the chosen degree.
@@ -3222,32 +3220,13 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
     }
     match cmd {
         // ---------- Tone mappings ----------
-        "stat_stretch" => match lp.as_str() {
-            "targetmedian" => flag!("target"),
-            "linked" => {
-                if val == "false" {
-                    parts.push("-unlinked".into());
-                }
-            }
-            "normalize" => {
-                if val == "true" {
-                    parts.push("-normalize".into());
-                }
-            }
-            "applycurves" => (),
-            "curvesboost" => {
-                if val.parse::<f64>().unwrap_or(0.0) > 0.0 {
-                    parts.push(format!("-curves={val}"));
-                }
-            }
-            "blackpointsigma" => flag!("bpsigma"),
-            "noblackclip" => bflag!("-noblackclip"),
-            "hdrcompress" => (),
-            "hdramount" => {
-                if val.parse::<f64>().unwrap_or(0.0) > 0.0 {
-                    parts.push(format!("-hdr={val}"));
-                }
-            }
+        "astro_stretch" => match lp.as_str() {
+            "targetmedian" => flag!("median"),
+            "shadows" => flag!("shadows"),
+            "highlights" => flag!("highlights"),
+            "contrast" => flag!("contrast"),
+            "stars" => flag!("stars"),
+            "color" => flag!("color"),
             _ => (),
         },
         "asinh" => match lp.as_str() {
@@ -3370,7 +3349,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         },
         // ---------- Expression / RGB composition ----------
         "pixel_math" => match lp.as_str() {
-            "expression" => pos!(),
+            // one word, whatever blanks it has
+            "expression" => positional.push(format!("\"{val}\"")),
             "rescale" => bflag!("-rescale"),
             _ => (),
         },
@@ -3857,6 +3837,23 @@ mod tests {
         let (st, out) = run_code("throw new Error('boom 42');");
         assert!(matches!(st, ScriptState::Failed), "{:?}", out);
         assert!(out.iter().any(|(k, t)| matches!(k, LineKind::Err) && t.contains("boom 42")));
+    }
+
+    #[test]
+    fn pixel_math_reads_its_reference_images() {
+        let (st, out) = run_code(
+            "function flat(v) { var i = new Image(); i.setBuffer(2, 2, 1, [v, v, v, v]); return i; }\n\
+             var t = flat(0.5), p = new PixelMath();\n\
+             p.setReference('I1', flat(0.25)); p.setReference('I2', flat(0.5)); p.expression = 'I1 * I2';\n\
+             p.executeOn(t); Console.log('v ' + t.getPixel(1, 1, 0));\n\
+             var q = new PixelMath(); q.setReference('I2', t); q.expression = 'I2';\n\
+             try { q.executeOn(t); } catch (e) { Console.log('gap'); }\n\
+             try { q.setReference('X', t); } catch (e) { Console.log('name'); }",
+        );
+        assert!(matches!(st, ScriptState::Completed), "{out:?}");
+        for line in ["v 0.125", "gap", "name"] {
+            assert!(out.iter().any(|(_, t)| t == line), "{line}: {out:?}");
+        }
     }
 
     #[test]
@@ -4549,18 +4546,6 @@ mod property_reach_tests {
         "PCC.neutralizeBackground",
         "Binning.method",
         "StarAnalysis.threshold",
-        "Stretch.hrSoftclipRolloff",
-        // They act with their switch only (`performTrueStretch`), which the probe leaves off.
-        "Stretch.applyCurves",
-        "Stretch.curvesBoost",
-        "Stretch.hdrCompress",
-        "Stretch.hdrAmount",
-        "Stretch.hdrKnee",
-        "Stretch.lumaMode",
-        "Stretch.hrPedestal",
-        "Stretch.hrSoftCeilPct",
-        "Stretch.hrHardCeilPct",
-        "Stretch.hrSoftclipThreshold",
         // SPCC: the stars come from the catalogue and the calibration is always linear; the
         // engine has one light-pollution filter; the degree acts with its switch.
         "SPCC.lpFilter2",

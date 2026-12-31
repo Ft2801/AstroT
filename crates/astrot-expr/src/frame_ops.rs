@@ -77,7 +77,7 @@ impl FrameFn {
     /// `bottom_up` says that the first row of the plane is the bottom of the image.
     pub fn run(self, a: &[f32], w: usize, h: usize, p: &[f64], bottom_up: bool) -> Channel {
         let arg = |k: usize, d: f64| p.get(k).copied().unwrap_or(d);
-        let range = || a.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        let range = || crate::parx::extremes(a);
         if a.is_empty() {
             return Channel::Level(0.0);
         }
@@ -131,9 +131,11 @@ impl FrameFn {
 fn box_blur(a: &[f32], w: usize, h: usize, k: usize, bottom_up: bool) -> Vec<f32> {
     let mut out = vec![0.0f32; a.len()];
     if bottom_up && k.is_multiple_of(2) {
-        let turn = |v: &[f32]| v.chunks(w).rev().flatten().copied().collect::<Vec<f32>>();
-        guided::box_blur_32f_101(&turn(a), &mut out, w, h, k);
-        return turn(&out);
+        let mut turned = a.to_vec();
+        crate::parx::flip_rows(&mut turned, w);
+        guided::box_blur_32f_101(&turned, &mut out, w, h, k);
+        crate::parx::flip_rows(&mut out, w);
+        return out;
     }
     guided::box_blur_32f_101(a, &mut out, w, h, k);
     out

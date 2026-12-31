@@ -726,7 +726,7 @@ pub fn title_in(command: &str, lang: crate::l10n::Lang) -> &'static str {
 /// The section of the guide about a tool that has more to say than one paragraph.
 pub fn section(command: &str) -> Option<&'static str> {
     Some(match command {
-        "stat_stretch" => "Auto Stretch (Statistical)",
+        "astro_stretch" => "Auto Stretch",
         "ghs" => "GHS (Generalized Hyperbolic Stretch)",
         "curves" => "Curves Transformation",
         "mtf" => "Histogram Transformation",
@@ -815,6 +815,11 @@ mod tests {
             A::ExportWeb => "Export for the Web",
             A::BatchProcessing => "Batch Processing",
             A::MultiNight => "Multi-Night Stacking",
+            A::SortFrames => "Sort Frames",
+            A::LightCurve => "Light Curve",
+            A::SolarObjects => "Asteroids and Comets",
+            A::MovingObjects => "Asteroid Measurement",
+            A::Period => "Period Analysis",
             A::AllCommands => "Tool Search & Discovery",
             _ => "",
         }

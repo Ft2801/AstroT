@@ -139,15 +139,10 @@ impl StagedFile {
 
     /// Flush the bytes to the disk and rename the temporary file over the
     /// destination. The rename is the only step another process can observe.
-    pub fn publish(self) -> Result<()> {
+    pub fn publish(mut self) -> Result<()> {
         let file = std::fs::OpenOptions::new().write(true).open(&self.path).map_err(|e| Error::io(&self.destination, e))?;
         file.sync_all().map_err(|e| Error::io(&self.destination, e))?;
         drop(file);
-        self.publish_quick()
-    }
-
-    /// [`publish`](Self::publish) without waiting for the disk, for the large files of a sequence.
-    pub fn publish_quick(mut self) -> Result<()> {
         replace(&self.path, &self.destination).map_err(|e| Error::io(&self.destination, e))?;
         self.published = true;
         sync_parent(&self.destination);

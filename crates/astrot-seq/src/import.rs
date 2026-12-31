@@ -57,12 +57,11 @@ pub struct ImportOptions {
 
 /// The first SER or AVI file of a folder, in name order.
 fn sole_capture(cwd: &Path) -> Result<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(cwd) else {
+    if std::fs::read_dir(cwd).is_err() {
         return Err(Error::param("import", "the working directory cannot be read"));
-    };
-    let mut found: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
+    }
+    let mut found: Vec<PathBuf> = astrot_core::disk::entries(cwd)
+        .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ser") || astrot_io::avi::is_avi_ext(e)))
         .collect();
     found.sort();

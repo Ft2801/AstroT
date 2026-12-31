@@ -31,6 +31,7 @@
 
 use astrot_core::{Error, Image, Result};
 use astrot_stats::imstats::STATS_BASIC;
+use astrot_stretch::auto::AutoStretchParams;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -65,8 +66,8 @@ struct Params {
     linear: bool,
     #[serde(default = "target_default")]
     target: f64,
-    #[serde(default = "curves_default")]
-    curves: f64,
+    #[serde(default = "contrast_default")]
+    contrast: f64,
     /// Cosmic Clarity denoises the linear result, before any stretch.
     #[serde(default)]
     denoise: bool,
@@ -85,9 +86,9 @@ const fn yes() -> bool {
     true
 }
 const fn target_default() -> f64 {
-    0.25
+    0.1
 }
-const fn curves_default() -> f64 {
+const fn contrast_default() -> f64 {
     0.5
 }
 
@@ -95,7 +96,7 @@ fn parse(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
         return Err(words::usage_err(
-            "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.25] [-curves=0.5] [-denoise]",
+            "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]",
         ));
     };
     let num = |name: &str, default: f64| -> Result<f64> {
@@ -117,8 +118,8 @@ fn parse(args: &[String]) -> Result<Value> {
         q,
         threshold: num("threshold", 5.0)?,
         linear: !words::flag(args, "nonlinear"),
-        target: num("target", 0.25)?,
-        curves: num("curves", 0.5)?,
+        target: num("target", target_default())?,
+        contrast: num("contrast", contrast_default())?,
         denoise: words::flag(args, "denoise"),
         recipe,
     })
@@ -379,22 +380,12 @@ fn subtract(rgb: &[f32], q: f32, green_median: f32) -> Vec<f32> {
     crate::parx::map_collect(rgb.as_chunks::<3>().0, |p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0))
 }
 
-/// `nonLinearFinalize`: the statistical stretch to the target median, 70 % of the new median
-/// taken off, then the curves boost.
-fn finalize(data: &mut [f32], target: f32, boost: f32) {
-    use astrot_stretch::statistical::{apply_curves, compute_stats, stretch_formula};
-    let stats = compute_stats(data, 1, 0, 1, 5.0, false);
-    if stats.denominator > 1e-12 {
-        let med = ((stats.median - stats.blackpoint) / stats.denominator).clamp(1e-6, 1.0 - 1e-6);
-        crate::parx::each_mut(&mut (data)[..], |v| {
-            let x = ((*v - stats.blackpoint) / stats.denominator).clamp(0.0, 1.0);
-            *v = stretch_formula(x, med, target);
-        });
-    }
-    let sub = 0.7 * median(data);
-    crate::parx::each_mut(data, |v| *v = (*v - sub).clamp(0.0, 1.0));
-    let m = median(data);
-    apply_curves(data, m, boost);
+/// The Auto Stretch of the subtracted frame, its background at `target`.
+fn finalize(w: usize, h: usize, data: Vec<f32>, target: f64, contrast: f64) -> Result<Vec<f32>> {
+    let mut img = Image::from_planar(w, h, 1, data)?;
+    let params = AutoStretchParams { median: target as f32, contrast: contrast as f32, ..Default::default() };
+    astrot_stretch::auto::apply(&mut img, &params)?;
+    Ok(img.data().to_vec())
 }
 
 /// Cosmic Clarity denoise at 0.9 on the linear mono frame; the image of the engine is left as it was.
@@ -461,7 +452,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
     }
     if !p.linear {
-        finalize(&mut data, p.target as f32, p.curves as f32);
+        data = finalize(w, h, data, p.target, p.contrast)?;
     }
     let mut out = Image::from_planar(w, h, 1, data)?;
     out.meta = nb.meta.clone();
@@ -474,7 +465,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "continuum_pipeline",
         aliases: &[],
-        usage: "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.25] [-curves=0.5] [-denoise]",
+        usage: "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]",
         summary: "Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)",
         origins: &[Origin::Application],
         needs_image: true,
@@ -569,10 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn the_finalization_stays_in_the_unit_range() {
-        let mut data: Vec<f32> = (0..10_000).map(|i| (i % 100) as f32 / 1000.0).collect();
-        finalize(&mut data, 0.25, 0.5);
-        assert!(data.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!(median(&data) > 0.01);
+    fn the_finalization_brings_the_background_to_the_target() {
+        let (w, h) = (120, 100);
+        let data: Vec<f32> = (0..w * h).map(|i| 0.1 + ((i * 7919) % 101) as f32 * 1e-5).collect();
+        let out = finalize(w, h, data.clone(), 0.1, 0.5).unwrap();
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!((median(&out) - 0.1).abs() < 0.02, "{}", median(&out));
+        assert!(finalize(w, h, data, 0.9, 0.5).is_err(), "a target out of range is refused");
     }
 }

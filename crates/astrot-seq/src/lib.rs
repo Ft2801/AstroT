@@ -99,6 +99,9 @@ fn check_seq_of(dir: &Path, ext: &str) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
+        if astrot_core::disk::hidden(&name) {
+            continue;
+        }
         // A SER capture is a sequence by itself.
         if let Some(base) = name.strip_suffix(".ser").or_else(|| name.strip_suffix(".SER"))
             && !dir.join(format!("{base}.seq")).exists()
@@ -341,10 +344,13 @@ impl Sequence {
 
     /// the engine `seq_check_basic_data`: open the first image to learn size, layers and type.
     pub fn check_basic_data(&mut self) -> Result<()> {
-        let first = (0..self.imgparam.len())
-            .find(|&i| self.image_path(i).is_some())
+        // a first file cut short does not hide the others; when none opens, its error is the one told
+        let mut opened = (0..self.imgparam.len()).filter(|&i| self.image_path(i).is_some()).map(|i| Frame::open_sequence(self, i));
+        let first = opened
+            .next()
+            .map(|first| first.or_else(|error| opened.find_map(Result::ok).ok_or(error)))
             .ok_or_else(|| Error::format("sequence", format!("no image of sequence {} found in {}", self.name, self.dir.display())))?;
-        let f = Frame::open_sequence(self, first)?;
+        let f = first?;
         self.rx = f.width();
         self.ry = f.height();
         self.bitpix = frames::plan_bitpix(f.format());

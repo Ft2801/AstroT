@@ -136,19 +136,58 @@ impl AstroTApp {
         let cmds: Vec<(String, String, String)> =
             self.session.engine.commands().iter().map(|c| (c.name.to_string(), c.usage.to_string(), c.summary.to_string())).collect();
         let lang = self.settings.language;
+        let key = egui::Id::unique(("help.search", id));
+        let mut query = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(10.0).show(ui, |ui| {
+            let words = crate::help_manual::words_of(&query);
+            let wanted = |texts: &[&str]| crate::help_manual::holds(&words, &texts.join(" "));
+            let blocks = crate::help_manual::find(&words, lang);
+            let cmds: Vec<_> = cmds.iter().filter(|c| wanted(&[c.0.as_str(), crate::l10n::t(&c.1), self.tr(&c.2)])).collect();
+            ui.horizontal(|ui| {
+                ui.label(self.tr("Search:"));
+                let r = ui
+                    .add(egui::TextEdit::singleline(&mut query).desired_width(280.0).hint_text(self.tr("Words of the guide or a command")));
+                self.note_rect(&format!("window.{id}.search"), r.rect);
+                if !words.is_empty() {
+                    if ui.button(self.tr("Clear")).clicked() {
+                        query.clear();
+                    }
+                    let found = blocks.len() + cmds.len();
+                    ui.label(if found == 0 {
+                        self.tr("Nothing found").to_string()
+                    } else {
+                        self.tr("Found: %1").replace("%1", &found.to_string())
+                    });
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(key, query.clone()));
+            ui.add_space(4.0);
+            // a new search is read from its first result
             egui::ScrollArea::vertical()
-                .id_salt(("help.text", id))
+                .id_salt(("help.text", id, words.join(" ")))
                 .max_height(ui.available_height() - crate::updates_ui::FOOTER_H - ui.spacing().item_spacing.y)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    crate::help_manual::render(ui, lang);
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.text_blue));
-                    for (name, usage, summary) in &cmds {
-                        ui.label(RichText::new(crate::l10n::t(name)).color(PALETTE.text_blue));
-                        ui.label(RichText::new(crate::l10n::t(usage)).monospace().color(PALETTE.help_shortcut));
-                        ui.label(RichText::new(self.tr(summary)).color(PALETTE.help_body));
+                    for block in &blocks {
+                        crate::help_manual::render_text(ui, block, lang, &words);
+                    }
+                    if !cmds.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.text_blue));
+                    }
+                    let mono = egui::FontId::monospace(crate::theme::TEXT);
+                    let body = egui::FontId::proportional(13.0);
+                    for (name, usage, summary) in cmds {
+                        for (text, font, color) in [
+                            (name.as_str(), &body, PALETTE.text_blue),
+                            (crate::l10n::t(usage), &mono, PALETTE.help_shortcut),
+                            (self.tr(summary), &body, PALETTE.help_body),
+                        ] {
+                            let format = egui::TextFormat { font_id: font.clone(), color, ..Default::default() };
+                            let mut job = egui::text::LayoutJob::default();
+                            crate::help_manual::append(&mut job, text, &format, &words);
+                            ui.label(job);
+                        }
                     }
                 });
         });

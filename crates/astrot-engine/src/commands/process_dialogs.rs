@@ -304,7 +304,7 @@ fn align_with(
     let planes: Vec<Vec<f32>> = image.planes().map(<[f32]>::to_vec).collect();
     let warped =
         astrot_register::global::transform_planes(&planes, width, height, width, height, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
-    let mut out = image.with_data(width, height, channels, warped.concat())?;
+    let mut out = image.with_data(width, height, channels, crate::parx::concat(&warped))?;
     // The pixels lie on the grid of the reference now: its solution, when it has one, is the one
     // of the result; without it the image's own solution follows the pixels.
     let same_rows = reference.meta.display_top_down == image.meta.display_top_down && reference.height() == height;
@@ -598,7 +598,7 @@ fn exec_blend(e: &mut Engine, p: &Value) -> Result<Outcome> {
         runners::image_blend(&base, &tp, n, &bp)
     };
     let c = out.len();
-    let res = img.with_data(img.width(), img.height(), c, out.concat())?;
+    let res = img.with_data(img.width(), img.height(), c, crate::parx::concat(&out))?;
     *img = res;
     Ok(Outcome::msg(format!("Image Blending: {:?}, opacity {}", bp.mode, bp.opacity)))
 }
@@ -646,7 +646,7 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if get_b(p, "js", false) {
-        let out = multiscale::js_apply(&interleave(img), w, h, c, layers, get_f(p, "detail", 1.0));
+        let out = multiscale::js_apply(interleave(img), w, h, c, layers, get_f(p, "detail", 1.0));
         let res = Image::from_interleaved(w, h, c, &out)?;
         let res = img.with_data(w, h, c, res.into_data())?;
         *img = res;
@@ -682,7 +682,7 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
         v => v.parse::<usize>().map_or(multiscale::LayerView::Final, multiscale::LayerView::Detail),
     };
     let out3 = multiscale::dialog_view(
-        &img3,
+        img3,
         w,
         h,
         layers,
@@ -789,7 +789,7 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
         scnr: get_b(p, "scnr", true),
     };
     let rgb = narrowband::normalize_narrowband(&ha, &oiii, &sii, w * h, &np);
-    let mut img = Image::from_planar(w, h, 3, rgb.concat())?;
+    let mut img = Image::from_planar(w, h, 3, crate::parx::concat(&rgb))?;
     img.meta = meta;
     img.meta.source_format = None;
     img.meta.remove("FILTER");
@@ -846,7 +846,7 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("nbstars", "Load OSC, or Ha+OIII (SII optional)."));
     }
     let rgb = narrowband::combine_nb_to_rgb_stars(&ha, &oiii, &sii, &osc, w * h, &sp);
-    let mut img = Image::from_planar(w, h, 3, rgb.concat())?;
+    let mut img = Image::from_planar(w, h, 3, crate::parx::concat(&rgb))?;
     img.meta = meta;
     img.meta.source_format = None;
     img.meta.remove("FILTER");
@@ -1091,20 +1091,16 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
     let y0 = top.clamp(0, h - 1);
     let x1 = (left + rw).clamp(0, w);
     let y1 = (top + rh).clamp(0, h);
-    let mut samples: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let samples: Vec<Vec<f32>>;
     {
         let planes: Vec<&[f32]> = img.planes().take(3).collect();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let i = (y * w + x) as usize;
-                for (ch, s) in samples.iter_mut().enumerate() {
-                    let v = planes[ch][i];
-                    if v.is_finite() {
-                        s.push(v);
-                    }
-                }
-            }
-        }
+        let (rows, columns) = ((y1 - y0).max(0) as usize, (x1 - x0).max(0) as usize);
+        samples = crate::parx::tasks(&planes, |plane| {
+            crate::parx::gather_rows(rows, columns, |k, out| {
+                let from = (y0 * w + x0) as usize + k * w as usize;
+                out.extend(plane[from..from + columns].iter().copied().filter(|v| v.is_finite()));
+            })
+        });
     }
     if samples.iter().any(Vec::is_empty) {
         return Ok(Outcome::msg("Background Neutralization: the rectangle holds no sample, nothing changed"));
@@ -1659,7 +1655,7 @@ fn exec_create_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
         });
         mask
     };
-    let held = mask.iter().filter(|v| **v > 0.5).count();
+    let held = crate::parx::count(&mask, |v| *v > 0.5);
     e.mask = Some(mask.into());
     e.mask_visible = true;
     Ok(Outcome::msg(format!("Mask created: {held} of {} pixels held", e.mask.as_ref().map_or(0, |m| m.len()))))
@@ -1758,17 +1754,20 @@ fn fill_ellipse(mask: &mut [f32], w: usize, h: usize, cx: f32, cy: f32, rx: f32,
     let x1 = (cx + r).ceil().min(w as f32) as usize;
     let y0 = (cy - r).floor().max(0.0) as usize;
     let y1 = (cy + r).ceil().min(h as f32) as usize;
-    for y in y0..y1 {
+    if y0 >= y1 {
+        return;
+    }
+    crate::parx::chunks_exact_mut_enum(&mut mask[y0 * w..y1 * w], w, |k, row| {
         for x in x0..x1 {
             let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
+            let dy = (y0 + k) as f32 + 0.5 - cy;
             let u = (dx * ct + dy * st) / rx;
             let v = (-dx * st + dy * ct) / ry;
             if u * u + v * v <= 1.0 {
-                mask[y * w + x] = 1.0;
+                row[x] = 1.0;
             }
         }
-    }
+    });
 }
 
 /// Rasterize the reference shape list to a binary mask at `w` x `h` (`MaskCanvas::createMask`).
@@ -1901,11 +1900,8 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     });
     let ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&rgb, w, h);
     // `cv::mean` in double, then `channel - mean` with the mean as a float scalar.
-    let (mut sum_cr, mut sum_cb) = (0.0_f64, 0.0_f64);
-    for i in 0..n {
-        sum_cr += f64::from(ycc[i * 3 + 1]);
-        sum_cb += f64::from(ycc[i * 3 + 2]);
-    }
+    let sum_of = |c: usize| (0..n).fold(0.0_f64, |sum, i| sum + f64::from(ycc[i * 3 + c]));
+    let (sum_cr, sum_cb) = rayon::join(|| sum_of(1), || sum_of(2));
     let (mean_cr, mean_cb) = ((sum_cr / n as f64) as f32, (sum_cb / n as f64) as f32);
     let mut dist: Vec<f32> = crate::parx::collect_range(n, |i| {
         let dcr = ycc[i * 3 + 1] - mean_cr;
@@ -1914,18 +1910,12 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     });
     // `cv::normalize(NORM_MINMAX, 0, 1)`: scale and shift in double, applied by `convertTo` as
     // one fused multiply-add in single precision.
-    let (mut smin, mut smax) = (f32::MAX, f32::MIN);
-    for d in &dist {
-        smin = smin.min(*d);
-        smax = smax.max(*d);
-    }
-    let (smin, smax) = (f64::from(smin), f64::from(smax));
+    let (smin, smax) = crate::parx::extremes(&dist);
+    let (smin, smax) = (f64::from(smin.min(f32::MAX)), f64::from(smax.max(f32::MIN)));
     // The scale reaches `convertTo` as a float, and the shift is worked out from that float.
     let scale = (if smax - smin > f64::EPSILON { 1.0 / (smax - smin) } else { 0.0 }) as f32;
     let shift = (0.0 - smin * f64::from(scale)) as f32;
-    for d in &mut dist {
-        *d = d.mul_add(scale, shift);
-    }
+    crate::parx::each_mut(&mut dist, |d| *d = d.mul_add(scale, shift));
     dist
 }
 
@@ -2088,7 +2078,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
                 if preview { area_downsample(&comp, w, h, tw, th) } else { comp }
             } else if preview && planes.len() >= 3 {
                 // `getChrominance(w, h)`: the colour frame is resized first, the chroma taken after
-                let small: Vec<Vec<f32>> = planes.iter().take(3).map(|p| area_downsample(p, w, h, tw, th)).collect();
+                let small: Vec<Vec<f32>> = crate::parx::tasks(&planes[..3], |p| area_downsample(p, w, h, tw, th));
                 let refs: Vec<&[f32]> = small.iter().map(Vec::as_slice).collect();
                 chroma_mask(&refs, tw, th)
             } else {
@@ -2114,13 +2104,13 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
         other => {
             // The eight colour masks. The reference resizes the source to the preview resolution before
             // quantising to 8 bit, so downsample the channel planes first.
-            let mut p3: Vec<Vec<f32>> = crate::parx::collect_range(planes.len().min(3), |c| planes[c].to_vec());
-            if preview && planes.len() >= 3 {
-                for plane in p3.iter_mut().take(3) {
-                    *plane = area_downsample(plane, w, h, tw, th);
-                }
-            }
-            let refs: Vec<&[f32]> = p3.iter().map(Vec::as_slice).collect();
+            let small: Vec<Vec<f32>> = if preview && planes.len() >= 3 {
+                crate::parx::tasks(&planes[..3], |p| area_downsample(p, w, h, tw, th))
+            } else {
+                Vec::new()
+            };
+            let refs: Vec<&[f32]> =
+                if small.is_empty() { planes.iter().take(3).copied().collect() } else { small.iter().map(Vec::as_slice).collect() };
             let comp = color_mask(&refs, tw, th, other, get_f(params, "colorfuzz", 0.0));
             final_mask = vec![0.0; tw * th];
             crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
@@ -2221,7 +2211,7 @@ pub fn display_luts(mode: u8, planes: &[&[f32]]) -> [Vec<f32>; 3] {
             // Auto Stretch: masked out / single plane -> params of the lone plane, RGB -> the
             // linked average path of the reference preview.
             if planes.len() >= 3 {
-                let stats: Vec<(f32, f32)> = planes.iter().take(3).map(|p| mask_stats(p)).collect();
+                let stats: Vec<(f32, f32)> = crate::parx::tasks(&planes[..3], |p| mask_stats(p));
                 let avg_med = (stats[0].0 + stats[1].0 + stats[2].0) / 3.0;
                 let avg_mad = (stats[0].1 + stats[1].1 + stats[2].1) / 3.0;
                 let lut = auto_stretch_lut(avg_med, avg_mad);
@@ -2235,13 +2225,10 @@ pub fn display_luts(mode: u8, planes: &[&[f32]]) -> [Vec<f32>; 3] {
         2 => {
             let hist_lut = |plane: &[f32]| -> Vec<f32> {
                 let skip = if plane.len() > 2_000_000 { 4 } else { 1 };
-                let mut hist = vec![0_i64; LUT_SIZE];
-                let mut n = 0_i64;
-                for v in plane.iter().step_by(skip) {
-                    let idx = ((*v * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1);
-                    hist[idx] += 1;
-                    n += 1;
-                }
+                let sampled = crate::parx::collect_range(plane.len().div_ceil(skip), |i| plane[i * skip]);
+                let hist = crate::parx::histogram(&sampled, LUT_SIZE, |v| Some(((*v * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1)));
+                let hist: Vec<i64> = hist.into_iter().map(|count| count as i64).collect();
+                let n = sampled.len() as i64;
                 let mut min_cdf = 0_i64;
                 for h in &hist {
                     if *h > 0 {
@@ -2396,7 +2383,7 @@ fn exec_mask_shapes(e: &mut Engine, p: &Value) -> Result<Outcome> {
             (m, label.to_string())
         }
     };
-    let held = mask.iter().filter(|v| **v > 0.5).count();
+    let held = crate::parx::count(&mask, |v| *v > 0.5);
     e.mask = Some(mask.into());
     e.mask_visible = true;
     Ok(Outcome::msg(format!("Mask Created and Applied. ({kind_label}: {held} of {} pixels held)", w * h)))
@@ -2655,11 +2642,7 @@ fn exec_checkpoint_save(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let dir = data_dir.join("checkpoints");
     std::fs::create_dir_all(&dir).map_err(|err| Error::io(&dir, err))?;
-    let title = e
-        .image_path
-        .as_ref()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "Untitled".to_string());
+    let title = e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "Untitled".to_string());
     let label = if cp.name.is_empty() { title.clone() } else { cp.name.clone() };
     let stamp = astrot_core::time::iso_utc_now();
     let snap = format!("{}_{}.fits", sanitize_project_component(&label), sanitize_project_component(&stamp));

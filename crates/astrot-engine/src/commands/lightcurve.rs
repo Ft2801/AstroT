@@ -43,7 +43,16 @@ struct LcParams {
     words: Vec<String>,
 }
 
+/// Whether the line measures the images of a folder instead of a sequence.
+fn in_folder(args: &[String]) -> bool {
+    args.iter().any(|a| a.starts_with("-folder="))
+}
+
 fn parse_light_curve(args: &[String]) -> Result<Value> {
+    if in_folder(args) {
+        super::timeseries::check(args)?;
+        return ser(&LcParams { words: args.to_vec() });
+    }
     if args.len() < 3 {
         return Err(words::usage_err(
             "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
@@ -227,10 +236,10 @@ impl LcMetadata {
 
 /// One point of the curve: the Julian date, the calibrated magnitude and its error.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LcPoint {
-    date: f64,
-    mag: f64,
-    err: f64,
+pub(super) struct LcPoint {
+    pub(super) date: f64,
+    pub(super) mag: f64,
+    pub(super) err: f64,
 }
 
 /// The output of `new_light_curve` before it is written: the points sorted by date, the integer
@@ -392,9 +401,37 @@ fn light_curve_dat(curve: &LightCurve) -> String {
     text
 }
 
-/// The plot of the curve, a simple raster of the same data (`plot_save_png` draws it with
-/// Cairo in the reference; the values are the ones of the .dat file).
-fn light_curve_png(curve: &LightCurve, width: usize, height: usize) -> Result<Image> {
+/// The letters of the plot, five dots by seven, one row in each number.
+const GLYPHS: [(char, [u8; 7]); 24] = [
+    ('0', [14, 17, 19, 21, 25, 17, 14]),
+    ('1', [4, 12, 4, 4, 4, 4, 14]),
+    ('2', [14, 17, 1, 2, 4, 8, 31]),
+    ('3', [31, 2, 4, 2, 1, 17, 14]),
+    ('4', [2, 6, 10, 18, 31, 2, 2]),
+    ('5', [31, 16, 30, 1, 1, 17, 14]),
+    ('6', [6, 8, 16, 30, 17, 17, 14]),
+    ('7', [31, 1, 2, 4, 8, 8, 8]),
+    ('8', [14, 17, 17, 14, 17, 17, 14]),
+    ('9', [14, 17, 17, 15, 1, 2, 12]),
+    ('.', [0, 0, 0, 0, 0, 12, 12]),
+    ('-', [0, 0, 0, 31, 0, 0, 0]),
+    ('+', [0, 4, 4, 31, 4, 4, 0]),
+    ('J', [7, 2, 2, 2, 2, 18, 12]),
+    ('D', [28, 18, 17, 17, 17, 18, 28]),
+    ('m', [0, 0, 26, 21, 21, 21, 21]),
+    ('a', [0, 0, 14, 1, 15, 17, 15]),
+    ('g', [0, 15, 17, 17, 15, 1, 14]),
+    ('(', [2, 4, 8, 8, 8, 4, 2]),
+    (')', [8, 4, 2, 2, 2, 4, 8]),
+    ('p', [0, 0, 30, 17, 30, 16, 16]),
+    ('h', [16, 16, 22, 25, 17, 17, 17]),
+    ('s', [0, 0, 14, 16, 14, 1, 30]),
+    ('e', [0, 0, 14, 17, 31, 16, 14]),
+];
+
+/// The plot of the curve: the points with their errors and, in grey, the ones of the check star,
+/// brighter up, the days counted from the first one; `folded` when the times are phases.
+pub(super) fn light_curve_png(points: &[LcPoint], check: &[(f64, f64)], width: usize, height: usize, folded: bool) -> Result<Image> {
     let mut px = vec![255u8; width * height * 3];
     let put = |px: &mut Vec<u8>, x: isize, y: isize, c: [u8; 3]| {
         if x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height {
@@ -402,46 +439,98 @@ fn light_curve_png(curve: &LightCurve, width: usize, height: usize) -> Result<Im
             px[i..i + 3].copy_from_slice(&c);
         }
     };
-    let (x0, y0, x1, y1) = (60isize, 20isize, (width - 20) as isize, (height - 50) as isize);
-    for x in x0..=x1 {
-        put(&mut px, x, y1, [40, 40, 40]);
-        put(&mut px, x, y0, [220, 220, 220]);
-    }
-    for y in y0..=y1 {
-        put(&mut px, x0, y, [40, 40, 40]);
-        put(&mut px, x1, y, [220, 220, 220]);
-    }
+    let zoom = if width >= 1000 { 2isize } else { 1 };
+    let write = |px: &mut Vec<u8>, text: &str, x: isize, y: isize| {
+        for (k, ch) in text.chars().enumerate() {
+            let Some((_, rows)) = GLYPHS.iter().find(|g| g.0 == ch) else { continue };
+            for (r, bits) in rows.iter().enumerate() {
+                for c in 0..5isize {
+                    if bits & (16 >> c) != 0 {
+                        for d in 0..zoom * zoom {
+                            let at = x + (k as isize * 6 + c) * zoom + d % zoom;
+                            put(px, at, y + r as isize * zoom + d / zoom, [40, 40, 40]);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let wide = |text: &str| text.chars().count() as isize * 6 * zoom;
+    let (x0, y0, x1, y1) = (56 * zoom, 20 * zoom, width as isize - 20 * zoom, height as isize - 40 * zoom);
     let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    for p in &curve.points {
-        lo = lo.min(p.mag - p.err);
-        hi = hi.max(p.mag + p.err);
+    for (m, e) in points.iter().map(|p| (p.mag, p.err)).chain(check.iter().map(|c| (c.1, 0.0))) {
+        lo = lo.min(m - e);
+        hi = hi.max(m + e);
     }
-    if curve.points.is_empty() || !hi.is_finite() || hi <= lo {
+    if points.is_empty() || !hi.is_finite() || hi <= lo {
         lo = 0.0;
         hi = 1.0;
     }
     let pad = (hi - lo) * 0.05;
     let (lo, hi) = (lo - pad, hi + pad);
-    let (d0, d1) = (curve.points.first().map(|p| p.date).unwrap_or(0.0), curve.points.last().map(|p| p.date).unwrap_or(1.0));
+    let (d0, d1) = (points.first().map(|p| p.date).unwrap_or(0.0), points.last().map(|p| p.date).unwrap_or(1.0));
     let span = if d1 > d0 { d1 - d0 } else { 1.0 };
-    let x_of = |d: f64| x0 as f64 + (d - d0) / span * (x1 - x0) as f64;
+    let x_of = |d: f64| x0 as f64 + (0.02 + 0.96 * (d - d0) / span) * (x1 - x0) as f64;
     // The magnitude axis grows downwards, as the plot of the reference (`revertY`).
     let y_of = |m: f64| y0 as f64 + (m - lo) / (hi - lo) * (y1 - y0) as f64;
-    for p in &curve.points {
+    // the marks, with their numbers
+    let (step, decimals) = super::timeseries::axis_step(hi - lo, 8.0);
+    let mut m = (lo / step).ceil() * step;
+    while m <= hi {
+        let y = y_of(m).round() as isize;
+        for x in x0..=x1 {
+            put(&mut px, x, y, [228, 228, 228]);
+        }
+        let text = format!("{:.decimals$}", if m.abs() < step * 1e-6 { 0.0 } else { m });
+        write(&mut px, &text, x0 - 6 - wide(&text), y - 3 * zoom);
+        m += step;
+    }
+    let day = d0.floor();
+    let (step, decimals) = super::timeseries::axis_step(span, 7.0);
+    let mut d = ((d0 - day) / step).ceil() * step;
+    while d <= d1.max(d0) - day {
+        let x = x_of(day + d).round() as isize;
+        for y in y0..=y1 {
+            put(&mut px, x, y, [228, 228, 228]);
+        }
+        let text = format!("{d:.decimals$}");
+        write(&mut px, &text, x - wide(&text) / 2, y1 + 6 * zoom);
+        d += step;
+    }
+    let axis = if folded { "phase".to_string() } else { format!("JD - {day:.0}") };
+    write(&mut px, &axis, (x0 + x1 - wide(&axis)) / 2, y1 + 22 * zoom);
+    write(&mut px, "mag", x0, y0 - 12 * zoom);
+    for x in x0..=x1 {
+        put(&mut px, x, y1, [40, 40, 40]);
+        put(&mut px, x, y0, [200, 200, 200]);
+    }
+    for y in y0..=y1 {
+        put(&mut px, x0, y, [40, 40, 40]);
+        put(&mut px, x1, y, [200, 200, 200]);
+    }
+    let r = 1 + zoom;
+    let dot = |px: &mut Vec<u8>, x: isize, y: isize, c: [u8; 3]| {
+        for dx in -r..=r {
+            for dy in -r..=r {
+                if dx * dx + dy * dy <= r * r + 1 {
+                    put(px, x + dx, y + dy, c);
+                }
+            }
+        }
+    };
+    for (d, m) in check {
+        dot(&mut px, x_of(*d).round() as isize, y_of(*m).round() as isize, [170, 170, 170]);
+    }
+    for p in points {
         let x = x_of(p.date).round() as isize;
         let ya = y_of(p.mag - p.err).round() as isize;
         let yb = y_of(p.mag + p.err).round() as isize;
         for y in ya.min(yb)..=ya.max(yb) {
             put(&mut px, x, y, [150, 150, 200]);
         }
-        let y = y_of(p.mag).round() as isize;
-        for dx in -3..=3 {
-            for dy in -3..=3 {
-                if dx * dx + dy * dy <= 9 {
-                    put(&mut px, x + dx, y + dy, [20, 60, 160]);
-                }
-            }
-        }
+    }
+    for p in points {
+        dot(&mut px, x_of(p.date).round() as isize, y_of(p.mag).round() as isize, [20, 60, 160]);
     }
     let planes: Vec<f32> = (0..3).flat_map(|c| px.iter().skip(c).step_by(3).map(|&v| f32::from(v) / 255.0).collect::<Vec<_>>()).collect();
     Image::from_planar(width, height, 3, planes)
@@ -669,6 +758,9 @@ fn read_nina_file(
 #[allow(clippy::too_many_lines)]
 fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: LcParams = de(v)?;
+    if in_folder(&p.words) {
+        return super::timeseries::exec(e, &p.words);
+    }
     let mut it = p.words.iter();
     let Some(name) = it.next() else {
         return Err(Error::param("light_curve", "Sequence name is required as first argument"));
@@ -869,7 +961,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     astrot_core::textfile::write(&dat, &text).map_err(|err| Error::io(&dat, err))?;
     messages.push("light_curve.dat has been saved.".into());
     let png = e.cwd.join(png_name());
-    let plot = light_curve_png(&curve, 800, 600)?;
+    let plot = light_curve_png(&curve.points, &[], 800, 600, false)?;
     astrot_io::save(&png, &plot, &astrot_io::SaveOptions { sample: SampleFormat::U8, ..Default::default() })
         .map_err(|err| Error::message(err.to_string()))?;
     messages.push(format!("{} has been saved.", png_name()));
@@ -888,8 +980,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "light_curve",
         aliases: &["ninalightcurve"],
-        usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
-        summary: "The light curve of a variable star and its comparison stars",
+        usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19] | -folder=folder {-at=x,y | -wcs=ra,dec} {-refat=x,y[,mag] | -refwcs=ra,dec[,mag] | -refat=auto} ... [-check=x,y | -checkwcs=ra,dec] [-channel=] [-ref=1] [-aperture=0] [-inner=0] [-outer=0] [-out=file] [-name=] [-filter=] [-aavso=observer] [-list]",
+        summary: "The light curve of a variable star and its comparison stars, on a sequence or, with `-folder=`, on the images of a folder, registered or not. `-refat=auto` chooses the comparison stars, `-check=` measures a star that should not vary, `-list` only tells what the folder holds; the radii are in pixels, 0 taking them from the size of the stars",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,
@@ -1029,7 +1121,7 @@ mod tests {
             julian0: 1,
             subtitle: String::new(),
         };
-        let img = light_curve_png(&curve, 200, 120).expect("a plot");
+        let img = light_curve_png(&curve.points, &[], 200, 120, false).expect("a plot");
         assert_eq!((img.width(), img.height(), img.channels()), (200, 120, 3));
         assert!(img.data().iter().any(|&v| v < 0.5));
     }

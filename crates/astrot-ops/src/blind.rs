@@ -94,13 +94,13 @@ impl Img {
     /// `img_t::max`: the fold of `a > b ? a : b` from zero, so a plane of negative samples
     /// has the maximum zero.
     pub fn max(&self) -> f32 {
-        self.data.iter().fold(0.0f32, |a, &b| if a > b { a } else { b })
+        crate::deconvolution::last_best(&self.data, |a, b| a > b)
     }
 
     /// `img_t::min`: the fold of `a < b ? a : b` from zero, so a plane of positive samples has
     /// the minimum zero.
     pub fn min(&self) -> f32 {
-        self.data.iter().fold(0.0f32, |a, &b| if a < b { a } else { b })
+        crate::deconvolution::last_best(&self.data, |a, b| a < b)
     }
 
     /// `img_t::sum`: `std::accumulate` from zero, in the order of the samples.
@@ -438,15 +438,19 @@ pub fn magnify(output: &mut [f32], input: &[f32], out_w: usize, out_h: usize, in
     });
 }
 
+/// Writes `plane` over the layer `l` of an image that keeps the layers of a sample side by side.
+fn lay_layer(out: &mut Img, plane: &[f32], l: usize) {
+    let depth = out.depth;
+    crate::parx::chunks_exact_mut_enum(&mut out.data[..], depth, |i, sample| sample[l] = plane[i]);
+}
+
 /// `utils::blur`: the Gaussian of [`gauss_blur`] on a plane.
 fn blur(input: &Img, sigma: f32) -> Img {
     let mut out = Img::new(input.width, input.height, input.depth);
     for l in 0..input.depth {
         let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let blurred = gauss_blur(&plane, input.width, input.height, sigma);
-        for (i, v) in blurred.into_iter().enumerate() {
-            out.data[i * input.depth + l] = v;
-        }
+        lay_layer(&mut out, &blurred, l);
     }
     out
 }
@@ -458,9 +462,7 @@ fn upsample(input: &Img, factor: f32, target_w: usize, target_h: usize) -> Img {
         let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let mut magnified = vec![0.0f32; target_w * target_h];
         magnify(&mut magnified, &plane, target_w, target_h, input.width, input.height, factor);
-        for (i, v) in magnified.into_iter().enumerate() {
-            out.data[i * input.depth + l] = v;
-        }
+        lay_layer(&mut out, &magnified, l);
     }
     out
 }
@@ -476,9 +478,7 @@ fn gaussian_downsample(input: &Img, factor: f32, sigma: f32) -> Img {
     for l in 0..input.depth {
         let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let shrunk = shrink(&plane, out_w, out_h, input.width, input.height, factor, sigma);
-        for (i, v) in shrunk.into_iter().enumerate() {
-            out.data[i * input.depth + l] = v;
-        }
+        lay_layer(&mut out, &shrunk, l);
     }
     out
 }
@@ -796,13 +796,13 @@ fn optimal_size_down(size: usize) -> usize {
 fn preprocess_image(input: &Img, kernel_size: usize) -> Result<(Img, Vec<String>)> {
     let mut messages = Vec::new();
     let mut v = Img::new(input.width, input.height, 1);
-    for i in 0..input.width * input.height {
+    crate::parx::each_mut_enum(&mut v.data[..], |i, mean| {
         let mut sum = 0.0f32;
         for d in 0..input.depth {
             sum += input.data[i * input.depth + d];
         }
-        v.data[i] = sum / input.depth as f32;
-    }
+        *mean = sum / input.depth as f32;
+    });
     let min = v.min();
     crate::parx::each_mut(&mut (v.data)[..], |value| {
         *value -= min;
@@ -821,11 +821,9 @@ fn preprocess_image(input: &Img, kernel_size: usize) -> Result<(Img, Vec<String>
     let offset_x = (v.width - new_w) / 2;
     let offset_y = (v.height - new_h) / 2;
     let mut cropped = Img::new(new_w, new_h, 1);
-    for y in 0..new_h {
-        for x in 0..new_w {
-            cropped.set(x, y, 0, copy.at(x + offset_x, y + offset_y, 0));
-        }
-    }
+    crate::parx::chunks_mut_enum(&mut cropped.data[..], new_w, |y, row| {
+        row.iter_mut().enumerate().for_each(|(x, v)| *v = copy.at(x + offset_x, y + offset_y, 0));
+    });
     if copy.width != new_w || copy.height != new_h {
         messages.push(format!("Blurry image cropped from {}x{} to {}x{}.", copy.width, copy.height, new_w, new_h));
     }

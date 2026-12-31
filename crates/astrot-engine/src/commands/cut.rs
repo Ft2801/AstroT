@@ -616,7 +616,7 @@ fn base_name(path: &std::path::Path) -> String {
 
 /// The frame of a sequence the file is named after: its canonical name (`light_00001`).
 fn frame_name(path: &std::path::Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".to_string())
+    astrot_core::paths::image_stem(path).unwrap_or_else(|| "image".to_string())
 }
 
 fn parse_profile(args: &[String]) -> Result<Value> {

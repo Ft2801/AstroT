@@ -425,7 +425,7 @@ pub fn apply(img: &mut Image, p: &PlanetWavelets) -> Result<()> {
         let k = p.rgb.get(c).copied().unwrap_or(1.0) as f32;
         crate::parx::each_mut(&mut plane[..], |x| *x = (*x * k).clamp(0.0, 1.0));
     }
-    let data = out.concat();
+    let data = crate::parx::concat(&out);
     *img = img.with_data(w, h, cn, data)?;
     Ok(())
 }

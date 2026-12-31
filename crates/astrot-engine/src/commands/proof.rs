@@ -29,7 +29,7 @@
 //! two gamut checks paint the pixels whose round trip through the display (red) or the proof
 //! (blue) moves a channel by more than 3 levels.
 
-use astrot_color::icc::bare::{Flags, PixelFormat, ThreadContext, Transform};
+use astrot_color::icc::bare::{DisallowCache, Flags, PixelFormat, ThreadContext, Transform};
 use astrot_color::icc::{Intent, Profile, shipped};
 use astrot_core::{Error, Image, Result};
 use serde_json::{Value, json};
@@ -183,14 +183,25 @@ fn convert(
     bpc: bool,
 ) -> Result<Vec<[u8; 3]>> {
     let flags = if bpc { Flags::BLACKPOINT_COMPENSATION } else { Flags::default() };
-    let t: Transform<[u8; 3], [u8; 3], ThreadContext> =
+    // without the memory of the last pixel the transform is shared by every core
+    let flags = Flags::NO_CACHE | flags;
+    let t: Transform<[u8; 3], [u8; 3], ThreadContext, DisallowCache> =
         Transform::new_flags_context(ctx, from, PixelFormat::RGB_8, to, PixelFormat::RGB_8, intent, flags)
             .map_err(|e| Error::param("soft_proof", format!("the colour transform could not be built: {e}")))?;
     let mut out = vec![[0u8; 3]; px.len()];
-    for (src, dst) in px.chunks(1 << 16).zip(out.chunks_mut(1 << 16)) {
-        t.transform_pixels(src, dst);
-    }
+    const PART: usize = 1 << 14;
+    crate::parx::chunks_mut_enum(&mut out, PART, |k, dst| t.transform_pixels(&px[k * PART..k * PART + dst.len()], dst));
     Ok(out)
+}
+
+/// Gives `colour` to the pixels of the mask and tells how many they are.
+fn paint(rgb: &mut [[u8; 3]], mask: &[bool], colour: [u8; 3]) -> usize {
+    crate::parx::each_mut_zip(rgb, mask, |px, out| {
+        if *out {
+            *px = colour;
+        }
+    });
+    crate::parx::count(mask, |out| *out)
 }
 
 /// `_gamut_mask`: the pixels whose round trip through `target` moves a channel by more than 3.
@@ -204,7 +215,7 @@ fn gamut_mask(
 ) -> Result<Vec<bool>> {
     let there = convert(ctx, src, working, target, intent, bpc)?;
     let back = convert(ctx, &there, target, working, intent, bpc)?;
-    Ok(src.iter().zip(&back).map(|(a, b)| (0..3).any(|c| (i16::from(a[c]) - i16::from(b[c])).abs() > 3)).collect())
+    Ok(crate::parx::collect_range(src.len(), |i| (0..3).any(|c| (i16::from(src[i][c]) - i16::from(back[i][c])).abs() > 3)))
 }
 
 fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -252,29 +263,15 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut outside = (0usize, 0usize);
     if display_gamut {
         let mask = gamut_mask(&ctx, &src, &working, &display, intent, bpc)?;
-        for (px, out) in rgb.iter_mut().zip(&mask) {
-            if *out {
-                *px = [255, 0, 0];
-                outside.0 += 1;
-            }
-        }
+        outside.0 = paint(&mut rgb, &mask, [255, 0, 0]);
     }
     if proof_gamut && let Some(proof) = &proof {
         let mask = gamut_mask(&ctx, &src, &working, proof, intent, bpc)?;
-        for (px, out) in rgb.iter_mut().zip(&mask) {
-            if *out {
-                *px = [0, 80, 255];
-                outside.1 += 1;
-            }
-        }
+        outside.1 = paint(&mut rgb, &mask, [0, 80, 255]);
     }
 
     let mut data = vec![0.0f32; 3 * n];
-    for (i, px) in rgb.iter().enumerate() {
-        for ch in 0..3 {
-            data[ch * n + i] = f32::from(px[ch]) / 255.0;
-        }
-    }
+    crate::parx::each_mut_enum(&mut data, |k, v| *v = f32::from(rgb[k % n][k / n]) / 255.0);
     let mut out = Image::from_planar(w, h, 3, data)?;
     out.meta = img.meta.clone();
     *e.image_mut()? = out;

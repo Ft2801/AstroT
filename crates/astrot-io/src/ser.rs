@@ -411,7 +411,7 @@ impl SerWriter {
         }
         self.file.flush().map_err(|e| Error::io(&self.path, e))?;
         drop(self.file);
-        self.staged.publish_quick()?;
+        self.staged.publish()?;
         Ok(self.frames)
     }
 
@@ -913,9 +913,8 @@ impl SerReader {
             return Err(Error::param("SER", format!("frame {index} exceeds the {} frames of the file", self.header.frame_count)));
         }
         let off = self.data_offset + self.frame_bytes * index as u64;
-        self.file.seek(SeekFrom::Start(off)).map_err(|e| Error::io(&self.path, e))?;
         let mut buf = vec![0u8; self.frame_bytes as usize];
-        self.file.read_exact(&mut buf).map_err(|e| Error::io(&self.path, e))?;
+        astrot_core::disk::read_at(&mut self.file, &self.path, off, &mut buf).map_err(|e| Error::io(&self.path, e))?;
         Ok(buf)
     }
 

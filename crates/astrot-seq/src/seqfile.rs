@@ -876,6 +876,54 @@ impl Sequence {
         first.iter().chain(second).map(|e| self.dir.join(format!("{base}{e}"))).find(|p| p.exists())
     }
 
+    /// The frames whose FITS file is damaged or cut short, as a copy that was interrupted leaves it: the
+    /// commands go on with the others. They are deselected, the reference moves to a whole frame, and the
+    /// lines for the log name them.
+    pub fn leave_out_cut(&mut self) -> (Vec<usize>, Vec<String>) {
+        if self.seq_type != SeqType::Regular {
+            return (Vec::new(), Vec::new());
+        }
+        let frames: Vec<usize> = (0..self.imgparam.len()).collect();
+        let cut_file = |&i: &usize| {
+            let path = self.image_path(i)?;
+            matches!(astrot_fits::FitsImageReader::open(&path), Err(Error::Format { .. })).then_some((i, path))
+        };
+        let found: Vec<(usize, PathBuf)> = crate::parallel::map_ordered(&frames, 16, cut_file).into_iter().flatten().collect();
+        let mut log = Vec::with_capacity(found.len());
+        for (i, path) in &found {
+            self.imgparam[*i].incl = false;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            log.push(format!("Warning: image {} is left out, its file {name} is incomplete", i + 1));
+        }
+        let cut: Vec<usize> = found.into_iter().map(|(i, _)| i).collect();
+        if !cut.is_empty() {
+            self.fix_selnum();
+            if cut.contains(&self.find_refimage())
+                && let Some(whole) = self.imgparam.iter().position(|p| p.incl)
+            {
+                self.reference_image = whole as i32;
+                log.push(format!("Using image {} as the reference image", whole + 1));
+            }
+        }
+        (cut, log)
+    }
+
+    /// The line of the log for a frame whose own file cannot be read, on a disk that is still there:
+    /// the work goes on without it. `None` for any other error.
+    pub fn unreadable(&self, i: usize, e: &Error) -> Option<String> {
+        if self.seq_type != SeqType::Regular {
+            return None;
+        }
+        let path = self.image_path(i)?;
+        let own = match e {
+            Error::Io { path: at, .. } => at.file_name() == path.file_name(),
+            Error::Format { .. } => true,
+            _ => false,
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        own.then(|| format!("Warning: image {} is left out, its file {name} cannot be read", i + 1))
+    }
+
     /// the engine `sequence_find_refimage`.
     pub fn find_refimage(&self) -> usize {
         if self.reference_image >= 0 && self.reference_image < self.number {

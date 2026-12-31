@@ -165,8 +165,8 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if names.is_empty() {
         frames.push(("(current image)".to_string(), prep(e.image()?.clone())));
     } else {
-        for n in &names {
-            frames.push((n.clone(), prep(load_aux(e, n)?)));
+        for (n, frame) in names.iter().zip(crate::parx::tasks(&names, |n| load_aux(e, n).map(prep))) {
+            frames.push((n.clone(), frame?));
         }
     }
     let mut lines = vec!["Supernova and Asteroid Hunter".to_string(), format!("Reference: {ref_path}")];
@@ -181,8 +181,9 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let degree = get_f(p, "adbe_degree", 2.0) as i32;
         let rbf = get_b(p, "adbe_rbf", true);
         reference = remove_background(&reference, degree, rbf)?;
-        for (_, img) in frames.iter_mut() {
-            *img = remove_background(img, degree, rbf)?;
+        let flat = crate::parx::tasks(&frames, |(_, img)| remove_background(img, degree, rbf));
+        for ((_, img), flat) in frames.iter_mut().zip(flat) {
+            *img = flat?;
         }
     }
     let (w, h) = (reference.width(), reference.height());

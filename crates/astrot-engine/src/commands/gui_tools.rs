@@ -166,9 +166,7 @@ fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // The convolution of the reference: reflect padding of half the kernel, FFT, clipped to [0, 1].
         let conv = super::classical_denoise::convolve_reflect(plane, w, h, &psf, ksize);
         let n = w * h;
-        for (dst, v) in out[c * n..(c + 1) * n].iter_mut().zip(conv) {
-            *dst = v.clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut_zip(&mut out[c * n..(c + 1) * n], &conv[..], |dst, v| *dst = v.clamp(0.0, 1.0));
     }
     let img = e.image_mut()?;
     let before = img.data().to_vec();
@@ -289,13 +287,13 @@ fn exec_dynpsf(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         _ => {
             let plane = img.plane(layer).ok_or_else(|| Error::param("dynpsf", "the image has no such channel"))?;
-            let (mut best, mut at) = (f32::NEG_INFINITY, 0usize);
-            for (i, &v) in plane.iter().enumerate() {
-                if v > best {
-                    best = v;
-                    at = i;
-                }
-            }
+            // the first of the largest samples: of every block, then of the blocks in their order
+            let higher = |best: (f32, usize), v: (f32, usize)| if v.0 > best.0 { v } else { best };
+            let none = (f32::NEG_INFINITY, 0usize);
+            let (_, at) =
+                crate::parx::blocks(plane, |first, part| part.iter().enumerate().fold(none, |best, (i, &v)| higher(best, (v, first + i))))
+                    .into_iter()
+                    .fold(none, higher);
             (at % w, at / w)
         }
     };

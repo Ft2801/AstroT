@@ -116,10 +116,9 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MosaicParams = de(v)?;
     let mut inputs = Vec::with_capacity(p.files.len());
     let mut metas = Vec::with_capacity(p.files.len());
-    for name in &p.files {
-        let path = e.resolve(name);
-        let img = astrot_io::load(&path)
-            .map_err(|err| Error::param("wcs_mosaic_builder", format!("could not load {}: {err}", path.display())))?;
+    let paths: Vec<_> = p.files.iter().map(|name| e.resolve(name)).collect();
+    for (path, read) in paths.iter().zip(crate::parx::tasks(&paths, |path| astrot_io::load(path))) {
+        let img = read.map_err(|err| Error::param("wcs_mosaic_builder", format!("could not load {}: {err}", path.display())))?;
         let wcs = Wcs::from_meta(&img.meta)
             .ok_or_else(|| Error::param("wcs_mosaic_builder", format!("{} has no valid WCS; plate-solve it first", path.display())))?;
         let (w, h, ch) = (img.width(), img.height(), img.channels());

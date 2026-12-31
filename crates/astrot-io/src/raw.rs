@@ -29,36 +29,11 @@
 
 use astrot_core::{Error, Image, Metadata, SampleFormat};
 
-/// The extension of a file the reference recognises as a RAW file. The first
-/// block is verbatim the Open dialog filter of the reference with HAVE_LIBRAW
-/// (`MainWindow.cpp:2206`, `*.cr2 *.cr3 ...`); the second block adds the
-/// formats that LibRaw/rawloader handle and the reference and this app also accept
-/// (Sony `srf/sr2`, Kodak `dcr`, Leaf `tfr`, Nikon `nkd`, Kodak `dcs` and
-/// Kodak `dcr` reach further than the reference filter).
+/// The extensions of the camera files that can be decoded.
 pub const RAW_EXTENSIONS: &[&str] = &[
-    // The reference RAW filter (35 extensions).
     "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "raf", "pef", "ptx", "raw", "rwl", "mrw", "srw", "erf", "mef",
-    "mos", "x3f", "3fr", "fff", "gpr", "kdc", "k25", "mdc", "ari", "obm", "r3d", "bay", "cap", "iiq", "eip", "srw2",
-    // additional rawloader-supported camera formats.
-    "srf", "sr2", "dcr", "tfr", "nkd", "dcs",
+    "mos", "x3f", "3fr", "fff", "kdc", "ari", "cap", "iiq", "srf", "sr2", "dcr", "tfr", "nkd", "dcs",
 ];
-
-/// Microtest for the Open RAW extension filter.
-#[cfg(test)]
-mod ext_tests {
-    #[test]
-    fn tstar_raw_open_filter_is_covered() {
-        // Extension list accepted by the Open RAW dialog of the reference.
-        let extensions = [
-            "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "raf", "pef", "ptx", "raw", "rwl", "mrw", "srw", "erf",
-            "mef", "mos", "x3f", "3fr", "fff", "gpr", "kdc", "k25", "mdc", "ari", "obm", "r3d", "bay", "cap", "iiq", "eip", "srw2",
-        ];
-        for e in extensions {
-            assert!(super::is_raw_ext(e), "{e}");
-            assert!(super::is_raw_ext(&e.to_ascii_uppercase()), "{e}");
-        }
-    }
-}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -100,7 +75,9 @@ mod option_tests {
         assert!((first_without - 200.0 / 65535.0).abs() < 1e-9, "raw offset kept: {first_without}");
         // The default keeps the camera behaviour of the reference.
         let by_default = image_from_raw(&raw).expect("the frame decodes");
-        assert_eq!(by_default.plane(0).expect("plane")[0], first_with);
+        // It is upright: its first row is the last one of the sensor.
+        assert_eq!(by_default.plane(0).expect("plane")[2], first_with);
+        assert_eq!(by_default.meta.get_str("ROWORDER"), Some("BOTTOM-UP"));
         // The pattern travels in the header in both cases.
         assert_eq!(with.meta.get_str("BAYERPAT"), Some("RGGB"));
         assert_eq!(without.meta.get_str("BAYERPAT"), Some("RGGB"));
@@ -125,14 +102,14 @@ pub struct RawOptions {
     /// as the camera renders it. `false` keeps the samples of the sensor as they are (the 16-bit
     /// value over 65535), which is what the conversion of the reference (`readraw_in_cfa`) writes.
     pub black_level: bool,
-    /// Store the rows from the bottom of the frame up and say so in `ROWORDER`, as the
-    /// conversion of the reference does; `false` keeps the rows from the top down.
+    /// Store the rows from the bottom of the frame up, as every image is held, and say so in
+    /// `ROWORDER`; `false` keeps the rows from the top down.
     pub bottom_up: bool,
 }
 
 impl Default for RawOptions {
     fn default() -> Self {
-        Self { black_level: true, bottom_up: false }
+        Self { black_level: true, bottom_up: true }
     }
 }
 
@@ -251,6 +228,24 @@ fn pixel_pitch(raw: &rawloader::RawImage, width: usize) -> Option<f32> {
         "6DMARKII",
     ];
     const APS_H: &[&str] = &["1D", "1DMARKII", "1DMARKIIN", "1DMARKIII", "1DMARKIV"];
+    /// The mirrorless bodies with a full frame sensor: they also write frames cropped to the
+    /// smaller format, so the width of the frame does not give their pitch.
+    const MIRRORLESS: &[(&str, f32)] = &[
+        ("R", 5.36),
+        ("RP", 5.76),
+        ("R1", 6.0),
+        ("R3", 6.0),
+        ("R5", 4.39),
+        ("R5C", 4.39),
+        ("R5MARKII", 4.39),
+        ("R6", 6.56),
+        ("R6MARKII", 6.0),
+        ("R6MARKIII", 5.17),
+        ("R8", 6.0),
+    ];
+    if let Some((_, pitch)) = MIRRORLESS.iter().find(|(name, _)| *name == model) {
+        return Some(*pitch);
+    }
     let sensor_mm = if FULL_FRAME.contains(&model) {
         36.0f32
     } else if APS_H.contains(&model) {
@@ -313,8 +308,12 @@ pub fn image_from_raw_with(raw: &rawloader::RawImage, opts: RawOptions) -> Resul
     if cpp == 1 {
         // The reference stores the pattern of the sensor in `BAYERPAT`, as a FITS header would.
         // The pattern of the first pixel of the visible area, read from the top as LibRaw does.
-        meta.set("BAYERPAT", astrot_core::CardValue::Str(cfa_name(&raw.cfa.shift(left, top))), "Bayer pattern of the sensor");
-        if opts.bottom_up {
+        // A monochrome sensor has none.
+        let grid = raw.cfa.is_valid();
+        if grid {
+            meta.set("BAYERPAT", astrot_core::CardValue::Str(cfa_name(&raw.cfa.shift(left, top))), "Bayer pattern of the sensor");
+        }
+        if grid && opts.bottom_up {
             meta.set("XBAYROFF", astrot_core::CardValue::Int(0), "X offset of Bayer array");
             meta.set("YBAYROFF", astrot_core::CardValue::Int(0), "Y offset of Bayer array");
         }
@@ -351,10 +350,8 @@ pub fn decode_raw(path: &std::path::Path) -> Result<Image, Error> {
 
 /// [`decode_raw`] with explicit decoder options.
 pub fn decode_raw_with(path: &std::path::Path, opts: RawOptions) -> Result<Image, Error> {
-    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    let mut cursor = std::io::Cursor::new(&bytes);
-    let raw =
-        rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", format!("{}: {}", path.display(), raw_reason(&e.to_string()))))?;
+    let bytes = astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?;
+    let raw = decode_any(&bytes).map_err(|why| Error::format("RAW", format!("{}: {why}", path.display())))?;
     let mut img = image_from_raw_with(&raw, opts)?;
     crate::exif::shooting_cards(&bytes, &mut img.meta);
     if opts.bottom_up
@@ -363,6 +360,59 @@ pub fn decode_raw_with(path: &std::path::Path, opts: RawOptions) -> Result<Image
         img.meta.set("FILENAME", astrot_core::CardValue::Str(name.to_string_lossy().into_owned()), "");
     }
     Ok(img)
+}
+
+/// The frame of a camera file. The first decoder keeps the area and the levels of the cameras it
+/// knows; the files it refuses (CR3, compressed RAF, the cameras from 2018 on) go to the second.
+fn decode_any(bytes: &[u8]) -> Result<rawloader::RawImage, String> {
+    rawloader::decode(&mut std::io::Cursor::new(bytes)).or_else(|first| {
+        let file = rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(bytes.to_vec()));
+        let raw = match rawler::decode(&file, &rawler::decoders::RawDecodeParams::default()) {
+            Ok(raw) => raw,
+            // The first decoder knows the camera and says what is wrong with the file.
+            Err(_) => return Err(raw_reason(&first.to_string())),
+        };
+        from_rawler(raw).ok_or_else(|| raw_reason("Couldn't find a decoder"))
+    })
+}
+
+/// The frame of the second decoder in the terms of the first: the active area as crops, the
+/// levels of the four colours, the pattern of the first pixel of the sensor.
+fn from_rawler(raw: rawler::RawImage) -> Option<rawloader::RawImage> {
+    use rawler::rawimage::{RawImageData, RawPhotometricInterpretation as Kind};
+    let level = |v: f32| v.round().clamp(0.0, 65535.0) as u16;
+    let pattern = match &raw.photometric {
+        Kind::Cfa(config) if raw.cpp == 1 => config.cfa.name.clone(),
+        _ => String::new(),
+    };
+    if ![0, 4, 36].contains(&pattern.len()) || !pattern.chars().all(|c| "RGBE".contains(c)) {
+        return None;
+    }
+    let crops = raw.active_area.or(raw.crop_area).map_or([0; 4], |a| {
+        let (right, bottom) = (a.p.x + a.d.w, a.p.y + a.d.h);
+        [a.p.y, raw.width.saturating_sub(right), raw.height.saturating_sub(bottom), a.p.x]
+    });
+    Some(rawloader::RawImage {
+        make: raw.make,
+        model: raw.model,
+        clean_make: raw.clean_make,
+        clean_model: raw.clean_model,
+        width: raw.width,
+        height: raw.height,
+        cpp: raw.cpp,
+        wb_coeffs: raw.wb_coeffs,
+        whitelevels: raw.whitelevel.as_bayer_array().map(level),
+        blacklevels: raw.blacklevel.as_bayer_array().map(level),
+        xyz_to_cam: raw.xyz_to_cam,
+        cfa: rawloader::CFA::new(&pattern),
+        crops,
+        blackareas: Vec::new(),
+        orientation: rawloader::Orientation::Normal,
+        data: match raw.data {
+            RawImageData::Integer(v) => rawloader::RawImageData::Integer(v),
+            RawImageData::Float(v) => rawloader::RawImageData::Float(v),
+        },
+    })
 }
 
 /// The reason of a RAW the decoder refused: a camera it has no decoder for is named as such,
@@ -379,8 +429,7 @@ fn raw_reason(text: &str) -> String {
 
 /// Decode RAW bytes, as when the file cannot be read twice.
 pub fn decode_raw_bytes(bytes: &[u8]) -> Result<Image, Error> {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", raw_reason(&e.to_string())))?;
+    let raw = decode_any(bytes).map_err(|why| Error::format("RAW", why))?;
     let mut img = image_from_raw(&raw)?;
     crate::exif::shooting_cards(bytes, &mut img.meta);
     Ok(img)
@@ -390,6 +439,8 @@ pub fn decode_raw_bytes(bytes: &[u8]) -> Result<Image, Error> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    const TOP: RawOptions = RawOptions { black_level: true, bottom_up: false };
 
     /// A camera the decoder does not know is named as such, the other reasons stay readable.
     #[test]
@@ -430,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_bayer_frame_is_normalised_and_keeps_its_pattern() {
-        let img = image_from_raw(&synthetic()).unwrap();
+        let img = image_from_raw_with(&synthetic(), TOP).unwrap();
         assert_eq!((img.width(), img.height(), img.channels()), (4, 4, 1));
         let d = img.data();
         assert!((d[0] - 0.5).abs() < 1e-6, "{}", d[0]);
@@ -449,7 +500,7 @@ mod tests {
         raw.cpp = 3;
         raw.crops = [1, 0, 0, 1];
         raw.data = rawloader::RawImageData::Integer((0..48).map(|i| 100 + (i / 3) as u16 * 10 + (i % 3) as u16 * 300).collect());
-        let img = image_from_raw(&raw).unwrap();
+        let img = image_from_raw_with(&raw, TOP).unwrap();
         assert_eq!((img.width(), img.height(), img.channels()), (3, 3, 3));
         for c in 0..3 {
             for (i, v) in img.plane(c).unwrap().iter().enumerate() {
@@ -464,7 +515,7 @@ mod tests {
     fn the_crops_of_the_active_area_are_taken_off() {
         let mut raw = synthetic();
         raw.crops = [1, 1, 1, 1];
-        let img = image_from_raw(&raw).unwrap();
+        let img = image_from_raw_with(&raw, TOP).unwrap();
         assert_eq!((img.width(), img.height()), (2, 2));
         // The pixel at (1, 1) of the sensor is the first of the active area.
         assert!((img.data()[0] - 0.0).abs() < 1e-6);
@@ -498,6 +549,41 @@ mod tests {
         let canonical = "RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB";
         assert_eq!(pattern, canonical);
         assert!(img.data().iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    /// The second decoder gives the same frame as the first for a file that both read.
+    #[test]
+    fn the_two_decoders_give_the_same_frame() {
+        for bytes in [&include_bytes!("../tests/data/synthetic_rggb.dng")[..], include_bytes!("../tests/data/synthetic_xtrans.dng")] {
+            let file = rawler::rawsource::RawSource::new_from_slice(bytes);
+            let second = from_rawler(rawler::decode(&file, &Default::default()).unwrap()).unwrap();
+            for opts in [RawOptions::default(), RawOptions::CONVERSION] {
+                let (a, b) = (image_from_raw_with(&decode_any(bytes).unwrap(), opts).unwrap(), image_from_raw_with(&second, opts).unwrap());
+                assert_eq!((a.width(), a.height(), a.meta.bayer_pattern()), (b.width(), b.height(), b.meta.bayer_pattern()));
+                assert!(a.data() == b.data());
+            }
+        }
+    }
+
+    /// A full frame mirrorless Canon is not taken for one with the smaller sensor.
+    #[test]
+    fn the_pixels_of_the_mirrorless_canon_bodies_are_known() {
+        let mut raw = synthetic();
+        raw.clean_make = "Canon".into();
+        for (model, width, pitch) in
+            [("EOS R6", 5496, 6.56), ("EOS R5 Mark II", 5088, 4.39), ("EOS R7", 6984, 3.19), ("EOS 6D", 5496, 6.55)]
+        {
+            raw.clean_model = model.into();
+            assert_eq!(pixel_pitch(&raw, width), Some(pitch), "{model}");
+        }
+    }
+
+    /// A monochrome sensor has no pattern: its frame is not taken for a colour one.
+    #[test]
+    fn a_monochrome_sensor_has_no_pattern() {
+        let mut raw = synthetic();
+        raw.cfa = rawloader::CFA::new("");
+        assert_eq!(image_from_raw(&raw).unwrap().meta.get_str("BAYERPAT"), None);
     }
 
     #[test]

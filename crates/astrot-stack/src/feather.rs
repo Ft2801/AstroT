@@ -147,14 +147,14 @@ fn resize_linear_u8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> V
             out[dx] = i32::from(s[ofs[dx]]) * 2048;
         }
     };
-    let (mut r0, mut r1) = (vec![0i32; dw], vec![0i32; dw]);
     let mut dst = vec![0u8; dw * dh];
     let vector_end = dw / 8 * 8;
-    for (dy, out) in dst.chunks_exact_mut(dw).enumerate() {
+    let scratch = || (vec![0i32; dw], vec![0i32; dw]);
+    crate::parx::chunks_exact_mut_enum_init(&mut dst, dw, scratch, |dy, out, (r0, r1)| {
         let (s0, s1, fy) = linear_row(dy, sh, scale_y);
         let (b0, b1) = (fixed_coef(1.0 - fy), fixed_coef(fy));
-        hresize(s0, &mut r0);
-        hresize(s1, &mut r1);
+        hresize(s0, r0);
+        hresize(s1, r1);
         for x in 0..dw {
             let v = if x < vector_end {
                 let hi = |s: i32, b: i32| ((s >> 4).clamp(-32768, 32767) * b) >> 16;
@@ -164,7 +164,7 @@ fn resize_linear_u8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> V
             };
             out[x] = v.clamp(0, 255) as u8;
         }
-    }
+    });
     dst
 }
 

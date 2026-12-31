@@ -293,7 +293,6 @@ pub fn tool_title(command: &str) -> String {
         "create_mask" => "Mask Generation",
         "newproject" => "New Project",
         "open_project" => "Open Project",
-        "stat_stretch" => "Auto Stretch",
         "asinh" => "ArcSinh Stretch",
         "mtf" => "Histogram Transformation",
         "ghs" => "GHS (Generalized Hyperbolic)",
@@ -434,7 +433,6 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "scnr" => [356.0, 196.0],
         "binning" => [206.0, 116.0],
         "resample" => [306.0, 156.0],
-        "stat_stretch" => [500.0, 700.0],
         // DialogBase sizes (MagentaCorrection 380x180, Saturation 500x250, TemperatureTint
         // 420x120) plus the title bar and the Apply row; Extract Luminance sub->resize(400, 350).
         "magenta_correction" => [386.0, 216.0],
@@ -1910,7 +1908,7 @@ impl AstroTApp {
                     Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
                     Some("deconv_psf_save") => {
                         let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
-                        let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let stem = crate::filedlg::name_for(&title);
                         let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
                         self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
                     }
@@ -3074,8 +3072,7 @@ impl AstroTApp {
             "q": num("q", 0.8),
             "threshold": num("threshold", 5.0),
             "linear": on("linear", true),
-            "target": 0.25,
-            "curves": num("curves", 0.5),
+            "contrast": num("contrast", 0.5),
             "denoise": on("denoise", false),
         });
         let mut passes = Vec::new();
@@ -3155,7 +3152,7 @@ impl AstroTApp {
                 }
                 let red = d.image.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
                 let gb: Vec<f32> = match (d.image.plane(1), d.image.plane(2)) {
-                    (Some(g), Some(b)) => g.iter().zip(b).map(|(g, b)| (g + b) * 0.5).collect(),
+                    (Some(g), Some(b)) => crate::parx::collect_range(g.len(), |i| (g[i] + b[i]) * 0.5),
                     _ => Vec::new(),
                 };
                 // OSC1 = Ha/OIII (Ha from R), OSC2 = SII/OIII (SII from R); OIII from (G+B)/2.
@@ -3196,7 +3193,7 @@ impl AstroTApp {
                     "HSO" => (r, b, Some(g)),
                     "HOS" => (r, g, Some(b)),
                     _ => {
-                        let mean = g.iter().zip(&b).map(|(g, b)| (g + b) * 0.5).collect();
+                        let mean = crate::parx::collect_range(g.len(), |i| (g[i] + b[i]) * 0.5);
                         (r, mean, None)
                     }
                 };
@@ -4605,7 +4602,7 @@ impl AstroTApp {
             return Err("No Image: please select an image first".into());
         };
         let mask = astrot_engine::generate_tstar_mask(&image, &shapes, &pack.params, sw, sh, pack.blur).unwrap_or_default();
-        if mask.is_empty() || mask.iter().all(|v| *v <= 0.0) {
+        if mask.is_empty() || !crate::parx::any(&mask, |v| *v > 0.0) {
             // The reference warns instead of opening an empty preview.
             self.session.log(LogLevel::Warning, "No mask data generated. Please draw shapes or select a mask type.");
             return Err("No mask data generated. Please draw shapes or select a mask type.".into());
@@ -4812,7 +4809,7 @@ impl AstroTApp {
             m.remove("high_res");
             if let Some(doc) = m.remove(own_key).and_then(|v| v.as_u64()) {
                 target = Some(doc);
-                recomposed = self.session.doc(doc).map(|d| format!("{}{suffix}", d.title.trim_end_matches('*')));
+                recomposed = self.session.doc(doc).map(|d| crate::mdi::child_title(&d.title, suffix));
             }
         }
         // Apply writes the combined image whatever the layer on show.
@@ -6262,7 +6259,7 @@ mod tests {
     #[test]
     fn overlay_writes_every_param_default() {
         let e = astrot_engine::Engine::new();
-        for c in ["asinh", "ghs", "stat_stretch", "mtf", "scnr", "binxy", "resample", "crop", "pm", "perfectpalette"] {
+        for c in ["asinh", "ghs", "astro_stretch", "mtf", "scnr", "binxy", "resample", "crop", "pm", "perfectpalette"] {
             let spec = e.find(c).map(|s| s.params).unwrap_or(&[]);
             let base = e.dialog_defaults(c).unwrap_or(Value::Null);
             let v = overlay_defaults(spec, base);

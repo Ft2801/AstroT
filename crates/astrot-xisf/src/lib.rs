@@ -28,6 +28,7 @@ use std::io::Read;
 use std::path::Path;
 
 use astrot_core::{Card, CardValue, Error, Image, MAX_CHANNELS, MAX_DIMENSION, Metadata, Result, SampleFormat};
+use astrot_par as parx;
 use base64::Engine as _;
 use quick_xml::events::{BytesStart, Event};
 
@@ -448,35 +449,22 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     if bytes.len() < n * bps {
         return Err(Error::format(FMT, format!("data block too small: {} < {}", bytes.len(), n * bps)));
     }
+    let bytes = &bytes[..n * bps];
     let mut samples: Vec<f32> = match fmt {
-        SampleFormat::U8 => bytes[..n].iter().map(|&b| f32::from(b) / 255.0).collect(),
-        SampleFormat::U16 => {
-            bytes.as_chunks::<2>().0.iter().take(n).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) / 65535.0).collect()
+        SampleFormat::U8 => crate::parx::map_collect(bytes, |&b| f32::from(b) / 255.0),
+        SampleFormat::U16 => crate::parx::map_collect(bytes.as_chunks::<2>().0, |c| f32::from(u16::from_le_bytes(*c)) / 65535.0),
+        SampleFormat::U32 => {
+            crate::parx::map_collect(bytes.as_chunks::<4>().0, |c| (f64::from(u32::from_le_bytes(*c)) / 4_294_967_295.0) as f32)
         }
-        SampleFormat::U32 => bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(n)
-            .map(|c| (f64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])) / 4_294_967_295.0) as f32)
-            .collect(),
         // Float16 values keep their stored numeric value, like Float32/64 (no range scaling).
         SampleFormat::F16 => {
-            bytes.as_chunks::<2>().0.iter().take(n).map(|c| astrot_core::half::f16_bits_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
+            crate::parx::map_collect(bytes.as_chunks::<2>().0, |c| astrot_core::half::f16_bits_to_f32(u16::from_le_bytes(*c)))
         }
-        SampleFormat::F64 => bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .take(n)
-            .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
-            .collect(),
-        _ => bytes.as_chunks::<4>().0.iter().take(n).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        SampleFormat::F64 => crate::parx::map_collect(bytes.as_chunks::<8>().0, |c| f64::from_le_bytes(*c) as f32),
+        _ => crate::parx::map_collect(bytes.as_chunks::<4>().0, |c| f32::from_le_bytes(*c)),
     };
     if let (Some((lo, hi)), SampleFormat::F16 | SampleFormat::F32 | SampleFormat::F64) = (hdr.bounds, fmt) {
-        for v in &mut samples {
-            *v = ((f64::from(*v) - lo) / (hi - lo)) as f32;
-        }
+        crate::parx::each_mut(&mut samples[..], |v| *v = ((f64::from(*v) - lo) / (hi - lo)) as f32);
     }
     if !hdr.planar && hdr.channels > 1 {
         samples = Image::from_interleaved(hdr.width, hdr.height, hdr.channels, &samples)?.into_data();
@@ -514,8 +502,37 @@ pub fn image_count(file: &[u8]) -> usize {
 /// Read an XISF file (first image).
 pub fn read_image(path: impl AsRef<Path>) -> Result<Image> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let bytes = astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?;
     read_image_bytes(&bytes, 0)
+}
+
+/// The cards of the first image of a file and its size, without the pixels.
+pub fn read_header(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)> {
+    use std::io::Read;
+    let path = path.as_ref();
+    let xml = astrot_core::disk::retry(|| {
+        let mut file = std::fs::File::open(path)?;
+        let mut head = [0u8; 16];
+        file.read_exact(&mut head)?;
+        let mut xml = Vec::new();
+        if head.starts_with(b"XISF0100") {
+            let length = u32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+            file.take(length.into()).read_to_end(&mut xml)?;
+        }
+        Ok(xml)
+    })
+    .map_err(|e| Error::io(path, e))?;
+    let xml = std::str::from_utf8(&xml).map_err(|_| Error::format(FMT, "XML header is not UTF-8"))?;
+    let hdr = parse_header(xml.trim_end_matches('\0'), 0)?;
+    let (w, h) = (hdr.width, hdr.height);
+    let mut meta = Metadata { cards: hdr.cards, xisf_properties: hdr.properties, ..Default::default() };
+    if hdr.channels == 1
+        && meta.bayer_pattern().is_none()
+        && let Some(pattern) = hdr.mosaic
+    {
+        meta.set("BAYERPAT", CardValue::Str(pattern), "Bayer color pattern");
+    }
+    Ok((meta, w, h))
 }
 
 fn xml_escape(s: &str) -> String {
@@ -599,7 +616,6 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
         }
     };
     let q = |v: f32, m: f64| if v.is_nan() { 0.0 } else { (f64::from(v) * m).round().clamp(0.0, m) };
-    let mut raw: Vec<u8> = Vec::with_capacity(img.data().len() * item);
     // The first row of the file is the one at the top of the view, and so is the one of the mosaic.
     let (w, h) = (img.width(), img.height());
     let mut meta = img.meta.clone();
@@ -609,26 +625,25 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     if meta.card("ROWORDER").is_some() {
         meta.set("ROWORDER", CardValue::Str("TOP-DOWN".into()), "");
     }
-    let rows = img.data().chunks_exact(w * h).flat_map(|plane| {
-        (0..h).map(move |y| {
-            let from = if img.meta.display_top_down { y } else { h - 1 - y };
-            &plane[from * w..(from + 1) * w]
-        })
-    });
-    for &v in rows.flatten() {
-        match format {
-            SampleFormat::U8 => raw.push(q(v, 255.0) as u8),
-            SampleFormat::U16 => raw.extend_from_slice(&(q(v, 65535.0) as u16).to_le_bytes()),
-            SampleFormat::U32 => raw.extend_from_slice(&(q(v, 4_294_967_295.0) as u32).to_le_bytes()),
-            SampleFormat::F16 => raw.extend_from_slice(&astrot_core::half::f32_to_f16_bits(v).to_le_bytes()),
-            SampleFormat::F64 => raw.extend_from_slice(&f64::from(v).to_le_bytes()),
-            _ => raw.extend_from_slice(&v.to_le_bytes()),
+    let mut raw = vec![0u8; img.data().len() * item];
+    crate::parx::chunks_mut_enum(&mut raw, (w * item).max(1), |row, bytes| {
+        let (plane, y) = (row / h, row % h);
+        let from = plane * h + if img.meta.display_top_down { y } else { h - 1 - y };
+        for (to, &v) in bytes.chunks_exact_mut(item).zip(&img.data()[from * w..(from + 1) * w]) {
+            match format {
+                SampleFormat::U8 => to[0] = q(v, 255.0) as u8,
+                SampleFormat::U16 => to.copy_from_slice(&(q(v, 65535.0) as u16).to_le_bytes()),
+                SampleFormat::U32 => to.copy_from_slice(&(q(v, 4_294_967_295.0) as u32).to_le_bytes()),
+                SampleFormat::F16 => to.copy_from_slice(&astrot_core::half::f32_to_f16_bits(v).to_le_bytes()),
+                SampleFormat::F64 => to.copy_from_slice(&f64::from(v).to_le_bytes()),
+                _ => to.copy_from_slice(&v.to_le_bytes()),
+            }
         }
-    }
+    });
     let uncompressed = raw.len();
     let mut compression = String::new();
     if opts.codec != Codec::None {
-        let src = if opts.shuffle { shuffle(&raw, item) } else { raw.clone() };
+        let src = if opts.shuffle { shuffle(&raw, item) } else { std::mem::take(&mut raw) };
         let (name, packed) = match opts.codec {
             Codec::Zlib => ("zlib", zlib(&src)?),
             Codec::Lz4 => ("lz4", lz4_flex::block::compress(&src)),
@@ -691,13 +706,11 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
         pos = align(16 + xml.len() + 32);
         xml = render(pos);
     }
-    let mut out = Vec::with_capacity(pos + raw.len());
-    out.extend_from_slice(SIGNATURE);
-    out.extend_from_slice(&(xml.len() as u32).to_le_bytes());
-    out.extend_from_slice(&[0u8; 4]);
-    out.extend_from_slice(xml.as_bytes());
-    out.resize(pos, 0);
-    out.extend_from_slice(&raw);
+    let mut out = vec![0u8; pos + raw.len()];
+    out[..8].copy_from_slice(SIGNATURE);
+    out[8..12].copy_from_slice(&(xml.len() as u32).to_le_bytes());
+    out[16..16 + xml.len()].copy_from_slice(xml.as_bytes());
+    crate::parx::each_mut_zip(&mut out[pos..], &raw[..], |to, v| *to = *v);
     Ok(out)
 }
 

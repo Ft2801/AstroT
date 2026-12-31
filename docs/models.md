@@ -98,9 +98,9 @@ initialized does not prove that every model node runs on a physical GPU.
 On Intel Macs the pinned runtime is ONNX Runtime 1.23.2: it is the last release with an x86_64
 wheel, and newer official releases have none. That version predates the model-loading fixes of
 1.24.1 and 1.24.3, so the bridges apply a stricter rule there than elsewhere: they load only the
-files of the model store, passed to the bridge as `--models-dir`. The RAR store bundle is verified
-against its pinned size and SHA-256 before its folder is passed (`Store::is_installed`). The check is deliberately platform-specific: it applies to the Intel macOS
-build, the only target pinned to a runtime older than 1.24.3. A different platform with an older
+files of the model store, passed to the bridge as `--models-dir`. The `rar` bundle is verified
+against its pinned size and SHA-256 before its folder is passed (`Store::is_installed`). The check is
+deliberately platform-specific: it applies to the Intel macOS build, the only target pinned to a runtime older than 1.24.3. A different platform with an older
 runtime is not covered by this restriction. On Intel macOS, any other path, a symbolic link, or a
 run without the folder is refused before the runtime sees the file: a model the user points at
 from another directory is refused there instead of being loaded.

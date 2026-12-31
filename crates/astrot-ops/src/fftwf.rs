@@ -57,6 +57,7 @@ pub fn configure(multithreaded: bool) {
 fn share<T: Send, S>(
     s: &mut [T],
     n: usize,
+    cost: usize,
     serial: bool,
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
@@ -65,7 +66,7 @@ fn share<T: Send, S>(
         let mut scratch = init();
         s.chunks_mut(n).enumerate().for_each(|(i, part)| f(i, part, &mut scratch));
     } else {
-        crate::parx::chunks_mut_enum_init(s, n, init, f);
+        crate::parx::costly_rows_init(s, n, cost, init, f);
     }
 }
 
@@ -78,6 +79,7 @@ pub fn plane(buf: &mut [C32], h: usize, w: usize, dir: Dir) {
         let rows = Line::new(w, kind);
         share(
             buf,
+            w,
             w,
             serial,
             || AlignedBuf::zeroed(w),
@@ -96,6 +98,7 @@ pub fn plane(buf: &mut [C32], h: usize, w: usize, dir: Dir) {
         share(
             &mut columns[..],
             TOGETHER * stride,
+            TOGETHER * stride,
             serial,
             || (),
             |i, part, ()| {
@@ -110,6 +113,7 @@ pub fn plane(buf: &mut [C32], h: usize, w: usize, dir: Dir) {
         let columns = &columns;
         share(
             buf,
+            TOGETHER * w,
             TOGETHER * w,
             serial,
             || (),
@@ -246,6 +250,7 @@ impl RealPlane {
         share(
             &mut work.rows[..],
             half,
+            half,
             self.serial,
             || AlignedBuf::zeroed(half),
             |y, row, line| {
@@ -257,6 +262,7 @@ impl RealPlane {
         let rows = &work.rows;
         share(
             &mut work.columns[..],
+            TOGETHER * stride,
             TOGETHER * stride,
             self.serial,
             || (),
@@ -292,11 +298,12 @@ impl RealPlane {
             column.iter_mut().for_each(|v| *v = C32::new(v.re / norm, v.im / norm));
         });
         // the columns back in place, then the rows, a few at a time out of all the columns
-        share(&mut work.columns[..], stride, self.serial, || (), |_, column, ()| self.columns_back.run(column));
+        share(&mut work.columns[..], stride, stride, self.serial, || (), |_, column, ()| self.columns_back.run(column));
         let columns = &work.columns;
         let room = half.next_multiple_of(ALIGNED);
         share(
             &mut dst[..w * self.h],
+            TOGETHER * w,
             TOGETHER * w,
             self.serial,
             || AlignedBuf::zeroed(TOGETHER * room),
@@ -323,6 +330,7 @@ impl RealPlane {
         share(
             &mut rows[..],
             half,
+            half,
             self.serial,
             || AlignedBuf::zeroed(half),
             |y, row, line| {
@@ -341,6 +349,7 @@ impl RealPlane {
         let mut out = AlignedBuf::zeroed(half * stride);
         share(
             &mut out[..],
+            stride,
             stride,
             self.serial,
             || (),
@@ -381,6 +390,7 @@ impl RealPlane {
         share(
             &mut back[..],
             to.len().max(1),
+            stride,
             self.serial,
             || AlignedBuf::zeroed(stride),
             |x, kept, column| {
@@ -395,6 +405,7 @@ impl RealPlane {
         );
         share(
             &mut dst[..w * to.len()],
+            w,
             w,
             self.serial,
             || AlignedBuf::zeroed(half),

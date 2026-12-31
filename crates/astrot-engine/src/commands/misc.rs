@@ -155,14 +155,8 @@ fn parse_limit(args: &[String]) -> Result<Value> {
 
 /// the engine `quick_minmax` over every channel (NaN ignored).
 fn minmax(d: &[f32]) -> Option<(f64, f64)> {
-    let mut it = d.iter().copied().filter(|v| !v.is_nan());
-    let first = it.next()?;
-    let (mut lo, mut hi) = (first, first);
-    for v in it {
-        lo = lo.min(v);
-        hi = hi.max(v);
-    }
-    Some((f64::from(lo), f64::from(hi)))
+    let (lo, hi) = crate::parx::extremes(d);
+    (lo <= hi).then(|| (f64::from(lo), f64::from(hi)))
 }
 
 fn exec_limit(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -239,9 +233,7 @@ fn fill_area(img: &mut Image, level: u64, [x, y, aw, ah]: [usize; 4]) -> Result<
     let flevel = level as f32 * robust::INV_USHRT_MAX_SINGLE;
     for c in 0..img.channels() {
         if let Some(plane) = img.plane_mut(c) {
-            for r in row0..row0 + ah {
-                plane[r * w + x..r * w + x + aw].iter_mut().for_each(|v| *v = flevel);
-            }
+            crate::parx::chunks_exact_mut(&mut plane[row0 * w..(row0 + ah) * w], w, |row| row[x..x + aw].fill(flevel));
         }
     }
     Ok(())
@@ -419,26 +411,11 @@ pub(crate) fn compute_histo(img: &Image, layer: usize) -> Vec<u64> {
     let xmax = if ushort { (size + 1) as f64 } else { 1.0 + 1.0 / size as f64 };
     let n = size + 1;
     let range: Vec<f64> = (0..=n).map(|i| (i as f64 / n as f64) * xmax).collect();
-    let mut h = vec![0u64; n];
-    let Some(plane) = img.plane(layer) else { return h };
-    for &v in plane {
-        let x = if ushort {
-            let w = robust::word_of(v);
-            if w == 0 {
-                continue;
-            }
-            f64::from(w)
-        } else {
-            if v == 0.0 {
-                continue;
-            }
-            f64::from(v)
-        };
-        if let Some(i) = gsl_bin(&range, x) {
-            h[i] += 1;
-        }
-    }
-    h
+    let Some(plane) = img.plane(layer) else { return vec![0; n] };
+    crate::parx::histogram(plane, n, |&v| {
+        let x = if ushort { f64::from(robust::word_of(v)) } else { f64::from(v) };
+        if x == 0.0 { None } else { gsl_bin(&range, x) }
+    })
 }
 
 pub(crate) fn exec_histo(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -724,14 +701,14 @@ fn green_median_sigma(img: &Image, ushort: bool) -> Result<(f64, f64)> {
         if n == 0 {
             return Err(fail());
         }
-        let mut good: Vec<u16> = words.into_iter().filter(|&w| w != 0).collect();
+        let mut good: Vec<u16> = crate::parx::gather(&words, |_, &w| (w != 0).then_some(w));
         Ok((robust::histogram_median_u16(&mut good), sigma))
     } else {
         let (n, _mean, sigma) = robust::fn_mean_sigma_f32(plane);
         if n == 0 {
             return Err(fail());
         }
-        let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
+        let good: Vec<f32> = crate::parx::gather(plane, |_, &v| (v != 0.0 && !v.is_nan()).then_some(v));
         Ok((robust::histogram_median_f32(&good), sigma))
     }
 }
@@ -864,18 +841,14 @@ pub(super) fn parse_linear_match(args: &[String]) -> Result<Value> {
 }
 
 /// GSL `gsl_fit_linear` (running means, then the slope; returns `(c0, c1)`).
-fn gsl_fit_linear(x: &[f64], y: &[f64]) -> (f64, f64) {
-    let (mut m_x, mut m_y, mut m_dx2, mut m_dxdy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for i in 0..x.len() {
-        m_x += (x[i] - m_x) / (i as f64 + 1.0);
-        m_y += (y[i] - m_y) / (i as f64 + 1.0);
+fn gsl_fit_linear(n: usize, x: impl Fn(usize) -> f64 + Sync, y: impl Fn(usize) -> f64 + Sync) -> (f64, f64) {
+    // the running mean of `n` values: each step takes the one before, so the two of a pass run side by side
+    fn mean(n: usize, of: impl Fn(usize) -> f64) -> f64 {
+        (0..n).fold(0.0f64, |m, i| m + (of(i) - m) / (i as f64 + 1.0))
     }
-    for i in 0..x.len() {
-        let dx = x[i] - m_x;
-        let dy = y[i] - m_y;
-        m_dx2 += (dx * dx - m_dx2) / (i as f64 + 1.0);
-        m_dxdy += (dx * dy - m_dxdy) / (i as f64 + 1.0);
-    }
+    let (m_x, m_y) = rayon::join(|| mean(n, &x), || mean(n, &y));
+    let dx = |i: usize| x(i) - m_x;
+    let (m_dx2, m_dxdy) = rayon::join(|| mean(n, |i| dx(i) * dx(i)), || mean(n, |i| dx(i) * (y(i) - m_y)));
     let b = m_dxdy / m_dx2;
     let a = m_y - m_x * b;
     (a, b)
@@ -898,39 +871,38 @@ fn linear_coeffs(target: &Image, reference: &Image, low: f64, high: f64) -> Resu
     let r_ushort = super::plan_ushort(reference);
     let (low_c, high_c) = if r_ushort { (low * 65535.0, high * 65535.0) } else { (low, high) };
     let (lowf, highf) = (low_c as f32, high_c as f32);
-    let mut out = Vec::with_capacity(reference.channels());
-    for c in 0..reference.channels() {
+    crate::parx::task_range(reference.channels(), |c| {
         let (tp, rp) = (target.plane(c).unwrap_or(&[]), reference.plane(c).unwrap_or(&[]));
-        let mut x = Vec::new();
-        let mut y = Vec::new();
-        for i in 0..rp.len() {
-            let rv = if r_ushort { f32::from(robust::word_of(rp[i])) } else { rp[i] };
+        // the pairs stay in the precision of the images: they are as many as the pixels
+        let pairs: Vec<(f32, f32)> = crate::parx::gather(rp, |i, &r| {
+            let rv = if r_ushort { f32::from(robust::word_of(r)) } else { r };
             if !(in_interval(rv, lowf, highf) && rv != 0.0) {
-                continue;
+                return None;
             }
             let xv = if t_ushort {
                 let w = robust::word_of(tp[i]);
                 if w == 0 {
-                    continue;
+                    return None;
                 }
-                f64::from(w) * robust::INV_USHRT_MAX_DOUBLE
+                f32::from(w)
             } else {
                 if tp[i] == 0.0 {
-                    continue;
+                    return None;
                 }
-                f64::from(tp[i])
+                tp[i]
             };
-            x.push(xv);
-            y.push(if r_ushort { f64::from(rv) * robust::INV_USHRT_MAX_DOUBLE } else { f64::from(rv) });
-        }
-        let j = x.len() as i64 - 1;
+            Some((xv, rv))
+        });
+        let whole = |v: f32, ushort: bool| if ushort { f64::from(v) * robust::INV_USHRT_MAX_DOUBLE } else { f64::from(v) };
+        let j = pairs.len() as i64 - 1;
         if j <= 1 {
             return Err(Error::param("reference", "Error! Need at least 2 points..."));
         }
-        let (c0, c1) = gsl_fit_linear(&x[..j as usize], &y[..j as usize]);
-        out.push((c1, c0));
-    }
-    Ok(out)
+        let (c0, c1) = gsl_fit_linear(j as usize, |i| whole(pairs[i].0, t_ushort), |i| whole(pairs[i].1, r_ushort));
+        Ok((c1, c0))
+    })
+    .into_iter()
+    .collect()
 }
 
 /// Median and median absolute deviation of the first `n` samples, the statistics the script
@@ -938,7 +910,7 @@ fn linear_coeffs(target: &Image, reference: &Image, low: f64, high: f64) -> Resu
 fn median_mad(data: &[f32], n: usize) -> (f64, f64) {
     let mut values: Vec<f32> = data[..n.min(data.len())].to_vec();
     let median = robust::quickmedian_f32(&mut values);
-    let mut dev: Vec<f32> = data[..n.min(data.len())].iter().map(|v| (f64::from(*v) - median).abs() as f32).collect();
+    let mut dev: Vec<f32> = crate::parx::map_collect(&data[..n.min(data.len())], |v| (f64::from(*v) - median).abs() as f32);
     (median, robust::quickmedian_f32(&mut dev))
 }
 
@@ -1132,7 +1104,7 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
             let good = if crate::parx::count(plane, empty) == 0 {
                 std::borrow::Cow::Borrowed(plane)
             } else {
-                std::borrow::Cow::Owned(plane.iter().copied().filter(|v| !empty(v)).collect::<Vec<f32>>())
+                std::borrow::Cow::Owned(crate::parx::gather(plane, |_, v| (!empty(v)).then_some(*v)))
             };
             if good.is_empty() {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));

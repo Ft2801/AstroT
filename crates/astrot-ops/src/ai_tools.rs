@@ -99,6 +99,7 @@ pub fn compute_mtf_params(data: &[f32], channels: usize) -> MtfParams {
     const SHADOWS_CLIPPING: f32 = -2.8;
     const TARGET_BG: f32 = 0.25;
     let mut p = MtfParams::default();
+    let measured = crate::parx::task_range(channels.min(3), |c| median_mad(data, channels, c));
     for c in 0..3 {
         let ch_idx = if channels == 1 { 0 } else { c };
         if ch_idx >= channels {
@@ -107,7 +108,7 @@ pub fn compute_mtf_params(data: &[f32], channels: usize) -> MtfParams {
             p.h[c] = p.h[0];
             continue;
         }
-        let (med, mad0) = median_mad(data, channels, ch_idx);
+        let (med, mad0) = measured[ch_idx];
         let mad = if mad0 == 0.0 { 0.001 } else { mad0 };
         let (s_val, m_val, h_val) = if med <= 0.5 {
             let c0 = (med + SHADOWS_CLIPPING * mad).max(0.0);
@@ -129,15 +130,14 @@ pub fn apply_mtf(data: &mut [f32], channels: usize, p: &MtfParams) {
     if channels == 0 {
         return;
     }
-    for i in 0..data.len() / channels {
-        for c in 0..channels {
-            let idx = i * channels + c;
+    crate::parx::chunks_exact_mut(data, channels, |px| {
+        for (c, v) in px.iter_mut().enumerate() {
             let k = if c >= 3 { 0 } else { c };
             let range = if p.h[k] - p.s[k] < 1e-9 { 1e-9 } else { p.h[k] - p.s[k] };
-            let vn = ((data[idx] - p.s[k]) / range).clamp(0.0, 1.0);
-            data[idx] = mtf_calc(vn, p.m[k]);
+            let vn = ((*v - p.s[k]) / range).clamp(0.0, 1.0);
+            *v = mtf_calc(vn, p.m[k]);
         }
-    }
+    });
 }
 
 /// `StarNetWorker::invertMtf`: the inverse of [`apply_mtf`], in place.
@@ -145,15 +145,14 @@ pub fn invert_mtf(data: &mut [f32], channels: usize, p: &MtfParams) {
     if channels == 0 {
         return;
     }
-    for i in 0..data.len() / channels {
-        for c in 0..channels {
-            let idx = i * channels + c;
+    crate::parx::chunks_exact_mut(data, channels, |px| {
+        for (c, v) in px.iter_mut().enumerate() {
             let k = if c >= 3 { 0 } else { c };
-            let vn = mtf_calc_inv(data[idx], p.m[k]);
+            let vn = mtf_calc_inv(*v, p.m[k]);
             let range = p.h[k] - p.s[k];
-            data[idx] = (vn * range + p.s[k]).clamp(0.0, 1.0);
+            *v = (vn * range + p.s[k]).clamp(0.0, 1.0);
         }
-    }
+    });
 }
 
 /// `StarNetWorker::process`: the size StarNet++ is given, at least 512 pixels wide and
@@ -237,7 +236,7 @@ pub fn rgb_to_mono(data: &[f32]) -> Vec<f32> {
 /// `StarNetWorker::process`: bring a result that came back in the 16-bit range
 /// (`dMax > 1`) back into `[0, 1]`, in place.
 pub fn normalize_from_16bit(data: &mut [f32]) {
-    let dmax = data.iter().fold(-1e9f32, |a, v| a.max(*v));
+    let dmax = crate::parx::extremes(data).1;
     if dmax > 1.0 {
         crate::parx::each_mut(&mut (data)[..], |v| {
             *v *= 1.0 / 65535.0;

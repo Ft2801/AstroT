@@ -25,19 +25,14 @@
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
-//
-// This file is derived from or incorporates code from Seti Astro Suite
-// Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
-// 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
-// by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Result};
 use astrot_stats::imstats::{Depth, STATS_BASIC};
 use astrot_stretch::asinh::AsinhParams;
+use astrot_stretch::auto::AutoStretchParams;
 use astrot_stretch::ght::{ColourModel, GhtParams, StretchType};
 use astrot_stretch::mtf::MtfParams;
-use astrot_stretch::statistical::StatStretchParams;
 use astrot_stretch::{ChannelMask, ClipMode, stf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -519,41 +514,23 @@ fn parse_ghs(args: &[String]) -> Result<Value> {
     Ok(value)
 }
 
-fn parse_stat_stretch(args: &[String]) -> Result<Value> {
-    // The strength the window opens on; it takes effect with the highlight compression only.
-    let mut p = StatStretchParams { hdr_amount: 0.5, ..StatStretchParams::default() };
+fn parse_astro_stretch(args: &[String]) -> Result<Value> {
+    let mut p = AutoStretchParams::default();
     for a in args {
-        let l = a.to_ascii_lowercase();
-        let v = |k: usize| words::num(&a[k..], "value").map(|x| x as f32);
-        match () {
-            _ if l.starts_with("-target=") => p.target_median = v(8)?,
-            _ if l == "-unlinked" => p.linked = false,
-            _ if l == "-linked" => p.linked = true,
-            _ if l == "-normalize" => p.normalize = true,
-            _ if l.starts_with("-curves=") => {
-                p.apply_curves = true;
-                p.curves_boost = v(8)?;
-            }
-            _ if l.starts_with("-hdr=") => {
-                p.hdr_compress = true;
-                p.hdr_amount = v(5)?;
-            }
-            _ if l.starts_with("-knee=") => p.hdr_knee = v(6)?,
-            _ if l == "-luma" => p.luma_only = true,
-            _ if l.starts_with("-lumamode=") => p.luma_mode = words::uint(&a[10..], "lumamode")?.min(2) as u8,
-            _ if l == "-highrange" => p.high_range = true,
-            _ if l.starts_with("-hrpedestal=") => p.hr_pedestal = v(12)?,
-            _ if l.starts_with("-hrsoftceil=") => p.hr_soft_ceil_pct = v(12)?,
-            _ if l.starts_with("-hrhardceil=") => p.hr_hard_ceil_pct = v(12)?,
-            _ if l.starts_with("-hrsoftclip=") => p.hr_softclip_threshold = v(12)?,
-            _ if l.starts_with("-bpsigma=") => p.blackpoint_sigma = v(9)?,
-            _ if l == "-noblackclip" => p.no_black_clip = true,
+        let (name, value) = a.split_once('=').ok_or_else(|| Error::param("arguments", format!("unknown argument `{a}`")))?;
+        let name = name.to_ascii_lowercase();
+        let slot = match name.as_str() {
+            "-median" | "-target" => &mut p.median,
+            "-shadows" => &mut p.shadows,
+            "-highlights" => &mut p.highlights,
+            "-contrast" => &mut p.contrast,
+            "-stars" => &mut p.stars,
+            "-color" => &mut p.color,
             _ => return Err(Error::param("arguments", format!("unknown argument `{a}`"))),
-        }
+        };
+        *slot = words::num(value, name.trim_start_matches('-'))? as f32;
     }
-    if !(p.target_median > 0.0 && p.target_median < 1.0) {
-        return Err(Error::param("target", "must be in (0, 1)"));
-    }
+    p.check()?;
     ser(&p)
 }
 
@@ -632,10 +609,12 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let norm = if super::cfa::plan_depth(img) == Depth::Byte { 1.0f32 / 255.0 } else { 1.0f32 / 65535.0 };
     let channels = img.channels();
     let mut out = Outcome::default();
+    let source = &*img;
+    let measured = crate::parx::task_range(channels, |c| image_statistics(source, c as i32, None, STATS_BASIC));
     if a.linked {
         let (mut med, mut sig) = (0.0f64, 0.0f64);
-        for c in 0..channels {
-            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC)?;
+        for measured in measured {
+            let (st, _) = measured?;
             let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
             med += st.median;
             sig += st.sigma;
@@ -664,8 +643,8 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
             astrot_stretch::ght::apply_unchecked(img, &g)?;
         }
     } else {
-        for c in 0..channels {
-            let (st, _) = image_statistics(img, c as i32, None, STATS_BASIC)?;
+        for (c, measured) in measured.into_iter().enumerate() {
+            let (st, _) = measured?;
             let st = st.ok_or_else(|| Error::param("statistics", "Error: statistics computation failed."))?;
             let sp = (st.median + f64::from(a.shadows_clipping) * st.sigma) as f32 * if ushort { norm } else { 1.0 };
             out.messages.push(format!("Symmetry point for channel {c}: SP={sp:.6}"));
@@ -699,10 +678,10 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(out)
 }
 
-fn exec_stat_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let s: StatStretchParams = de(p)?;
-    astrot_stretch::statistical::apply(e.image_mut()?, &s)?;
-    Ok(Outcome::msg(format!("Statistical stretch to median {}", s.target_median)))
+fn exec_astro_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let s: AutoStretchParams = de(p)?;
+    astrot_stretch::auto::apply(e.image_mut()?, &s)?;
+    Ok(Outcome::msg(format!("Auto Stretch with median {}", s.median)))
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -799,13 +778,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_tstar_ghs,
         ),
         s(
-            "stat_stretch",
-            &["statstretch", "statistical_stretch"],
-            "stat_stretch [-target=0.25] [-unlinked] [-normalize] [-curves=b] [-hdr=a] [-knee=k] [-luma] [-lumamode=0|1|2] [-highrange] [-hrpedestal=p] [-hrsoftceil=pct] [-hrhardceil=pct] [-hrsoftclip=t] [-bpsigma=s] [-noblackclip]",
-            "Statistical auto-stretch",
-            &[Application, Toolkit],
-            parse_stat_stretch,
-            exec_stat_stretch,
+            "astro_stretch",
+            // its names before it had a maths of its own
+            &["stat_stretch", "statstretch", "statistical_stretch"],
+            "astro_stretch [-median=0.2] [-shadows=0.5] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]",
+            "Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve",
+            &[Application],
+            parse_astro_stretch,
+            exec_astro_stretch,
         ),
     ]
 }

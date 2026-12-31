@@ -107,7 +107,8 @@ The Process menu is also a set of 46 classes, one per process: `Curves`, `Satura
 `SelectiveColor`, `ChannelCombination`, `Debayer`, `Morphology`, `PlateSolving`, `StarAnalysis`,
 `BlinkComparator`, `WCSMosaic` and the rest. Each class has the properties of its dialog with
 their defaults, and three methods: `name()`, `parameters()` and `executeOn(target)`, where the
-target is a view or an image. The API Reference tab lists every class with its properties and a
+target is a view or an image. `PixelMath` has `setReference(name, image)` too, which gives the
+expression other images as `I1` to `I10`. The API Reference tab lists every class with its properties and a
 worked example.
 
 ```javascript

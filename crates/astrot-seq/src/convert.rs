@@ -142,7 +142,7 @@ fn list_inputs(cwd: &Path, accept: fn(&str) -> bool) -> Result<Vec<PathBuf>> {
     let rd = std::fs::read_dir(cwd).map_err(|e| Error::io(cwd, e))?;
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if astrot_core::disk::hidden(&name) {
             continue;
         }
         let Some(ext) = ext_lower(&name) else { continue };
@@ -287,17 +287,47 @@ struct Staged {
     done: bool,
 }
 
+/// A file that could not be read, with the reason, while the disk it is on is still there.
+fn left_out(src: &Path, name: &str, e: &Error) -> Option<String> {
+    if matches!(e, Error::Cancelled) || !src.exists() {
+        return None;
+    }
+    // the reasons that name the file already do it with its whole path
+    let shown = src.display().to_string();
+    let why = e.to_string().replace(&format!("{shown}: "), "").replace(&format!(" on {shown}"), "");
+    Some(format!("Warning: {name} is left out, it cannot be read: {why}"))
+}
+
+fn own_name(src: &Path) -> String {
+    src.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The error of a conversion that could read none of its files.
+fn none_read(files: usize) -> Error {
+    Error::param(
+        "convert",
+        if files == 1 { "the file cannot be read".to_string() } else { format!("none of the {files} files can be read") },
+    )
+}
+
 impl Staged {
     fn path(&self, k: usize) -> PathBuf {
         self.files[k].1.clone()
     }
 
-    /// The conversion is complete: the inputs it replaced go.
-    fn finish(mut self) {
-        self.done = true;
-        for (_, tmp) in &self.files {
-            let _ = std::fs::remove_file(tmp);
+    /// The conversion is complete: the inputs whose name was the one of a frame go, the others, and
+    /// the ones that could not be read, get their name back.
+    fn finish(mut self, unread: &[usize], dests: &[(String, PathBuf)]) {
+        let mut kept = Vec::new();
+        for (k, (own, tmp)) in std::mem::take(&mut self.files).into_iter().enumerate() {
+            if unread.contains(&k) || !dests.iter().any(|(_, d)| *d == own) {
+                kept.push((own, tmp));
+            } else {
+                let _ = std::fs::remove_file(tmp);
+            }
         }
+        self.files = kept;
+        self.done = self.files.is_empty();
     }
 }
 
@@ -343,7 +373,9 @@ fn place_frame(src: &Path, dest: &Path, staged: bool) -> Result<PathBuf> {
 /// first loaded ([`crate::load_sequence`]).
 fn finish(plan: &Plan, start: i32, count: usize, first: &Path, write_seq: bool) -> Result<Sequence> {
     let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), start, count as i32, 5);
-    let r = astrot_fits::FitsImageReader::open(first)?;
+    // a first file cut short does not hide the others
+    let next = |k: i32| astrot_fits::FitsImageReader::open(out_name(plan, start + k).1).ok();
+    let r = astrot_fits::FitsImageReader::open(first).or_else(|e| (1..count as i32).find_map(next).ok_or(e))?;
     // the engine writes `L -1` here: the layer count is learnt when the sequence is first opened.
     seq.nb_layers = -1;
     seq.rx = r.width();
@@ -419,12 +451,12 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
         }
     }
     if let Some(staged) = staged {
-        staged.finish();
+        staged.finish(&[], &dests);
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("link", "nothing linked"))?;
     let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
-    messages.push(succeeded(files.len()));
+    messages.push(succeeded(files.len(), 0));
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("", 1.0);
     astrot_core::live::time_msg("Execution time", t_start);
@@ -432,8 +464,8 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
 }
 
 /// the engine's final conversion message (`end_convert`, regular FITS sequence output).
-fn succeeded(n: usize) -> String {
-    format!("Conversion succeeded, {n} file(s) created for {n} input file(s) ({n} image(s) converted, 0 failed)")
+fn succeeded(n: usize, failed: usize) -> String {
+    format!("Conversion succeeded, {n} file(s) created for {} input file(s) ({n} image(s) converted, {failed} failed)", n + failed)
 }
 
 /// Symbolic link (copy when links are impossible) from `dest` to `src`; returns the absolute
@@ -486,7 +518,7 @@ fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
     #[cfg(not(any(unix, windows)))]
     let linked = false;
     if !linked && rewrite_fits(&src_abs, dest).is_err() {
-        std::fs::copy(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
+        astrot_core::disk::copy(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
     }
     Ok(src_abs)
 }
@@ -649,7 +681,26 @@ pub fn convert_fitseq_with(
 
     let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
     let raw = astrot_io::raw::RawOptions::CONVERSION;
-    let first = load_convert_image(&files[0], raw, &mut hook, &mut messages)?;
+    let inputs = files.len();
+    let mut read = |src: &Path, messages: &mut Vec<String>| -> Result<Option<Image>> {
+        match load_convert_image(src, raw, &mut hook, messages) {
+            Ok(img) => Ok(Some(img)),
+            Err(e) => {
+                messages.push(left_out(src, &own_name(src), &e).ok_or(e)?);
+                Ok(None)
+            }
+        }
+    };
+    let first = loop {
+        let Some(src) = files.first() else {
+            astrot_core::live::flush(&mut messages);
+            return Err(none_read(inputs));
+        };
+        match read(src, &mut messages)? {
+            Some(img) => break img,
+            None => files.remove(0),
+        };
+    };
     let format = convert_sample_format(&first);
     let mut writer = match compression {
         Some(plan) => astrot_fits::FitsSequenceWriter::create_compressed(&output_path, &first, format, plan)?,
@@ -658,8 +709,8 @@ pub fn convert_fitseq_with(
     let report_dest = output_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let first_src = std::fs::canonicalize(&files[0]).unwrap_or_else(|_| files[0].clone());
     let mut report = vec![format!("'{}' -> '{report_dest}' image 0\n", first_src.display())];
-    for (index, src) in files.iter().enumerate().skip(1) {
-        let img = load_convert_image(src, raw, &mut hook, &mut messages)?;
+    for src in files.iter().skip(1) {
+        let Some(img) = read(src, &mut messages)? else { continue };
         if convert_sample_format(&img) != format {
             return Err(Error::param("convert -fitseq", "all frames must use the same sample format"));
         }
@@ -668,12 +719,13 @@ pub fn convert_fitseq_with(
             None => writer.append(&img)?,
         }
         let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
-        report.push(format!("'{}' -> '{report_dest}' image {index}\n", src_abs.display()));
+        report.push(format!("'{}' -> '{report_dest}' image {}\n", src_abs.display(), report.len()));
     }
     writer.finish()?;
+    let converted = report.len();
     write_report(&plan, &report)?;
 
-    let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, files.len() as i32, 0);
+    let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, converted as i32, 0);
     seq.seq_type = crate::SeqType::FitSeq;
     seq.nb_layers = -1;
     seq.rx = first.width();
@@ -683,11 +735,10 @@ pub fn convert_fitseq_with(
         seq.write()?;
     }
     messages.push(format!(
-        "Conversion succeeded, 1 file(s) created for {} input file(s) ({} image(s) converted, 0 failed)",
-        files.len(),
-        files.len()
+        "Conversion succeeded, 1 file(s) created for {inputs} input file(s) ({converted} image(s) converted, {} failed)",
+        inputs - converted
     ));
-    Ok(ConvertReport { seq, converted: files.len(), messages })
+    Ok(ConvertReport { seq, converted, messages })
 }
 
 /// the engine `convert -ser`: one SER v2/v3 file plus, for two frames or more, its `T S` sequence
@@ -725,8 +776,16 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     let mut report: Vec<String> = Vec::new();
     let mut failed = 0usize;
     let mut aborted = false;
-    for (index, src) in files.iter().enumerate() {
-        let mut img = astrot_io::load_plan(src)?;
+    let mut unread = 0usize;
+    for src in &files {
+        let mut img = match astrot_io::load_plan(src) {
+            Ok(img) => img,
+            Err(e) => {
+                messages.push(left_out(src, &own_name(src), &e).ok_or(e)?);
+                unread += 1;
+                continue;
+            }
+        };
         if let Some(h) = hook.as_deref_mut() {
             img = h(img, &mut messages)?;
         }
@@ -749,9 +808,15 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
             break;
         }
         let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
-        report.push(format!("'{}' -> '{report_dest}' image {index}\n", src_abs.display()));
+        report.push(format!("'{}' -> '{report_dest}' image {}\n", src_abs.display(), report.len()));
     }
     let frames = writer.frame_count();
+    if unread == files.len() {
+        drop(writer);
+        let _ = std::fs::remove_file(&output_path);
+        astrot_core::live::flush(&mut messages);
+        return Err(none_read(files.len()));
+    }
     // the engine's writer reports the frame count when the input list is exhausted; a rejected image
     // aborts the conversion before that point and the line is not printed.
     if !aborted {
@@ -772,16 +837,13 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, frames as i32, 0);
     seq.seq_type = crate::SeqType::Ser;
     seq.nb_layers = -1;
-    if let Some(first) = files.first()
-        && let Ok(probe) = astrot_io::load_plan(first)
-    {
+    if let Some(probe) = files.iter().find_map(|f| astrot_io::load_plan(f).ok()) {
         seq.rx = probe.width();
         seq.ry = probe.height();
     }
     messages.push(format!(
-        "Conversion succeeded, 1 file(s) created for {} input file(s) ({} image(s) converted, 0 failed)",
-        files.len(),
-        frames
+        "Conversion succeeded, 1 file(s) created for {} input file(s) ({frames} image(s) converted, {unread} failed)",
+        files.len()
     ));
     // the engine reports the successful conversion, then opens the sequence it wrote: the warning and
     // the sequence file come from that second step.
@@ -838,7 +900,7 @@ pub fn convert_frames(
     write_report(&plan, &report)?;
     let (_, first) = written.first().ok_or_else(|| Error::param("convert", "nothing converted"))?;
     let seq = finish(&plan, opts.start, written.len(), first, opts.out_dir.is_none())?;
-    Ok(ConvertReport { seq, converted: written.len(), messages: vec![succeeded(written.len())] })
+    Ok(ConvertReport { seq, converted: written.len(), messages: vec![succeeded(written.len(), 0)] })
 }
 
 fn run(
@@ -862,6 +924,7 @@ fn run_raw(
     let plan = plan(cwd, opts)?;
     let mut report = Vec::new();
     let mut first_out = None;
+    let mut unread: Vec<usize> = Vec::new();
     let t_start = std::time::Instant::now();
     let mut messages = Vec::new();
     note_symlinks(&mut messages);
@@ -884,7 +947,7 @@ fn run_raw(
             astrot_core::live::progress_fraction(n as f64 / files.len().max(1) as f64);
         };
         let first_read = std::sync::atomic::AtomicBool::new(true);
-        let placed = crate::parallel::map_ordered(&order, workers, |&k| -> Result<(PathBuf, Vec<String>)> {
+        let placed = crate::parallel::map_ordered(&order, workers, |&k| -> Result<(Option<PathBuf>, Vec<String>)> {
             let src = &files[k];
             let dest = &dests[k].1;
             let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -893,9 +956,21 @@ fn run_raw(
             if is_fits && hook.is_none() {
                 let placed = place_frame(&from, dest, staged.is_some());
                 tick();
-                return placed.map(|p| (p, Vec::new()));
+                return placed.map(|p| (Some(p), Vec::new()));
             }
-            let mut img = astrot_io::load_plan_with(src, raw)?;
+            let mut img = match astrot_io::load_plan_with(&from, raw) {
+                Ok(img) => img,
+                // one damaged file does not stop the others
+                Err(e) => {
+                    let line = left_out(&from, &name, &e).ok_or(e)?;
+                    tick();
+                    return Ok((None, vec![line]));
+                }
+            };
+            // the decoder writes the name of the file it reads
+            if staged.is_some() && img.meta.get_str("FILENAME").is_some_and(|n| n.starts_with(".astrot_convert_stage_")) {
+                img.meta.set("FILENAME", astrot_core::CardValue::Str(name.clone()), "");
+            }
             let mut log = Vec::new();
             if let Some(h) = hook {
                 img = h(img, &mut log)?;
@@ -923,31 +998,49 @@ fn run_raw(
             };
             astrot_core::live::saving_fits(&display_dest(&dests[k].0), c, w, h, bits);
             tick();
-            Ok((std::fs::canonicalize(src).unwrap_or_else(|_| src.clone()), log))
+            Ok((Some(std::fs::canonicalize(src).unwrap_or_else(|_| src.clone())), log))
         });
         for (k, (src, placed)) in files.iter().zip(placed).enumerate() {
             let (src_abs, mut log) = placed?;
             messages.append(&mut log);
+            let Some(src_abs) = src_abs else {
+                // a frame of an earlier run does not take the place of this one
+                if staged.is_none() && !files.contains(&dests[k].1) && dests[k].1.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&dests[k].1).map_err(|e| Error::io(&dests[k].1, e))?;
+                }
+                unread.push(k);
+                continue;
+            };
+            // the numbers of the sequence have no holes
+            let at = k - unread.len();
+            if at != k {
+                astrot_core::atomic::replace(&dests[k].1, &dests[at].1).map_err(|e| Error::io(&dests[at].1, e))?;
+            }
             let shown = names
                 .map(|n| n[k].clone())
                 .unwrap_or_else(|| std::fs::canonicalize(src).unwrap_or_else(|_| src_abs.clone()).display().to_string());
-            report.push(format!("'{shown}' -> '{}'\n", dests[k].0));
+            report.push(format!("'{shown}' -> '{}'\n", dests[at].0));
             if first_out.is_none() {
-                first_out = Some(dests[k].1.clone());
+                first_out = Some(dests[at].1.clone());
             }
         }
     }
+    let converted = files.len() - unread.len();
+    if converted == 0 {
+        astrot_core::live::flush(&mut messages);
+        return Err(none_read(files.len()));
+    }
     if let Some(staged) = staged {
-        staged.finish();
+        staged.finish(&unread, &dests);
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("convert", "nothing converted"))?;
-    let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
-    messages.push(succeeded(files.len()));
+    let seq = finish(&plan, opts.start, converted, &first, opts.out_dir.is_none())?;
+    messages.push(succeeded(converted, unread.len()));
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("", 1.0);
     astrot_core::live::time_msg("Execution time", t_start);
-    Ok(ConvertReport { seq, converted: files.len(), messages })
+    Ok(ConvertReport { seq, converted, messages })
 }
 
 #[cfg(test)]
@@ -979,6 +1072,47 @@ mod tests {
         let read = |name: &str| std::fs::read(dir.join(name)).unwrap()[0];
         assert_eq!((read("a_2.fit"), read("original1_a_2.fit"), read("a_3.fit")), (0, 1, 2));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A damaged picture among the others is left out and named, the numbers have no holes, and the
+    /// originals that could not be read, or whose name nothing took, are still there.
+    #[test]
+    fn a_damaged_file_does_not_stop_the_conversion() {
+        let dir = std::env::temp_dir().join(format!("astrot-convert-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |to: &Path| {
+            std::fs::create_dir_all(to).unwrap();
+            for k in 1..=4 {
+                let img = Image::from_planar(4, 4, 1, vec![k as f32 / 8.0; 16]).unwrap();
+                astrot_io::save(to.join(format!("a_{k}.xisf")), &img, &astrot_io::SaveOptions::default()).unwrap();
+            }
+            std::fs::write(to.join("a_2.xisf"), b"XISF0100 damaged").unwrap();
+        };
+        let lights = dir.join("lights");
+        put(&lights);
+        std::fs::write(lights.join("._a_1.xisf"), b"finder").unwrap();
+        let opts = ConvertOptions { dest_root: "light".into(), out_dir: Some("../process".into()), ..Default::default() };
+        std::fs::create_dir_all(dir.join("process")).unwrap();
+        std::fs::write(dir.join("process/light_00002.fit"), b"old").unwrap();
+        let value = |p: PathBuf| astrot_io::load(p).unwrap().data()[0];
+        let done = convert(&lights, &opts).unwrap();
+        assert_eq!(done.converted, 3);
+        assert!(done.messages.iter().any(|m| m.contains("a_2.xisf is left out")), "{:?}", done.messages);
+        let frame = |k: usize| dir.join(format!("process/light_{k:05}.fit"));
+        assert_eq!([value(frame(1)), value(frame(2)), value(frame(3))], [0.125, 0.375, 0.5]);
+        assert!(!frame(4).exists() && lights.join("a_2.xisf").exists());
+        // one file for all the frames
+        let one =
+            convert_fitseq_with(&lights, &ConvertOptions { dest_root: "all".into(), ..Default::default() }, "fit", None, None).unwrap();
+        assert_eq!((one.converted, one.seq.number), (3, 3));
+        for made in ["all.fit", "all.seq"] {
+            let _ = std::fs::remove_file(lights.join(made));
+        }
+        for k in [1, 3, 4] {
+            std::fs::write(lights.join(format!("a_{k}.xisf")), b"no").unwrap();
+        }
+        assert!(convert(&lights, &opts).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

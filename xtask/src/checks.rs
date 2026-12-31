@@ -313,15 +313,37 @@ pub fn header_fault(text: &str) -> Option<&'static str> {
     if lines.next().is_some_and(|l| !l.is_empty()) { Some("no blank line under the header") } else { None }
 }
 
-/// `CONTRIBUTING.md`, "Copyright headers": every source file opens with the licence block.
+/// The addresses the header of a file names, those of the licence of AstroT aside: the projects the
+/// file carries.
+fn header_origins(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for line in text.lines().take_while(|l| !l.is_empty()) {
+        words.extend(line.split_whitespace().skip(1).map(str::to_string));
+    }
+    let of = |word: &String| {
+        let from = word.find("https://").or_else(|| word.find("http://"))?;
+        let end = word[from..].find([')', ',', ';', '>']).map_or(word.len(), |n| from + n);
+        Some(word[from..end].trim_end_matches(['.', ':', '/']).to_string())
+    };
+    words.iter().filter_map(of).filter(|url| !url.ends_with("gnu.org/licenses")).collect()
+}
+
+/// `CONTRIBUTING.md`, "Copyright headers": every source file opens with the licence block, and every
+/// project its header names has a row in ATTRIBUTION.md.
 pub fn headers(root: &Path) -> Result<String, Vec<String>> {
+    let attribution = fs::read_to_string(root.join("ATTRIBUTION.md")).unwrap_or_default();
     let mut files = Vec::new();
     walk_sources(root, &mut files);
     files.sort();
     let errors: Vec<String> = files
         .iter()
         .filter_map(|f| {
-            let fault = header_fault(&fs::read_to_string(f).ok()?)?;
+            let text = fs::read_to_string(f).ok()?;
+            let unknown = || header_origins(&text).into_iter().find(|url| !attribution.contains(url.as_str()));
+            let fault = match header_fault(&text) {
+                Some(fault) => fault.to_string(),
+                None => format!("ATTRIBUTION.md has no row for {}", unknown()?),
+            };
             Some(format!("{}: {fault}", f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/")))
         })
         .collect();
@@ -349,6 +371,12 @@ mod tests {
         assert_eq!(banned_char('-'), None);
         assert_eq!(banned_char('\u{00A9}'), None, "copyright sign is allowed");
         assert_eq!(banned_char('\u{2264}'), None, "math symbols are allowed");
+    }
+
+    #[test]
+    fn a_header_names_its_origins() {
+        let text = "// see <https://www.gnu.org/licenses/>.\n// from Some Library\n// (https://example.org/lib), and\n// https://example.org/other.\n\n// https://example.org/below\n";
+        assert_eq!(header_origins(text), ["https://example.org/lib", "https://example.org/other"]);
     }
 
     #[test]

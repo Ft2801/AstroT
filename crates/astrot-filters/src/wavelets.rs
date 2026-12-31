@@ -154,10 +154,10 @@ pub fn transform(pict: &[f32], nl: usize, nc: usize, nbr_plan: usize, kind: i32)
         return None;
     }
     let mut pave = vec![0.0f32; n * nbr_plan];
-    let mut imag = pict[..n].to_vec();
+    let mut imag = crate::parx::copied(&pict[..n]);
     for num_plan in 0..nbr_plan - 1 {
         let plan = &mut pave[n * num_plan..n * (num_plan + 1)];
-        plan.copy_from_slice(&imag);
+        crate::parx::each_mut_zip(&mut *plan, &imag[..], |p, s| *p = *s);
         if kind == TO_PAVE_LINEAR {
             linear_smooth(plan, &mut imag, nl, nc, num_plan);
         } else {
@@ -167,7 +167,7 @@ pub fn transform(pict: &[f32], nl: usize, nc: usize, nbr_plan: usize, kind: i32)
             *p -= *s;
         });
     }
-    pave[n * (nbr_plan - 1)..].copy_from_slice(&imag);
+    crate::parx::each_mut_zip(&mut pave[n * (nbr_plan - 1)..], &imag[..], |p, s| *p = *s);
     Some(Transform { nl, nc, nbr_plan, kind, pave })
 }
 

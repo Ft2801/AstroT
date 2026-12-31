@@ -2411,21 +2411,30 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("CRVAL: %1, %2", "CRVAL: %1, %2", "CRVAL: %1, %2", "CRVAL: %1, %2", "CRVAL: %1, %2"),
     (
-        "Ctrl+0: fit to screen",
-        "Ctrl+0: adatta allo schermo",
-        "Ctrl+0: ajustar a la pantalla",
-        "Ctrl+0: adapter à l'écran",
-        "Ctrl+0: An Bildschirm anpassen",
+        "Ctrl+D: duplicate the image",
+        "Ctrl+D: duplica l'immagine",
+        "Ctrl+D: duplicar la imagen",
+        "Ctrl+D: dupliquer l'image",
+        "Strg+D: Bild duplizieren",
     ),
-    ("Ctrl+O: open image", "Ctrl+O: apri immagine", "Ctrl+O: abrir imagen", "Ctrl+O: ouvrir image", "Ctrl+O: Bild öffnen"),
-    ("Ctrl+S: save image", "Ctrl+S: salva immagine", "Ctrl+S: guardar imagen", "Ctrl+S: enregistrer image", "Ctrl+S: Bild speichern"),
+    (
+        "Ctrl+E: export for the web",
+        "Ctrl+E: esporta per il web",
+        "Ctrl+E: exportar para la web",
+        "Ctrl+E: exporter pour le web",
+        "Strg+E: für das Web exportieren",
+    ),
+    ("Ctrl+F: search", "Ctrl+F: cerca", "Ctrl+F: buscar", "Ctrl+F: rechercher", "Strg+F: suchen"),
+    ("Ctrl+H: history", "Ctrl+H: cronologia", "Ctrl+H: historial", "Ctrl+H: historique", "Strg+H: Verlauf"),
+    ("Ctrl+O: open image", "Ctrl+O: apri immagine", "Ctrl+O: abrir imagen", "Ctrl+O: ouvrir image", "Strg+O: Bild öffnen"),
+    ("Ctrl+S: save image", "Ctrl+S: salva immagine", "Ctrl+S: guardar imagen", "Ctrl+S: enregistrer image", "Strg+S: Bild speichern"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Strg+Z / Strg+Shift+Z"),
     (
         "Ctrl+Z / Ctrl+Shift+Z: undo / redo",
         "Ctrl+Z / Ctrl+Maiusc+Z: annulla / ripeti",
         "Ctrl+Z / Ctrl+Mayús+Z: deshacer / rehacer",
         "Ctrl+Z / Ctrl+Maj+Z: annuler / refaire",
-        "Ctrl+Z / Ctrl+Umschalt+Z: rückgängig / wiederherstellen",
+        "Strg+Z / Strg+Umschalt+Z: rückgängig / wiederherstellen",
     ),
     ("Current", "Corrente", "Actual", "Actuel", "Aktuell"),
     ("Current Image", "Immagine Corrente", "Imagen Actual", "Image Actuelle", "Aktuelles Bild"),
@@ -2441,7 +2450,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Curves & HDR", "Curve & HDR", "Curvas y HDR", "Courbes et HDR", "Kurven & HDR"),
     ("Curves applied", "Curve applicate.", "Curvas aplicadas.", "Courbes appliquées.", "Kurven angewendet."),
     ("Curves applied to %1.", "Curve applicate a %1.", "Curvas aplicadas a %1.", "Courbes appliquées à %1.", "Kurven auf %1 angewendet."),
-    ("Curves Boost:", "Boost Curve:", "Aumento Curvas:", "Boost Courbes :", "Kurvenverstärkung:"),
     ("Curves Transformation", "Trasformazione Curve", "Transformación de Curvas", "Transformation de Courbes", "Kurventransformation"),
     ("Custom / Sensor", "Personalizzato / Sensore", "Personalizado / Sensor", "Personnalisé / Capteur", "Benutzerdefiniert / Sensor"),
     (
@@ -3304,20 +3312,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "No se pudieron hacer coincidir los gradientes con el catálogo de referencia.",
         "Impossible de faire correspondre les gradients avec le catalogue de référence.",
         "Gradientenabgleich mit dem Referenzkatalog fehlgeschlagen.",
-    ),
-    (
-        "Failed to open Statistical Stretch dialog: %1",
-        "Impossibile aprire la finestra di dialogo Statistical Stretch: %1",
-        "No se pudo abrir el diálogo Statistical Stretch: %1",
-        "Impossible d'ouvrir la boîte de dialogue Statistical Stretch : %1",
-        "Konnte Statistical Stretch-Dialog nicht öffnen: %1",
-    ),
-    (
-        "Failed to open Statistical Stretch dialog: Unknown error",
-        "Impossibile aprire la finestra di dialogo Statistical Stretch: Errore sconosciuto",
-        "No se pudo abrir el diálogo Statistical Stretch: Error desconocido",
-        "Impossible d'ouvrir la boîte de dialogue Statistical Stretch : Erreur inconnue",
-        "Konnte Statistical Stretch-Dialog nicht öffnen: Unbekannter Fehler",
     ),
     (
         "Failed to parse ASTAP output files.",
@@ -5679,13 +5673,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Öffne Star Stretch...",
     ),
     (
-        "Opening Statistical Stretch...",
-        "Apertura Statistical Stretch...",
-        "Abriendo Statistical Stretch...",
-        "Ouverture Statistical Stretch...",
-        "Öffne Statistical Stretch...",
-    ),
-    (
         "Opening WCS Mosaic Builder...",
         "Apertura di WCS Mosaic Builder...",
         "Abriendo WCS Mosaic Builder...",
@@ -7923,7 +7910,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Qualité statistique : Vérifiez l'amélioration du SNR à partir du nombre d'images empilées",
         "Statistische Qualität: Überprüfen Sie die SNR-Verbesserung anhand der Anzahl gestapelter Bilder",
     ),
-    ("Statistical Stretch", "Stretch statistico", "Stretch estadístico", "Stretch statistique", "Statistischer Stretch"),
     (
         "Statistics of Image (stat)",
         "Statistiche dell'Immagine (stat)",
@@ -8995,4 +8981,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 2500;
+pub(crate) const TABLE_LEN: usize = 2498;

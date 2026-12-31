@@ -446,8 +446,7 @@ pub fn crowding_fraction(xs: &[f64], ys: &[f64], r_out: &[f64]) -> (f64, usize, 
     if n < 2 {
         return (0.0, 0, n);
     }
-    let mut crowded = 0usize;
-    for i in 0..n {
+    let alone = crate::parx::task_range(n, |i| {
         let mut best = f64::INFINITY;
         for j in 0..n {
             if i == j {
@@ -456,10 +455,9 @@ pub fn crowding_fraction(xs: &[f64], ys: &[f64], r_out: &[f64]) -> (f64, usize, 
             let d2 = (xs[j] - xs[i]).powi(2) + (ys[j] - ys[i]).powi(2);
             best = best.min(d2);
         }
-        if best.sqrt() <= r_out[i] {
-            crowded += 1;
-        }
-    }
+        best.sqrt() > r_out[i]
+    });
+    let crowded = alone.into_iter().filter(|alone| !alone).count();
     (crowded as f64 / n as f64, crowded, n)
 }
 

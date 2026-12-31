@@ -28,7 +28,7 @@
 
 [package]
 name = "astrot-stretch"
-description = "Histogram stretches: MTF, auto-STF, asinh, GHS/GHT, statistical stretch"
+description = "Histogram stretches: MTF, auto-STF, asinh, GHS/GHT, Auto Stretch"
 version.workspace = true
 edition.workspace = true
 license = "GPL-3.0-only"  # carries code of a GPL-3.0-only project, see ATTRIBUTION.md
@@ -37,6 +37,7 @@ authors.workspace = true
 [dependencies]
 astrot-par.workspace = true
 astrot-core.workspace = true
+astrot-cv.workspace = true
 astrot-stats.workspace = true
 libm.workspace = true
 rayon.workspace = true

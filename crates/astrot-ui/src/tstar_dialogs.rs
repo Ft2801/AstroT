@@ -659,7 +659,7 @@ pub fn stays_open(command: &str) -> bool {
 /// The stretch dialogs, which stay open after Apply for the next round, back on their neutral
 /// values (the curve of the stretched image starts again from the identity).
 pub fn iterative(command: &str) -> bool {
-    matches!(command, "mtf" | "asinh" | "curves" | "star_stretch" | "stat_stretch")
+    matches!(command, "mtf" | "asinh" | "curves" | "star_stretch")
 }
 
 /// The dialogs whose tool draws exclusion polygons on its image (`ImageViewer::setAbeMode`).
@@ -691,7 +691,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "binning" => ("Image Binning", [206.0, 116.0], false, binning, CLOSE_APPLY_WIDE),
         "resample" => ("Image Upscale", [366.0, 156.0], false, upscale, CLOSE_APPLY_WIDE),
         "star_stretch" => ("Star Stretch", [456.0, 236.0], true, star_stretch, RESET_CANCEL_APPLY),
-        "stat_stretch" => ("Statistical Stretch", [500.0, 550.0], true, stat_stretch, &[PreviewCheck, Reset, Stretch, Cancel, Apply(true)]),
+        "astro_stretch" => ("Auto Stretch", [480.0, 330.0], true, astro_stretch, &[PreviewCheck, Stretch, Reset, Cancel, Apply(true)]),
         "planet_wavelets" => ("Planetary Wavelets", [470.0, 680.0], false, planet_wavelets, RESET_CANCEL_APPLY),
         "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "saturation" => ("Color Saturation", [546.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
@@ -1558,44 +1558,26 @@ impl Form<'_> {
     }
 }
 
-/// `StretchDialog` ("Statistical Stretch", 500x550): a scroll area with the "Statistical
-/// Parameters" form, the "Curves & HDR" group holding the checkable "HDR Highlight Compression",
-/// the checkable "Luminance-Only Mode" and "High-Range Rescaling (VeraLux)" groups; the Preview
-/// button, the credit and Cancel / Apply below.
-fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    // The rows scroll in the body of the window, above its fixed bar of buttons.
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
-            ui.spacing_mut().item_spacing.y = qt::SPACING;
-            let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
-            f.form_pair(ui, w, ("Target Median:", "target_median"), ("Black Point Sigma:", "blackpoint_sigma"));
-            qt::row(ui, |ui| {
-                f.check(ui, "Link Channels", "linked");
-                f.check(ui, "No Clipping", "no_black_clip");
-                f.check(ui, "Normalize", "normalize");
+/// Auto Stretch: one row for each part of the picture.
+fn astro_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    ui.spacing_mut().item_spacing.y = 10.0;
+    const ROWS: [(&str, &str); 6] = [
+        ("Median:", "median"),
+        ("Shadows:", "shadows"),
+        ("Highlights:", "highlights"),
+        ("Contrast:", "contrast"),
+        ("Stars:", "stars"),
+        ("Color:", "color"),
+    ];
+    let w = Form::form_width(ui, &ROWS.map(|r| r.0));
+    for (label, key) in ROWS {
+        f.form_row(ui, w, label, |f, ui| {
+            qt::right(ui, |ui| {
+                f.spin(ui, key, 78.0);
+                f.slider(ui, key);
             });
         });
-        qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
-            ui.spacing_mut().item_spacing.y = qt::SPACING;
-            f.check(ui, "Apply S-Curve Boost", "apply_curves");
-            f.label_spin(ui, "Curve Strength:", "curves_boost");
-            ui.separator();
-            f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
-                let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
-                f.form_pair(ui, w, ("Amount:", "hdr_amount"), ("Knee Point:", "hdr_knee"));
-            });
-        });
-        f.group_check(ui, "Luminance-Only Mode", "luma_only", |f, ui| {
-            let w = Form::form_width(ui, &["Formula:"]);
-            f.form_combo(ui, w, "Formula:", "luma_mode");
-        });
-        f.group_check(ui, "High-Range Rescaling (VeraLux)", "high_range", |f, ui| {
-            let w = Form::form_width(ui, &["Pedestal:", "Soft Ceiling %:", "Hard Ceiling %:", "Softclip Start:"]);
-            f.form_pair(ui, w, ("Pedestal:", "hr_pedestal"), ("Softclip Start:", "hr_softclip_threshold"));
-            f.form_pair(ui, w, ("Soft Ceiling %:", "hr_soft_ceil_pct"), ("Hard Ceiling %:", "hr_hard_ceil_pct"));
-        });
-    });
+    }
 }
 
 /// `SaturationDialog` ("Color Saturation", 500x250): the grid of "Amount:", "BG Factor:",
@@ -6964,7 +6946,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         }
                         r.on_hover_text(crate::l10n::t("Cleans the noise with Cosmic Clarity before the image is brightened."));
                         qt::group(ui, crate::l10n::t("Settings"), |ui| {
-                            let lw = Form::form_width(ui, &["WB Star Threshold:", "Curves Boost:"]);
+                            let lw = Form::form_width(ui, &["WB Star Threshold:", "Contrast:"]);
                             qt::row(ui, |ui| {
                                 qt::label(ui, "WB Star Threshold:");
                                 ui.add_space(lw - Form::form_width(ui, &["WB Star Threshold:"]));
@@ -6974,11 +6956,11 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 }
                             });
                             qt::row(ui, |ui| {
-                                qt::label(ui, "Curves Boost:");
-                                ui.add_space(lw - Form::form_width(ui, &["Curves Boost:"]));
-                                let mut c = cont_f(f, "curves", 0.5);
+                                qt::label(ui, "Contrast:");
+                                ui.add_space(lw - Form::form_width(ui, &["Contrast:"]));
+                                let mut c = cont_f(f, "contrast", 0.5);
                                 if qt::value_slider(ui, &mut c, (0.0, 1.0, 2, 0.05), "") {
-                                    f.set("curves", json!(c));
+                                    f.set("contrast", json!(c));
                                 }
                             });
                         });

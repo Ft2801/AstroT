@@ -240,17 +240,12 @@ fn imoper(a: &mut [f32], b: &[f32], op: Oper, factor: f32) -> f32 {
 /// FnMeanSigma on an engine selection (`select_area_float`: y counted from the top of the
 /// bottom-up display, so the first data row is `ry - y - h`).
 fn selection_mean_sigma(data: &[f32], rx: usize, ry: usize, x: i64, y: i64, w: i64, h: i64) -> (usize, f64, f64) {
-    let mut area = Vec::with_capacity((w.max(0) * h.max(0)) as usize);
     let row0 = ry as i64 - y - h;
-    crate::parx::simd(|| {
-        for r in 0..h {
-            let row = row0 + r;
-            for c in 0..w {
-                let col = x + c;
-                if row >= 0 && (row as usize) < ry && col >= 0 && (col as usize) < rx {
-                    area.push(data[row as usize * rx + col as usize]);
-                }
-            }
+    let (from, to) = (x.clamp(0, rx as i64) as usize, (x + w).clamp(0, rx as i64) as usize);
+    let area = crate::parx::gather_rows(h.max(0) as usize, w.max(0) as usize, |r, out| {
+        let row = row0 + r as i64;
+        if row >= 0 && (row as usize) < ry && from < to {
+            out.extend_from_slice(&data[row as usize * rx + from..row as usize * rx + to]);
         }
     });
     robust::fn_mean_sigma_f32(&area)
@@ -273,11 +268,11 @@ fn find_deviant_pixels(m: &Master, sig: [f64; 2]) -> (Vec<Deviant>, usize, usize
     let (n, sigma, median) = if m.words {
         let words: Vec<u16> = crate::parx::map_collect(plane, |&v| v as u16);
         let (n, _mean, sigma) = robust::fn_mean_sigma_u16(&words);
-        let mut good: Vec<u16> = words.into_iter().filter(|&v| v != 0).collect();
+        let mut good = crate::parx::gather(&words, |_, &v| (v != 0).then_some(v));
         (n, sigma, robust::histogram_median_u16(&mut good))
     } else {
         let (n, _mean, sigma) = robust::fn_mean_sigma_f32(plane);
-        let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
+        let good = crate::parx::gather(plane, |_, &v| (v != 0.0 && !v.is_nan()).then_some(v));
         (n, sigma, robust::histogram_median_f32(&good))
     };
     if n == 0 {
@@ -286,20 +281,13 @@ fn find_deviant_pixels(m: &Master, sig: [f64; 2]) -> (Vec<Deviant>, usize, usize
     let thres_cold = if sig[0] == -1.0 { -1.0f32 } else { ((median - sig[0] * sigma) as f32).max(0.0) };
     let thres_hot =
         if sig[1] == -1.0 { 65535.0f32 + 1.0 } else { ((median + sig[1] * sigma) as f32).min(if m.words { 65535.0 } else { 1.0 }) };
-    let mut dev = Vec::new();
-    let (mut cold, mut hot) = (0usize, 0usize);
-    for y in 0..m.height {
-        for x in 0..m.width {
-            let p = plane[x + y * m.width];
-            if p >= thres_hot {
-                dev.push(Deviant { x, y, hot: true });
-                hot += 1;
-            } else if p <= thres_cold {
-                dev.push(Deviant { x, y, hot: false });
-                cold += 1;
-            }
-        }
-    }
+    let w = m.width.max(1);
+    let dev = crate::parx::gather(&plane[..m.width * m.height], |i, &p| {
+        let hot = p >= thres_hot;
+        (hot || p <= thres_cold).then_some(Deviant { x: i % w, y: i / w, hot })
+    });
+    let hot = dev.iter().filter(|d| d.hot).count();
+    let cold = dev.len() - hot;
     (dev, cold, hot)
 }
 
@@ -372,12 +360,20 @@ pub fn grey_flat(m: &mut Master) {
     let mut mean = [0.0f64; 36];
     let mut cnt = [0usize; 36];
     let (startx, starty) = (width / 3, height / 3);
-    for row in starty..height.saturating_sub(starty) {
-        for col in startx..width.saturating_sub(startx) {
-            let k = (col % 6) + (row % 6) * 6;
-            mean[k] += f64::from(m.data[col + row * width]);
-            cnt[k] += 1;
+    // Each cell of the 6 x 6 pattern is summed in the order of its rows, one row of the pattern on a core.
+    let of_row = |r: usize| {
+        let (mut mean, mut cnt) = ([0.0f64; 6], [0usize; 6]);
+        for row in (starty..height.saturating_sub(starty)).filter(|row| row % 6 == r) {
+            for col in startx..width.saturating_sub(startx) {
+                mean[col % 6] += f64::from(m.data[col + row * width]);
+                cnt[col % 6] += 1;
+            }
         }
+        (mean, cnt)
+    };
+    for (r, (sums, counts)) in crate::parx::task_range(6, of_row).into_iter().enumerate() {
+        mean[r * 6..r * 6 + 6].copy_from_slice(&sums);
+        cnt[r * 6..r * 6 + 6].copy_from_slice(&counts);
     }
     for c in 0..36 {
         mean[c] /= cnt[c] as f64;
@@ -797,9 +793,7 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
             && Frame::open(&path).is_ok_and(|f| matches!(f.format(), SampleFormat::U8 | SampleFormat::U16 | SampleFormat::I16));
         if integer {
             let unit = if Frame::open(&path).is_ok_and(|f| f.format() == SampleFormat::U8) { 255.0f64 } else { 65535.0 };
-            for v in &mut m.data {
-                *v = (f64::from(*v) * unit).round() as f32;
-            }
+            crate::parx::each_mut(&mut m.data[..], |v| *v = (f64::from(*v) * unit).round() as f32);
             m.words = true;
         }
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1150,7 +1144,9 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
     let t_start = std::time::Instant::now();
     let mut p = prepare(&seq.dir, cfg, seq.bitpix)?;
     let mut log = std::mem::take(&mut p.log);
-    let indices: Vec<usize> = (0..seq.imgparam.len()).filter(|&i| cfg.all || seq.imgparam[i].incl).collect();
+    let (cut, left_out) = seq.leave_out_cut();
+    log.extend(left_out);
+    let indices: Vec<usize> = (0..seq.imgparam.len()).filter(|&i| (cfg.all || seq.imgparam[i].incl) && !cut.contains(&i)).collect();
     if indices.is_empty() {
         return Err(Error::param("calibrate", "no image selected in the sequence"));
     }
@@ -1172,16 +1168,24 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
     let progress = astrot_seq::parallel::Progress::new("Preprocessing", indices.len());
     let seq_ref: &Sequence = seq;
     let p_ref: &Prepared = &p;
-    let frames = astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<CalibratedFrame> {
+    let frames = astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<std::result::Result<CalibratedFrame, String>> {
         let mut log = Vec::new();
         let seq = seq_ref;
         let p = p_ref;
-        let mut f = Frame::open_sequence(seq, i)?;
+        let read = || -> Result<(Frame, Vec<f32>)> {
+            let mut f = Frame::open_sequence(seq, i)?;
+            let (h, c) = (f.height(), f.channels());
+            let mut data = if c == 1 { f.read_rows_f32(0, 0, h)? } else { Vec::with_capacity(f.width() * h * c) };
+            for ch in 0..if c == 1 { 0 } else { c } {
+                data.extend(f.read_rows_f32(ch, 0, h)?);
+            }
+            Ok((f, data))
+        };
+        let (f, mut data) = match read() {
+            Ok(frame) => frame,
+            Err(e) => return seq.unreadable(i, &e).map(Err).ok_or(e),
+        };
         let (w, h, c) = (f.width(), f.height(), f.channels());
-        let mut data = if c == 1 { f.read_rows_f32(0, 0, h)? } else { Vec::with_capacity(w * h * c) };
-        for ch in 0..if c == 1 { 0 } else { c } {
-            data.extend(f.read_rows_f32(ch, 0, h)?);
-        }
         if let Some(file) = seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())) {
             astrot_core::live::reading_fits(&file, c, w, h, 32);
         }
@@ -1229,7 +1233,7 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
         };
         if fitseq_path.is_some() {
             done(&mut log);
-            return Ok(CalibratedFrame { image: Some(img), filenum, dims, dest: None, log });
+            return Ok(Ok(CalibratedFrame { image: Some(img), filenum, dims, dest: None, log }));
         }
         let fname = if seq.fixed <= 1 {
             format!("{out_name}{filenum}.{}", cfg.ext)
@@ -1249,10 +1253,18 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
         astrot_fits::write_image(&dest, &img, format)?;
         log.push(format!("Saving FITS: file {fname}, {} layer(s), {}x{} pixels, {bits} bits", dims.2, dims.0, dims.1));
         done(&mut log);
-        Ok(CalibratedFrame { image: None, filenum, dims, dest: Some(dest), log })
+        Ok(Ok(CalibratedFrame { image: None, filenum, dims, dest: Some(dest), log }))
     });
+    let mut failed = 0;
     for frame in frames {
-        let frame = frame?;
+        let frame = match frame? {
+            Ok(frame) => frame,
+            Err(line) => {
+                log.push(line);
+                failed += 1;
+                continue;
+            }
+        };
         log.extend(frame.log);
         let (out_w, out_h, out_c) = frame.dims;
         if let Some(dest) = &fitseq_path {
@@ -1284,7 +1296,10 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
         writer.finish()?;
     }
     astrot_core::live::flush(&mut log);
-    astrot_core::live::sequence_done(t_start, 0, indices.len());
+    if failed == indices.len() {
+        return Err(Error::param("calibrate", "no image of the sequence can be read"));
+    }
+    astrot_core::live::sequence_done(t_start, failed, indices.len());
     out_seq.number = out_seq.imgparam.len() as i32;
     out_seq.selnum = out_seq.number;
     out_seq.beg = out_seq.imgparam.first().map(|p| p.filenum).unwrap_or(0);

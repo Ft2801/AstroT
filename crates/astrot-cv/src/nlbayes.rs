@@ -898,9 +898,7 @@ fn process<const SP: usize>(noisy: &[f32], basic: Option<&[f32]>, size: NlbImage
     // `computeWeightedAggregation`: a sample no group had keeps its own value
     let own = basic.unwrap_or(noisy);
     for (out, own) in out.chunks_exact_mut(plane).zip(own.chunks_exact(plane)) {
-        for ((o, w), v) in out.iter_mut().zip(&weight).zip(own) {
-            *o = if *w > 0.0 { *o / *w } else { *v };
-        }
+        crate::parx::each_mut_enum(out, |i, o| *o = if weight[i] > 0.0 { *o / weight[i] } else { own[i] });
     }
     out
 }

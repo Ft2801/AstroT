@@ -102,27 +102,19 @@ impl Image {
         }
         let np = width * height;
         let mut data = vec![0.0f32; n];
-        let threads = crate::host::cores().min(32);
-        let per = np.div_ceil((threads / channels).max(1)).max(1 << 16);
-        if np <= per || threads <= 1 {
-            for (c, plane) in data.chunks_exact_mut(np).enumerate() {
-                for (i, px) in plane.iter_mut().enumerate() {
-                    *px = src[i * channels + c];
-                }
+        let per = 1 << 16;
+        let fill = |c: usize, first: usize, block: &mut [f32]| {
+            for (px, from) in block.iter_mut().zip(src[first * channels..].chunks_exact(channels)) {
+                *px = from[c];
             }
+        };
+        if n <= per {
+            data.chunks_exact_mut(np).enumerate().for_each(|(c, plane)| fill(c, 0, plane));
         } else {
-            std::thread::scope(|scope| {
-                for (c, plane) in data.chunks_exact_mut(np).enumerate() {
-                    for (k, block) in plane.chunks_mut(per).enumerate() {
-                        scope.spawn(move || {
-                            let first = k * per;
-                            for (j, px) in block.iter_mut().enumerate() {
-                                *px = src[(first + j) * channels + c];
-                            }
-                        });
-                    }
-                }
-            });
+            use rayon::prelude::*;
+            data.par_chunks_exact_mut(np)
+                .enumerate()
+                .for_each(|(c, plane)| plane.par_chunks_mut(per).enumerate().for_each(|(k, block)| fill(c, k * per, block)));
         }
         Ok(Self { width, height, channels, data: data.into(), meta: Metadata::default() })
     }
@@ -137,20 +129,10 @@ impl Image {
         }
         // Large frames are copied on every core: blocks of pixels, each writing its own part of
         // the output.
-        let threads = crate::host::cores().min(32);
-        let per = np.div_ceil(threads).max(1 << 16);
         let data = &self.data;
-        std::thread::scope(|scope| {
-            for (k, block) in out.chunks_mut(per * ch).enumerate() {
-                scope.spawn(move || {
-                    let first = k * per;
-                    for (j, px) in block.chunks_exact_mut(ch).enumerate() {
-                        let i = first + j;
-                        for (c, v) in px.iter_mut().enumerate() {
-                            *v = data[c * np + i];
-                        }
-                    }
-                });
+        astrot_par::chunks_exact_mut_enum(&mut out[..np * ch], ch, |i, px| {
+            for (c, v) in px.iter_mut().enumerate() {
+                *v = data[c * np + i];
             }
         });
         out

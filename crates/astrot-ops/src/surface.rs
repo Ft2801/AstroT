@@ -279,7 +279,7 @@ struct Spectra {
 }
 
 fn spectra(c: &Correlator, p: &Plane, mask: Option<&[f32]>) -> Spectra {
-    let square: Vec<f32> = p.px.iter().map(|v| v * v).collect();
+    let square: Vec<f32> = crate::parx::map_collect(&p.px[..], |v| v * v);
     let full;
     let mask = match mask {
         Some(m) => m,
@@ -1033,11 +1033,9 @@ fn doubled(p: &Plane, w: usize, h: usize) -> Vec<f32> {
 /// panel is no edge for the blend.
 fn filled(p: Plane, mask: Plane) -> Plane {
     let (w, h) = (p.w, p.h);
-    if w.max(h) <= 2 || mask.px.iter().all(|m| *m > 0.0) {
+    if w.max(h) <= 2 || !crate::parx::any(&mask.px, |m| !matches!(m.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater))) {
         let mut p = p;
-        for (v, m) in p.px.iter_mut().zip(&mask.px) {
-            *v = if *m > 0.0 { *v / m } else { 0.0 };
-        }
+        crate::parx::each_mut_zip(&mut p.px[..], &mask.px[..], |v, m| *v = if *m > 0.0 { *v / m } else { 0.0 });
         return p;
     }
     let small = filled(halved(&p), halved(&mask));
@@ -1252,13 +1250,13 @@ pub fn compose(panels: &[Image], layout: &Layout, o: &SurfaceOptions, progress: 
         }
         if let Some(mut full) = low {
             parx::each_mut_zip(&mut full.px, &owner, |v, k| *v = if *k == NONE { 0.0 } else { v.max(0.0) });
-            for y in cy..cy + ch {
-                data.extend_from_slice(&full.px[y * w + cx..y * w + cx + cw]);
-            }
+            let at = data.len();
+            data.resize(at + cw * ch, 0.0);
+            parx::chunks_exact_mut_enum(&mut data[at..], cw, |k, row| row.copy_from_slice(&full.px[(cy + k) * w + cx..][..cw]));
         }
     }
     // a gain can take the lights above white: the whole mosaic is dimmed rather than cut
-    let brightest = |v: &[f32]| v.iter().copied().fold(0f32, f32::max);
+    let brightest = |v: &[f32]| parx::extremes(v).1.max(0.0);
     let before = panels.iter().flat_map(Image::planes).map(brightest).fold(1f32, f32::max);
     let after = brightest(&data);
     let dimmed = if after > before { before / after } else { 1.0 };

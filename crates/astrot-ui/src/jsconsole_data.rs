@@ -55,15 +55,6 @@ pub const PROPERTY_NOTES: &[(&str, &str)] = &[
     ("PCC.neutralizeBackground", "Kept for compatibility with older scripts: the background is always neutralised against its mean."),
     ("Binning.method", "Kept for compatibility with older scripts: binning always averages."),
     ("StarAnalysis.threshold", "Kept for compatibility with older scripts: the detection works on the luminance."),
-    ("Stretch.hrSoftclipRolloff", "Kept for compatibility with older scripts: the high-range rescale does not read it."),
-    ("Stretch.curvesBoost", "Used when applyCurves is true."),
-    ("Stretch.hdrAmount", "Used when hdrCompress is true."),
-    ("Stretch.hdrKnee", "Used when hdrCompress is true."),
-    ("Stretch.lumaMode", "Used when lumaOnly is true: 0 Rec.709, 1 Rec.601, 2 Rec.2020."),
-    ("Stretch.hrPedestal", "Used when highRange is true."),
-    ("Stretch.hrSoftCeilPct", "Used when highRange is true."),
-    ("Stretch.hrHardCeilPct", "Used when highRange is true."),
-    ("Stretch.hrSoftclipThreshold", "Used when highRange is true."),
     ("SPCC.lpFilter2", "Kept for compatibility with older scripts: one light-pollution filter (lpFilter1) is applied."),
     ("SPCC.sepThreshold", "Kept for compatibility with older scripts: the stars come from the catalogue."),
     ("SPCC.maxStars", "Kept for compatibility with older scripts: the stars come from the catalogue."),
@@ -145,30 +136,18 @@ view.refresh();",
     },
     ProcSpec {
         id: r"Stretch",
-        cmd: r"stat_stretch",
-        desc: r"Statistical auto-stretch. Computes optimal midtone and black-point from image statistics.",
+        cmd: r"astro_stretch",
+        desc: r"Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve",
         props: &[
-            Prop { name: r"targetMedian", ty: r"D", dflt: r"0.25" },
-            Prop { name: r"linked", ty: r"B", dflt: r"true" },
-            Prop { name: r"normalize", ty: r"B", dflt: r"false" },
-            Prop { name: r"applyCurves", ty: r"B", dflt: r"false" },
-            Prop { name: r"curvesBoost", ty: r"D", dflt: r"0.0" },
-            Prop { name: r"blackpointSigma", ty: r"D", dflt: r"5.0" },
-            Prop { name: r"noBlackClip", ty: r"B", dflt: r"false" },
-            Prop { name: r"hdrCompress", ty: r"B", dflt: r"false" },
-            Prop { name: r"hdrAmount", ty: r"D", dflt: r"0.0" },
-            Prop { name: r"hdrKnee", ty: r"D", dflt: r"0.75" },
-            Prop { name: r"lumaOnly", ty: r"B", dflt: r"false" },
-            Prop { name: r"lumaMode", ty: r"I", dflt: r"0" },
-            Prop { name: r"highRange", ty: r"B", dflt: r"false" },
-            Prop { name: r"hrPedestal", ty: r"D", dflt: r"0.001" },
-            Prop { name: r"hrSoftCeilPct", ty: r"D", dflt: r"99.0" },
-            Prop { name: r"hrHardCeilPct", ty: r"D", dflt: r"99.99" },
-            Prop { name: r"hrSoftclipThreshold", ty: r"D", dflt: r"0.98" },
-            Prop { name: r"hrSoftclipRolloff", ty: r"D", dflt: r"2.0" },
+            Prop { name: r"targetMedian", ty: r"D", dflt: r"0.2" },
+            Prop { name: r"shadows", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"highlights", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"contrast", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"stars", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"color", ty: r"D", dflt: r"0.5" },
         ],
         example: r"var s = new Stretch();
-s.targetMedian = 0.25; s.highRange = true;
+s.targetMedian = 0.2; s.highlights = 0.7;
 s.executeOn(view.image);",
     },
     ProcSpec {
@@ -1160,31 +1139,19 @@ view.refresh();",
     },
     ApiEntry {
         name: r"Stretch",
-        desc: r"Statistical auto-stretch. Computes optimal midtone and black-point from image statistics.",
+        desc: r"Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve",
         ty: r"process",
         props: &[
-            (r"targetMedian", r"Target median brightness [0..1]. Default: 0.25."),
-            (r"linked", r"Link RGB channels. Default: true."),
-            (r"normalize", r"Normalize background level."),
-            (r"applyCurves", r"Apply contrast curve after stretch."),
-            (r"curvesBoost", r"Contrast boost amount."),
-            (r"blackpointSigma", r"Sigma threshold for black point. Default: 5.0."),
-            (r"noBlackClip", r"Prevent black point clipping."),
-            (r"hdrCompress", r"Apply HDR compression."),
-            (r"hdrAmount", r"Strength of HDR compression."),
-            (r"hdrKnee", r"Point where HDR compression starts."),
-            (r"lumaOnly", r"Apply to luminance only to preserve color."),
-            (r"lumaMode", r"Luminance weights when lumaOnly is true: 0=Rec.709, 1=Rec.601, 2=Rec.2020."),
-            (r"highRange", r"Enable High-Range Rescaling."),
-            (r"hrPedestal", r"High-range pedestal."),
-            (r"hrSoftCeilPct", r"Soft ceiling percentage."),
-            (r"hrHardCeilPct", r"Hard ceiling percentage."),
-            (r"hrSoftclipThreshold", r"Soft-clip threshold."),
-            (r"hrSoftclipRolloff", r"Soft-clip rolloff."),
+            (r"targetMedian", r"Brightness of the background, from 0.02 to 0.5."),
+            (r"shadows", r"How much the darkest parts stand out, from 0 to 1."),
+            (r"highlights", r"How much of the bright cores is recovered, from 0 to 1."),
+            (r"contrast", r"Contrast between the subject and the background, from 0 to 1."),
+            (r"stars", r"How much the stars stand out, from 0 to 1."),
+            (r"color", r"Strength of the colors, from 0 (grey) to 1."),
         ],
         methods: &[],
         example: r"var s = new Stretch();
-s.targetMedian = 0.25; s.highRange = true;
+s.targetMedian = 0.2; s.highlights = 0.7;
 s.executeOn(view.image);",
     },
     ApiEntry {
@@ -1192,7 +1159,7 @@ s.executeOn(view.image);",
         desc: r"Evaluates mathematical expressions on image pixels.",
         ty: r"process",
         props: &[(r"expression", "The math expression, e.g. \"(r+g+b)/3\"."), (r"rescale", r"Rescale result to [0..1]. Default: false.")],
-        methods: &[],
+        methods: &[(r"setReference(name, image)", r"Give the expression another image or view, read as I1 to I10.")],
         example: "var pm = new PixelMath();
 pm.expression = \"(r + g + b) / 3\";
 pm.executeOn(view.image);
@@ -1845,6 +1812,9 @@ pub const EXAMPLE_SCRIPTS: &[(&str, &str)] = &[
     ("Tools_Explorer.js", include_str!("../../../JS-Scripts/Tools_Explorer.js")),
 ];
 
+/// The script of the star reduction, in the list of the examples.
+pub const MTF_REDUCTION: &str = "Stars: MTF Reduction";
+
 pub const TEMPLATES: &[(&str, &str)] = &[
     (
         r"Basic Processing",
@@ -1860,8 +1830,7 @@ else {
 
     // Auto-stretch
     var stretch = new Stretch();
-    stretch.targetMedian = 0.25;
-    stretch.linked = true;
+    stretch.targetMedian = 0.2;
     stretch.executeOn(img);
     Console.log(\"Stretch applied.\");
 
@@ -2195,6 +2164,35 @@ if (view) {
 ",
     ),
     (
+        MTF_REDUCTION,
+        "// MTF Star Reduction
+// Shrinks the stars of a stretched image with StarNet and pixel math.
+// StarNet must be installed: its path is in the Settings.
+
+// Lower 0.20 to reduce the stars more.
+var amount = 0.20;
+
+var view = App.activeWindow();
+if (!view) { Console.error(\"No image open!\"); }
+else {
+    var starless = view.image.clone();
+
+    Console.log(\"Removing the stars with StarNet...\");
+    var sn = new StarNet();
+    sn.executeOn(starless);
+
+    Console.log(\"Reducing the stars...\");
+    var pm = new PixelMath();
+    pm.setReference(\"I1\", view.image);
+    pm.setReference(\"I2\", starless);
+    pm.expression = \"~((~mtf(~\" + amount + \", I1) / ~mtf(~\" + amount + \", I2)) * ~I2)\";
+    pm.executeOn(view.image);
+    view.refresh();
+    Console.log(\"Star reduction completed!\");
+}
+",
+    ),
+    (
         r"Stars: Morphological Reduction",
         "// Morphological Star Reduction
 // Uses erosion to slightly shrink stars.
@@ -2430,8 +2428,8 @@ pub const QUICK_START: &[&str] = &[
 pub const QUICK_START_EXAMPLE: &str = r"var view = App.activeWindow();
 if (!view) { Console.error('Open an image first.'); }
 else {
-  var s = new Tool('stat_stretch');      // Auto Stretch with the defaults of its window
-  s.target = 0.2;
+  var s = new Tool('astro_stretch');     // Auto Stretch with the defaults of its window
+  s.median = 0.2;
   s.executeOn(view);
   Tools.run('saturation', { amount: 1.3 }, view);
   Console.log('Median after: ' + view.image.medians().join(', '));

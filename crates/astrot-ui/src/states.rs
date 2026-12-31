@@ -288,7 +288,7 @@ fn write_out(inner: &Inner) {
         for part in [frame.image.data(), frame.mask.as_ref().map_or(&[][..], |m| &m[..])] {
             for chunk in part.chunks(1 << 18) {
                 let bytes = &mut bytes[..chunk.len() * 4];
-                bytes.as_chunks_mut::<4>().0.iter_mut().zip(chunk).for_each(|(b, v)| *b = v.to_le_bytes());
+                crate::parx::each_mut_zip(bytes.as_chunks_mut::<4>().0, chunk, |b, v| *b = v.to_le_bytes());
                 file.write_all(bytes)?;
             }
         }

@@ -245,7 +245,8 @@ fn pyramid_variance(img: &[f32], w: usize, h: usize, grid_w: usize, grid_h: usiz
     ];
     let maps: Vec<Vec<f32>> =
         crate::parx::tasks(&scales[..], |s| sigmoid_weights(&proxy, wp, hp, *s, 10.0, &[3.0 * 1.4826, 1.5 * 1.4826], 1e-7));
-    let micro: Vec<f32> = (0..wp * hp).map(|i| 0.50 * maps[3][i] + 0.30 * maps[2][i] + 0.15 * maps[1][i] + 0.05 * maps[0][i]).collect();
+    let micro: Vec<f32> =
+        crate::parx::collect_range(wp * hp, |i| 0.50 * maps[3][i] + 0.30 * maps[2][i] + 0.15 * maps[1][i] + 0.05 * maps[0][i]);
     let macro_layer = |side: usize, m: f64, k: usize| -> Vec<f32> {
         let small = resize_area(img, w, h, side, side);
         let wts = sigmoid_weights(&small, side, side, 3, 9.0, &[m * 1.4826], 1e-9);
@@ -253,9 +254,8 @@ fn pyramid_variance(img: &[f32], w: usize, h: usize, grid_w: usize, grid_h: usiz
         astrot_cv::morph::morph_32f(&wts, &mut er, side, side, 1, k, 1, true);
         astrot_cv::fops::resize_linear_ipp(&er, side, side, wp, hp)
     };
-    let m1 = macro_layer(128, 1.0, 5);
-    let m2 = macro_layer(64, 0.70, 7);
-    let combined: Vec<f32> = (0..wp * hp).map(|i| micro[i] * m1[i].max(m2[i])).collect();
+    let (m1, m2) = rayon::join(|| macro_layer(128, 1.0, 5), || macro_layer(64, 0.70, 7));
+    let combined: Vec<f32> = crate::parx::collect_range(wp * hp, |i| micro[i] * m1[i].max(m2[i]));
     resize_area(&combined, wp, hp, grid_w, grid_h)
 }
 
@@ -350,7 +350,7 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
     let mut q = vec![0f64; b.len()];
     let mut r: Vec<f64> = if x.iter().any(|v| *v != 0.0) {
         a.matvec_into(&x, &mut q);
-        b.iter().zip(&q).map(|(bv, qv)| bv - qv).collect()
+        crate::parx::collect_range(b.len(), |i| b[i] - q[i])
     } else {
         b.to_vec()
     };
@@ -363,21 +363,17 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
         }
         if it > 0 {
             let beta = rho / rho_prev;
-            for (pv, zv) in p.iter_mut().zip(&r) {
+            crate::parx::each_mut_zip(&mut p[..], &r[..], |pv, zv| {
                 *pv *= beta;
                 *pv += zv;
-            }
+            });
         } else {
             p = r.clone();
         }
         a.matvec_into(&p, &mut q);
         let alpha = rho / astrot_cv::linalg::ddot(&p, &q);
-        for (xv, pv) in x.iter_mut().zip(&p) {
-            *xv += alpha * pv;
-        }
-        for (rv, qv) in r.iter_mut().zip(&q) {
-            *rv -= alpha * qv;
-        }
+        crate::parx::each_mut_zip(&mut x[..], &p[..], |xv, pv| *xv += alpha * pv);
+        crate::parx::each_mut_zip(&mut r[..], &q[..], |rv, qv| *rv -= alpha * qv);
         rho_prev = rho;
     }
     None
@@ -493,38 +489,44 @@ fn star_mask(stars: &[[f64; 8]], w: usize, h: usize) -> Option<Vec<f32>> {
         return None;
     }
     let mut mask = vec![0f32; w * h];
-    for s in stars {
-        let [x, y, fx, fy, b, a, angle, mag] = *s;
-        let fwhm = (fx + fy) / 2.0;
-        let mut r = 1.8 * fwhm;
-        if b.min(a) / b.max(a) < 0.3 {
-            r *= 1.3;
-        }
-        if mag < -3.0 {
-            r *= 1.4;
-        }
-        let r = r.max(3.0);
-        let (cx, cy) = (x.round_ties_even() as i64, y.round_ties_even() as i64);
-        let rad = (r + 2.0) as i64;
-        let (y0, y1) = ((cy - rad).max(0), (cy + rad + 1).min(h as i64));
-        let (x0, x1) = ((cx - rad).max(0), (cx + rad + 1).min(w as i64));
-        if y0 >= y1 || x0 >= x1 {
-            continue;
-        }
-        let theta = angle * (std::f64::consts::PI / 180.0);
-        let (c, sn) = (theta.cos(), theta.sin());
-        let (sx, sy) = (fx / 2.355, fy / 2.355);
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let (dx, dy) = ((xx - cx) as f64, (yy - cy) as f64);
-                let (u, v) = ((dx * c - dy * sn) / sx, (dx * sn + dy * c) / sy);
-                let g = (-0.5 * (u * u + v * v)).exp() as f32;
-                let at = &mut mask[yy as usize * w + xx as usize];
-                *at = at.max(g);
+    // The highest of the stars that cover a pixel does not depend on their order: a band of rows for
+    // each core, with the stars that reach it.
+    const BAND: usize = 64;
+    crate::parx::chunks_mut_enum(&mut mask, w * BAND, |k, band| {
+        let (top, bottom) = ((k * BAND) as i64, (k * BAND + band.len() / w) as i64);
+        for s in stars {
+            let [x, y, fx, fy, b, a, angle, mag] = *s;
+            let fwhm = (fx + fy) / 2.0;
+            let mut r = 1.8 * fwhm;
+            if b.min(a) / b.max(a) < 0.3 {
+                r *= 1.3;
+            }
+            if mag < -3.0 {
+                r *= 1.4;
+            }
+            let r = r.max(3.0);
+            let (cx, cy) = (x.round_ties_even() as i64, y.round_ties_even() as i64);
+            let rad = (r + 2.0) as i64;
+            let (y0, y1) = ((cy - rad).max(top), (cy + rad + 1).min(bottom));
+            let (x0, x1) = ((cx - rad).max(0), (cx + rad + 1).min(w as i64));
+            if y0 >= y1 || x0 >= x1 {
+                continue;
+            }
+            let theta = angle * (std::f64::consts::PI / 180.0);
+            let (c, sn) = (theta.cos(), theta.sin());
+            let (sx, sy) = (fx / 2.355, fy / 2.355);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let (dx, dy) = ((xx - cx) as f64, (yy - cy) as f64);
+                    let (u, v) = ((dx * c - dy * sn) / sx, (dx * sn + dy * c) / sy);
+                    let g = (-0.5 * (u * u + v * v)).exp() as f32;
+                    let at = &mut band[(yy - top) as usize * w + xx as usize];
+                    *at = at.max(g);
+                }
             }
         }
-    }
-    let mx = mask.iter().copied().fold(0f32, f32::max);
+    });
+    let mx = crate::parx::extremes(&mask).1.max(0.0);
     if mx > 0.0 {
         crate::parx::each_mut(&mut mask[..], |v| {
             *v /= mx;
@@ -537,11 +539,10 @@ fn star_mask(stars: &[[f64; 8]], w: usize, h: usize) -> Option<Vec<f32>> {
 
 /// `NoxCore.normalize_input_img` of a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>], w: usize, h: usize) {
-    let all: Vec<f32> = planes.iter().flatten().copied().filter(|v| !v.is_nan()).collect();
-    if !all.iter().any(|v| v.is_finite()) {
+    if !planes.iter().any(|p| crate::parx::any(p, |v| v.is_finite())) {
         return;
     }
-    let vmax = f64::from(crate::parx::extremes(&all).1);
+    let vmax = f64::from(planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max));
     if vmax <= 2.0 {
         return;
     }
@@ -558,8 +559,8 @@ fn normalize_input(planes: &mut [Vec<f32>], w: usize, h: usize) {
         }
     }
     let div = if vmax <= 255.0 { 255.0f32 } else { 65535.0f32 };
-    for v in planes.iter_mut().flatten() {
-        *v /= div;
+    for p in planes.iter_mut() {
+        crate::parx::each_mut(p, |v| *v /= div);
     }
 }
 
@@ -602,7 +603,7 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
     if planes.len() == 3 {
         let mut corrected: Vec<Vec<f32>> =
             planes.iter().zip(&models).map(|(ch, m)| crate::parx::collect_range(ch.len().min(m.len()), |i| ch[i] - m[i] as f32)).collect();
-        let floors: Vec<f64> = corrected.iter().map(|c| f64::from(np::percentile32(&sample(c), 0.1))).collect();
+        let floors: Vec<f64> = crate::parx::tasks(&corrected, |c| f64::from(np::percentile32(&sample(c), 0.1)));
         let min_floor = floors.iter().copied().fold(f64::INFINITY, f64::min);
         let offset = if min_floor < TARGET_FLOOR { TARGET_FLOOR - min_floor } else { 0.0 };
         for c in corrected.iter_mut() {
@@ -646,10 +647,10 @@ pub(crate) fn exec_nox(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let n = w * h;
-    let mut planes: Vec<Vec<f32>> = (0..if c >= 3 { 3 } else { 1 }).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect();
+    let mut planes: Vec<Vec<f32>> = (0..if c >= 3 { 3 } else { 1 }).map(|k| crate::parx::copied(&img.data()[k * n..(k + 1) * n])).collect();
     normalize_input(&mut planes, w, h);
     let out = nox(&planes, w, h, &params, list_text.as_deref());
-    let res = img.with_data(w, h, out.len(), out.concat())?;
+    let res = img.with_data(w, h, out.len(), crate::parx::concat(&out))?;
     *e.image_mut()? = res;
     messages.push(format!("VeraLux Nox applied: stiffness {:.2}, rejection {}%.", params.stiffness, params.aggression));
     Ok(Outcome { messages, ..Outcome::default() })

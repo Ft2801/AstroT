@@ -76,22 +76,21 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
 }
 
 /// `ChannelOps::multiscaleDecompose`: detail layers `current - blur(current, sigma 2^k)`.
-pub fn decompose(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, base_sigma: f32) -> (Vec<Vec<f32>>, Vec<f32>) {
+pub fn decompose(img: Vec<f32>, w: usize, h: usize, ch: usize, layers: usize, base_sigma: f32) -> (Vec<Vec<f32>>, Vec<f32>) {
     let mut details = Vec::with_capacity(layers);
-    let mut current = img.to_vec();
+    let mut current = img;
     for k in 0..layers {
         let sigma = base_sigma * platform::powf(2.0, k as f32);
         let blurred = gaussian_blur(&current, w, h, ch, sigma);
-        let detail: Vec<f32> = crate::parx::collect_range(current.len(), |i| current[i] - blurred[i]);
-        details.push(detail);
-        current = blurred;
+        crate::parx::each_mut_zip(&mut current[..], &blurred[..], |c, b| *c -= b);
+        details.push(std::mem::replace(&mut current, blurred));
     }
     (details, current)
 }
 
 /// `ChannelOps::multiscaleReconstruct`: residual plus every detail layer, in layer order.
-pub fn reconstruct(details: &[Vec<f32>], residual: &[f32]) -> Vec<f32> {
-    let mut out = residual.to_vec();
+pub fn reconstruct(details: &[Vec<f32>], residual: Vec<f32>) -> Vec<f32> {
+    let mut out = residual;
     for d in details {
         crate::parx::each_mut_zip(&mut (out)[..], &(d)[..], |o, v| {
             *o += v;
@@ -105,18 +104,20 @@ pub fn soft_threshold(data: &mut [f32], t: f32) {
     if t <= 0.0 {
         return;
     }
-    crate::parx::each_mut(&mut (data)[..], |v| {
-        let a = v.abs();
-        let sign = if *v > 0.0 {
-            1.0
-        } else if *v < 0.0 {
-            -1.0
-        } else {
-            0.0
-        };
-        let d = a - t;
-        *v = sign * if 0.0 < d { d } else { 0.0 };
-    });
+    crate::parx::each_mut(&mut (data)[..], |v| *v = softened(*v, t));
+}
+
+/// One value brought `t` nearer to zero.
+fn softened(v: f32, t: f32) -> f32 {
+    let sign = if v > 0.0 {
+        1.0
+    } else if v < 0.0 {
+        -1.0
+    } else {
+        0.0
+    };
+    let d = v.abs() - t;
+    sign * if 0.0 < d { d } else { 0.0 }
 }
 
 fn nth(v: &mut [f32], k: usize) -> f32 {
@@ -133,9 +134,10 @@ pub fn robust_sigma(data: &[f32]) -> f32 {
     const MAX_SAMPLES: usize = 500_000;
     let mut samples: Vec<f32> = if data.len() > MAX_SAMPLES {
         let step = data.len() / MAX_SAMPLES;
-        data.iter().step_by(step).copied().filter(|v| v.is_finite()).collect()
+        let every = crate::parx::collect_range(data.len().div_ceil(step), |i| data[i * step]);
+        crate::parx::gather(&every, |_, v| v.is_finite().then_some(*v))
     } else {
-        data.iter().copied().filter(|v| v.is_finite()).collect()
+        crate::parx::gather(data, |_, v| v.is_finite().then_some(*v))
     };
     if samples.is_empty() {
         return 1e-6;
@@ -197,23 +199,15 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
         let scale = platform::powf(platform::powf(2.0, layer_index as f32), 0.5);
         let t_dn = cfg.denoise * 3.0 * scale * sigma_f;
         if t_dn > 0.0 {
-            let mut den = layer.to_vec();
-            soft_threshold(&mut den, t_dn);
             let blend = cfg.denoise;
-            crate::parx::each_mut_zip(&mut (layer)[..], &(den)[..], |v, d| {
-                *v = (1.0 - blend) * *v + blend * d;
-            });
+            crate::parx::each_mut(&mut (layer)[..], |v| *v = (1.0 - blend) * *v + blend * softened(*v, t_dn));
         }
     }
     if cfg.thr > 0.0 {
         let t = cfg.thr * sigma_f;
         if t > 0.0 {
-            let mut th = layer.to_vec();
-            soft_threshold(&mut th, t);
             let amt = cfg.amount;
-            crate::parx::each_mut_zip(&mut (layer)[..], &(th)[..], |v, d| {
-                *v = (1.0 - amt) * *v + amt * d;
-            });
+            crate::parx::each_mut(&mut (layer)[..], |v| *v = (1.0 - amt) * *v + amt * softened(*v, t));
         }
     }
     gain(layer);
@@ -232,7 +226,7 @@ pub enum LayerView {
 /// `0.5 + 4 x`, or the final image as [`dialog_apply`] gives it.
 #[allow(clippy::too_many_arguments)]
 pub fn dialog_view(
-    img3: &[f32],
+    img3: Vec<f32>,
     w: usize,
     h: usize,
     layers: usize,
@@ -242,10 +236,10 @@ pub fn dialog_view(
     residual_enabled: bool,
     view: LayerView,
 ) -> Vec<f32> {
-    let (details, residual) = decompose(img3, w, h, 3, layers, base_sigma);
+    let len = img3.len();
+    let (mut tuned, mut residual) = decompose(img3, w, h, 3, layers, base_sigma);
     use rayon::prelude::*;
-    let noise: Vec<f32> = details.par_iter().map(|d| robust_sigma(d)).collect();
-    let mut tuned = details;
+    let noise: Vec<f32> = tuned.par_iter().map(|d| robust_sigma(d)).collect();
     // The layers are independent of each other: each one is tuned on its own core.
     tuned.par_iter_mut().enumerate().for_each(|(i, layer)| {
         crate::parx::simd(|| {
@@ -254,24 +248,34 @@ pub fn dialog_view(
         })
     });
     match view {
-        LayerView::Residual => residual.into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),
-        LayerView::Detail(i) if i < tuned.len() => tuned[i].iter().map(|v| (0.5 + v * 4.0).clamp(0.0, 1.0)).collect(),
+        LayerView::Residual => {
+            crate::parx::each_mut(&mut residual[..], |v| *v = v.clamp(0.0, 1.0));
+            residual
+        }
+        LayerView::Detail(i) if i < tuned.len() => {
+            let mut detail = tuned.swap_remove(i);
+            crate::parx::each_mut(&mut detail[..], |v| *v = (0.5 + *v * 4.0).clamp(0.0, 1.0));
+            detail
+        }
         _ => {
-            let res = if residual_enabled { residual } else { vec![0.0f32; img3.len()] };
-            let raw = reconstruct(&tuned, &res);
-            raw.into_iter().map(|v| if residual_enabled { v.clamp(0.0, 1.0) } else { (0.5 + v * 4.0).clamp(0.0, 1.0) }).collect()
+            let res = if residual_enabled { residual } else { vec![0.0f32; len] };
+            let mut raw = reconstruct(&tuned, res);
+            crate::parx::each_mut(&mut raw[..], |v| {
+                *v = if residual_enabled { v.clamp(0.0, 1.0) } else { (0.5 + *v * 4.0).clamp(0.0, 1.0) };
+            });
+            raw
         }
     }
 }
 
 /// `JSMultiscaleDecompProcess::executeOn`: base sigma 1, every detail layer times `amount`,
 /// reconstructed without clamping, on the image's own channels.
-pub fn js_apply(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, amount: f32) -> Vec<f32> {
+pub fn js_apply(img: Vec<f32>, w: usize, h: usize, ch: usize, layers: usize, amount: f32) -> Vec<f32> {
     let (mut details, residual) = decompose(img, w, h, ch, layers, 1.0);
     for d in &mut details {
         crate::parx::each_mut(d, |v| {
             *v *= amount;
         });
     }
-    reconstruct(&details, &residual)
+    reconstruct(&details, residual)
 }

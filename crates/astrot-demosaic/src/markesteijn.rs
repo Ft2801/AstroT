@@ -870,8 +870,8 @@ fn build_homogeneity_sums(
 fn xtrans_border(width: usize, height: usize, raw: &[f32], out: &mut Rgb, cfa: &XtransCfa) {
     const WEIGHT: [[f32; 3]; 3] = [[0.25, 0.5, 0.25], [0.5, 0.0, 0.5], [0.25, 0.5, 0.25]];
     const BORDER: usize = 8;
-    crate::parx::simd(|| {
-        for row in 0..height {
+    crate::parx::chunks_mut_enum3(&mut out.red, &mut out.green, &mut out.blue, width, |row, red, green, blue| {
+        if row < height {
             let mut col = 0usize;
             while col < width {
                 if width >= 2 * BORDER && col == BORDER && row >= BORDER && row < height.saturating_sub(BORDER) {
@@ -900,19 +900,19 @@ fn xtrans_border(width: usize, height: usize, raw: &[f32], out: &mut Rgb, cfa: &
                 let average = |channel: usize| if sum[channel + 3] > 0.0 { sum[channel] / sum[channel + 3] } else { raw[index] };
                 match color_at(cfa, row as isize, col as isize) {
                     0 => {
-                        out.red[index] = raw[index];
-                        out.green[index] = average(1);
-                        out.blue[index] = average(2);
+                        red[col] = raw[index];
+                        green[col] = average(1);
+                        blue[col] = average(2);
                     }
                     1 => {
-                        out.red[index] = average(0);
-                        out.green[index] = raw[index];
-                        out.blue[index] = average(2);
+                        red[col] = average(0);
+                        green[col] = raw[index];
+                        blue[col] = average(2);
                     }
                     _ => {
-                        out.red[index] = average(0);
-                        out.green[index] = average(1);
-                        out.blue[index] = raw[index];
+                        red[col] = average(0);
+                        green[col] = average(1);
+                        blue[col] = raw[index];
                     }
                 }
                 col += 1;

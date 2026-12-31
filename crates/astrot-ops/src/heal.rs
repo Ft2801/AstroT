@@ -210,20 +210,15 @@ fn remove_content_aware(img: &mut Image, p: &HealParams) -> Result<bool> {
         return Ok(false);
     }
     // ROI in 8-bit RGB, as the reference hands it to OpenCV (truncating conversion).
-    let src = img.data().to_vec();
+    let src = img.data();
     let mut roi = vec![0u8; roi_w * roi_h * 3];
-    for j in 0..roi_h {
-        for i in 0..roi_w {
-            let sx = x0 + i;
-            let sy = y0 + j;
-            let idx = sy * w + sx;
-            let (r, g, b) = if c >= 3 { (src[idx], src[np + idx], src[2 * np + idx]) } else { (src[idx], src[idx], src[idx]) };
-            let o = (j * roi_w + i) * 3;
-            roi[o] = (r * 255.0).clamp(0.0, 255.0) as u8;
-            roi[o + 1] = (g * 255.0).clamp(0.0, 255.0) as u8;
-            roi[o + 2] = (b * 255.0).clamp(0.0, 255.0) as u8;
+    crate::parx::chunks_exact_mut_enum(&mut roi, 3, |k, px| {
+        let idx = (y0 + k / roi_w) * w + x0 + k % roi_w;
+        for (plane, v) in px.iter_mut().enumerate() {
+            let sample = if c >= 3 { src[plane * np + idx] } else { src[idx] };
+            *v = (sample * 255.0).clamp(0.0, 255.0) as u8;
         }
-    }
+    });
     // The hole of the template (`cv::circle(tMask, (tRad, tRad), radius, 0, FILLED)`), drawn the
     // way OpenCV rasterises a filled circle.
     let mut hole = vec![0u8; t_size * t_size];

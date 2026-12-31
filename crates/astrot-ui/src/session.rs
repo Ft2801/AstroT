@@ -645,7 +645,7 @@ impl Session {
             .into_iter()
             .map(|(name, img)| {
                 let title = match name {
-                    Some(name) => format!("{} [{name}]", title_of(full)),
+                    Some(name) => format!("{} [{name}]", crate::filedlg::without_extension(&title_of(full))),
                     None => title_of(full),
                 };
                 self.add_image(title, img, Some(full.to_path_buf()))
@@ -1043,15 +1043,30 @@ impl Session {
 
     /// The second half of [`Session::begin_line`], with the engine back.
     pub fn finish_line(&mut self, work: LineWork, result: Result<Outcome>) -> Result<(Option<u64>, Outcome)> {
-        let LineWork { doc, apply, note, .. } = work;
+        let LineWork { mut doc, canon, params, apply, note } = work;
         let mut out = match apply {
             Some(job) => self.finish_apply(job, result)?,
-            None => result?,
+            None => {
+                let made = self.engine.image.take();
+                let out = result?;
+                doc = made.map(|image| self.add_made(image, &canon, &params)).or(doc);
+                out
+            }
         };
         if let Some(note) = note {
             out.messages.insert(0, note);
         }
         Ok((doc, out))
+    }
+
+    /// The image a command made from files, as `hdr` does, in a document of its own: the next line
+    /// works on it.
+    fn add_made(&mut self, image: Image, canon: &str, params: &Value) -> u64 {
+        let id = self.add_image(canon, image, None);
+        if let Ok(d) = self.doc_mut(id) {
+            d.history.push(format!("{canon} {params}"));
+        }
+        id
     }
 
     fn exec_split(&mut self, doc: Option<u64>, words: &[String]) -> Result<(Option<u64>, Outcome)> {
@@ -1082,7 +1097,10 @@ impl Session {
                     let result = ApplyJob::run(&mut self.engine, &job);
                     Ok((doc, self.finish_apply(job, result)?))
                 } else {
-                    Ok((doc, self.engine.exec_json(&canon, &params)?))
+                    let result = self.engine.exec_json(&canon, &params);
+                    let made = self.engine.image.take();
+                    let out = result?;
+                    Ok((made.map(|image| self.add_made(image, &canon, &params)).or(doc), out))
                 }
             }
         }
@@ -1352,6 +1370,22 @@ mod tests {
         assert!((s.doc(id).unwrap().image.data()[0] - 0.5).abs() < 1e-6);
     }
 
+    /// A command that composes files gives the next line its result.
+    #[test]
+    fn an_image_made_from_files_is_the_one_the_next_line_saves() {
+        let dir = std::env::temp_dir().join(format!("astrot_made_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.engine.cwd = dir.clone();
+        let Ok(LineStart::Work(work)) = s.begin_line(None, "hdr a.fit b.fit") else { panic!("work for the thread") };
+        s.engine.image = Some(Image::filled(8, 6, 1, 0.5).unwrap());
+        let (doc, _) = s.finish_line(work, Ok(Outcome::default())).unwrap();
+        assert!(doc.is_some() && s.engine.image.is_none());
+        s.exec_line(doc, "save made").unwrap();
+        assert!(dir.join("made.fit").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_saved_picture_keeps_the_image_upright() {
         let dir = std::env::temp_dir().join(format!("astrot_upright_{}", std::process::id()));
@@ -1452,7 +1486,7 @@ mod tests {
             "satu 0.8",
             "scnr",
             "autostretch",
-            "stat_stretch",
+            "astro_stretch",
             "curves -points=0:0,0.3:0.5,1:1",
             "unsharp 2 1",
             "fmedian 3 1",

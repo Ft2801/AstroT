@@ -186,7 +186,7 @@ fn plan_planes(e: &Engine) -> Result<Vec<Vec<f32>>> {
     let img = e.image()?;
     Ok((0..img.channels())
         .map(|c| match cfa::plan_plane(img, c) {
-            Samples::Words(v) => v.into_iter().map(f32::from).collect(),
+            Samples::Words(v) => crate::parx::map_collect(&v[..], |&x| f32::from(x)),
             Samples::Floats(v) => v,
         })
         .collect())
@@ -249,9 +249,11 @@ fn crop(plane: &[f32], width: usize, height: usize, sel: crate::Selection, side:
 fn put_planes(e: &mut Engine, planes: &[Vec<f32>]) -> Result<()> {
     let ushort = matches!(cfa::plan_plane(e.image()?, 0), Samples::Words(_));
     let img = e.image_mut()?;
-    for (c, plane) in planes.iter().enumerate() {
-        let out = if ushort { Samples::Words(astrot_filters::wavelets::reget_rawdata(plane)) } else { Samples::Floats(plane.clone()) };
-        cfa::set_plan_plane(img, c, &out);
+    let samples = crate::parx::tasks(planes, |plane| {
+        if ushort { Samples::Words(astrot_filters::wavelets::reget_rawdata(plane)) } else { Samples::Floats(plane.clone()) }
+    });
+    for (c, out) in samples.iter().enumerate() {
+        cfa::set_plan_plane(img, c, out);
     }
     Ok(())
 }
@@ -299,7 +301,7 @@ impl ChannelFit {
     /// The same area before the alignment.
     pub fn area_before(&self, c: usize, [x0, y0, w, h]: [usize; 4]) -> Vec<f32> {
         let plane = &self.first.as_ref().unwrap_or(&self.planes)[c];
-        (y0..y0 + h).flat_map(|y| plane[y * self.width + x0..][..w].iter().copied()).collect()
+        crate::parx::gather_rows(h, w, |k, out| out.extend_from_slice(&plane[(y0 + k) * self.width + x0..][..w]))
     }
 
     /// The whole planes, moved by `by`.
@@ -537,12 +539,10 @@ fn align(e: &mut Engine, p: &RgbAlignParams) -> Result<Outcome> {
             let sel = selection.ok_or_else(|| Error::param("rgbalign", "no selection"))?;
             let (tw, th) = (sel.w, sel.h);
             let reference = to_u8_view(&planes[r], false);
-            let mut templ = Vec::with_capacity(tw * th);
-            for y in 0..th {
-                for x in 0..tw {
-                    templ.push(reference[(sel.y + y) * width + sel.x + x]);
-                }
-            }
+            let templ = crate::parx::gather_rows(th, tw, |y, row| {
+                let from = (sel.y + y) * width + sel.x;
+                row.extend_from_slice(&reference[from..from + tw]);
+            });
             let Some((rx, ry, _)) = kombat_find_template(&templ, tw, th, &reference, width, height, None, PERCENT_MOVED) else {
                 return Err(Error::param("rgbalign", "The reference selection could not be matched, aborting."));
             };

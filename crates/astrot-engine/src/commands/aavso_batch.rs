@@ -96,10 +96,13 @@ pub fn format_extended(rows: &[AavsoRow], obscode: &str) -> Result<String> {
         "#DELIM=,".into(),
         "#DATE=JD".into(),
         "#OBSTYPE=CCD".into(),
-        format!("#RA={}", sexagesimal(first.ra, true)),
-        format!("#DEC={}", sexagesimal(first.dec, false)),
-        "#NAME,DATE,MAG,MERR,FILT,TRANS,MTYPE,CNAME,CMAG,KNAME,KMAG,AMASS,GROUP,CHART,NOTES".into(),
     ];
+    // the header holds the place of the star only when it is known
+    if first.ra.is_finite() && first.dec.is_finite() {
+        out.push(format!("#RA={}", sexagesimal(first.ra, true)));
+        out.push(format!("#DEC={}", sexagesimal(first.dec, false)));
+    }
+    out.push("#NAME,DATE,MAG,MERR,FILT,TRANS,MTYPE,CNAME,CMAG,KNAME,KMAG,AMASS,GROUP,CHART,NOTES".into());
     out.extend(rows.iter().map(AavsoRow::fields));
     Ok(out.join("\n") + "\n")
 }

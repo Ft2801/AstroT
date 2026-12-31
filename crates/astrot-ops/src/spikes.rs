@@ -467,14 +467,18 @@ pub fn core_stars(img: &Image) -> Vec<SpikeStar> {
 
     // A small or much fainter detection against a larger star is a piece of that star.
     crate::parx::sort_stable(&mut found[..], |a, b| crate::parx::cmp_nan_last(b.radius, a.radius));
+    let largest = found.iter().map(|s| s.radius).fold(0.0f32, f32::max);
+    let mut places = astrot_core::near::Grid::new(24.0);
     let mut merged: Vec<SpikeStar> = Vec::with_capacity(found.len());
     for s in found {
-        let part = merged.iter().any(|e| {
+        let part = places.any(s.x.into(), s.y.into(), f64::from(largest + s.radius) * 1.2, |i| {
+            let e = &merged[i];
             let d = ((s.x - e.x).powi(2) + (s.y - e.y).powi(2)).sqrt();
             let minor = s.radius < 5.0 || s.brightness < 0.4 * e.brightness;
             d < (e.radius + s.radius) * if minor { 1.2 } else { 0.25 }
         });
         if !part {
+            places.push(s.x.into(), s.y.into());
             merged.push(s);
         }
     }

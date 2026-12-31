@@ -116,25 +116,17 @@ pub fn histogram(values: &[f64], bins: usize) -> Vec<Bin> {
     if values.is_empty() {
         return Vec::new();
     }
-    let mut lo = values[0];
-    let mut hi = values[0];
-    for v in values {
-        lo = lo.min(*v);
-        hi = hi.max(*v);
-    }
+    let wider = |(lo, hi): (f64, f64), (a, b): (f64, f64)| (lo.min(a), hi.max(b));
+    let first = (values[0], values[0]);
+    let (lo, mut hi) =
+        crate::parx::blocks(values, |_, part| part.iter().fold(first, |ends, v| wider(ends, (*v, *v)))).into_iter().fold(first, wider);
     if hi <= lo || !hi.is_finite() || !lo.is_finite() {
         hi = lo + 1.0;
     }
     let step = (hi - lo) / bins as f64;
-    let mut out: Vec<Bin> =
-        crate::parx::collect_range(bins, |i| Bin { left: lo + i as f64 * step, right: lo + (i + 1) as f64 * step, count: 0 });
-    for v in values {
-        let idx = (((v - lo) / step) as usize).min(bins - 1);
-        if let Some(b) = out.get_mut(idx) {
-            b.count += 1;
-        }
-    }
-    out
+    let counts = crate::parx::histogram(values, bins, |v| Some((((v - lo) / step) as usize).min(bins - 1)));
+    let bin = |(i, n): (usize, &u64)| Bin { left: lo + i as f64 * step, right: lo + (i + 1) as f64 * step, count: *n as usize };
+    counts.iter().enumerate().map(bin).collect()
 }
 
 fn parse_pair(rest: &str) -> Option<(usize, usize)> {

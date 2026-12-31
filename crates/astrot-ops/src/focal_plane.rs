@@ -134,16 +134,20 @@ pub fn to_gray(planes: &[&[f32]]) -> Vec<f32> {
 
 /// `_estimate_sat_level`: the level of the pile-up at the top of the frame, if there is one.
 pub fn saturation_level(data: &[f32]) -> Option<f64> {
-    let finite = data.iter().filter(|v| v.is_finite());
-    if finite.clone().count() < 1000 {
+    let (count, mx) = crate::parx::blocks(data, |_, part| {
+        part.iter().filter(|v| v.is_finite()).fold((0usize, f32::NEG_INFINITY), |(n, m), &v| (n + 1, m.max(v)))
+    })
+    .into_iter()
+    .fold((0, f32::NEG_INFINITY), |(n, m), (k, v)| (n + k, m.max(v)));
+    if count < 1000 {
         return None;
     }
-    let mx = f64::from(finite.clone().fold(f32::NEG_INFINITY, |m, &v| m.max(v)));
+    let mx = f64::from(mx);
     if mx <= 0.0 {
         return None;
     }
     let at = (mx * SAT_FRAC) as f32;
-    let top = finite.filter(|&&v| v >= at).count();
+    let top = crate::parx::count(data, |v| v.is_finite() && *v >= at);
     (top >= 50).then_some(mx * SAT_FRAC)
 }
 
@@ -522,17 +526,11 @@ fn gaussian_nearest(a: &[f64], w: usize, h: usize, sigma: f64) -> Vec<f64> {
             })
             .collect()
     };
+    let columns = crate::parx::task_range(w, |x| line(&|y| a[y * w + x], h));
     let mut mid = vec![0.0; w * h];
-    for x in 0..w {
-        for (y, v) in line(&|y| a[y * w + x], h).into_iter().enumerate() {
-            mid[y * w + x] = v;
-        }
-    }
+    crate::parx::chunks_exact_mut_enum(&mut mid, w, |y, row| row.iter_mut().zip(&columns).for_each(|(v, column)| *v = column[y]));
     let mut out = vec![0.0; w * h];
-    for y in 0..h {
-        let v = line(&|x| mid[y * w + x], w);
-        out[y * w..(y + 1) * w].copy_from_slice(&v);
-    }
+    crate::parx::chunks_exact_mut_enum(&mut out, w, |y, row| row.copy_from_slice(&line(&|x| mid[y * w + x], w)));
     out
 }
 
@@ -1266,15 +1264,15 @@ fn confidence(n: usize, emag: Option<&[f32]>, fwhm_px: Option<&[f32]>, cover: &[
 
 /// `_normalize_for_display`: the surface on `[0, 1]` and the range that gave it.
 fn normalize(surf: &[f32], mask: &[bool]) -> (Vec<f32>, (f64, f64)) {
-    let any = mask.iter().any(|m| *m);
-    let mut sel: Vec<f32> = surf.iter().zip(mask).filter(|(v, m)| (**m || !any) && v.is_finite()).map(|(v, _)| *v).collect();
+    let any = crate::parx::any(mask, |m| *m);
+    let mut sel: Vec<f32> = crate::parx::gather(surf, |i, v| ((mask[i] || !any) && v.is_finite()).then_some(*v));
     if sel.is_empty() {
         return (vec![0.0; surf.len()], (0.0, 0.0));
     }
     let mut lo = f64::from(percentile_f32(&mut sel, 0.5));
     let mut hi = f64::from(percentile_f32(&mut sel, 99.5));
     if hi <= lo {
-        let (min_v, max_v) = sel.iter().copied().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let (min_v, max_v) = crate::parx::extremes(&sel);
         lo = f64::from(min_v);
         hi = f64::from(max_v);
     }

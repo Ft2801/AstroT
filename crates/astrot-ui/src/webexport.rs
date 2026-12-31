@@ -231,8 +231,8 @@ impl AstroTApp {
         if self.file_sheet.is_some() {
             return;
         }
-        let title = f.doc.and_then(|d| self.session.doc(d)).map(|d| d.title.trim_end_matches('*').to_string()).unwrap_or_default();
-        let stem = Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        let title = f.doc.and_then(|d| self.session.doc(d)).map(|d| crate::filedlg::name_for(&d.title)).unwrap_or_default();
+        let stem = if title.is_empty() { "image".into() } else { title };
         let shown =
             crate::filedlg::save_as_format(crate::l10n::t("Export for the Web"), &format!("{stem}_web.{}", format.0), format.1, format.0);
         self.file_dialog(

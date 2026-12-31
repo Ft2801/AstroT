@@ -207,18 +207,34 @@ fn read_shot(bytes: &[u8]) -> Option<Shot> {
         ifd = tiff.u32_at(next).unwrap_or(0) as usize;
     }
     if let Some(exif) = exif {
-        for (tag, kind, count, at) in tiff.entries(exif) {
-            let real = || tiff.real(kind, at).filter(|v| v.is_finite()).map(|v| v as f32);
-            match tag {
-                EXPOSURE_TIME => shot.exposure = real(),
-                F_NUMBER => shot.aperture = real(),
-                ISO_SPEED => shot.iso = real(),
-                FOCAL_LENGTH => shot.focal = real(),
-                DATE_TIME_ORIGINAL => shot.date = tiff.text(at, count).or(shot.date.take()),
-                _ => {}
-            }
+        read_exif(&tiff, exif, &mut shot);
+    }
+    Some(shot)
+}
+
+/// The values of an EXIF directory.
+fn read_exif(tiff: &Tiff, offset: usize, shot: &mut Shot) {
+    for (tag, kind, count, at) in tiff.entries(offset) {
+        let real = || tiff.real(kind, at).filter(|v| v.is_finite()).map(|v| v as f32);
+        match tag {
+            EXPOSURE_TIME => shot.exposure = real(),
+            F_NUMBER => shot.aperture = real(),
+            ISO_SPEED => shot.iso = real(),
+            FOCAL_LENGTH => shot.focal = real(),
+            DATE_TIME_ORIGINAL => shot.date = tiff.text(at, count).or(shot.date.take()),
+            _ => {}
         }
     }
+}
+
+/// The shooting data of a CR3: the EXIF directory is the first one of the TIFF stream in its box
+/// `CMT2`, which is near the beginning of the file.
+fn read_cr3(bytes: &[u8]) -> Option<Shot> {
+    let start = bytes.get(..bytes.len().min(1 << 16))?;
+    let at = start.windows(6).position(|w| w == b"CMT2II" || w == b"CMT2MM")?;
+    let tiff = Tiff { bytes: &bytes[at + 4..], little: bytes[at + 4] == b'I' };
+    let mut shot = Shot::default();
+    read_exif(&tiff, tiff.u32_at(4)? as usize, &mut shot);
     Some(shot)
 }
 
@@ -234,7 +250,14 @@ fn date_obs(exif: &str) -> Option<String> {
 /// Write the shooting data of the RAW file to the header: `DATE-OBS`, `EXPTIME`, `APERTURE`,
 /// `ISOSPEED` and `FOCALLEN`, each only when the file carries a positive value.
 pub(crate) fn shooting_cards(bytes: &[u8], meta: &mut Metadata) {
-    let Some(shot) = read_shot(bytes) else { return };
+    // a RAF file keeps them in the JPEG it carries, whose place is written at byte 84
+    let raf = || {
+        let at = bytes.starts_with(b"FUJIFILM").then(|| bytes.get(84..88))??;
+        of_jpeg(bytes.get(u32::from_be_bytes([at[0], at[1], at[2], at[3]]) as usize..)?)
+    };
+    let block = if bytes.starts_with(&[0xFF, 0xD8]) { of_jpeg(bytes) } else { raf() };
+    let found = if bytes.get(4..12) == Some(b"ftypcrx ") { read_cr3(bytes) } else { read_shot(block.unwrap_or(bytes)) };
+    let Some(shot) = found else { return };
     if let Some(date) = shot.date.as_deref().and_then(date_obs) {
         meta.set("DATE-OBS", CardValue::Str(date), "YYYY-MM-DDThh:mm:ss observation start, UT");
     }
@@ -309,6 +332,42 @@ mod tests {
         assert_eq!(meta.get_f64("EXPTIME"), Some(f64::from(61.2f32)));
         assert_eq!(meta.get_f64("ISOSPEED"), Some(1600.0));
         assert!(meta.get_str("DATE-OBS").is_some_and(|d| d.len() == 19 && d.contains('T')));
+    }
+
+    /// A JPEG, and a RAF file that carries one, give the data of their EXIF block.
+    #[test]
+    fn the_shooting_data_of_an_embedded_jpeg_is_read() {
+        let exif = sample();
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend(((exif.len() + 8) as u16).to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(&exif);
+        let mut raf = b"FUJIFILM".to_vec();
+        raf.resize(84, 0);
+        raf.extend(100u32.to_be_bytes());
+        raf.resize(100, 0);
+        raf.extend(&jpeg);
+        for bytes in [jpeg, raf] {
+            let mut meta = Metadata::default();
+            shooting_cards(&bytes, &mut meta);
+            assert_eq!(meta.get_f64("ISOSPEED"), Some(1600.0));
+        }
+    }
+
+    /// A CR3 keeps the EXIF directory as the first one of the TIFF stream in its box.
+    #[test]
+    fn the_shooting_data_of_a_cr3_is_read() {
+        let mut exif = sample();
+        exif[4..8].copy_from_slice(&26u32.to_le_bytes());
+        let mut cr3 = b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom".to_vec();
+        cr3.extend(((exif.len() + 8) as u32).to_be_bytes());
+        cr3.extend(b"CMT2");
+        cr3.extend(&exif);
+        let mut meta = Metadata::default();
+        shooting_cards(&cr3, &mut meta);
+        assert_eq!(meta.get_f64("EXPTIME"), Some(f64::from(61.2f32)));
+        assert_eq!(meta.get_f64("ISOSPEED"), Some(1600.0));
+        assert!(meta.get_str("DATE-OBS").is_some());
     }
 
     #[test]

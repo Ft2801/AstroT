@@ -17,7 +17,7 @@
 // -----------------------------------------------------------------------------
 // This file is a faithful Rust port of the engine `src/drizzle/cdrizzlebox.c`,
 // `src/drizzle/cdrizzlemap.c` and `src/drizzle/cdrizzleutil.c`, which are
-// licensed under GPL-3.0-or-later (Pipeline modifications by team free-astro) on
+// licensed under GPL-3.0-or-later (Siril modifications by team free-astro) on
 // top of the original AURA/STScI cdrizzle implementation (BSD-style, see the
 // notice in the upstream header files).  Ported and adapted by Ft2801 in 2026.
 //

@@ -31,7 +31,7 @@ use astrot_core::{Error, Image, Result};
 
 /// Load a JPEG file into a 3-channel [0, 1] RGB image.
 pub fn read_jpeg(path: &Path) -> Result<Image> {
-    let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let data = astrot_core::disk::read(path).map_err(|e| Error::io(path, e))?;
     read_jpeg_bytes(path, &data)
 }
 

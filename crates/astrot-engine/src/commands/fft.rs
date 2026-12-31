@@ -86,28 +86,19 @@ fn hypotf(x: f32, y: f32) -> f32 {
 /// moved into the range of the image, and the greatest modulus of the plane, which the modulus
 /// is divided by.
 fn spectra(plane: &[C32]) -> (Vec<f32>, Vec<f32>, f32) {
-    let mut maxi = 0.0f32;
-    let (mut modulus, mut phase) = (Vec::with_capacity(plane.len()), Vec::with_capacity(plane.len()));
-    for s in plane {
-        let m = hypotf(s.re, s.im);
-        // `max(as[i], *maxi)`
-        maxi = if m > maxi { m } else { maxi };
-        modulus.push(m);
-        phase.push(s.im.atan2(s.re));
-    }
+    let mut modulus = crate::parx::map_collect(plane, |s| hypotf(s.re, s.im));
+    let maxi = crate::parx::extremes(&modulus).1.max(0.0);
     let pi = std::f32::consts::PI;
     let two_pi = 2.0f32 * pi;
     // the spectrum of a black plane is zero everywhere and has nothing to be divided by
     let scale = if maxi == 0.0 { 1.0 } else { maxi };
-    for i in 0..modulus.len() {
-        phase[i] = (phase[i] + pi) / two_pi;
-        modulus[i] /= scale;
-    }
+    let phase = crate::parx::map_collect(plane, |s| (s.im.atan2(s.re) + pi) / two_pi);
+    crate::parx::each_mut(&mut modulus, |m| *m /= scale);
     (modulus, phase, maxi)
 }
 
-fn save_spectrum(e: &Engine, name: &str, planes: Vec<Vec<f32>>, width: usize, height: usize, what: &str, norm: &[f32]) -> Result<()> {
-    let mut img = Image::from_planar(width, height, planes.len(), planes.concat())?;
+fn save_spectrum(e: &Engine, name: &str, planes: &[Vec<f32>], width: usize, height: usize, what: &str, norm: &[f32]) -> Result<()> {
+    let mut img = Image::from_planar(width, height, planes.len(), crate::parx::concat(planes))?;
     img.meta.set(DFT_TYPE, astrot_core::CardValue::Str(what.to_string()), "Module/Phase of a Discrete Fourier Transform");
     img.meta.set(DFT_ORD, astrot_core::CardValue::Str("CENTERED".to_string()), "Low/High spatial freq. are located at image center");
     // the three keywords are always written, at zero for the channels the file has no norm of
@@ -135,10 +126,14 @@ fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
         modulus_planes.push(roll(&modulus, width, height, true));
         phase_planes.push(roll(&phase, width, height, true));
     }
-    save_spectrum(e, &p.modulus, modulus_planes.clone(), width, height, "SPECTRUM", &norm)?;
-    save_spectrum(e, &p.phase, phase_planes, width, height, "PHASE", &[])?;
+    let engine = &*e;
+    let (modulus, phase) = rayon::join(
+        || save_spectrum(engine, &p.modulus, &modulus_planes, width, height, "SPECTRUM", &norm),
+        || save_spectrum(engine, &p.phase, &phase_planes, width, height, "PHASE", &[]),
+    );
+    modulus.and(phase)?;
     // the engine shows the modulus of the transform in the window of the image it was taken of.
-    let shown = Image::from_planar(width, height, channels, modulus_planes.concat())?;
+    let shown = Image::from_planar(width, height, channels, crate::parx::concat(&modulus_planes))?;
     *e.image_mut()? = shown;
     Ok(Outcome {
         messages: vec!["Fourier Transform (direct)".to_string(), format!("Saved {}, {}", p.modulus, p.phase)],
@@ -192,7 +187,7 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
         planes.push(crate::parx::map_collect(&data[..], |s| s.re / n));
     }
     // `new_fit_image`: the result starts with every keyword at zero.
-    let mut out = Image::from_planar(width, height, channels, planes.concat())?;
+    let mut out = Image::from_planar(width, height, channels, crate::parx::concat(&planes))?;
     out.meta.zeroed_keywords = true;
     *e.image_mut()? = out;
     Ok(Outcome {

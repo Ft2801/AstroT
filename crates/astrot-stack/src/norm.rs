@@ -539,17 +539,13 @@ fn plain_pair_statistics(seq: &Sequence, i: usize, j: usize, layers: usize, regl
     let (wi, wj) = (fi.width(), fj.width());
     for n in 0..layers {
         let (rows_i, rows_j) = (fi.read_rows_f32(n, first_i, oh)?, fj.read_rows_f32(n, first_j, oh)?);
-        let (mut datai, mut dataj) = (Vec::with_capacity(ow * oh), Vec::with_capacity(ow * oh));
-        for row in 0..oh {
-            let (ri, rj) = (&rows_i[row * wi..(row + 1) * wi], &rows_j[row * wj..(row + 1) * wj]);
-            for px in 0..ow {
-                let (vi, vj) = (ri[xi + px], rj[xj + px]);
-                if vi != 0.0 && vj != 0.0 {
-                    datai.push(vi);
-                    dataj.push(vj);
-                }
-            }
-        }
+        let both = crate::parx::gather_rows(oh, ow, |row, out: &mut Vec<(f32, f32)>| {
+            let (ri, rj) = (&rows_i[row * wi + xi..][..ow], &rows_j[row * wj + xj..][..ow]);
+            out.extend(ri.iter().zip(rj).filter(|(vi, vj)| **vi != 0.0 && **vj != 0.0).map(|(vi, vj)| (*vi, *vj)));
+        });
+        let mut datai = crate::parx::map_collect(&both, |v| v.0);
+        let mut dataj = crate::parx::map_collect(&both, |v| v.1);
+        drop(both);
         if datai.len() > 3 {
             let medi = astrot_stats::robust::histogram_median_f32(&datai) as f32;
             let medj = astrot_stats::robust::histogram_median_f32(&dataj) as f32;

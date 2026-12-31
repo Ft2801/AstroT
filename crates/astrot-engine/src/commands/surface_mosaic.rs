@@ -134,11 +134,12 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages = Vec::new();
     let mut panels = Vec::with_capacity(total);
     let mut names = Vec::with_capacity(total);
-    for (i, file) in p.files.iter().enumerate() {
-        astrot_core::stop::point();
-        let path = e.resolve(&super::io::expand_home(file));
-        live::progress("Reading the panels", 0.1 * i as f64 / total as f64);
-        panels.push(surface_panel(&path)?);
+    let paths: Vec<_> = p.files.iter().map(|file| e.resolve(&super::io::expand_home(file))).collect();
+    live::progress("Reading the panels", 0.0);
+    let read = crate::parx::tasks(&paths, |path| surface_panel(path));
+    astrot_core::stop::point();
+    for ((file, path), panel) in p.files.iter().zip(&paths).zip(read) {
+        panels.push(panel?);
         names.push(path.file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned()));
     }
     let o = SurfaceOptions {

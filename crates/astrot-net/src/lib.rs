@@ -129,7 +129,8 @@ const PATIENCE: Duration = Duration::from_secs(90);
 pub fn temporary(err: &str) -> bool {
     const STATUS: [&str; 8] =
         ["error 408", "error 425", "error 429", "error 500", "error 502", "error 503", "error 504", "a page instead of a table"];
-    const LINE: [&str; 6] = [
+    const LINE: [&str; 7] = [
+        "the service is busy",
         "cannot be reached at the moment",
         "was interrupted",
         "the request to ",
@@ -179,13 +180,31 @@ fn stoppable<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
     if !astrot_core::stop::active() {
         return ask();
     }
-    let (_awaited, over) = awaited();
-    let asked = std::thread::spawn(move || while_awaited(over, ask));
-    while !asked.is_finished() {
-        astrot_core::stop::point();
-        std::thread::sleep(Duration::from_millis(20));
+    later(ask).wait()
+}
+
+/// A query that runs while who asked works at something else; when this goes, it is left.
+#[derive(Debug)]
+pub struct Later<T> {
+    asked: std::thread::JoinHandle<T>,
+    _awaited: Awaited,
+}
+
+/// Runs `ask` on a thread of its own.
+pub fn later<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> Later<T> {
+    let (awaited, over) = awaited();
+    Later { asked: std::thread::spawn(move || while_awaited(over, ask)), _awaited: awaited }
+}
+
+impl<T> Later<T> {
+    /// The answer; a stop does not wait for it.
+    pub fn wait(self) -> T {
+        while !self.asked.is_finished() {
+            astrot_core::stop::point();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.asked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
-    asked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// A server and how it is asked.
@@ -1593,50 +1612,87 @@ pub fn exo_cone_search(ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result
     Ok(rows)
 }
 
-/// Parse IMCCE SkyBoT cone search CSV (`-mime=text -output=object`).
-pub fn parse_skybot_csv(text: &str) -> Result<Vec<Row>, String> {
-    let mut rows = Vec::new();
-    for line in text.lines() {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('#') || l.starts_with("Num") {
-            continue;
-        }
-        let cols: Vec<&str> = l.split('|').map(str::trim).collect();
-        if cols.len() >= 6
-            && let (Some(ra), Some(dec)) = (
-                parse_hms_str(cols[2]).or_else(|| cols[2].parse::<f64>().ok()),
-                parse_dms_str(cols[3]).or_else(|| cols[3].parse::<f64>().ok()),
-            )
-        {
-            rows.push(Row {
-                name: cols[1].to_string(),
-                ra,
-                dec,
-                mag: cols[5].parse::<f64>().ok().filter(|v| v.is_finite()),
-                bmag: None,
-                rpmag: None,
-                pmra: None,
-                pmdec: None,
-                teff: None,
-            });
-        }
-    }
-    Ok(rows)
+/// An asteroid, a comet or a planet of a field, as SkyBoT of the IMCCE gives it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SkyObject {
+    /// The number, when it has one.
+    pub number: String,
+    pub name: String,
+    /// The family of its orbit (`MB>Middle`, `Comet`, `Planet`).
+    pub class: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub mag: Option<f64>,
+    /// How well the place is known, in arcseconds.
+    pub error: f64,
+    /// The motion along the right ascension (times cos(dec)) and the declination, arcseconds an hour.
+    pub motion: (f64, f64),
+    /// The distance from the Earth, in astronomical units.
+    pub distance: f64,
 }
 
-/// Query IMCCE SkyBoT solar system objects in the field at `date_obs`.
-pub fn skybot_cone_search(ra: f64, dec: f64, radius_arcsec: f64, date_obs: &str, obscode: &str) -> Result<Vec<Row>, String> {
+/// The lines of a SkyBoT answer (`-mime=text -output=basic` or `all`).
+pub fn parse_skybot(text: &str) -> Result<Vec<SkyObject>, String> {
+    let flag = text.lines().find_map(|l| l.trim().strip_prefix("# Flag:")).map(str::trim);
+    match flag {
+        Some("0") => return Ok(Vec::new()),
+        Some("1") => {}
+        Some(_) => {
+            let why: Vec<&str> =
+                text.lines().map(|l| l.trim_start_matches('#').trim()).filter(|l| !l.is_empty() && !l.starts_with("Flag")).collect();
+            return Err(format!("the service is busy, try again later {}", why.join(" ").chars().take(200).collect::<String>())
+                .trim_end()
+                .to_string());
+        }
+        None => return Err(error_excerpt(text)),
+    }
+    // the angles come with spaces between their parts
+    let parts = |v: &str| v.split_whitespace().collect::<Vec<_>>().join(":");
+    let number = |v: Option<&&str>| v.and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+        if cols.len() < 11 {
+            continue;
+        }
+        let (Some(ra), Some(dec)) = (parse_hms_str(&parts(cols[2])), parse_dms_str(&parts(cols[3]))) else { continue };
+        out.push(SkyObject {
+            number: if cols[0] == "-" { String::new() } else { cols[0].to_string() },
+            name: cols[1].to_string(),
+            class: cols[4].to_string(),
+            ra,
+            dec,
+            mag: number(cols.get(5)),
+            error: number(cols.get(6)).unwrap_or(0.0),
+            motion: (number(cols.get(8)).unwrap_or(0.0), number(cols.get(9)).unwrap_or(0.0)),
+            distance: number(cols.get(10)).unwrap_or(0.0),
+        });
+    }
+    Ok(out)
+}
+
+/// The asteroids, comets and planets within `radius_deg` of a place at `epoch` (a Julian date or an
+/// ISO date), as the observatory `obscode` sees them.
+pub fn skybot_cone_search(ra: f64, dec: f64, radius_deg: f64, epoch: &str, obscode: &str) -> Result<Vec<SkyObject>, String> {
     let url = format!(
-        "https://ssp.imcce.fr/webservices/skybot/skybotresolver.php?-ep={}&-ra={ra:.6}&-dec={dec:.6}&-sr={radius_arcsec:.1}&-loc={}&-mime=text&-from=AstroT",
-        uri_escape(date_obs.trim()),
+        "https://ssp.imcce.fr/webservices/skybot/api/conesearch.php?-ep={}&-ra={ra:.6}&-dec={dec:.6}&-rd={:.4}&-mime=text&-output=basic&-observer={}&-filter=0&-objFilter=111&-refsys=EQJ2000&-from=AstroT",
+        uri_escape(epoch.trim()),
+        radius_deg.clamp(0.001, 10.0),
         uri_escape(obscode.trim())
     );
-    let body = patiently(|| fetch(&url, Duration::from_secs(60)))?;
-    parse_skybot_csv(&body)
+    // the service answers with an error of its own when it is busy
+    patiently(|| fetch(&url, Duration::from_secs(60)).and_then(|body| parse_skybot(&body)))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_busy_archive_is_asked_again() {
+        let err = parse_skybot("# Flag: -1\n# Ticket: 12\n").expect_err("an error");
+        assert!(temporary(&err), "{err}");
+        assert!(parse_skybot("# Flag: 0\n").is_ok_and(|v| v.is_empty()));
+    }
+
     #[test]
     fn an_error_page_does_not_put_its_style_sheet_in_the_log() {
         let page = "<!DOCTYPE html>\n<HTML><head><style>\nbody { color: black; }\n</style></head><body>Down</body></HTML>";
@@ -1879,6 +1935,18 @@ Flux V : 3.44 [~] D ~
         assert_eq!(obj.mag, Some(3.44));
         assert_eq!(obj.bmag, Some(4.36));
         assert!(parse_simbad_ascii("!!\nNo known catalog: XX", "XX").is_err());
+    }
+
+    #[test]
+    fn the_objects_of_a_field_are_read_with_their_motion() {
+        let text = "# Flag: 1\n# Ticket: 1\n# Num | Name | RA(h) | DE(deg) | Class | Mv | Err(arcsec) | d(arcsec) | dRA(arcsec/h) | dDEC(arcsec/h) | Dg(ua) | Dh(ua)\n 78543 | 2002 RK119 | 03 59 53.4003 | +20 29 57.494 | MB>Middle | 17.9 | 0.000 | 92.761 | -33.7309 | -11.644 | 1.43504381718 | 2.42196817316\n - | 2016 PW204 | 23 00 00.0 | -00 30 0.0 | MB>Middle | 22.5 | 0.617 | 245.951 | -39.4759 | 2.327 | 1.91208216326 | 2.89888668585\n";
+        let v = super::parse_skybot(text).expect("the objects");
+        assert_eq!((v.len(), v[0].number.as_str(), v[1].number.as_str()), (2, "78543", ""));
+        assert!((v[0].ra - 59.972_501).abs() < 1e-5 && (v[0].dec - 20.499_304).abs() < 1e-5, "{:?}", v[0]);
+        assert!((v[1].ra - 345.0).abs() < 1e-9 && (v[1].dec + 0.5).abs() < 1e-9);
+        assert_eq!((v[0].mag, v[0].motion), (Some(17.9), (-33.7309, -11.644)));
+        assert!(super::parse_skybot("# Flag: 0\n# No solar system object was found\n").expect("nothing").is_empty());
+        assert!(super::parse_skybot("<html>Object not found!</html>").is_err());
     }
 
     #[test]

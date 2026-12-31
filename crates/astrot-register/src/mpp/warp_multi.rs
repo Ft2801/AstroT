@@ -56,18 +56,10 @@ impl ShareSums {
         Self { acc: vec![0f32; px * c_ch], bg: vec![0f32; px * c_ch], wsum: vec![0f32; px], bgw: vec![0f32; px] }
     }
     fn add(&mut self, o: &Self) {
-        for (d, s) in self.acc.iter_mut().zip(&o.acc) {
-            *d += s;
-        }
-        for (d, s) in self.bg.iter_mut().zip(&o.bg) {
-            *d += s;
-        }
-        for (d, s) in self.wsum.iter_mut().zip(&o.wsum) {
-            *d += s;
-        }
-        for (d, s) in self.bgw.iter_mut().zip(&o.bgw) {
-            *d += s;
-        }
+        crate::parx::each_mut_zip(&mut self.acc, &o.acc, |d, s| *d += *s);
+        crate::parx::each_mut_zip(&mut self.bg, &o.bg, |d, s| *d += *s);
+        crate::parx::each_mut_zip(&mut self.wsum, &o.wsum, |d, s| *d += *s);
+        crate::parx::each_mut_zip(&mut self.bgw, &o.bgw, |d, s| *d += *s);
     }
 }
 

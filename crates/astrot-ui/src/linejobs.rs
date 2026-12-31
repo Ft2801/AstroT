@@ -84,6 +84,8 @@ pub(crate) struct LineJob {
     pub(crate) window: Option<u64>,
     /// Commands on the active image (the console) or without one (the sequence windows).
     active_doc: bool,
+    /// The image the lines run on, when it is a given one.
+    on: Option<u64>,
     /// The image a script works on: the one its last line opened or changed, whichever window is in
     /// front; the active one until a line names it.
     doc: Option<u64>,
@@ -191,12 +193,12 @@ impl AstroTApp {
 
     /// Run a script on the worker thread, its log going to `window` too.
     pub(crate) fn start_script(&mut self, window: Option<u64>, lines: Vec<(usize, String)>) {
-        self.start_lines(window, lines, true, true, None);
+        self.start_lines(window, lines, None, true, true, None);
     }
 
     /// One line of the command line on the worker thread.
     pub(crate) fn start_console_line(&mut self, line: String) {
-        self.start_lines(None, vec![(1, line)], true, false, None);
+        self.start_lines(None, vec![(1, line)], None, true, false, None);
     }
 
     /// The lines of a sequence window: on the worker thread on the desktop, here otherwise, and
@@ -204,14 +206,35 @@ impl AstroTApp {
     pub(crate) fn run_lines_then(&mut self, window: u64, lines: Vec<String>, done: impl FnOnce(&mut AstroTApp, Vec<String>) + 'static) {
         if self.background_jobs {
             let numbered = lines.into_iter().enumerate().map(|(i, l)| (i + 1, l)).collect();
-            self.start_lines(Some(window), numbered, false, false, Some(Box::new(done)));
+            self.start_lines(Some(window), numbered, None, false, false, Some(Box::new(done)));
         } else {
             let out = crate::seqtools::run_lines(self, &lines);
             done(self, out);
         }
     }
 
-    fn start_lines(&mut self, window: Option<u64>, lines: Vec<(usize, String)>, active_doc: bool, script: bool, done: Option<JobDone>) {
+    /// One line of the window `window` on the image `doc`, as [`Self::run_lines_then`].
+    pub(crate) fn run_line_on(&mut self, window: u64, doc: u64, line: String, done: impl FnOnce(&mut AstroTApp, Vec<String>) + 'static) {
+        if self.background_jobs {
+            self.start_lines(Some(window), vec![(1, line)], Some(doc), false, false, Some(Box::new(done)));
+        } else {
+            let out = match self.session.exec_line(Some(doc), &line) {
+                Ok((_, o)) => o.messages,
+                Err(e) => vec![format!("error: {e}")],
+            };
+            done(self, out);
+        }
+    }
+
+    fn start_lines(
+        &mut self,
+        window: Option<u64>,
+        lines: Vec<(usize, String)>,
+        on: Option<u64>,
+        active_doc: bool,
+        script: bool,
+        done: Option<JobDone>,
+    ) {
         if self.engine_busy() {
             self.session.log(LogLevel::Warning, "Another command is running: wait for it to finish.");
             return;
@@ -222,6 +245,7 @@ impl AstroTApp {
             running: None,
             window,
             active_doc,
+            on,
             doc: None,
             script,
             started: std::time::Instant::now(),
@@ -254,6 +278,11 @@ impl AstroTApp {
             WindowKind::Registration(f) => f.log.push(line.to_string()),
             WindowKind::Batch(f) => f.log.push(line.to_string()),
             WindowKind::Nights(f) => f.log.push(line.to_string()),
+            WindowKind::SortFrames(f) => f.log.push(line.to_string()),
+            WindowKind::LightCurve(f) => f.log.push(line.to_string()),
+            WindowKind::Solar(f) => f.log.push(line.to_string()),
+            WindowKind::Moving(f) => f.log.push(line.to_string()),
+            WindowKind::Period(f) => f.log.push(line.to_string()),
             _ => {}
         }
     }
@@ -367,7 +396,7 @@ impl AstroTApp {
             let window = job.window;
             let active_doc = job.active_doc;
             let script = job.script;
-            let own = job.doc.filter(|_| script);
+            let own = job.on.or(job.doc.filter(|_| script));
             // The console of the reference shows the comments of a script as it reaches them.
             if script && line.starts_with('#') {
                 if window.is_some() {

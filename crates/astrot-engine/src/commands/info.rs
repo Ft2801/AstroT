@@ -202,7 +202,7 @@ fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let out_name = match p.get("out").and_then(Value::as_str) {
         Some(o) => o.to_string(),
         None => {
-            let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
+            let stem = astrot_core::paths::image_stem(Path::new(file)).unwrap_or_else(|| file.to_string());
             format!("{stem}.json")
         }
     };

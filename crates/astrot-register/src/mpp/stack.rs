@@ -1327,18 +1327,13 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             &shares,
             |frames| worker(frames),
             |(bufs, bg, brd)| {
-                crate::parx::simd(|| {
-                    for (dst, src) in out.state.stacking_buffers.iter_mut().zip(bufs.iter()) {
-                        for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                            *d += s;
-                        }
-                    }
-                    if holes {
-                        for (d, &s) in out.state.averaged_background.iter_mut().zip(bg.iter()) {
-                            *d += s;
-                        }
-                    }
+                let mut pairs: Vec<_> = out.state.stacking_buffers.iter_mut().zip(bufs.iter()).collect();
+                crate::parx::each_task(&mut pairs, |(dst, src)| {
+                    crate::parx::simd(|| dst.iter_mut().zip(src.iter()).for_each(|(d, &s)| *d += s));
                 });
+                if holes {
+                    crate::parx::each_mut_zip(&mut out.state.averaged_background[..], &bg[..], |d, &s| *d += s);
+                }
                 out.border.y_low = out.border.y_low.max(brd.y_low);
                 out.border.y_high = out.border.y_high.max(brd.y_high);
                 out.border.x_low = out.border.x_low.max(brd.x_low);
@@ -1578,128 +1573,128 @@ pub fn stack_solve_ap_dc_offsets(state: &StackState, cfg: &MppConfig) -> ApDcOff
     let c_ch = state.num_layers;
     let mut nbrs_hi: Vec<Vec<DcEdge>> = vec![Vec::new(); m];
     let mut nbrs_mid: Vec<Vec<DcEdge>> = vec![Vec::new(); m];
-    for a in 0..m {
-        let pa = state.patch_scaled[a];
-        let ca = f64::from(state.ap_frame_counts[a]);
-        if ca <= 0.0 {
-            continue;
+    let overlap = |a: usize, b: usize| {
+        let (pa, pb) = (state.patch_scaled[a], state.patch_scaled[b]);
+        [pa[0].max(pb[0]), pa[1].min(pb[1]), pa[2].max(pb[2]), pa[3].min(pb[3])]
+    };
+    let counted = |a: usize| state.ap_frame_counts[a] > 0.0;
+    let mut pairs = Vec::new();
+    for a in (0..m).filter(|a| counted(*a)) {
+        pairs.extend((a + 1..m).filter(|b| counted(*b)).map(|b| (a, b)).filter(|(a, b)| {
+            let [y0, y1, x0, x1] = overlap(*a, *b);
+            y1 > y0 && x1 > x0
+        }));
+    }
+    // What a pair says, on the upper and on the middle band. The pairs are measured side by side and
+    // their edges are added in their order.
+    let measure = |&(a, b): &(usize, usize)| {
+        let [y0, y1, x0, x1] = overlap(a, b);
+        let (pa, pb) = (state.patch_scaled[a], state.patch_scaled[b]);
+        let (ca, cb) = (f64::from(state.ap_frame_counts[a]), f64::from(state.ap_frame_counts[b]));
+        let (hh, ww) = ((y1 - y0) as usize, (x1 - x0) as usize);
+        let wa = state.weights_w[a];
+        let wb = state.weights_w[b];
+        let iy0a = (y0 - pa[0]) as usize;
+        let ix0a = (x0 - pa[2]) as usize;
+        let iy0b = (y0 - pb[0]) as usize;
+        let ix0b = (x0 - pb[2]) as usize;
+        if lo <= 0.0 {
+            let n = (hh * ww) as f64;
+            let mut sum_a = [0.0f64; 3];
+            let mut sum_b = [0.0f64; 3];
+            for y in 0..hh {
+                for x in 0..ww {
+                    for ch in 0..c_ch {
+                        sum_a[ch] += f64::from(state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch]);
+                        sum_b[ch] += f64::from(state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch]);
+                    }
+                }
+            }
+            let mut d = [0.0f64; 3];
+            for ch in 0..c_ch {
+                d[ch] = sum_a[ch] / (ca * n) - sum_b[ch] / (cb * n);
+            }
+            return (Some((n, d)), None);
         }
-        for b in a + 1..m {
-            let cb = f64::from(state.ap_frame_counts[b]);
-            if cb <= 0.0 {
-                continue;
-            }
-            let pb = state.patch_scaled[b];
-            let y0 = pa[0].max(pb[0]);
-            let y1 = pa[1].min(pb[1]);
-            let x0 = pa[2].max(pb[2]);
-            let x1 = pa[3].min(pb[3]);
-            if y1 <= y0 || x1 <= x0 {
-                continue;
-            }
-            let (hh, ww) = ((y1 - y0) as usize, (x1 - x0) as usize);
-            let wa = state.weights_w[a];
-            let wb = state.weights_w[b];
-            let iy0a = (y0 - pa[0]) as usize;
-            let ix0a = (x0 - pa[2]) as usize;
-            let iy0b = (y0 - pb[0]) as usize;
-            let ix0b = (x0 - pb[2]) as usize;
-            if lo <= 0.0 {
-                let n = (hh * ww) as f64;
-                let mut sum_a = [0.0f64; 3];
-                let mut sum_b = [0.0f64; 3];
-                for y in 0..hh {
-                    for x in 0..ww {
-                        for ch in 0..c_ch {
-                            sum_a[ch] += f64::from(state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch]);
-                            sum_b[ch] += f64::from(state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch]);
-                        }
-                    }
-                }
-                let mut d = [0.0f64; 3];
-                for ch in 0..c_ch {
-                    d[ch] = sum_a[ch] / (ca * n) - sum_b[ch] / (cb * n);
-                }
-                nbrs_hi[a].push(DcEdge { b, n, d });
-                let dneg = [-d[0], -d[1], -d[2]];
-                nbrs_hi[b].push(DcEdge { b: a, n, d: dneg });
-                continue;
-            }
-            // Band-weighted measurement with gradient regression.
-            let va: Vec<f32> = {
-                let mut v = vec![0f32; hh * ww * c_ch];
-                crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
-                    if y >= hh {
-                        return;
-                    }
-                    for x in 0..ww {
-                        for ch in 0..c_ch {
-                            row_out[x * c_ch + ch] = state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch] / ca as f32;
-                        }
-                    }
-                });
-                v
-            };
-            let vb: Vec<f32> = {
-                let mut v = vec![0f32; hh * ww * c_ch];
-                crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
-                    if y >= hh {
-                        return;
-                    }
-                    for x in 0..ww {
-                        for ch in 0..c_ch {
-                            row_out[x * c_ch + ch] = state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch] / cb as f32;
-                        }
-                    }
-                });
-                v
-            };
-            let ga = dc_gray_planes(&va, ww, hh, c_ch);
-            let gb = dc_gray_planes(&vb, ww, hh, c_ch);
-            let vm: Vec<f32> = ga.iter().zip(gb.iter()).map(|(&p, &q)| 0.5 * (p + q)).collect();
-            let (s_mid, s_hi) = dc_band_masks(&vm, lo);
-            // Sobel 3x3 /8 on vm.
-            let (gx, gy) = astrot_cv::ocv::sobel_3x3_xy_32f(&vm, ww, hh);
-            let tau = 0.5 * cfg.threshold_scale();
-            let tau2 = tau * tau;
-            let flat: Vec<f32> = gx
-                .iter()
-                .zip(gy.iter())
-                .map(|(&px, &py)| (tau2 / (f64::from(px) * f64::from(px) + f64::from(py) * f64::from(py) + tau2)) as f32)
-                .collect();
-            let band_edge = |mask: &[f32], nbrs: &mut [Vec<DcEdge>]| {
-                let s: Vec<f64> = mask.iter().zip(flat.iter()).map(|(&mm, &ff)| f64::from(mm) * f64::from(ff)).collect();
-                let n: f64 = s.iter().sum();
-                if n < 1.0 {
+        // Band-weighted measurement with gradient regression.
+        let va: Vec<f32> = {
+            let mut v = vec![0f32; hh * ww * c_ch];
+            crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
+                if y >= hh {
                     return;
                 }
-                let sgx: Vec<f64> = s.iter().zip(gx.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
-                let sgy: Vec<f64> = s.iter().zip(gy.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
-                let a00 = n;
-                let a01: f64 = sgx.iter().sum();
-                let a02: f64 = sgy.iter().sum();
-                let a11: f64 = sgx.iter().zip(gx.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
-                let a12: f64 = sgx.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
-                let a22: f64 = sgy.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
-                let mut d = [0.0f64; 3];
-                for ch in 0..c_ch {
-                    let rhs0: f64 = s.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
-                    let rhs1: f64 = sgx.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
-                    let rhs2: f64 = sgy.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
-                    // Solve normal equations via SVD-free path: the engine uses
-                    // cv::solve(DECOMP_SVD). For a symmetric 3x3 the SVD
-                    // solution is the least-squares solution; pseudo-inverse
-                    // via normal equations on an already normal system is
-                    // just solving A·sol = rhs directly.
-                    let sol = solve3_svd(&[a00, a01, a02, a01, a11, a12, a02, a12, a22], &[rhs0, rhs1, rhs2]);
-                    d[ch] = sol[0];
+                for x in 0..ww {
+                    for ch in 0..c_ch {
+                        row_out[x * c_ch + ch] = state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch] / ca as f32;
+                    }
                 }
+            });
+            v
+        };
+        let vb: Vec<f32> = {
+            let mut v = vec![0f32; hh * ww * c_ch];
+            crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
+                if y >= hh {
+                    return;
+                }
+                for x in 0..ww {
+                    for ch in 0..c_ch {
+                        row_out[x * c_ch + ch] = state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch] / cb as f32;
+                    }
+                }
+            });
+            v
+        };
+        let ga = dc_gray_planes(&va, ww, hh, c_ch);
+        let gb = dc_gray_planes(&vb, ww, hh, c_ch);
+        let vm: Vec<f32> = ga.iter().zip(gb.iter()).map(|(&p, &q)| 0.5 * (p + q)).collect();
+        let (s_mid, s_hi) = dc_band_masks(&vm, lo);
+        // Sobel 3x3 /8 on vm.
+        let (gx, gy) = astrot_cv::ocv::sobel_3x3_xy_32f(&vm, ww, hh);
+        let tau = 0.5 * cfg.threshold_scale();
+        let tau2 = tau * tau;
+        let flat: Vec<f32> = gx
+            .iter()
+            .zip(gy.iter())
+            .map(|(&px, &py)| (tau2 / (f64::from(px) * f64::from(px) + f64::from(py) * f64::from(py) + tau2)) as f32)
+            .collect();
+        let band_edge = |mask: &[f32]| -> Option<(f64, [f64; 3])> {
+            let s: Vec<f64> = mask.iter().zip(flat.iter()).map(|(&mm, &ff)| f64::from(mm) * f64::from(ff)).collect();
+            let n: f64 = s.iter().sum();
+            if n < 1.0 {
+                return None;
+            }
+            let sgx: Vec<f64> = s.iter().zip(gx.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
+            let sgy: Vec<f64> = s.iter().zip(gy.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
+            let a00 = n;
+            let a01: f64 = sgx.iter().sum();
+            let a02: f64 = sgy.iter().sum();
+            let a11: f64 = sgx.iter().zip(gx.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+            let a12: f64 = sgx.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+            let a22: f64 = sgy.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+            let mut d = [0.0f64; 3];
+            for ch in 0..c_ch {
+                let rhs0: f64 = s.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                let rhs1: f64 = sgx.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                let rhs2: f64 = sgy.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                // Solve normal equations via SVD-free path: the engine uses
+                // cv::solve(DECOMP_SVD). For a symmetric 3x3 the SVD
+                // solution is the least-squares solution; pseudo-inverse
+                // via normal equations on an already normal system is
+                // just solving A·sol = rhs directly.
+                let sol = solve3_svd(&[a00, a01, a02, a01, a11, a12, a02, a12, a22], &[rhs0, rhs1, rhs2]);
+                d[ch] = sol[0];
+            }
+            Some((n, d))
+        };
+        (band_edge(&s_hi), band_edge(&s_mid))
+    };
+    for (&(a, b), (hi, mid)) in pairs.iter().zip(crate::parx::tasks(&pairs, measure)) {
+        for (found, nbrs) in [(hi, &mut nbrs_hi), (mid, &mut nbrs_mid)] {
+            if let Some((n, d)) = found {
                 nbrs[a].push(DcEdge { b, n, d });
-                let dneg = [-d[0], -d[1], -d[2]];
-                nbrs[b].push(DcEdge { b: a, n, d: dneg });
-            };
-            band_edge(&s_hi, &mut nbrs_hi);
-            band_edge(&s_mid, &mut nbrs_mid);
+                nbrs[b].push(DcEdge { b: a, n, d: d.map(|v| -v) });
+            }
         }
     }
     out.hi = dc_solve_graph(&mut nbrs_hi, m, c_ch);
@@ -1770,59 +1765,43 @@ pub fn stack_merge_alignment_point_buffers(
     let mut corr_hi = if max_hi > 0.0 { vec![0f32; sw_dim.0 * sw_dim.1 * c_ch] } else { Vec::new() };
     let mut corr_mid = if max_mid > 0.0 { vec![0f32; sw_dim.0 * sw_dim.1 * c_ch] } else { Vec::new() };
 
-    crate::parx::simd(|| {
-        for a in 0..aps.records.len() {
-            let p = state.patch_scaled[a];
-            let (hh, ww) = ((p[1] - p[0]).max(0) as usize, (p[3] - p[2]).max(0) as usize);
-            let apw = state.weights_w[a];
-            for y in 0..hh {
-                let gy = (p[0] as usize) + y;
-                if gy >= state.dim_y_scaled {
+    // every row of the image takes the patches that cross it, always in the order of the points
+    let count = aps.records.len();
+    let spread = |to: &mut [f32], add: &(dyn Fn(usize, usize, &mut [f32]) + Sync)| {
+        crate::parx::chunks_mut_enum(to, (state.dim_x_scaled * c_ch).max(1), |gy, row| {
+            for a in 0..count {
+                let p = state.patch_scaled[a];
+                if gy < p[0] as usize || gy as i64 >= i64::from(p[1]) {
                     continue;
                 }
-                for x in 0..ww {
-                    let gx = (p[2] as usize) + x;
-                    if gx >= state.dim_x_scaled {
-                        continue;
-                    }
-                    let wy = state.weights_yx[a][y * apw + x];
-                    for ch in 0..c_ch {
-                        let v = state.stacking_buffers[a][(y * apw + x) * c_ch + ch] * wy;
-                        buf[(gy * state.dim_x_scaled + gx) * c_ch + ch] += v;
-                    }
+                let (left, right) = (p[2] as usize, ((p[3]).max(0) as usize).min(state.dim_x_scaled));
+                if left < right {
+                    add(a, (gy - p[0] as usize) * state.weights_w[a], &mut row[left * c_ch..right * c_ch]);
                 }
             }
-            if a >= state.ap_frame_counts.len() {
-                continue;
-            }
-            let cnt = f64::from(state.ap_frame_counts[a]);
-            for (corr, delta) in [(&mut corr_hi, dc.hi[a]), (&mut corr_mid, dc.mid[a])] {
-                if corr.is_empty() {
-                    continue;
-                }
-                let term = [delta[0] * cnt, delta[1] * cnt, delta[2] * cnt];
-                if term[0].abs() + term[1].abs() + term[2].abs() <= 0.0 {
-                    continue;
-                }
-                for y in 0..hh {
-                    let gy = (p[0] as usize) + y;
-                    if gy >= state.dim_y_scaled {
-                        continue;
-                    }
-                    for x in 0..ww {
-                        let gx = (p[2] as usize) + x;
-                        if gx >= state.dim_x_scaled {
-                            continue;
-                        }
-                        let wy = state.weights_yx[a][y * apw + x];
-                        for ch in 0..c_ch {
-                            corr[(gy * state.dim_x_scaled + gx) * c_ch + ch] += term[ch] as f32 * wy;
-                        }
-                    }
-                }
-            }
+        });
+    };
+    spread(&mut buf, &|a, at, row| {
+        let (weights, stacked) = (&state.weights_yx[a][at..], &state.stacking_buffers[a][at * c_ch..]);
+        for ((px, wy), v) in row.chunks_exact_mut(c_ch).zip(weights).zip(stacked.chunks_exact(c_ch)) {
+            px.iter_mut().zip(v).for_each(|(o, v)| *o += v * wy);
         }
     });
+    for (corr, deltas) in [(&mut corr_hi, &dc.hi), (&mut corr_mid, &dc.mid)] {
+        if corr.is_empty() {
+            continue;
+        }
+        spread(corr, &|a, at, row| {
+            let Some(&frames) = state.ap_frame_counts.get(a) else { return };
+            let term = deltas[a].map(|delta| delta * f64::from(frames));
+            if term[0].abs() + term[1].abs() + term[2].abs() <= 0.0 {
+                return;
+            }
+            for (px, wy) in row.chunks_exact_mut(c_ch).zip(&state.weights_yx[a][at..]) {
+                px.iter_mut().zip(&term).for_each(|(o, t)| *o += *t as f32 * wy);
+            }
+        });
+    }
 
     // buf /= sum_single_frame_weights (broadcast channels); guard holes against 0/0 = NaN.
     crate::parx::chunks_mut_enum(&mut buf[..], c_ch, |i, px_out| {
@@ -1873,21 +1852,19 @@ pub fn stack_merge_alignment_point_buffers(
             let cov: Vec<f32> = crate::parx::map_collect(&state.sum_single_frame_weights[..], |&w| (w * 10.0 / denom).clamp(0.0, 1.0));
             let g = dc_gray_planes(&buf, state.dim_x_scaled, state.dim_y_scaled, c_ch);
             let s = dc_signal_ramp_f32(&g, lo);
-            for i in 0..fg.len() {
+            crate::parx::each_mut_enum(&mut fg, |i, fg| {
                 let sv = s[i].min(cov[i]);
-                if sv > fg[i] {
-                    fg[i] = sv;
+                if sv > *fg {
+                    *fg = sv;
                 }
-            }
+            });
         }
-        for i in 0..sw_dim.0 * sw_dim.1 {
-            for ch in 0..c_ch {
-                let idx = i * c_ch + ch;
-                let diff = buf[idx];
-                let bg = state.averaged_background[idx];
-                buf[idx] = bg + (diff - bg) * fg[i];
+        let averaged = &state.averaged_background;
+        crate::parx::chunks_exact_mut_enum(&mut buf[..sw_dim.0 * sw_dim.1 * c_ch], c_ch, |i, px| {
+            for (v, bg) in px.iter_mut().zip(&averaged[i * c_ch..]) {
+                *v = bg + (*v - bg) * fg[i];
             }
-        }
+        });
     }
 
     // Border trim.

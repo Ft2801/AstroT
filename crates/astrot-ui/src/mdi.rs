@@ -174,6 +174,7 @@ pub enum StripKind {
 /// `MainWindow::generateUniqueTitle`: "name" becomes "name (2)", "name (2)" becomes
 /// "name (3)".
 pub fn unique_title(base: &str) -> String {
+    let base = crate::filedlg::without_extension(base);
     if let Some(open) = base.rfind(" (") {
         let tail = &base[open + 2..];
         if let Some(num) = tail.strip_suffix(')').and_then(|n| n.parse::<u64>().ok()) {
@@ -186,17 +187,7 @@ pub fn unique_title(base: &str) -> String {
 /// `MainWindowCallbacks::buildChildTitle`: the parent title without its modified marker
 /// and image extension, plus `suffix`.
 pub fn child_title(parent: &str, suffix: &str) -> String {
-    let mut t = parent.strip_suffix('*').unwrap_or(parent);
-    t = t.strip_suffix(".fz").unwrap_or(t);
-    if let Some(dot) = t.rfind('.') {
-        let ext = t[dot + 1..].to_ascii_lowercase();
-        if ["fits", "fit", "fts", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "webp", "bmp", "jxl", "pnm", "ppm", "pgm"]
-            .contains(&ext.as_str())
-        {
-            t = &t[..dot];
-        }
-    }
-    format!("{}{suffix}", t.trim())
+    format!("{}{suffix}", crate::filedlg::without_extension(parent))
 }
 
 /// The mouse wheel of a frame, kept away from the windows under the top one at the pointer.
@@ -278,6 +269,11 @@ fn min_window_size(kind: &WindowKind) -> [f32; 2] {
         WindowKind::SurfaceMosaic(_) => [900.0, 560.0],
         WindowKind::Batch(_) => [820.0, 480.0],
         WindowKind::Nights(_) => [820.0, 480.0],
+        WindowKind::SortFrames(_) => [860.0, 520.0],
+        WindowKind::LightCurve(_) => [960.0, 620.0],
+        WindowKind::Solar(_) => [560.0, 460.0],
+        WindowKind::Moving(_) => [1000.0, 660.0],
+        WindowKind::Period(_) => [960.0, 600.0],
         WindowKind::LiveStack(_) => [680.0, 440.0],
         WindowKind::SpectralViewer(_) => [580.0, 400.0],
         WindowKind::IsophoteViewer(_) => [620.0, 420.0],
@@ -330,14 +326,11 @@ pub(crate) fn veralux_proxy(img: &astrot_core::Image) -> Option<astrot_core::Ima
     }
     let step = ((1.0 / scale) as usize).max(1);
     let (ow, oh) = (w.div_ceil(step), h.div_ceil(step));
-    let mut data = Vec::with_capacity(ow * oh * c);
-    for plane in img.planes() {
-        for y in (0..h).step_by(step) {
-            for x in (0..w).step_by(step) {
-                data.push(plane[y * w + x]);
-            }
-        }
-    }
+    let from = img.data();
+    let data = crate::parx::collect_range(ow * oh * c, |i| {
+        let (plane, y, x) = (i / (ow * oh), i / ow % oh, i % ow);
+        from[plane * w * h + y * step * w + x * step]
+    });
     img.with_data(ow, oh, c, data).ok()
 }
 
@@ -451,7 +444,7 @@ pub(crate) fn previewable(command: &str) -> bool {
             command,
             "asinh"
                 | "ghs"
-                | "stat_stretch"
+                | "astro_stretch"
                 | "mtf"
                 | "scnr"
                 | "clahe"
@@ -575,7 +568,7 @@ pub(crate) fn live_tables(curve: &astrot_core::Image, sample: &astrot_core::Imag
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
     // Soft proof previews the print over the frame and writes it only on Apply.
-    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "soft_proof" | "fx")
+    matches!(command, "asinh" | "ghs" | "astro_stretch" | "mtf" | "scnr" | "soft_proof" | "fx")
         || command.starts_with("veralux_")
         || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
@@ -653,6 +646,25 @@ fn names_told(help: &str) -> Vec<String> {
         names.extend(list.split(',').map(plain_name));
     }
     names
+}
+
+/// Whether a line of the guide only tells of controls among `named`, which have a text of their own.
+fn told_below(line: &str, named: &[String]) -> bool {
+    let bold = line.strip_prefix("- **").and_then(|l| l.split_once("**")).map(|(bold, _)| bold);
+    bold.is_some_and(|b| {
+        let of = names_told(&format!("**{b}**"));
+        // "SP (Symmetry Point)" is also "Symmetry (SP)": a word of a label is enough for a short name
+        let either = b.split(['(', ')', '/', ':']).map(plain_name).filter(|n| !n.is_empty());
+        let known = |n: &String| named.iter().any(|l| l.split([' ', '(', ')', ':']).any(|w| w == n) || l == n);
+        named.contains(&of[0]) || either.into_iter().any(|n| known(&n)) || of[1..].iter().all(|n| named.contains(n))
+    })
+}
+
+/// The lines of the guide on a card with a list of controls: what introduces them, and the points
+/// about a control, which join the list. The other points are advice and stay in the guide.
+fn split_lines<'a>(lines: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (points, intro): (Vec<&str>, Vec<&str>) = lines.iter().partition(|l| l.starts_with("- "));
+    (intro, points.into_iter().filter(|l| l.starts_with("- **")).collect())
 }
 
 impl AstroTApp {
@@ -765,16 +777,28 @@ impl AstroTApp {
     fn tool_help_text(&self, command: &str, title: &str) -> Option<String> {
         let spec = self.session.engine.find(command)?;
         let mut help = format!("## {}\n", self.tr(title));
+        let (mut fields, mut more) = (Vec::new(), Vec::new());
         // what the guide says of the tool; a command without a place in the menus has its summary
         let section = crate::tool_guide::section(command).and_then(manual_section);
         if let Some(text) = crate::tool_guide::describe(command, self.settings.language) {
             help.push_str(&format!("\n{text}\n"));
         } else if let Some(lines) = section {
-            self.push_lines(&mut help, &lines);
+            let named: Vec<String> = spec
+                .params
+                .iter()
+                .filter(|p| crate::tooltips::for_param(command, p).is_some())
+                .map(|p| p.label.trim().trim_end_matches(':').to_lowercase())
+                .collect();
+            if named.is_empty() {
+                self.push_lines(&mut help, &lines);
+            } else {
+                let (intro, points) = split_lines(&lines);
+                self.push_intro(&mut help, &intro);
+                more.extend(points.iter().filter(|l| !told_below(l, &named)).map(|l| self.told(l)));
+            }
         } else {
             help.push_str(&format!("\n{}\n", self.tr(spec.summary)));
         }
-        let mut fields = Vec::new();
         for param in spec.params {
             if let Some(text) = crate::tooltips::for_param(command, param) {
                 let label = param.label.trim().trim_end_matches(':');
@@ -787,6 +811,7 @@ impl AstroTApp {
                 fields.push(format!("- **{label}**: {text}"));
             }
         }
+        fields.append(&mut more);
         self.push_fields(&mut help, "Parameters", &fields);
         Some(help)
     }
@@ -798,6 +823,20 @@ impl AstroTApp {
         let fields: Vec<&str> = fields.iter().map(String::as_str).filter(|f| seen.insert(*f)).collect();
         if !fields.is_empty() {
             help.push_str(&format!("\n### {}\n\n{}", self.tr(heading), fields.join("\n")));
+        }
+    }
+
+    /// A point of the guide in the language of the interface.
+    fn told(&self, line: &str) -> String {
+        format!("- {}", self.tr(line.trim_start_matches("- ")))
+    }
+
+    /// Appends what introduces a list of controls, which has its own heading.
+    fn push_intro(&self, help: &mut String, intro: &[&str]) {
+        self.push_lines(help, intro);
+        if help.ends_with(":\n") {
+            let end = help.trim_end_matches([':', '\n', ' ', '\u{a0}']).len();
+            help.replace_range(end.., ".\n");
         }
     }
 
@@ -835,6 +874,11 @@ impl AstroTApp {
             WindowKind::SurfaceMosaic(_) => "Lunar & Solar Mosaic",
             WindowKind::Batch(_) => "Batch Processing",
             WindowKind::Nights(_) => "Multi-Night Stacking",
+            WindowKind::SortFrames(_) => "Sort Frames",
+            WindowKind::LightCurve(_) => "Light Curve",
+            WindowKind::Solar(_) => "Asteroids and Comets",
+            WindowKind::Moving(_) => "Asteroid Measurement",
+            WindowKind::Period(_) => "Period Analysis",
             WindowKind::PlanetStacking(_) => "Planet Stacking",
             WindowKind::Pdf { .. } => "PDF Viewer",
             WindowKind::Palette { .. } => "Tool Search & Discovery",
@@ -855,14 +899,17 @@ impl AstroTApp {
             manual_section(section)?
         };
         let mut help = format!("## {}\n", self.tr(title));
-        self.push_lines(&mut help, &lines);
+        let mut rows = crate::control_tips::rows_of(crate::control_tips::window_key(kind)).peekable();
+        if rows.peek().is_none() {
+            self.push_lines(&mut help, &lines);
+            return Some(help);
+        }
+        let (intro, points) = split_lines(&lines);
+        self.push_intro(&mut help, &intro);
+        let mut fields: Vec<String> = points.iter().map(|l| self.told(l)).collect();
         // each control of the window, but the ones its section has already described
-        let names = names_told(&help);
-        let told = |label: &str| names.contains(&plain_name(label));
-        let fields: Vec<String> = crate::control_tips::rows_of(crate::control_tips::window_key(kind))
-            .filter(|(label, _)| !told(label))
-            .map(|(label, text)| format!("- **{label}**: {text}"))
-            .collect();
+        let names = names_told(&fields.join("\n"));
+        fields.extend(rows.filter(|(label, _)| !names.contains(&plain_name(label))).map(|(label, text)| format!("- **{label}**: {text}")));
         self.push_fields(&mut help, "Controls", &fields);
         Some(help)
     }
@@ -1407,6 +1454,11 @@ impl AstroTApp {
             WindowKind::SurfaceMosaic(_) => self.surface_window_ui(ui, id),
             WindowKind::Batch(_) => self.batch_window_ui(ui, id),
             WindowKind::Nights(_) => self.nights_window_ui(ui, id),
+            WindowKind::SortFrames(_) => self.sort_frames_ui(ui, id),
+            WindowKind::LightCurve(_) => self.light_curve_ui(ui, id),
+            WindowKind::Solar(_) => self.solar_ui(ui, id),
+            WindowKind::Moving(_) => self.moving_ui(ui, id),
+            WindowKind::Period(_) => self.period_ui(ui, id),
             WindowKind::SpectralViewer(_) => self.spectral_viewer_ui(ui, id),
             WindowKind::IsophoteViewer(_) => self.isophote_viewer_ui(ui, id),
             WindowKind::Acquisition { .. } => self.acquisition_ui(ui, id),
@@ -1966,7 +2018,7 @@ impl AstroTApp {
         values: &serde_json::Value,
         key: &str,
     ) -> Option<(String, std::sync::Arc<astrot_core::Image>)> {
-        if matches!(command, "clahe" | "solar_process" | "astrospike") || command.starts_with("veralux_") {
+        if matches!(command, "clahe" | "solar_process" | "astrospike" | "astro_stretch") || command.starts_with("veralux_") {
             return None;
         }
         let full_key = format!("{key}:full");
@@ -2182,9 +2234,9 @@ impl AstroTApp {
             }
             self.preview_debounce.remove(&tool_id);
         }
-        // the sharpening of a solar stack and the crop of a planet work in pixels of the image: the
-        // whole frame
-        let (input, own_mask) = if matches!(command, "clahe" | "solar_process" | "planetproj") {
+        // the sharpening of a solar stack, the crop of a planet and the stars of Auto Stretch work in
+        // pixels of the image: the whole frame
+        let (input, own_mask) = if matches!(command, "clahe" | "solar_process" | "planetproj" | "astro_stretch") {
             let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
             (source_doc.image.clone(), mask.clone().filter(|_| blends))
         } else if command.starts_with("veralux_") {
@@ -2946,7 +2998,7 @@ mod tests {
         let doc = app.session.add_image("mask.fit", image.clone(), None);
         app.show_doc(doc);
         app.session.attach_mask(doc, (0..48).map(|i| if i % 8 < 4 { 0.0 } else { 1.0 }).collect::<Vec<f32>>(), "test").unwrap();
-        for command in ["asinh", "mtf", "scnr", "stat_stretch", "morphology"] {
+        for command in ["asinh", "mtf", "scnr", "astro_stretch", "morphology"] {
             let tool = app.open_tool(command).unwrap();
             let Some(WindowKind::Tool { values, .. }) = app.state.window(tool).map(|w| w.kind.clone()) else { panic!("{command}") };
             let mut values = values;
@@ -3418,6 +3470,17 @@ mod crop_box_tests {
 
 #[cfg(test)]
 mod help_tests {
+    #[test]
+    fn a_card_tells_each_parameter_once() {
+        let named = ["Stars:", "Color:", "Black and White:"].map(super::plain_name);
+        assert!(super::told_below("- **Stars and Color:** one", &named) && super::told_below("- **Black and White:** two", &named));
+        assert!(!super::told_below("- **Stars and Sky:** three", &named) && !super::told_below("Use the **Stars** once", &named));
+        assert!(super::told_below("- **SP (Symmetry Point):** four", &["symmetry (sp)".to_string()]));
+        assert!(super::told_below("- **SCNR:** five", &["remove green via scnr (optional)".to_string()]));
+        let (intro, points) = super::split_lines(&["Intro:", "- **Stars:** one", "- Advice"]);
+        assert_eq!((intro, points), (vec!["Intro:"], vec!["- **Stars:** one"]));
+    }
+
     #[test]
     fn a_control_already_described_is_recognised() {
         let names = super::names_told("- **Red, Green, Blue:** one\n- **Linear Fit (Match medians):** two\n- **Loop and Format :** three");

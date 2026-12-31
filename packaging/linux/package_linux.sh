@@ -103,6 +103,7 @@ fi
 mkdir -p "${APPDIR}/${PREFIX}/lib/astrot" "${APPDIR}/${PREFIX}/share/doc/astrot/licenses"
 cp "${FFTW}"/lib/libfftw3f.so.3 "${APPDIR}/${PREFIX}/lib/astrot/"
 cp -R "${FFTW}/licenses/fftw" "${APPDIR}/${PREFIX}/share/doc/astrot/licenses/"
+python3 packaging/scripts/crate_licenses.py "${APPDIR}/${PREFIX}/share/doc/astrot/licenses/RUST-CRATES.txt" ${TRIPLE:-}
 for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     [ -f "$doc" ] && cp "$doc" "${APPDIR}/${PREFIX}/share/doc/astrot/"
 done

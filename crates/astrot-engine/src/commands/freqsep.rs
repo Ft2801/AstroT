@@ -150,14 +150,14 @@ fn check(p: &FreqSepParams) -> Result<()> {
 }
 
 /// `_run_cpu`: the low frequencies of the planes.
-fn low_frequencies(src: &[Vec<f32>], w: usize, h: usize, p: &FreqSepParams) -> Vec<Vec<f32>> {
+fn low_frequencies(src: &[&[f32]], w: usize, h: usize, p: &FreqSepParams) -> Vec<Vec<f32>> {
     let planes = src.len();
     // The reference filters the BGR image (`cvtColor(RGB2BGR)`).
     let slot = |c: usize| if planes == 3 { 2 - c } else { c };
     if p.method == "bilateral" {
         let d = (p.radius as usize).max(1);
         let sigma = 50.0 * (p.tolerance.trunc() / 100.0);
-        let ordered: Vec<&[f32]> = (0..planes).map(|c| &src[slot(c)][..]).collect();
+        let ordered: Vec<&[f32]> = (0..planes).map(|c| src[slot(c)]).collect();
         let mut low = astrot_cv::smooth::bilateral_32f(&ordered, w, h, d, sigma, sigma);
         if planes == 3 {
             low.reverse();
@@ -252,7 +252,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::unsupported("freqsep", "the separation needs a mono or an RGB image"));
     }
     let given = |f: &Option<String>| f.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_string);
-    let src: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
+    let src: Vec<&[f32]> = img.planes().collect();
     let lf_file = given(&p.lf).map(|f| layer(e, &f, img)).transpose()?;
     let hf_file = given(&p.hf).map(|f| layer(e, &f, img)).transpose()?;
     let (lf, mut hf) = match (lf_file, hf_file) {
@@ -273,26 +273,23 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 }
             }
             if p.wavelet {
-                for plane in &mut hf {
-                    *plane = wavelet_sharpen(plane, w, h, p.level.round() as usize, p.boost as f32);
-                }
+                hf = crate::parx::tasks(&hf, |plane| wavelet_sharpen(plane, w, h, p.level.round() as usize, p.boost as f32));
             }
             if p.denoise {
                 denoise_hf(&mut hf, w, h, p.strength);
             }
         }
     }
-    let out: Vec<Vec<f32>> = match p.output.as_str() {
-        "lf" => lf,
-        "hf" if p.offset == 0.0 => hf,
-        "hf" => {
-            let offset = p.offset as f32;
-            hf.iter().map(|pl| crate::parx::map_collect(&pl[..], |v| v + offset)).collect()
+    for ((plane, l), d) in e.image_mut()?.planes_mut().zip(&lf).zip(&hf) {
+        match p.output.as_str() {
+            "lf" => plane.copy_from_slice(l),
+            "hf" if p.offset == 0.0 => plane.copy_from_slice(d),
+            "hf" => {
+                let offset = p.offset as f32;
+                crate::parx::each_mut_zip(plane, &d[..], |o, v| *o = v + offset);
+            }
+            _ => crate::parx::each_mut_enum(plane, |i, o| *o = (l[i] + d[i]).clamp(0.0, 1.0)),
         }
-        _ => lf.iter().zip(&hf).map(|(l, d)| crate::parx::collect_range(l.len(), |i| (l[i] + d[i]).clamp(0.0, 1.0))).collect(),
-    };
-    for (plane, o) in e.image_mut()?.planes_mut().zip(&out) {
-        plane.copy_from_slice(o);
     }
     let layer = match p.output.as_str() {
         "lf" => "low frequency layer",

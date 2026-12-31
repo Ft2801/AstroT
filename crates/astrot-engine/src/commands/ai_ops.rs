@@ -322,7 +322,7 @@ fn parse_starnet(args: &[String]) -> Result<Value> {
 /// Writes `image` in the working folder as `<prefix><name of the loaded file>`; an image that comes
 /// from no file has no name to give.
 fn save_beside(e: &mut Engine, prefix: &str, image: Image) -> Result<Vec<String>> {
-    let Some(stem) = e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()) else {
+    let Some(stem) = e.image_path.as_deref().and_then(astrot_core::paths::image_stem) else {
         return Ok(Vec::new());
     };
     let (shown, path) = (e.image.replace(image), e.image_path.clone());
@@ -461,8 +461,8 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             format!("Output size mismatch. Expected {expected_rgb} or {expected_mono} bytes, got {}.", bytes.len()),
         ));
     };
-    let mut out: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    messages.push(format!("Output peak value: {}", fmt_g(out.iter().fold(-1e9f32, |a, v| a.max(*v)) as f64)));
+    let mut out: Vec<f32> = crate::parx::map_collect(bytes.as_chunks::<4>().0, |b| f32::from_le_bytes(*b));
+    messages.push(format!("Output peak value: {}", fmt_g(f64::from(crate::parx::extremes(&out).1.max(-1e9)))));
     ai_tools::normalize_from_16bit(&mut out);
     let mut out_c = c;
     if oc == 1 && c == 3 {
@@ -537,7 +537,7 @@ fn parse_graxpert(args: &[String]) -> Result<Value> {
 /// GraXpert uses an output derived from the input name, sometimes with a
 /// different extension. All matching files live in the private staging folder.
 fn graxpert_outputs(input: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
-    let stem = format!("{}_GraXpert.", input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let stem = format!("{}_GraXpert.", astrot_core::paths::image_stem(input).unwrap_or_default());
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
         let path = entry.map_err(|e| Error::io(dir, e))?.path();
@@ -974,11 +974,8 @@ pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> 
 // ----------------------------------------------------------------- small helpers
 
 fn write_f32(path: &Path, data: &[f32]) -> Result<()> {
-    let mut bytes = Vec::with_capacity(data.len() * 4);
-    for v in data {
-        bytes.extend_from_slice(&v.to_le_bytes());
-    }
-    std::fs::write(path, bytes).map_err(|e| Error::io(path, e))
+    let bytes = crate::parx::map_collect(data, |v| v.to_le_bytes());
+    std::fs::write(path, bytes.as_flattened()).map_err(|e| Error::io(path, e))
 }
 
 fn read_f32(path: &Path) -> Result<Vec<f32>> {
@@ -986,11 +983,11 @@ fn read_f32(path: &Path) -> Result<Vec<f32>> {
     if bytes.len() % 4 != 0 {
         return Err(Error::format("raw", format!("{} is not a float32 file", path.display())));
     }
-    Ok(bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    Ok(crate::parx::map_collect(bytes.as_chunks::<4>().0, |b| f32::from_le_bytes(*b)))
 }
 
 fn ensure_finite(label: &str, samples: &[f32]) -> Result<()> {
-    if samples.iter().any(|v| !v.is_finite()) {
+    if crate::parx::any(samples, |v| !v.is_finite()) {
         return Err(Error::param(label, "Output contains NaN or infinite samples."));
     }
     Ok(())
@@ -1057,12 +1054,7 @@ fn astap_luminance(img: &astrot_core::Image) -> (usize, usize, Vec<f32>) {
         v /= samples as f32;
         (*mono_at) = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
     });
-    let mut min_v = f32::INFINITY;
-    let mut max_v = f32::NEG_INFINITY;
-    for v in &mono {
-        min_v = min_v.min(*v);
-        max_v = max_v.max(*v);
-    }
+    let (min_v, max_v) = crate::parx::extremes(&mono);
     let range = max_v - min_v;
     if range > 1e-6 {
         crate::parx::each_mut(&mut mono[..], |v| {

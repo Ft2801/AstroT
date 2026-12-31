@@ -470,7 +470,7 @@ fn exec_grey_flat(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let ushort = super::plan_ushort(img);
     // The engine's USHORT path works on the integer values: means of WORDs, then
     // `round_to_WORD(w / coeff)` for the red and blue cells.
-    let data = if ushort { img.data().iter().map(|&v| f32::from(robust::word_of(v))).collect() } else { img.data().to_vec() };
+    let data = if ushort { crate::parx::map_collect(img.data(), |&v| f32::from(robust::word_of(v))) } else { img.data().to_vec() };
     let mut m = astrot_calib::Master {
         words: false,
         data,
@@ -484,7 +484,7 @@ fn exec_grey_flat(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     };
     astrot_calib::grey_flat(&mut m);
     if ushort {
-        m.data.iter_mut().for_each(|x| *x = f32::from(robust::round_to_word(f64::from(*x))) / 65535.0);
+        crate::parx::each_mut(&mut m.data, |x| *x = f32::from(robust::round_to_word(f64::from(*x))) / 65535.0);
     }
     img.replace_data(w, h, 1, m.data)?;
     Ok(Outcome::default())
@@ -498,28 +498,22 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         for c in 0..img.channels() {
             if let Some(plane) = img.plane_mut(c) {
                 let words: Vec<u16> = crate::parx::map_collect(&plane[..], |&v| robust::word_of(v));
-                let mn = f64::from(words.iter().copied().min().unwrap_or(0));
+                let (lo, hi) = astrot_stats::imstats::minmax_u16(&words);
+                let mn = f64::from(lo);
                 // a constant plane has no range: every sample is its minimum
-                let wd = (f64::from(words.iter().copied().max().unwrap_or(0)) - mn).max(1.0);
-                for (v, w) in plane.iter_mut().zip(words) {
-                    let px = f64::from(f32::from(w));
+                let wd = (f64::from(hi) - mn).max(1.0);
+                crate::parx::each_mut_zip(plane, &words, |v, w| {
+                    let px = f64::from(f32::from(*w));
                     let out = robust::round_to_word(f64::from(astrot_stats::platform::log1pf(((px - mn) / wd) as f32)) * norm);
                     *v = f32::from(out) / 65535.0;
-                }
+                });
             }
         }
         return Ok(Outcome::default());
     }
     for c in 0..img.channels() {
         if let Some(plane) = img.plane_mut(c) {
-            let first = plane.first().copied().unwrap_or(0.0);
-            let (mut mn, mut mx) = (first, first);
-            for &x in plane.iter() {
-                if !x.is_nan() {
-                    mn = if mn < x { mn } else { x };
-                    mx = if mx > x { mx } else { x };
-                }
-            }
+            let (mn, mx) = astrot_stats::imstats::minmax_f32(plane);
             let (min, range) = (f64::from(mn), f64::from(mx) - f64::from(mn));
             let wd = if range == 0.0 { 1.0 } else { range };
             crate::parx::each_mut(&mut (plane)[..], |v| {

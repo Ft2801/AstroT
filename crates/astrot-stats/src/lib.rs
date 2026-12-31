@@ -55,7 +55,7 @@ pub fn finite_samples(data: &[f32], ignore_zeros: bool) -> Vec<f32> {
     if !ignore_zeros && crate::parx::count(data, |v| !v.is_finite()) == 0 {
         return data.to_vec();
     }
-    data.iter().copied().filter(|v| v.is_finite() && !(ignore_zeros && *v == 0.0)).collect()
+    crate::parx::gather(data, |_, v| (v.is_finite() && !(ignore_zeros && *v == 0.0)).then_some(*v))
 }
 
 /// Exact median of a scratch buffer (reordered in place). `None` if empty.
@@ -81,7 +81,7 @@ pub fn median(data: &[f32]) -> Option<f64> {
 
 /// Raw median absolute deviation around `center` (not normalised).
 pub fn mad(data: &[f32], center: f64) -> Option<f64> {
-    let mut dev: Vec<f32> = data.iter().filter(|v| v.is_finite()).map(|&v| (f64::from(v) - center).abs() as f32).collect();
+    let mut dev: Vec<f32> = crate::parx::gather(data, |_, v| v.is_finite().then(|| (f64::from(*v) - center).abs() as f32));
     median_inplace(&mut dev)
 }
 

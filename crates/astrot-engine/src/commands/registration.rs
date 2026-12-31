@@ -209,6 +209,8 @@ struct Options {
     clamp: bool,
     no_starlist: bool,
     selected: bool,
+    /// Frames whose file is cut short.
+    cut: Vec<usize>,
     scale: f64,
     two_pass: bool,
     /// `-drizzle` was given: the outputs are built by the drizzle accumulate (`seqapplyreg`
@@ -244,6 +246,7 @@ fn parse_options(words: &[String], seq: &Sequence, messages: &mut Vec<String>) -
         clamp: true,
         no_starlist: false,
         selected: false,
+        cut: Vec::new(),
         scale: 1.0,
         two_pass: false,
         drizzle: false,
@@ -556,8 +559,9 @@ pub(super) fn init_disto_setup(
             };
             let mut per_frame: Vec<Option<DistoData>> = Vec::new();
             let mut found = false;
+            let wanted: std::collections::HashSet<usize> = indices.iter().copied().collect();
             for (i, _) in seq.imgparam.iter().enumerate() {
-                if !seq.imgparam[i].incl || !indices.contains(&i) {
+                if !seq.imgparam[i].incl || !wanted.contains(&i) {
                     per_frame.push(None);
                     continue;
                 }
@@ -710,18 +714,13 @@ pub(super) fn image_from_planes(like: &Image, planes: &[Vec<f32>], w: usize, h: 
     // AstroT's order, a plane of the wrong size left at zero.
     let cn = planes.len();
     let n = w * h;
-    let mut data = Vec::with_capacity(n * cn);
-    for p in planes {
-        if p.len() != n || w == 0 {
-            data.resize(data.len() + n, 0.0);
-        } else if like.meta.display_top_down {
-            for row in p.chunks_exact(w).rev() {
-                data.extend_from_slice(row);
-            }
-        } else {
-            data.extend_from_slice(p);
+    let mut data = vec![0.0f32; n * cn];
+    crate::parx::chunks_exact_mut_enum(&mut data, w.max(1), |k, row| {
+        let (p, y) = (&planes[k / h], k % h);
+        if p.len() == n {
+            row.copy_from_slice(&p[if like.meta.display_top_down { h - 1 - y } else { y } * w..][..w]);
         }
-    }
+    });
     let mut out = Image::from_planar(w, h, cn, data)?;
     out.meta = like.meta.clone();
     out.meta.plan_float = true;
@@ -1068,9 +1067,10 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let mut seq = load_sequence(e, &p.words[0])?;
     seq.check_basic_data()?;
-    let mut messages = Vec::new();
+    let (cut, mut messages) = seq.leave_out_cut();
     let reference = seq.find_refimage();
-    let o = parse_options(&p.words, &seq, &mut messages)?;
+    let mut o = parse_options(&p.words, &seq, &mut messages)?;
+    o.cut = cut;
     if o.two_pass && o.scale != 1.0 {
         messages.push("Scaling a sequence with -2pass has no effect, ignoring".into());
     }
@@ -1121,7 +1121,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let layer = o.layer;
     let force16 = e.save_format == SampleFormat::U16;
     let n = seq.number.max(0) as usize;
-    let indices: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
+    let indices: Vec<usize> = (0..n).filter(|&i| (!o.selected || seq.imgparam[i].incl) && !o.cut.contains(&i)).collect();
     if seq.regparam.len() < seq.nb_layers.max(1) as usize {
         seq.regparam.resize(seq.nb_layers.max(1) as usize, None);
     }
@@ -1286,7 +1286,13 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
         let warped_only = i != reference && !extref_active && disto_setup.is_none() && matches!(o.interp, Interp::Cv(_));
-        let mut fr = if warped_only { read_frame_once(seq, i)? } else { read_seq_frame(seq, i)? };
+        let mut fr = match if warped_only { read_frame_once(seq, i) } else { read_seq_frame(seq, i) } {
+            Ok(frame) => frame,
+            Err(e) => {
+                let line = seq.unreadable(i, &e).filter(|_| i != reference).ok_or(e)?;
+                return Ok(RegFrame { messages: vec![line], stats, reg, outcome: RegOutcome::Failed });
+            }
+        };
         if let Some(file) = path.file_name() {
             astrot_core::live::reading_fits(&file.to_string_lossy(), fr.img.channels(), fr.img.width(), fr.img.height(), 32);
         }
@@ -1963,7 +1969,7 @@ fn register_two_pass(
     };
     // -disto= of the two-pass flow: validate against the pre-elected reference frame and
     // init the setup; the matched star coordinates are corrected in compute_transform.
-    let indices_all: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
+    let indices_all: Vec<usize> = (0..n).filter(|&i| (!o.selected || seq.imgparam[i].incl) && !o.cut.contains(&i)).collect();
     let disto_setup = if let Some(req) = &o.disto {
         let ref_meta = seq.frame_metadata(orig_ref).unwrap_or_default();
         validate_disto_params(e, req, &ref_meta, seq.rx.max(1), seq.ry.max(1))?;
@@ -1984,7 +1990,7 @@ fn register_two_pass(
         noise: vec![0.0; n],
         psf: vec![(0.0, 0.0); n],
     };
-    let chosen: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
+    let chosen: Vec<usize> = (0..n).filter(|&i| (!o.selected || seq.imgparam[i].incl) && !o.cut.contains(&i)).collect();
     let workers = astrot_seq::parallel::parallel_images(
         2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
         chosen.len(),
@@ -1992,7 +1998,7 @@ fn register_two_pass(
     type FrameStars = (Vec<PsfStar>, Option<SeqStats>, f64, Vec<String>);
     let found = {
         let (e_shared, seq_shared): (&Engine, &Sequence) = (&*e, &seq);
-        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<FrameStars> {
+        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<std::result::Result<FrameStars, String>> {
             let mut log = Vec::new();
             if let Some(stars) = cached_stars(e_shared, seq_shared, i, layer, o.max_stars, &mut log) {
                 astrot_core::live::flush(&mut log);
@@ -2005,9 +2011,12 @@ fn register_two_pass(
                         psf_noise(seq_shared, i, Some(&img), layer, None, None)
                     }
                 };
-                return Ok((stars, computed, noise, log));
+                return Ok(Ok((stars, computed, noise, log)));
             }
-            let img = seq_shared.load_plan_image(i)?;
+            let img = match seq_shared.load_plan_image(i) {
+                Ok(img) => img,
+                Err(e) => return seq_shared.unreadable(i, &e).map(Err).ok_or(e),
+            };
             let cache = star_list_path(e_shared, seq_shared, i);
             let det = crate::commands::stars::detect_frame(
                 e_shared,
@@ -2019,11 +2028,17 @@ fn register_two_pass(
             log.extend(det.messages);
             astrot_core::live::flush(&mut log);
             let (noise, computed) = psf_noise(seq_shared, i, Some(&img), layer, det.stats, None);
-            Ok((det.stars, det.stats.or(computed), noise, log))
+            Ok(Ok((det.stars, det.stats.or(computed), noise, log)))
         })
     };
     for (&i, frame) in chosen.iter().zip(found) {
-        let (stars, stats, noise, mut log) = frame?;
+        let (stars, stats, noise, mut log) = match frame? {
+            Ok(found) => found,
+            Err(line) => {
+                messages.push(line);
+                continue;
+            }
+        };
         messages.append(&mut log);
         store_stats(&mut seq, layer, i, stats);
         fr.stars[i] = Some(stars);

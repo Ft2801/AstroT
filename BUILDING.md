@@ -18,6 +18,7 @@ installers. Read the section that applies to your operating system.
   - [Binary Verification](#binary-verification)
 - [Supported Systems](#supported-systems)
 - [Troubleshooting](#troubleshooting)
+- [Native CI and release automation](#native-ci-and-release-automation)
 
 ## Prerequisites
 
@@ -127,7 +128,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.3.1 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.4.0 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -172,7 +173,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.3.1 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.4.0 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The
@@ -302,6 +303,7 @@ replaced.
 | `ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER`       | Set to `1` to permit a WebGPU software adapter; the result is not hardware acceleration.     |
 | `ASTROT_GAIA_LIBRARY`                        | Local Gaia library directory.                                                                |
 | `ASTROT_HIPS_CACHE`                          | HiPS tile-cache directory.                                                                   |
+| `ASTROT_UPDATE_DIR`                          | Folder of the packages downloaded by the update check; otherwise the cache of the platform.  |
 | `ASTROT_NO_NETWORK`                          | Set to refuse transfers in the network layer; the `offline` command is the normal interface. |
 | `ASTROT_PACKAGE_DATA_DIR`                    | Data directory copied by the packaging scripts, when it is not `data/`.                      |
 | `ASTROT_FFTW_BUILD_JOBS`, `CARGO_BUILD_JOBS` | Parallelism of the FFTW build helper.                                                        |

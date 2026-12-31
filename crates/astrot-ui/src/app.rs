@@ -553,6 +553,8 @@ pub struct AstroTApp {
     /// The folder of the last calibration or registration and its working folder, where the next
     /// step finds the frames.
     pub(crate) step_dir: Option<(String, String)>,
+    /// The masters being looked for beside the lights of a Calibration window.
+    pub(crate) masters_search: Option<crate::masters::Search>,
     pub session: Session,
     pub state: UiState,
     pub(crate) icons: Option<Icons>,
@@ -893,6 +895,7 @@ impl AstroTApp {
         session.log(LogLevel::Info, format!("AstroT {} ready.", env!("CARGO_PKG_VERSION")));
         let mut me = Self {
             step_dir: None,
+            masters_search: None,
             session,
             state: UiState::default(),
             icons: None,
@@ -1475,11 +1478,14 @@ impl AstroTApp {
             fire(Modifiers::COMMAND, Key::Plus, UiAction::ZoomIn, p);
             fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
             fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
+            fire(Modifiers::COMMAND, Key::D, UiAction::DuplicateImage, p);
+            fire(Modifiers::COMMAND, Key::E, UiAction::ExportWeb, p);
+            fire(Modifiers::COMMAND, Key::H, UiAction::ToggleHistory, p);
         }
         fire(Modifiers::COMMAND, Key::O, UiAction::OpenFile, p);
         fire(Modifiers::COMMAND, Key::S, UiAction::SaveFile, p);
         fire(Modifiers::NONE, Key::F1, UiAction::Help, p);
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))) {
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
             self.state.right_tab = Some(RightTab::Search);
             self.search_focus = true;
         }
@@ -3226,7 +3232,7 @@ impl AstroTApp {
     /// headless host and the tests) the script goes beside the working folder of the session.
     fn save_history_script(&mut self, doc: u64) {
         let Some(d) = self.session.doc(doc) else { return };
-        let stem = std::path::Path::new(&d.title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        let stem = Some(crate::filedlg::name_for(&d.title)).filter(|s| !s.is_empty()).unwrap_or_else(|| "image".into());
         let text = history_script(&d.title, &applied_steps(d));
         let name = format!("{stem}_history.js");
         if !self.native_dialogs {
@@ -3298,13 +3304,15 @@ impl AstroTApp {
                         | WindowKind::PlanetStacking(_)
                         | WindowKind::LiveStack(_)
                         | WindowKind::Nights(_)
+                        | WindowKind::SortFrames(_)
+                        | WindowKind::LightCurve(_)
+                        | WindowKind::Moving(_)
                 )
         });
         let Some(window) = target.map(|w| w.id) else {
-            self.session.log(
-                LogLevel::Info,
-                "Drop a folder of frames on the Stacking, Multi-Night Stacking, Calibration, Registration, Planet Stacking or Live Stacking window.",
-            );
+            // no window waits for frames: the one that says what they are
+            let window = self.open_sort_frames();
+            self.sort_folder(window, &folder.to_string_lossy());
             return;
         };
         let path = folder.to_string_lossy().into_owned();
@@ -3313,7 +3321,15 @@ impl AstroTApp {
             self.state.activate(window);
             return;
         }
-        self.set_frames_folder(window, path);
+        if matches!(self.state.window(window).map(|w| &w.kind), Some(WindowKind::SortFrames(_))) {
+            self.sort_folder(window, &path);
+        } else if matches!(self.state.window(window).map(|w| &w.kind), Some(WindowKind::LightCurve(_))) {
+            self.light_folder(window, &path);
+        } else if matches!(self.state.window(window).map(|w| &w.kind), Some(WindowKind::Moving(_))) {
+            self.moving_folder(window, &path);
+        } else {
+            self.set_frames_folder(window, path);
+        }
         self.state.activate(window);
     }
 
@@ -4428,7 +4444,10 @@ impl AstroTApp {
             "Ctrl+S: save image",
             "Shift + draw a selection: create a new view",
             "Ctrl+Z / Ctrl+Shift+Z: undo / redo",
-            "Ctrl+0: fit to screen",
+            "Ctrl+D: duplicate the image",
+            "Ctrl+E: export for the web",
+            "Ctrl+H: history",
+            "Ctrl+F: search",
         ] {
             p.text(at, Align2::LEFT_TOP, crate::l10n::t(line), FontId::proportional(16.0), t.mdi_hint_text);
             at.y += 24.0;
@@ -4522,6 +4541,13 @@ impl AstroTApp {
             values["model"] = serde_json::json!(path);
         }
         let target = self.state.active_doc();
+        // Levelling the backgrounds of the channels would undo a colour calibration.
+        if canon == "abe"
+            && let Some(d) = target.and_then(|d| self.session.doc(d))
+            && d.history.iter().any(|line| line.starts_with("pcc ") || line.starts_with("spcc "))
+        {
+            values["normalize"] = serde_json::json!(false);
+        }
         if needs && target.is_none() {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return Err("No Image: please select an image first".into());
@@ -4935,7 +4961,7 @@ impl AstroTApp {
             UiAction::ExtractChannels => {
                 let d = need_doc()?;
                 let (title, img) = self.session.doc(d).map(|x| (x.title.clone(), x.image.clone())).ok_or("no document")?;
-                let stem = title.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(title);
+                let stem = crate::mdi::child_title(&title, "");
                 // One document per channel, whatever their number: a mono frame gives back its
                 // single layer, a frame with four or more gives one document each.
                 const SUFFIXES: [&str; 8] = ["R", "G", "B", "C", "M", "Y", "K", "L"];
@@ -4998,12 +5024,45 @@ impl AstroTApp {
                 self.open_anim_export();
                 Ok(())
             }
+            UiAction::DuplicateImage => {
+                if let Some(id) =
+                    self.state.active.filter(|id| matches!(self.state.window(*id).map(|w| &w.kind), Some(WindowKind::Image { .. })))
+                {
+                    self.duplicate_view(id);
+                }
+                Ok(())
+            }
+            UiAction::ToggleHistory => {
+                let shown = self.state.left_tab == Some(LeftTab::History);
+                self.state.left_tab = if shown { None } else { Some(LeftTab::History) };
+                Ok(())
+            }
             UiAction::ExportWeb => {
                 self.open_web_export();
                 Ok(())
             }
             UiAction::MultiNight => {
                 self.open_nights();
+                Ok(())
+            }
+            UiAction::SortFrames => {
+                self.open_sort_frames();
+                Ok(())
+            }
+            UiAction::LightCurve => {
+                self.open_light_curve();
+                Ok(())
+            }
+            UiAction::SolarObjects => {
+                self.open_solar();
+                Ok(())
+            }
+            UiAction::MovingObjects => {
+                self.open_moving();
+                Ok(())
+            }
+            UiAction::Period => {
+                self.open_period(None);
                 Ok(())
             }
             UiAction::BatchProcessing => {
@@ -5929,6 +5988,7 @@ impl AstroTApp {
         self.tool_results.remove(&id);
         if let Some(ctx) = &self.repaint {
             crate::film::forget(ctx, id);
+            crate::movingwin::forget(ctx, id);
         }
         self.aux_textures.remove(&id);
         // The two textures of a Blink Comparator.
@@ -6073,7 +6133,7 @@ impl AstroTApp {
     /// Answer one script-console host request (`HostCall` -> `HostReply`), using the same
     /// session primitives the command console uses so `executeOn(view.image)` lands on the
     /// same engine path as a hand-typed command.
-    fn js_host_call(&mut self, call: crate::jsconsole::HostCall, reply: std::sync::mpsc::Sender<crate::jsconsole::HostReply>) {
+    pub(crate) fn js_host_call(&mut self, call: crate::jsconsole::HostCall, reply: std::sync::mpsc::Sender<crate::jsconsole::HostReply>) {
         use crate::jsconsole::{HostCall as C, HostReply as R};
         let respond = |r: R| {
             let _ = reply.send(r);
@@ -6093,7 +6153,7 @@ impl AstroTApp {
                     && self.session.doc(did).is_some()
                 {
                     self.textures.remove(&did);
-                    self.state.active = Some(did);
+                    self.state.active = self.state.image_window_of(did).or(self.state.active);
                 }
                 respond(R::Unit);
             }
@@ -6120,7 +6180,11 @@ impl AstroTApp {
                         }
                         if let Some(od) = _out_doc {
                             self.update_display_overlays(od, cmd.split_whitespace().next().unwrap_or(""), false, out.data.as_ref());
-                            self.show_doc(od);
+                            if self.state.image_window_of(od).is_none() {
+                                self.show_doc(od);
+                            } else {
+                                self.after_geometry_change(od);
+                            }
                             self.js_publish_views();
                         }
                         respond(R::Text(out.messages.join(
@@ -8053,7 +8117,7 @@ mod tests {
             host.frame(&mut app);
         }
         host.frame(&mut app);
-        let new = app.session.docs.iter().find(|d| d.title.ends_with("_recomposed")).map(|d| d.id).expect("the new view opened");
+        let new = app.session.docs.iter().find(|d| d.title == "sky_recomposed").map(|d| d.id).expect("the new view opened");
         assert!(app.session.is_modified(new), "a new view without a file asks to be saved");
         assert!(!app.session.is_modified(doc), "the source image is untouched");
         assert!(app.state.window(tool).is_none(), "the tool window closed");

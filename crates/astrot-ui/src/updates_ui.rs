@@ -270,13 +270,15 @@ impl AstroTApp {
                         .color(PALETTE.help_body),
                 );
                 ui.add_space(10.0);
-                crate::help_manual::render_text(ui, crate::help_manual::welcome_text(), self.settings.language);
+                crate::help_manual::render_text(ui, crate::help_manual::welcome_text(), self.settings.language, &[]);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button(self.tr("Help & Tutorial")).clicked() {
                         self.pending.push(Pending::Ui(crate::menus::UiAction::Help));
                     }
-                    if ui.button(self.tr("First Steps")).clicked() {
+                    let steps = ui.button(self.tr("First Steps"));
+                    self.note_rect("welcome.first_steps", steps.rect);
+                    if steps.clicked() {
                         self.start_first_steps();
                         close = true;
                     }

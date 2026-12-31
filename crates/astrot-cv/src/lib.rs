@@ -57,7 +57,6 @@ pub mod pywt;
 pub mod resize;
 pub mod rng;
 pub mod rotate;
-pub mod sasstretch;
 pub mod selfadjoint;
 pub mod skcolor;
 pub mod smooth;

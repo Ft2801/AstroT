@@ -143,10 +143,9 @@ pub fn van_cittert_plane(src: &[f32], w: usize, h: usize, iterations: usize, rel
     let mut conv = vec![0.0_f32; w * h];
     for _ in 0..iterations {
         convolve_separable(&f, w, h, &k, &mut tmp, &mut conv);
-        for i in 0..f.len() {
-            let v = f64::from(f[i]) + relaxation * (f64::from(src[i]) - f64::from(conv[i]));
-            f[i] = v as f32;
-        }
+        crate::parx::each_mut_enum(&mut f[..], |i, f| {
+            *f = (f64::from(*f) + relaxation * (f64::from(src[i]) - f64::from(conv[i]))) as f32;
+        });
     }
 
     crate::parx::map_collect(&f[..], |v| v.clamp(0.0, 1.0))

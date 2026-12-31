@@ -518,6 +518,12 @@ fn rbf_surfaces(samples: &[Sample], channels: usize, w: usize, h: usize, smoothi
     let (c0, cx, cy) = (n, n + 1, n + 2);
     let mut kmat = Matrix::zeros(n + 3, n + 3);
     let mut mean = 0.0f64;
+    let kernels: Vec<f64> = crate::parx::collect_range(n * n, |k| {
+        let (a, b) = (list[k / n], list[k % n]);
+        let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+        let distance = dx * dx + dy * dy;
+        if distance <= 1e-5 { 0.0 } else { distance * distance.ln() * 0.5 }
+    });
     for i in 0..n {
         let (xi, yi) = (list[i][0], list[i][1]);
         kmat.set(i, c0, 1.0);
@@ -527,12 +533,7 @@ fn rbf_surfaces(samples: &[Sample], channels: usize, w: usize, h: usize, smoothi
         kmat.set(cx, i, xi);
         kmat.set(cy, i, yi);
         for jj in 0..n {
-            let (dx, dy) = (xi - list[jj][0], yi - list[jj][1]);
-            let distance = dx * dx + dy * dy;
-            let mut kernel = distance * distance.ln() * 0.5;
-            if distance <= 1e-5 {
-                kernel = 0.0;
-            }
+            let kernel = kernels[i * n + jj];
             kmat.set(i, jj, kernel);
             mean += kernel / n as f64;
         }
@@ -649,11 +650,12 @@ pub fn apply(
         Model::Rbf(s) => rbf_surfaces(samples, nch.min(3), w, h, s)?,
         Model::Polynomial(_) => Vec::new(),
     };
-    for c in 0..nch {
-        let bg = match model {
-            Model::Polynomial(d) => polynomial_background(samples, c, d)?,
-            Model::Rbf(_) => Surface::Pixels(rbf_background(&surfaces[c], w, h)),
-        };
+    let backgrounds = crate::parx::task_range(nch, |c| match model {
+        Model::Polynomial(d) => polynomial_background(samples, c, d),
+        Model::Rbf(_) => Ok(Surface::Pixels(rbf_background(&surfaces[c], w, h))),
+    });
+    for (c, bg) in backgrounds.into_iter().enumerate() {
+        let bg = bg?;
         if log_channels {
             messages.push(format!("Background extraction from {} channel.", channel_name(c, nch)));
         }

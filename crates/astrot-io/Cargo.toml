@@ -41,6 +41,7 @@ flate2.workspace = true
 tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 png = "0.17"
 rawloader = "0.37.2"
+rawler = "0.8.0"
 webp = "0.3"
 image = { version = "0.25", default-features = false, features = ["bmp", "pnm"] }
 gif = "0.13"

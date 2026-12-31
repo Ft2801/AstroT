@@ -394,6 +394,8 @@ fn frame_info(f: &Frame) -> FrameInfo {
 pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     seq.check_basic_data()?;
     let mut log = vec![format!("Stacking sequence {}", seq.name)];
+    let (cut, left_out) = seq.leave_out_cut();
+    log.extend(left_out);
     let mut ref_image = seq.find_refimage();
     let rejection = if cfg.method == Method::Mean && (cfg.sig[0] != 0.0 || cfg.sig[1] != 0.0) {
         cfg.rejection
@@ -466,11 +468,12 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         weighting = Weighting::None;
     }
     const MAX_IMAGES_FOR_OVERLAP: usize = 30;
-    let indices: Vec<usize> = match &cfg.filter {
+    let mut indices: Vec<usize> = match &cfg.filter {
         Filter::All => (0..seq.imgparam.len()).collect(),
         Filter::Included => (0..seq.imgparam.len()).filter(|&i| seq.imgparam[i].incl).collect(),
         Filter::Indices { indices, .. } => indices.iter().copied().filter(|&i| i < seq.imgparam.len()).collect(),
     };
+    indices.retain(|i| !cut.contains(i));
     if !indices.is_empty() && !indices.contains(&ref_image) {
         // stack_fill_list_of_unfiltered_images
         log.push(
@@ -1498,10 +1501,8 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                     combined
                 }
             };
-            for (r, row) in rows_out.into_iter().enumerate() {
-                let base = (c * h + y0 + r) * w;
-                out[base..base + w].copy_from_slice(&row);
-            }
+            let first = (c * h + y0) * w;
+            crate::parx::chunks_mut_enum(&mut out[first..first + bh * w], w.max(1), |r, row| row.copy_from_slice(&rows_out[r]));
             for (r, (rr, tot)) in rej_rows.into_iter().enumerate() {
                 irej[c][0] += tot[0];
                 irej[c][1] += tot[1];
@@ -1800,18 +1801,13 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
 
 /// `norm_to_0_1_range`: min/max over non-zero samples starting at index 1 (as in C).
 fn norm_to_0_1_range(data: &mut [f32]) {
-    let (mut mini, mut maxi) = (f32::MAX, -f32::MAX);
-    for &v in data.iter().skip(1) {
-        if v == 0.0 {
-            continue;
-        }
-        if v < mini {
-            mini = v;
-        }
-        if v > maxi {
-            maxi = v;
-        }
-    }
+    let wider = |(lo, hi): (f32, f32), (a, b): (f32, f32)| (if a < lo { a } else { lo }, if b > hi { b } else { hi });
+    let none = (f32::MAX, -f32::MAX);
+    let (mini, maxi) = crate::parx::blocks(data.get(1..).unwrap_or(&[]), |_, part| {
+        part.iter().filter(|v| **v != 0.0).fold(none, |ends, &v| wider(ends, (v, v)))
+    })
+    .into_iter()
+    .fold(none, wider);
     crate::parx::each_mut(&mut (data)[..], |v| {
         *v = if *v == 0.0 { 0.0 } else { (*v - mini) / (maxi - mini) };
     });
@@ -2034,7 +2030,9 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
         });
         (data, if out32 { SampleFormat::F32 } else { SampleFormat::U16 })
     } else if p.lane == Lane::F32 {
-        let fmax = crate::parx::simd(|| fsum.iter().fold(0.0f64, |m, &v| if v > m { v } else { m }));
+        let fmax = crate::parx::blocks(&fsum, |_, part| part.iter().fold(0.0f64, |m, &v| if v > m { v } else { m }))
+            .into_iter()
+            .fold(0.0, f64::max);
         if fmax == 0.0 {
             return Err(Error::param("sum", "sum stacking produced an empty image"));
         }
@@ -2233,6 +2231,30 @@ mod tests {
         r.h[2] = dx;
         r.h[5] = dy;
         r
+    }
+
+    /// A file cut short is left out of the stack and named; the reference moves to a whole frame.
+    #[test]
+    fn a_file_cut_short_is_left_out() {
+        for cut in 1..=3 {
+            let dir = std::env::temp_dir().join(format!("astrot_stack_cut{cut}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch");
+            for k in 1..=3u16 {
+                u16_frame(&dir, &format!("s_0000{k}.fit"), 64, 64, |_, _| 1000 * k);
+            }
+            let path = dir.join(format!("s_0000{cut}.fit"));
+            let bytes = std::fs::read(&path).expect("frame");
+            std::fs::write(&path, &bytes[..bytes.len() - 5000]).expect("cut");
+            let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
+            seq.seq_type = astrot_seq::SeqType::Regular;
+            seq.reference_image = cut - 1;
+            let out = stack(&mut seq, &StackConfig { method: Method::Mean, ..Default::default() }).expect("the others are stacked");
+            let mean = f32::from((6000 - 1000 * cut as u16) / 2) / 65535.0;
+            assert!((out.image.data()[0] - mean).abs() < 1e-4, "{} {mean}", out.image.data()[0]);
+            assert!(out.log.iter().any(|l| l.contains(&format!("s_0000{cut}.fit is incomplete"))), "{:?}", out.log);
+            std::fs::remove_dir_all(&dir).expect("cleanup");
+        }
     }
 
     /// `-upscale`: the engine rewrites the sequence double-sized (`stacking/upscaling.c`,

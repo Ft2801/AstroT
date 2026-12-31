@@ -226,13 +226,6 @@ fn means_and_choice(kinds: &[Kind; 4]) -> Result<KindMeans> {
     Ok(KindMeans { others, autofocus, corrections, best_kind })
 }
 
-fn flip_rows<T>(pixels: &mut [T], width: usize, height: usize) {
-    for y in 0..height / 2 {
-        let (lo, hi) = pixels.split_at_mut((height - 1 - y) * width);
-        lo[y * width..(y + 1) * width].swap_with_slice(&mut hi[..width]);
-    }
-}
-
 /// Deterministic stochastic rounding for the integer correction. the engine seeds its PRNG from
 /// system entropy, so the exact WORDs receiving the extra unit are not reproducible upstream.
 fn round_correction(value: f32, seed: &mut u64) -> i32 {
@@ -280,7 +273,7 @@ pub fn correct_pixels(
             }
             let mut work = input.to_vec();
             if bottom_up {
-                flip_rows(&mut work, width, height);
+                crate::parx::flip_rows(&mut work, width);
             }
             let kinds = collect_kinds(|i| f64::from(work[i]), width, height, boxes, &matrix)?;
             let means = means_and_choice(&kinds)?;
@@ -300,7 +293,7 @@ pub fn correct_pixels(
             });
             let corrected = corrected.into_inner();
             if bottom_up {
-                flip_rows(&mut work, width, height);
+                crate::parx::flip_rows(&mut work, width);
             }
             input.copy_from_slice(&work);
             (means.others, means.autofocus, means.corrections, means.best_kind, corrected)
@@ -311,7 +304,7 @@ pub fn correct_pixels(
             }
             let mut work = input.to_vec();
             if bottom_up {
-                flip_rows(&mut work, width, height);
+                crate::parx::flip_rows(&mut work, width);
             }
             let kinds = collect_kinds(|i| f64::from(work[i]), width, height, boxes, &matrix)?;
             let means = means_and_choice(&kinds)?;
@@ -331,7 +324,7 @@ pub fn correct_pixels(
                 }
             });
             if bottom_up {
-                flip_rows(&mut work, width, height);
+                crate::parx::flip_rows(&mut work, width);
             }
             input.copy_from_slice(&work);
             (means.others, means.autofocus, means.corrections, means.best_kind, corrected)

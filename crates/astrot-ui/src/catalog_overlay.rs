@@ -74,7 +74,7 @@ pub(crate) fn frame_point(p: (f64, f64), height: usize, flip: bool) -> (f64, f64
 }
 
 /// The colour of a catalogue (`drawWCSObjects`).
-fn colour(kind: &str) -> Color32 {
+pub(crate) fn colour(kind: &str) -> Color32 {
     match kind {
         "Messier" => Color32::from_rgb(255, 200, 50),
         "Caldwell" => Color32::from_rgb(120, 230, 140),
@@ -83,6 +83,9 @@ fn colour(kind: &str) -> Color32 {
         "Sh2" => Color32::from_rgb(255, 80, 80),
         "LdN" => Color32::from_rgb(160, 160, 160),
         "Star" => Color32::from_rgb(255, 255, 220),
+        "Asteroid" => Color32::from_rgb(255, 150, 60),
+        "Comet" => Color32::from_rgb(110, 255, 190),
+        "Planet" => Color32::from_rgb(255, 235, 120),
         "Constellation" | "ConstellationName" => Color32::from_rgb(120, 160, 255),
         _ => Color32::from_rgb(0, 255, 255),
     }

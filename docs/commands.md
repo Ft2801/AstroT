@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-340 commands.
+345 commands.
 
 ## aavso_batch
 
@@ -105,6 +105,16 @@ asinh [-human] stretch [offset] [-clipmode=] | asinh -stretch=beta
 Arcsinh stretch (the one logarithmic-hyperbolic stretch of the suite)
 
 Also: `arcsinh`, `asinhstretch`, `arcsinhstretch`. Needs a loaded image.
+
+## astro_stretch
+
+```text
+astro_stretch [-median=0.2] [-shadows=0.5] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]
+```
+
+Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve
+
+Also: `stat_stretch`, `statstretch`, `statistical_stretch`. Needs a loaded image.
 
 ## astrobin_export
 
@@ -457,7 +467,7 @@ Needs a loaded image.
 ## continuum_pipeline
 
 ```text
-continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.25] [-curves=0.5] [-denoise]
+continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]
 ```
 
 Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)
@@ -1069,7 +1079,7 @@ Needs a loaded image.
 ## hdr
 
 ```text
-hdr file1 file2 [file3 ...] [-feather=value]
+hdr file1 file2 [file3 ...] [-feather=value] [-out=file]
 ```
 
 Compose images of different exposure times into one with an extended dynamic range
@@ -1337,12 +1347,22 @@ Also: `larson_sekanina`. Needs a loaded image.
 ## light_curve
 
 ```text
-light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]
+light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19] | -folder=folder {-at=x,y | -wcs=ra,dec} {-refat=x,y[,mag] | -refwcs=ra,dec[,mag] | -refat=auto} ... [-check=x,y | -checkwcs=ra,dec] [-channel=] [-ref=1] [-aperture=0] [-inner=0] [-outer=0] [-out=file] [-name=] [-filter=] [-aavso=observer] [-list]
 ```
 
-The light curve of a variable star and its comparison stars
+The light curve of a variable star and its comparison stars, on a sequence or, with `-folder=`, on the images of a folder, registered or not. `-refat=auto` chooses the comparison stars, `-check=` measures a star that should not vary, `-list` only tells what the folder holds; the radii are in pixels, 0 taking them from the size of the stars
 
 Also: `ninalightcurve`.
+
+## light_period
+
+```text
+light_period curve.csv [curve2.csv ...] [-from=days] [-to=days] [-harmonics=2] [-period=days] [-align | -noalign] [-out=file]
+```
+
+The period of a variable star or of an asteroid that turns, from the light curves of one night or more, and the curve folded on it. The periods are in days; `-period=` folds on a known one, `-align` brings the nights to one level, as is done by itself with curves that are only differences
+
+Also: `period_search`.
 
 ## limit
 
@@ -1685,6 +1705,24 @@ morphology [-op=erode|dilate|open|close|gradient|tophat|blackhat] [-size=3] [-it
 Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel
 
 Needs a loaded image.
+
+## moving_objects
+
+```text
+moving_objects -folder=folder [-ref=0] [-at=file,x,y,file,x,y] ... [-nofind] [-speed=10] [-limit=0] [-obscode=500] [-hours=0] [-out=file.csv]
+```
+
+Finds the asteroids and comets that move over the images of a folder taken in one night, registered or not, and measures their place and their Gaia magnitude on every image. `-at=` gives one by hand with its place on two images, in the pixels of each as it is shown; `-speed=` is the fastest motion looked for, in arcseconds a minute; `-limit=` the magnitude down to which the known objects are looked for, 0 taking it from the images; `-hours=` is added to the time of the images
+
+Also: `asteroid_search`.
+
+## moving_report
+
+```text
+moving_report file -observer=name -design=Reflector -aperture=metres [-detector=CMOS] [-obscode=XXX] [-only=1,2] [-name=number:designation] ...
+```
+
+Writes the objects measured by `moving_objects` for the Minor Planet Center: the ADES report (`.psv`) and the lines of 80 characters (`.txt`). `-obscode=` is the code of the observatory, XXX without one; `-name=` gives an object a designation, or a name of your own of up to 7 letters and digits
 
 ## mpp
 
@@ -2714,6 +2752,16 @@ Soft proof: the frame as an ICC proof profile and the display render it, with th
 
 Needs a loaded image.
 
+## solar_objects
+
+```text
+solar_objects [-limit=20] [-obscode=500] [-hours=0] [-out=file.csv]
+```
+
+The asteroids, comets and planets that are in a plate solved image when it was taken, drawn over it with their magnitude; `-obscode=` is the code of the observatory, 500 the centre of the Earth, and `-hours=` is added to the time of the image when its clock was wrong
+
+Also: `asteroids`. Needs a loaded image.
+
 ## solar_process
 
 ```text
@@ -2723,6 +2771,14 @@ solar_process [-preset=file.xml] [-normalize -norm_min=0 -norm_max=1] [-lr_sigma
 Solar post-processing: Lucy-Richardson deconvolution, unsharp masks, free tone curve, palette; settings files as presets
 
 Also: `solar_post`, `lrsharpen`. Needs a loaded image.
+
+## sortframes
+
+```text
+sortframes [folder] [-out=folder] [-kind=row:{light|dark|flat|darkflat|bias|skip},...] [-list]
+```
+
+Tell the lights, darks, flats, dark flats and bias of a folder apart from their headers, and make the folders of the preprocessing scripts from them (default: `astrot_frames` in the same folder). `-list` only shows what was found, `-kind=` corrects what a row of that list is. The originals are not changed
 
 ## spcc
 
@@ -2875,16 +2931,6 @@ stat [-cfa] [main] | stat -full
 Per-channel statistics of the image or the selection
 
 Also: `imgstats`. Needs a loaded image.
-
-## stat_stretch
-
-```text
-stat_stretch [-target=0.25] [-unlinked] [-normalize] [-curves=b] [-hdr=a] [-knee=k] [-luma] [-lumamode=0|1|2] [-highrange] [-hrpedestal=p] [-hrsoftceil=pct] [-hrhardceil=pct] [-hrsoftclip=t] [-bpsigma=s] [-noblackclip]
-```
-
-Statistical auto-stretch
-
-Also: `statstretch`, `statistical_stretch`. Needs a loaded image.
 
 ## stop_ls
 

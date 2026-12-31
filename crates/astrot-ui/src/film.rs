@@ -42,15 +42,15 @@ const BUDGET: usize = 400 << 20;
 const SIDES: (usize, usize) = (480, 1200);
 
 /// A frame as it is shown: one byte per pixel for one channel, three for a colour frame.
-struct Picture {
+pub(crate) struct Picture {
     size: [usize; 2],
     full: [usize; 2],
     bytes: Vec<u8>,
-    top_down: bool,
+    pub(crate) top_down: bool,
 }
 
 impl Picture {
-    fn color_image(&self) -> egui::ColorImage {
+    pub(crate) fn color_image(&self) -> egui::ColorImage {
         let pixels = if self.bytes.len() == self.size[0] * self.size[1] {
             self.bytes.iter().map(|v| Color32::from_gray(*v)).collect()
         } else {
@@ -60,7 +60,7 @@ impl Picture {
     }
 }
 
-type Slot = OnceLock<Result<Picture, String>>;
+pub(crate) type Slot = OnceLock<Result<Picture, String>>;
 
 /// The folder shown in a window, its pictures as they are read, and the marks.
 pub(crate) struct Film {
@@ -112,7 +112,7 @@ fn list(dir: &Path, seq: &str) -> Vec<String> {
 
 /// The folder holds the frames of a sequence file: none can leave it.
 fn has_sequence(dir: &Path) -> bool {
-    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("seq")))
+    astrot_core::disk::entries(dir).iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("seq")))
 }
 
 /// Moves the files, none over another one; the number moved, or the first error.
@@ -127,65 +127,70 @@ fn shift(names: &[String], from: &Path, to: &Path) -> Result<usize, String> {
     Ok(names.len())
 }
 
+/// Reads the images on threads of their own, `side` pixels at most a side, all with the stretch of
+/// the first one that can be read. The threads end when `stop` is set.
+pub(crate) fn reel(paths: Vec<PathBuf>, most: usize, ctx: &egui::Context) -> Result<(Arc<Vec<Slot>>, Arc<AtomicBool>), std::io::Error> {
+    let slots: Arc<Vec<Slot>> = Arc::new(paths.iter().map(|_| OnceLock::new()).collect());
+    let stop = Arc::new(AtomicBool::new(false));
+    let answer = (slots.clone(), stop.clone());
+    if paths.is_empty() {
+        return Ok(answer);
+    }
+    let ctx = ctx.clone();
+    std::thread::Builder::new().name("astrot-blink".into()).spawn(move || {
+        // Three bytes per pixel at most, and frames in the shape 3 by 2.
+        let side = ((BUDGET / paths.len()) as f64 / 2.0).sqrt() as usize;
+        let side = side.clamp(SIDES.0, most);
+        let mut lock = None;
+        let mut first = 0;
+        // The first frame that can be read gives the stretch of all.
+        while lock.is_none() && first < paths.len() && !stop.load(Ordering::Relaxed) {
+            let made = read(&paths[first], side, None).map(|(p, l)| {
+                lock = Some(l);
+                p
+            });
+            let _ = slots[first].set(made);
+            first += 1;
+            ctx.request_repaint();
+        }
+        let next = AtomicUsize::new(first);
+        let work = || {
+            while !stop.load(Ordering::Relaxed) {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = paths.get(i) else { break };
+                let _ = slots[i].set(read(path, side, lock.as_ref()).map(|r| r.0));
+                ctx.request_repaint();
+            }
+        };
+        // A few whole frames in memory at a time.
+        std::thread::scope(|s| {
+            for _ in 0..astrot_seq::parallel::max_threads().clamp(1, 4) {
+                s.spawn(work);
+            }
+        });
+    })?;
+    Ok(answer)
+}
+
 impl Film {
     fn open(dir: PathBuf, seq: &str, ctx: &egui::Context) -> Self {
         let names = list(&dir, seq);
-        let slots: Arc<Vec<Slot>> = Arc::new(names.iter().map(|_| OnceLock::new()).collect());
-        let stop = Arc::new(AtomicBool::new(false));
-        let film = Self {
+        let started = reel(names.iter().map(|n| dir.join(n)).collect(), SIDES.1, ctx);
+        let status = started.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        let (slots, stop) = started.unwrap_or_default();
+        Self {
             marked: vec![false; names.len()],
             at: 0,
             playing: false,
             since: 0.0,
-            slots: slots.clone(),
-            stop: stop.clone(),
+            slots,
+            stop,
             texture: None,
-            status: String::new(),
+            status,
             follow: true,
-            names: names.clone(),
-            dir: dir.clone(),
-        };
-        if names.is_empty() {
-            return film;
+            names,
+            dir,
         }
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("astrot-blink".into()).spawn(move || {
-            // Three bytes per pixel at most, and frames in the shape 3 by 2.
-            let side = ((BUDGET / names.len()) as f64 / 2.0).sqrt() as usize;
-            let side = side.clamp(SIDES.0, SIDES.1);
-            let mut lock = None;
-            let mut first = 0;
-            // The first frame that can be read gives the stretch of all.
-            while lock.is_none() && first < names.len() && !stop.load(Ordering::Relaxed) {
-                let made = read(&dir.join(&names[first]), side, None).map(|(p, l)| {
-                    lock = Some(l);
-                    p
-                });
-                let _ = slots[first].set(made);
-                first += 1;
-                ctx.request_repaint();
-            }
-            let next = AtomicUsize::new(first);
-            let work = || {
-                while !stop.load(Ordering::Relaxed) {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(name) = names.get(i) else { break };
-                    let _ = slots[i].set(read(&dir.join(name), side, lock.as_ref()).map(|r| r.0));
-                    ctx.request_repaint();
-                }
-            };
-            // A few whole frames in memory at a time.
-            std::thread::scope(|s| {
-                for _ in 0..astrot_seq::parallel::max_threads().clamp(1, 4) {
-                    s.spawn(work);
-                }
-            });
-        });
-        let mut film = film;
-        if let Err(e) = spawned {
-            film.status = e.to_string();
-        }
-        film
     }
 
     fn loaded(&self) -> usize {

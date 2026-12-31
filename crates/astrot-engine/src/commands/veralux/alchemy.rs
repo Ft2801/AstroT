@@ -156,7 +156,7 @@ pub(crate) fn parse_alchemy(args: &[String]) -> Result<Value> {
 
 /// `VeraLuxNBCore.normalize_input` of a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
-    let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
+    let max = f64::from(planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max));
     if max > 1.0 + 1e-5 && max <= 65535.0 {
         for p in planes.iter_mut() {
             crate::parx::each_mut(p, |v| *v /= 65535.0);
@@ -293,7 +293,7 @@ pub fn execute_alchemy_on_image(img: &mut Image, p: &AlchemyParams) -> Result<()
         vec![img.data()[..n].to_vec(); 3]
     };
     let out = alchemy(planes, p);
-    *img = img.with_data(w, h, 3, out.concat())?;
+    *img = img.with_data(w, h, 3, crate::parx::concat(&out))?;
     Ok(())
 }
 

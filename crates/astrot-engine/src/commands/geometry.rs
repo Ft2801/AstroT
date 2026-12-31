@@ -565,12 +565,12 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let planes: Vec<Vec<f32>> = e.image()?.planes().map(<[f32]>::to_vec).collect();
     let data: Vec<f32> = if super::plan_ushort(e.image()?) {
-        let adu: Vec<Vec<u16>> = crate::parx::tasks(&planes[..], |p| p.iter().map(|&v| astrot_stats::robust::word_of(v)).collect());
+        let adu: Vec<Vec<u16>> = crate::parx::tasks(&planes[..], |p| crate::parx::map_collect(p, |&v| astrot_stats::robust::word_of(v)));
         let out = astrot_register::global::transform_planes(&adu, w, h, tw, th, &homography, 1.0, interp, c.clamp);
-        out.iter().flat_map(|p| p.iter().map(|&v| f32::from(v) / 65535.0)).collect()
+        crate::parx::map_collect(&crate::parx::concat(&out), |&v| f32::from(v) / 65535.0)
     } else {
         let out = astrot_register::global::transform_planes(&planes, w, h, tw, th, &homography, 1.0, interp, c.clamp);
-        out.concat()
+        crate::parx::concat(&out)
     };
     let img = e.image_mut()?;
     // The world coordinates move as the pixels do: the matrix the warp applies takes a source

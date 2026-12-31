@@ -182,9 +182,7 @@ pub fn morphology_ex_32f(
             let (mut lo, mut hi) = (vec![0.0_f32; n], vec![0.0_f32; n]);
             morph_32f(src, &mut lo, width, height, channels, ksize, iterations, true);
             morph_32f(src, &mut hi, width, height, channels, ksize, iterations, false);
-            for (d, (a, b)) in dst.iter_mut().zip(lo.iter().zip(&hi)) {
-                *d = b - a;
-            }
+            crate::parx::each_mut_enum(dst, |i, d| *d = hi[i] - lo[i]);
         }
         _ => dst.copy_from_slice(src),
     }

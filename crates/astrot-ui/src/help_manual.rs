@@ -49,7 +49,7 @@ Follow these steps in order. The order matters: every step prepares the data for
 - **Sharpen and denoise:** run the deconvolution and the first noise reduction now, while the data is still linear.
 ### 3. The Stretch
 - **Separate the stars (optional):** create starless and stars-only layers so the background object and stars can be processed separately, then recombine them.
-- **Stretch:** make the image visible for good with Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.
+- **Stretch:** make the image visible for good with Auto Stretch, Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.
 ### 4. On the Stretched Image
 - **Refine:** adjust contrast and color with Curves and Saturation, using masks to work only where it is needed.
 - **Final noise reduction:** remove what the stretch has made visible, without flattening the details.
@@ -62,7 +62,7 @@ Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, We
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
 - **Recent files:** the Open and Project menus list the last images and the last projects; Clear List empties the list.
-- **Drag & Drop:** Drag files directly onto the workspace; a folder dropped on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window becomes the folder of its frames
+- **Drag & Drop:** Drag files directly onto the workspace; a folder dropped on the Stacking, Calibration, Registration, Planet Stacking or Live Stacking window becomes the folder of its frames, and one dropped elsewhere opens in Sort Frames
 - **End of long tasks:** when a task of more than 10 seconds ends while AstroT is in the background, its icon flashes in the taskbar (it bounces in the Dock on macOS)
 - **From the file manager:** images, workspace projects (.astrotproj) and scripts (.atsf) open in AstroT with a double click or Open With; FITS and XISF images keep the program chosen for them as default.
 ## Tool Search & Discovery
@@ -72,7 +72,7 @@ Panel widget that computes and displays global pixel statistics, FWHM, roundness
 ### Welcome Dialog
 Startup screen displaying a quick start guide and preliminary setup instructions for new users.
 - **What would you like to do?:** the workspace offers eight functions in its top right corner. Right click one to put another function in its place, or to go back to the default ones. The panel gives way to the tools: it comes back when none is open. The panel can be turned off in Settings.
-- **First Steps:** a card in the corner of the workspace follows the first image step by step: open it, crop it, stretch it, add contrast. It goes on when each step is done; the First Steps button of the welcome window opens it again.
+- **First Steps:** a card in the corner of the workspace follows the first image through a complete workflow, from the crop to the colour calibration, the stretch and the save. It goes on when each step is done, and any step can be skipped; the First Steps button of the welcome window opens it again.
 ## Workspace Projects
 Organize your astrophotography workflow using Workspace Projects. A project maintains a dedicated working directory where all associated images, calibration files, and processing results are stored.
 ### Creating a New Project
@@ -142,8 +142,13 @@ Tip: Toggle RGB Link to stretch channels independently or together.
 ### 24-bit Display Stretch
 Enable in Settings for smoother gradients and reduced banding in auto-stretched previews. Uses high-precision floating-point calculations instead of 16-bit histogram binning. Burn Display follows the same setting in every mode, inversion and false color included.
 ## Stretch Tools
-### Auto Stretch (Statistical)
-Brightens a linear image, still dark after the stack, by bringing its background to the level you choose. It is the simplest way to start: leave the values as they are, then change only the target median. Keep the channels linked when the colors are already calibrated.
+### Auto Stretch
+Brings a linear image, still dark after the stack, to its final look in one step. Start from the values it opens with and change them one at a time: the preview follows.
+- **Median:** the brightness of the sky; the subject and the stars follow it
+- **Shadows:** how much the darkest parts stand out from the sky: higher gives depth to the dark nebulae and shows more noise
+- **Highlights:** how much of the bright cores is recovered: they keep their detail and their colors instead of turning white
+- **Contrast:** how much the subject stands out, without changing the brightness of the sky
+- **Stars and Color:** how much the stars stand out, and how strong the colors are; at 0 the image is grey
 ### GHS (Generalized Hyperbolic Stretch)
 Advanced stretch tool with full control:
 - **D (Stretch):** Controls stretch intensity (0-10)
@@ -242,6 +247,12 @@ Convert raw images to a standardized format before processing:
 - **Format Normalization:** Ensures all input images are in the same format (FITS recommended for astrophotography)
 - **Batch Processing:** Convert multiple files at once
 - **Metadata Handling:** FITS keywords and image properties are automatically transferred to preserve EXIF data
+### Sort Frames
+Tells the lights, darks, flats, dark flats and bias of a folder apart, and makes from them the folders the scripts use.
+- **Images in:** the folder with the images, in any order, also in folders inside it: FITS, XISF, TIFF and RAW. The kind, the exposure, the filter, the gain and the temperature are read in the headers; where a header says nothing, the names of the files and of the folders count
+- **Images found:** a row for the frames alike; the box at its left corrects what they are, or leaves them out
+- **Folders to stack:** one for each object, filter and exposure, and for each night with flats of its own, with the darks, the flats and the bias that go with those lights. Open Script opens the right script on that folder
+- The originals stay where they are: the folders hold a second name of each file, which takes no room, or a copy on the disks that do not allow it
 ### Image Calibration
 Corrects light frames using master calibration images to remove instrumental signature and improve image quality:
 - **Master Bias:** Removes the electronic noise floor introduced by the camera sensor
@@ -250,6 +261,7 @@ Corrects light frames using master calibration images to remove instrumental sig
 Calibration Workflow:
 - Create the masters in this order: bias, dark, flat. The bias is taken off the flats, and off the lights only when there is no master dark, which already holds it
 - Load Light Frames: Select all science images to be calibrated
+- **Masters beside the lights:** a master in a masters folder, or named as one in a folder beside the lights, is put in its empty field by itself when it goes with them
 - **Masters folder:** choose the folder that holds your masters, and the bias, the dark and the flat taken like the lights are put in their fields; the log says which ones and what is missing. For the flats, the ones of the nearest night win. The folder is remembered
 - Apply Calibration: The Calibration Dialog applies masters in the correct order
 - Before the start, the size, exposure, gain, offset, temperature and filter of the masters are compared with the ones of the lights: a master that does not match can be left out with one click
@@ -306,6 +318,7 @@ Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N
 Stacks the frames of several nights, each calibrated with its own darks, flats and bias.
 - **Add Night:** the folder of a night, with the folders lights, darks, flats and bias inside, or a folder that holds all the nights; single frames or masters. The folders can also be dragged on the window, several at once
 - **Shared frames:** a folder with the darks, bias or flats for the nights that have none of their own
+- **Merge the exposure times in HDR:** when the lights have different exposure times, each time is calibrated with its own darks and stacked by itself, and the stacks are merged: a core burnt out in the long exposures comes from the short ones. The times are read from the header; the lights and the darks of several times can share a folder
 - Every night is registered on the first one, then all the frames go in one stack; the nights must share the filter and the camera
 ### Planet Stacking
 Stacks a planetary, lunar or solar video with multiple alignment points: the best frames of the sequence are aligned piece by piece and combined.
@@ -467,6 +480,39 @@ Assembles multiple plate-solved images into a single seamless mosaic:
 @tool field_rotation
 @tool catalogue_export
 @tool gaia_library
+### Asteroids and Comets
+Shows which asteroids, comets and planets were in an image when it was taken.
+- The image must be plate solved and have its date in the header; the objects come from an online archive
+- **Magnitude limit:** the faintest objects to show; a single exposure rarely goes beyond 19 or 20
+- **Observatory code:** the one of the Minor Planet Center, if you have it: from the surface of the Earth the nearest asteroids are seen in another place
+- **Time correction:** hours to add when the camera wrote the local time: with a wrong time every object is drawn shifted along its path
+- The objects are drawn over the image with name and magnitude, also in the exports with annotations; Hide Them removes them and Save List... writes them to a table
+### Asteroid Measurement
+Finds what moves among the stars over the images of one night, and measures its position and magnitude for the Minor Planet Center.
+- **Images in:** the folder with the calibrated images of one field, four at least and better over an hour or more; they need not be registered. Do not use the stack: there the asteroids are gone
+- **Fastest motion:** objects faster than this are not looked for: raise it for the asteroids that pass near the Earth
+- **Time correction:** hours to add when the camera wrote the local time: the positions are worth nothing with a wrong time
+- **Find:** the known objects are listed with their name, the unknown ones with a provisional name that you can change; Play runs the images one after the other and a click on an object shows it enlarged
+- **Add by Hand:** an object that the search has missed is measured from two clicks, on two images far apart in time
+- O-C, shown by the pointer over the values of a known object, is how far it was found from the expected place: some arcseconds for all the objects along their motion mean a wrong clock
+- **Write the Report:** makes mpc_report.psv, in the ADES format the Minor Planet Center asks for, and mpc_report.txt with the older lines of 80 characters, in the folder of the images. An unknown object must be seen on two nights before it is sent, and a first report without a code serves to ask for one
+### Light Curve
+Measures a star over the images of a night, or of many: variable stars, transits of exoplanets, asteroids that turn.
+- **Images in:** the folder with the images of one field, calibrated. They need not be registered: each one is matched to the image shown by its stars, also after the telescope has turned the field over. Calibration frames, stacks, other filters and copies of the same exposure are left out, and the log says which
+- **Click to choose:** the star to measure, the comparison stars and a check star; a second click lets a star go. Without comparison stars, steady ones about as bright as the target are chosen by themselves
+- **Magnitude:** with the known magnitude of one comparison star or more the curve is in magnitudes, otherwise it is the difference from the comparison stars
+- **Aperture and Sky ring:** the circle the light is summed in and the ring the sky is measured in; 0 takes them from the size of the stars
+- **Curve:** the measures with their errors and, if there is one, the check star, whose scatter tells how far the curve can be trusted; the pointer shows the values of a point
+- **AAVSO Report:** with an observer code, the name of the star and the magnitude of a comparison star the report for AAVSO is written too
+- **Find the Period:** once the curve is measured, opens Period Analysis with it
+- The results are written in the folder of the images: light_curve.csv with every value, light_curve.dat with date, magnitude and error for the sites that collect the curves, light_curve.png with the plot
+### Period Analysis
+Finds the period of a variable star, of a binary or of an asteroid that turns, and draws the curve folded on it.
+- **Light Curves:** the files light_curve.csv of the Light Curve window, one for each night, or other tables with date, magnitude and error; the times are corrected for the motion of the Earth when the curve holds them
+- **Search:** the shortest and the longest period are taken from the points; raise the waves for narrow eclipses, and bring the nights to one level when they have different comparison stars
+- **Folded Curve:** all the points in one turn, drawn twice, with a color for each night; if the two minima of a binary are laid over each other, press Double
+- **Periodogram:** how well each period explains the points; the other peaks, often a day apart, are the ones the pauses between the nights can confuse with the true one, and a click tries them
+- **Save:** writes folded_curve.csv and folded_curve.png next to the first curve
 @tool magnitude_measure
 @tool snr_tool
 @tool supernova_scan
@@ -630,6 +676,7 @@ Browse and execute built-in processing scripts:
 - Preview script content before executing
 - Double-click a script, or use Run Script, to open it in the Script Runner
 - Mosaics: OSC_Mosaic_Preprocessing and Mono_Mosaic_Preprocessing calibrate the panels, place each one on the sky by plate solving and blend their edges; the lights need approximate coordinates, focal length and pixel size in their header
+- Long and short exposures: OSC_HDR_Preprocessing and Mono_HDR_Preprocessing stack lights_long and lights_short by themselves, with the darks of each, and merge the two stacks in HDR
 - Smart telescopes: Seestar_Preprocessing and Dwarf_Preprocessing stack the lights of a Seestar or of a DWARF without calibration frames; the Stacking window offers them when it recognises the frames from their header
 ### Script Runner
 Write and run custom processing scripts (.atsf):
@@ -654,8 +701,11 @@ Write and run custom processing scripts (.atsf):
 - Ctrl+W | Close the active window; an image with unsaved changes asks first
 - Enter | Apply the active tool
 - Esc | Close the active tool, or stop it while it runs
-- Ctrl+K | Search
-- While typing in a text field, Ctrl+Z, Ctrl+W and the zoom keys act on the text, not on the image
+- Ctrl+D | Duplicate the active image
+- Ctrl+E | Export for the Web
+- Ctrl+H | Show or hide the History panel
+- Ctrl+F | Search
+- While typing in a text field, only Ctrl+O, Ctrl+S, Ctrl+F and F1 act; the other keys belong to the text
 ## Tips & Best Practices
 - Always work on a copy of your original data
 - Use Undo frequently - every operation is reversible
@@ -693,21 +743,110 @@ pub fn welcome_text() -> &'static str {
     opening.split_once('\n').map_or(opening, |(_, rest)| rest)
 }
 
-/// Draws the whole guide.
-pub fn render(ui: &mut egui::Ui, lang: crate::l10n::Lang) {
-    render_text(ui, MANUAL, lang);
+/// The text as the search reads it, a character for each one: small letters without accents.
+fn plain(text: &str) -> Vec<char> {
+    let bare = |c: char| match c {
+        '\u{e0}'..='\u{e5}' => 'a',
+        '\u{e7}' => 'c',
+        '\u{e8}'..='\u{eb}' => 'e',
+        '\u{ec}'..='\u{ef}' => 'i',
+        '\u{f1}' => 'n',
+        '\u{f2}'..='\u{f6}' => 'o',
+        '\u{f9}'..='\u{fc}' => 'u',
+        '\u{2019}' => '\'',
+        c => c,
+    };
+    text.chars().map(|c| bare(c.to_lowercase().next().unwrap_or(c))).collect()
+}
+
+/// The words looked for.
+pub fn words_of(query: &str) -> Vec<String> {
+    query.split_whitespace().map(|w| plain(w).into_iter().collect()).collect()
+}
+
+/// Whether the text has every word.
+pub fn holds(words: &[String], text: &str) -> bool {
+    let text: String = if words.is_empty() { return true } else { plain(text).into_iter().collect() };
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+/// The parts of the guide, each from its heading to the next one, that have every word in the
+/// language they are read in; all of them without words.
+pub fn find(words: &[String], lang: crate::l10n::Lang) -> Vec<&'static str> {
+    if words.is_empty() {
+        return vec![MANUAL];
+    }
+    let mut blocks = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    for line in MANUAL.split_inclusive('\n') {
+        if at > start && (line.starts_with('#') || line.starts_with("@tool ")) {
+            blocks.push(&MANUAL[start..at]);
+            start = at;
+        }
+        at += line.len();
+    }
+    blocks.push(&MANUAL[start..]);
+    let read = |block: &str| {
+        let mut text = String::new();
+        for line in block.lines() {
+            if let Some(command) = line.strip_prefix("@tool ") {
+                text += crate::tool_guide::title_in(command, lang);
+                text.push('\n');
+                text += crate::tool_guide::describe(command, lang).unwrap_or_default();
+            } else {
+                let line = line.trim_start_matches('#').trim_start();
+                text += crate::l10n::tr(lang, line.strip_prefix("- ").unwrap_or(line));
+            }
+            text.push('\n');
+        }
+        text.replace("**", "").replace('`', "")
+    };
+    blocks.retain(|b| holds(words, &read(b)));
+    blocks
+}
+
+/// Adds `text` to the line with the words found on a coloured ground.
+pub fn append(job: &mut egui::text::LayoutJob, text: &str, format: &egui::TextFormat, words: &[String]) {
+    if words.is_empty() {
+        job.append(text, 0.0, format.clone());
+        return;
+    }
+    let small = plain(text);
+    let mut lit = vec![false; small.len()];
+    for w in words.iter().map(|w| w.chars().collect::<Vec<_>>()).filter(|w| !w.is_empty() && w.len() <= small.len()) {
+        for i in 0..=small.len() - w.len() {
+            if small[i..i + w.len()] == w[..] {
+                lit[i..i + w.len()].fill(true);
+            }
+        }
+    }
+    let found = egui::TextFormat { background: egui::Color32::from_rgb(0x4a, 0x3c, 0x10), color: egui::Color32::WHITE, ..format.clone() };
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let end = (i..chars.len()).find(|&k| lit[k] != lit[i]).unwrap_or(chars.len());
+        let piece: String = chars[i..end].iter().collect();
+        job.append(&piece, 0.0, if lit[i] { found.clone() } else { format.clone() });
+        i = end;
+    }
 }
 
 /// Draws a part of the guide in a language: headings, bullets and paragraphs, with the bold and
-/// code spans of the markup.
-pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
+/// code spans of the markup; `words` are the ones looked for.
+pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang, words: &[String]) {
     use crate::theme::PALETTE;
     for line in source.lines() {
         if let Some(command) = line.strip_prefix("@tool ") {
             let title = crate::tool_guide::title_in(command, lang);
-            ui.label(egui::RichText::new(title).size(15.0).color(PALETTE.text_blue));
+            let mut line = |text: &str, size: f32, color| {
+                let format = egui::TextFormat { font_id: egui::FontId::proportional(size), color, ..Default::default() };
+                let mut job = egui::text::LayoutJob::default();
+                append(&mut job, text, &format, words);
+                ui.label(job);
+            };
+            line(title, 15.0, PALETTE.text_blue);
             if let Some(text) = crate::tool_guide::describe(command, lang) {
-                ui.label(egui::RichText::new(text).size(13.0).color(PALETTE.help_body));
+                line(text, 13.0, PALETTE.help_body);
                 ui.add_space(2.0);
             }
             continue;
@@ -755,7 +894,7 @@ pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
                 if code {
                     format.background = egui::Color32::from_gray(51);
                 }
-                job.append(piece, 0.0, format);
+                append(&mut job, piece, &format, words);
             }
             match toggle {
                 1 => {
@@ -782,5 +921,31 @@ pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
             ui.label(job);
             ui.add_space(2.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::l10n::Lang;
+
+    #[test]
+    fn the_search_reads_the_guide_in_its_language_without_accents() {
+        assert_eq!(find(&[], Lang::En), vec![MANUAL]);
+        let found = find(&words_of("Sort DARKS script"), Lang::En);
+        assert!(found.iter().any(|b| b.starts_with("### Sort Frames")) && found.len() < 20, "{}", found.len());
+        let one = |q: &str, lang| find(&words_of(q), lang).len();
+        assert!(one("perch\u{e9}", Lang::It) == one("perche", Lang::It));
+        assert!(one("ordina i frame", Lang::It) > 0 && one("xyzzy", Lang::It) == 0);
+        // a tool is found by the text of its description
+        assert!(find(&words_of("starnet"), Lang::En).iter().any(|b| b.starts_with("@tool ")));
+    }
+
+    #[test]
+    fn the_words_found_are_lit_and_the_text_stays_whole() {
+        let mut job = egui::text::LayoutJob::default();
+        append(&mut job, "Pi\u{f9} luce, pi\u{f9} stelle", &egui::TextFormat::default(), &words_of("piu"));
+        assert_eq!(job.text, "Pi\u{f9} luce, pi\u{f9} stelle");
+        assert_eq!(job.sections.len(), 4);
     }
 }

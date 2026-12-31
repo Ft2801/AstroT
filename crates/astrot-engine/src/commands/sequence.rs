@@ -249,9 +249,9 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     // The CFA of an X-Trans sensor has no layout in SER v2.
     if p.raw_only && p.ser && !p.debayer {
-        let fuji = std::fs::read_dir(&e.cwd).is_ok_and(|rd| {
-            rd.flatten().any(|entry| entry.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("raf")))
-        });
+        let fuji = astrot_core::disk::entries(&e.cwd)
+            .iter()
+            .any(|file| file.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("raf")));
         if fuji {
             return Err(Error::param(
                 "convert",
@@ -944,7 +944,7 @@ fn exec_stackall(e: &mut Engine, v: &Value) -> Result<Outcome> {
         .map_err(|err| Error::io(&e.cwd, err))?
         .flatten()
         .filter_map(|d| d.file_name().to_str().map(str::to_string))
-        .filter(|n| n.ends_with(".seq"))
+        .filter(|n| n.ends_with(".seq") && !astrot_core::disk::hidden(n))
         .collect();
     names.sort();
     if names.is_empty() {

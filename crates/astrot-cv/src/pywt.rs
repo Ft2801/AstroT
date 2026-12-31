@@ -706,7 +706,7 @@ impl<T: Real> Plane<T> {
         if (w, h) == (self.w, self.h) {
             return self.clone();
         }
-        let data = (0..h).flat_map(|y| self.data[y * self.w..y * self.w + w].iter().copied()).collect();
+        let data = crate::parx::gather_rows(h, w, |y, out| out.extend_from_slice(&self.data[y * self.w..y * self.w + w]));
         Plane { w, h, data }
     }
 

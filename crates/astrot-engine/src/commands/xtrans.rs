@@ -188,6 +188,7 @@ mod tests {
         let pattern = img.meta.bayer_pattern().unwrap_or_default().to_string();
         assert_eq!(pattern.len(), 36, "{pattern}");
         let (width, height) = (img.width(), img.height());
+        // The frame is held from its bottom row up, the pattern starts from the top one.
         // Mean of the class-`kind` auto-focus pixels, or of the ordinary greens when `kind` is
         // `None`.
         let mean_of = |image: &Image, kind: Option<u8>| -> f64 {
@@ -198,7 +199,7 @@ mod tests {
                     let class = auto_focus_class(&pattern, x, y);
                     let ordinary_green = class.is_none() && pattern.as_bytes()[(y % 6) * 6 + (x % 6)] == b'G';
                     if class == kind || (kind.is_none() && ordinary_green) {
-                        sum += f64::from(image.get(x, y, 0).unwrap_or(0.0));
+                        sum += f64::from(image.get(x, height - 1 - y, 0).unwrap_or(0.0));
                         count += 1;
                     }
                 }
@@ -261,7 +262,7 @@ mod tests {
                     // site that the auto-focus matrix gives a class to.
                     let green = class.is_some() || pattern.as_bytes()[(y % 6) * 6 + (x % 6)] == b'G';
                     if green && keep(class) {
-                        sum += f64::from(image.get(x, y, 0).unwrap_or(0.0));
+                        sum += f64::from(image.get(x, height - 1 - y, 0).unwrap_or(0.0));
                         count += 1;
                     }
                 }

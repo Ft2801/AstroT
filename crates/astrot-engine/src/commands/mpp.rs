@@ -907,7 +907,7 @@ fn read_analysis_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &
     } else {
         gray_from_planes(&planes, w, h)
     };
-    if cfg.bitdepth == 8 && mono.iter().any(|&v| v > 255) {
+    if cfg.bitdepth == 8 && crate::parx::any(&mono, |&v| v > 255) {
         crate::parx::each_mut(&mut mono[..], |v| {
             *v = (*v).min(255);
         });
@@ -928,7 +928,7 @@ fn analysis_shift(seq: &Sequence, ser: Option<&SerSource>, cfg: &MppConfig) -> u
     let mut peak = 0u16;
     for i in [0, n / 4, n / 2, 3 * n / 4, n - 1] {
         let Some(planes) = read_frame_raw_u16(seq, ser, i) else { continue };
-        peak = planes.iter().flatten().fold(peak, |a, &v| a.max(v));
+        peak = planes.iter().flat_map(|p| crate::parx::blocks(p, |_, part| part.iter().copied().max().unwrap_or(0))).fold(peak, u16::max);
     }
     let declared = ser.map_or(16, |s| s.header.bits);
     sample_shift(peak, declared)
@@ -980,7 +980,7 @@ fn read_full_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &MppC
     let max_val = if cfg.bitdepth == 8 { 255.0 } else { 65535.0 };
     match seq.seq_type {
         SeqType::Ser => {
-            let raw: Vec<f32> = planes[0].iter().map(|&v| f32::from(v)).collect();
+            let raw: Vec<f32> = crate::parx::map_collect(&planes[0], |&v| f32::from(v));
             let m = match cfg.debayer_method {
                 MppDebayer::Lmmse => astrot_demosaic::Method::Lmmse,
                 MppDebayer::Rcd => astrot_demosaic::Method::Rcd,
@@ -1420,21 +1420,20 @@ fn filter_aps(run: &mut MppRun, p: &MppArgs) -> Result<()> {
             if mw == 0 || mh == 0 || run.mean_frame_i32.len() < mw * mh {
                 return Err(Error::param("mpp", "empty reference frame for disc AP selection"));
             }
-            let mut min_v = i32::MAX;
-            let mut max_v = i32::MIN;
-            for &v in &run.mean_frame_i32[..mw * mh] {
-                min_v = min_v.min(v);
-                max_v = max_v.max(v);
-            }
+            let frame = &run.mean_frame_i32[..mw * mh];
+            let wider = |(lo, hi): (i32, i32), (a, b): (i32, i32)| (lo.min(a), hi.max(b));
+            let (min_v, max_v) =
+                crate::parx::blocks(frame, |_, part| part.iter().fold((i32::MAX, i32::MIN), |ends, &v| wider(ends, (v, v))))
+                    .into_iter()
+                    .fold((i32::MAX, i32::MIN), wider);
             if max_v <= min_v {
                 return Err(Error::param("mpp", "flat reference frame: cannot segment disc"));
             }
-            let mut hist = [0u64; 256];
             let span = (max_v - min_v) as f64;
-            for &v in run.mean_frame_i32[..mw * mh].iter().step_by(2) {
-                let bin = (((v - min_v) as f64 / span) * 255.0).clamp(0.0, 255.0) as usize;
-                hist[bin] += 1;
-            }
+            // one sample of two
+            let hist = crate::parx::histogram(frame.chunks(2).map(|two| two[0]).collect::<Vec<_>>().as_slice(), 256, |v| {
+                Some((((v - min_v) as f64 / span) * 255.0).clamp(0.0, 255.0) as usize)
+            });
             let total: u64 = hist.iter().sum();
             let pct = |q: f64| -> f64 {
                 let target = (total as f64 * q).ceil() as u64;
@@ -1450,24 +1449,17 @@ fn filter_aps(run: &mut MppRun, p: &MppArgs) -> Result<()> {
             let bg = pct(0.05);
             let peak = pct(0.99);
             let disc_thr = bg + 0.15 * (peak - bg);
-            let mut sum_x = 0.0f64;
-            let mut sum_y = 0.0f64;
-            let mut count = 0usize;
-            for y in 0..mh {
-                let row = &run.mean_frame_i32[y * mw..(y + 1) * mw];
-                for (x, &v) in row.iter().enumerate() {
-                    if f64::from(v) >= disc_thr {
-                        sum_x += x as f64;
-                        sum_y += y as f64;
-                        count += 1;
-                    }
-                }
-            }
+            let (sum_x, sum_y, count) = crate::parx::blocks(frame, |first, part| {
+                let on = part.iter().enumerate().filter(|(_, v)| f64::from(**v) >= disc_thr).map(|(i, _)| first + i);
+                on.fold((0usize, 0usize, 0usize), |(x, y, n), at| (x + at % mw, y + at / mw, n + 1))
+            })
+            .into_iter()
+            .fold((0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
             if count == 0 {
                 return Err(Error::param("mpp", "cannot find solar/planetary disc for AP selection"));
             }
-            let cx = sum_x / count as f64;
-            let cy = sum_y / count as f64;
+            let cx = sum_x as f64 / count as f64;
+            let cy = sum_y as f64 / count as f64;
             let radius = (count as f64 / std::f64::consts::PI).sqrt().max(4.0);
             if mode == "disc" {
                 run.aps.records.retain(|ap| {

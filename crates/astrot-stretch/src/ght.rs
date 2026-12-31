@@ -701,12 +701,13 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
             }
         }
         ClipMode::RescaleGlobal => {
-            let mut gmax = f32::MIN;
-            for i in 0..n {
+            let highest: Vec<f32> = crate::parx::collect_range(n, |i| {
                 let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
                 let s = stretch_factor(f);
-                gmax = gmax.max((f[0] * s).max(f[1] * s).max(f[2] * s));
-            }
+                (f[0] * s).max(f[1] * s).max(f[2] * s)
+            });
+            let gmax = crate::parx::extremes(&highest).1.max(f32::MIN);
+            drop(highest);
             // The engine `apply_linked_ght_to_fbuf_lum` RESCALEGLOBAL: `globalmax` starts at
             // `-FLT_MAX` and the second pass multiplies by
             // `inv_globalmax = (globalmax > 0) ? 1 / globalmax : 1`. A black frame leaves

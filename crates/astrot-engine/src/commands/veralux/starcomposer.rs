@@ -157,7 +157,7 @@ pub(crate) fn parse_starcomposer(args: &[String]) -> Result<Value> {
 
 /// The `normalize_input` of StarComposer on a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
-    let max = planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+    let max = planes.iter().map(|p| crate::parx::extremes(p).1).fold(f32::NEG_INFINITY, f32::max);
     for p in planes.iter_mut() {
         crate::parx::each_mut(p, |v| {
             if v.is_nan() || *v == f32::NEG_INFINITY {
@@ -321,16 +321,16 @@ fn star_pipeline(
         std::mem::swap(p, &mut smooth_buf);
     }
     let anchor = if adaptive { calculate_anchor_adaptive(&img, weights) } else { 0.0 };
-    let anchored: Vec<Vec<f32>> = img.iter().map(|p| crate::parx::map_collect(p, |v| (*v - anchor).max(0.0))).collect();
+    drop(smooth_buf);
+    let mut anchored = img;
+    for p in &mut anchored {
+        crate::parx::each_mut(p, |v| *v = (*v - anchor).max(0.0));
+    }
     let d_val = 10f64.powf(log_d);
-    let scalar: Vec<Vec<f32>> = anchored.iter().map(|p| rational_tonemap(p, d_val, b)).collect();
+    let mut scalar: Vec<Vec<f32>> = anchored.iter().map(|p| rational_tonemap(p, d_val, b)).collect();
     let mut final_: Vec<Vec<f32>> = if grip > 0.001 {
         let l = super::hypermetric::luminance(&anchored[0], &anchored[1], &anchored[2], weights);
         let l_str = rational_tonemap(&l, d_val, b);
-        let vector: Vec<Vec<f32>> = anchored
-            .iter()
-            .map(|a| crate::parx::collect_range(a.len(), |i| (l_str[i] * (a[i] / (l[i] + 1e-9f32))).clamp(0.0, 1.0)))
-            .collect();
         let g = grip as f32;
         let grip_map: Vec<f32> = if shadow > 0.01 {
             let l_ref = super::hypermetric::luminance(&scalar[0], &scalar[1], &scalar[2], weights);
@@ -338,15 +338,17 @@ fn star_pipeline(
         } else {
             vec![g; w * h]
         };
-        (0..3)
-            .map(|c| {
-                let (vc, sc) = (&vector[c], &scalar[c]);
-                crate::parx::collect_range(w * h, |i| (vc[i] * grip_map[i] + sc[i] * (1.0 - grip_map[i])).clamp(0.0, 1.0))
-            })
-            .collect()
+        for (s, a) in scalar.iter_mut().zip(&anchored) {
+            crate::parx::each_mut_enum(s, |i, s| {
+                let vector = (l_str[i] * (a[i] / (l[i] + 1e-9f32))).clamp(0.0, 1.0);
+                *s = (vector * grip_map[i] + *s * (1.0 - grip_map[i])).clamp(0.0, 1.0);
+            });
+        }
+        scalar
     } else {
         scalar
     };
+    drop(anchored);
     if lsr > 0.0 {
         large_structure_rejection(&mut final_, w, h, lsr);
     }
@@ -395,11 +397,12 @@ pub fn compose(mask: &Image, starless: Option<&Image>, p: &StarComposerParams) -
                     }
                 });
             }
+            drop(stars);
             (ow, oh, out)
         }
     };
     let template = starless.unwrap_or(mask);
-    template.with_data(ow, oh, 3, planes.concat())
+    template.with_data(ow, oh, 3, crate::parx::concat(&planes))
 }
 
 fn load_aux(e: &Engine, f: &str) -> Result<Image> {
