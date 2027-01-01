@@ -1271,7 +1271,7 @@ fn exec_report(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let t = told(&p.args)?;
     let s = e.moving.as_ref().ok_or_else(|| Error::param("moving_report", "find the objects first with moving_objects"))?;
     let places = places(s, &t)?;
-    let base = e.resolve(&t.file).with_extension("");
+    let base = astrot_core::paths::without_extension(e.resolve(&t.file));
     let mut written = Vec::new();
     let mut save = |ending: &str, text: &str| -> Result<()> {
         let path = PathBuf::from(format!("{}.{ending}", base.display()));

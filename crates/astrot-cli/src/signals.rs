@@ -18,14 +18,15 @@
 // This file is an original work of AstroT.
 // -----------------------------------------------------------------------------
 
-//! Ctrl+C on the headless front end: the first signal stops the polling loop of
-//! `start_ls -watch_files` (the session is closed cleanly, the running stack left
-//! on disk), a second one with no session running ends the process as usual.
+//! Ctrl+C on the headless front end: with a session of `start_ls -watch_files` running, the first
+//! one stops its loop (the session is closed cleanly, the running stack left on disk); without a
+//! session it ends the process, with the programs it started. A second one ends it at once.
 //!
 //! A signal handler may only call async-signal-safe functions, and the Rust
 //! library has no API for that; on Unix the handler is installed with `sigaction`
-//! through libc and only stores into a `static AtomicBool`. Windows installs the
-//! console control handler, which the runtime runs on its own thread.
+//! through libc and only stores into a `static AtomicBool`, which a thread of its own reads; that
+//! thread does the work. Windows installs the console control handler, which the runtime runs on
+//! its own thread.
 //!
 //! This module is the single exception to `forbid(unsafe_code)` of the binary:
 //! the whole body of the two platform modules is scanned here, and nothing else
@@ -39,14 +40,6 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// The control of the running `start_ls -watch_files` session, if any.
 static LIVE: std::sync::Mutex<Option<std::sync::Arc<astrot_engine::LiveStackControl>>> = std::sync::Mutex::new(None);
-
-/// Whether Ctrl+C was pressed since the last [`clear`]. A frontend that only
-/// wants to notice the interrupt (rather than be stopped by a session) polls it.
-#[must_use]
-#[allow(dead_code)]
-pub fn interrupted() -> bool {
-    INSTALLED.load(Ordering::SeqCst) && INTERRUPTED.load(Ordering::SeqCst)
-}
 
 /// Forget the previous interrupt (the command that received it has handled it).
 pub fn clear() {
@@ -63,7 +56,6 @@ pub fn watch_session(control: Option<std::sync::Arc<astrot_engine::LiveStackCont
 /// Ask the loop of the running session to stop, without ever blocking: the
 /// console handler of Windows runs on a thread of the system, and a signal
 /// handler must not wait for a lock.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn stop_session_now() -> bool {
     match LIVE.try_lock() {
         Ok(g) => match g.as_ref() {
@@ -83,34 +75,57 @@ fn stop_session_now() -> bool {
 mod imp {
     use super::*;
 
-    /// `SA_RESTART`: the interrupted system calls resume, so the poll keeps its cadence.
-    const SA_RESTART: i32 = 0x2000;
+    /// The handler: it records the interrupt, and ends the process when the one before is still
+    /// being answered. Both are async-signal-safe.
+    extern "C" fn on_signal(signal: i32) {
+        if INTERRUPTED.swap(true, Ordering::SeqCst) {
+            // SAFETY: `_exit` may be called from a handler.
+            unsafe { libc::_exit(128 + signal) }
+        }
+    }
 
-    /// The handler of SIGINT: it records the interrupt and nothing else. The
-    /// front end polls [`super::interrupted`] on its own thread and asks the
-    /// session to stop, so the handler stays async-signal-safe (one atomic store).
-    extern "C" fn on_sigint(_signal: i32) {
-        INTERRUPTED.store(true, Ordering::SeqCst);
+    /// Answers the interrupts: a session is asked to stop, anything else ends here with the
+    /// programs it started (they lead process groups of their own, which the terminal does not
+    /// interrupt).
+    fn answer() {
+        let mut asked = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !INTERRUPTED.load(Ordering::SeqCst) {
+                asked = false;
+            } else if !asked {
+                asked = true;
+                if !stop_session_now() {
+                    astrot_core::children::end_all();
+                    astrot_core::scratch::end();
+                    std::process::exit(130);
+                }
+            }
+        }
     }
 
     /// Install the handler; idempotent.
     pub fn install() -> Result<String, String> {
-        if INSTALLED.load(Ordering::SeqCst) {
-            return Ok("SIGINT handler already installed".into());
+        if INSTALLED.swap(true, Ordering::SeqCst) {
+            return Ok("signal handler already installed".into());
         }
-        // SAFETY: `sigaction` is called with a valid handler and a zeroed mask; the
-        // handler only stores an atomic flag.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_sigint as *const () as usize;
-            action.sa_flags = SA_RESTART;
-            libc::sigemptyset(&mut action.sa_mask);
-            if libc::sigaction(libc::SIGINT, std::ptr::addr_of!(action), std::ptr::null_mut()) != 0 {
-                return Err(format!("sigaction(SIGINT) failed: {}", std::io::Error::last_os_error()));
+        // without the thread nothing would answer: the signals keep their usual effect
+        std::thread::Builder::new().name("astrot-interrupt".into()).spawn(answer).map_err(|e| e.to_string())?;
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            // SAFETY: `sigaction` is called with a valid handler and an empty mask; the
+            // handler only swaps an atomic flag or ends the process. `SA_RESTART` lets the
+            // interrupted system calls go on, so the poll of a session keeps its cadence.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = on_signal as *const () as usize;
+                action.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut action.sa_mask);
+                if libc::sigaction(signal, std::ptr::addr_of!(action), std::ptr::null_mut()) != 0 {
+                    return Err(format!("sigaction({signal}) failed: {}", std::io::Error::last_os_error()));
+                }
             }
         }
-        INSTALLED.store(true, Ordering::SeqCst);
-        Ok("SIGINT handler installed".into())
+        Ok("signal handler installed".into())
     }
 }
 

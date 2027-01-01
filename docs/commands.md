@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-345 commands.
+346 commands.
 
 ## aavso_batch
 
@@ -55,6 +55,14 @@ addwcs [filename [-flip]]
 Copy the solution of another file, or remove the solution of the image
 
 Needs a loaded image.
+
+## ai_runtime
+
+```text
+ai_runtime [status|get|remove] [-file=portable.zip]
+```
+
+AI components of Cosmic Clarity, GraXpert, StarNet++, the Aberration Remover and the Python scripts: tell whether they are on this computer, download them, install them from a portable package, or delete them
 
 ## align_views
 
@@ -490,7 +498,7 @@ Needs a loaded image.
 convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]
 ```
 
-Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG), or its RAW files only, to a sequence
+Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG, JPEG, JPEG XL, WebP, BMP, NetPBM), or its RAW files only, to a sequence
 
 Also: `convertraw`.
 

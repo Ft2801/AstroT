@@ -238,6 +238,8 @@ Activate each license once with RCAstro itself (rc-astro license in a terminal):
 RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.
 ### Aberration Remover (RAR)
 Makes round again the stars that the optics have deformed, such as the ones stretched by coma or astigmatism in the corners, with an AI model. Use it on linear data, before the sharpening. The model is downloaded the first time.
+### AI Components
+The AI tools and the Python scripts run on components that the setup does not bring, so that it stays small. AstroT asks to download them the first time a tool needs them; after a No it asks again the next time, and they can be downloaded at any moment from Process > AI Processing > Download AI Components or from the Settings. A download that stops goes on from where it was.
 ## Image Pipeline
 The image pipeline moves from preprocessing to stacking in this order: Conversion -> Calibration -> Registration -> Stacking.
 ### Image Conversion

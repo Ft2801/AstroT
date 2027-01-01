@@ -47,6 +47,8 @@ pub enum Provider {
     Graxpert,
     /// The star removal models (the RAR family and the networks of StarNet).
     StarRemoval,
+    /// The packages of AstroT itself.
+    AstroT,
 }
 
 impl Provider {
@@ -55,6 +57,7 @@ impl Provider {
         match self {
             Provider::Graxpert => "GraXpert",
             Provider::StarRemoval => "star removal",
+            Provider::AstroT => "AstroT",
         }
     }
 }
@@ -349,7 +352,8 @@ impl Transport for Http {
     fn fetch(&self, url: &str, from: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<Fetched, String> {
         use std::io::Read;
         let mut request =
-            ureq::builder().timeout_connect(self.timeout.min(CONNECT_LIMIT)).timeout(self.timeout).user_agent(&self.agent).build().get(url);
+            // the limit is on the silence of the server, not on the whole file, which may take hours
+            ureq::builder().timeout_connect(self.timeout.min(CONNECT_LIMIT)).timeout_read(self.timeout).user_agent(&self.agent).build().get(url);
         if from > 0 {
             request = request.set("Range", &format!("bytes={from}-"));
         }

@@ -394,7 +394,7 @@ fn exec_split(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = converted.as_ref().unwrap_or(img);
     for (c, f) in files.iter().take(channels).enumerate() {
         let ch = astrot_ops::extract_channel(img, c)?;
-        let path = if std::path::Path::new(f).extension().is_some() { e.resolve(f) } else { e.resolve(&format!("{f}.{}", e.fits_ext)) };
+        let path = super::io::with_ext(e, f, &e.fits_ext);
         // the channels of a colour space keep the depth of the image, whatever the one set
         let sample = match space {
             "rgb" => e.save_format,
@@ -666,11 +666,7 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let space = p.get("space").and_then(Value::as_str).unwrap_or("hsl");
     let img = compose_lrgb(&lum, &colours, space, p.get("sum").and_then(Value::as_bool).unwrap_or(true))?;
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_lrgb");
-    let path = if std::path::Path::new(out_name).extension().is_some() {
-        e.resolve(out_name)
-    } else {
-        e.resolve(&format!("{out_name}.{}", e.fits_ext))
-    };
+    let path = super::io::with_ext(e, out_name, &e.fits_ext);
     astrot_io::save_as_shown(&path, &img, &SaveOptions { sample: e.save_format, ..Default::default() })?;
     Ok(Outcome {
         messages: vec!["Successful RGB composition with metadata accumulate option enable.".into()],
@@ -692,11 +688,7 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let imgs = crate::parx::tasks(&layers, |l| load_frame(e, &l.file)).into_iter().collect::<Result<Vec<_>>>()?;
         let composed = compose_rgb_layers(&layers, &imgs)?;
         let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
-        let path = if std::path::Path::new(out_name).extension().is_some() {
-            e.resolve(out_name)
-        } else {
-            e.resolve(&format!("{out_name}.{}", e.fits_ext))
-        };
+        let path = super::io::with_ext(e, out_name, &e.fits_ext);
         astrot_io::save_as_shown(&path, &composed, &SaveOptions { sample: e.save_format, ..Default::default() })?;
         return Ok(Outcome {
             messages: vec![format!("RGB composition of {} layer(s), saving image: {}", layers.len(), path.display())],
@@ -732,11 +724,7 @@ fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut merged = astrot_ops::merge_channels(&refs)?;
     super::pixelmath::merge_headers(&mut merged, &refs, p.get("sum").and_then(Value::as_bool).unwrap_or(true));
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_rgb");
-    let path = if std::path::Path::new(out_name).extension().is_some() {
-        e.resolve(out_name)
-    } else {
-        e.resolve(&format!("{out_name}.{}", e.fits_ext))
-    };
+    let path = super::io::with_ext(e, out_name, &e.fits_ext);
     astrot_io::save_as_shown(&path, &merged, &SaveOptions { sample: e.save_format, ..Default::default() })?;
     Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.display().to_string() })) })
 }

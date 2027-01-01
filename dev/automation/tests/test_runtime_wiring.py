@@ -162,11 +162,12 @@ class RuntimeWiringTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(os.environ, {"RUNNER_TEMP": tmp}),
             patch.object(build_release.subprocess, "run") as run,
-            patch.object(build_release, "smoke_bundled_runtime") as smoke,
+            patch.object(build_release, "downloaded_components_smoke") as smoke,
             patch.object(build_release, "verify_packaged_licenses") as notices,
         ):
             run.return_value.returncode = 0
-            build_release.windows_installed_smoke(Path("fixture-setup.msi"))
+            portable = Path("fixture-portable.zip")
+            build_release.windows_installed_smoke(Path("fixture-setup.msi"), portable)
             dest = Path(tmp) / "AstroT-release-smoke"
             # The MSI is installed silently under the temporary folder, the package is exercised,
             # and the uninstaller is the last command: the licence and runtime checks must not run
@@ -177,27 +178,40 @@ class RuntimeWiringTests(unittest.TestCase):
             self.assertIn(f"INSTALLFOLDER={dest}", commands[0])
             self.assertEqual(commands[-1][:3], ["msiexec.exe", "/x", "fixture-setup.msi"])
             self.assertIn([str(dest / "bin/astrot-cli.exe"), "--version"], commands)
-            smoke.assert_called_once_with(dest / "python/python.exe", dest / "scripts")
+            smoke.assert_called_once_with(dest / "bin/astrot-cli.exe", portable, dest / "scripts")
             notices.assert_called_once_with(dest / "docs/docs/licenses")
 
     def test_macos_image_exercises_bundled_bridges_and_always_detaches(self):
         with tempfile.TemporaryDirectory() as tmp:
             mount = Path(tmp) / "mount"
             resources = mount / "AstroT.app/Contents/Resources"
-            python = resources / "python-x86_64/bin/python3"
-            python.parent.mkdir(parents=True)
-            python.touch()
+            resources.mkdir(parents=True)
+            portable = Path("fixture-portable.zip")
             attached = SimpleNamespace(stdout=plistlib.dumps({"system-entities": [{"mount-point": str(mount)}]}))
             with (
                 patch.object(build_release.subprocess, "run", side_effect=[attached, None, None, None]) as run,
-                patch.object(build_release, "smoke_bundled_runtime", side_effect=ValueError("fixture error")) as smoke,
+                patch.object(
+                    build_release, "downloaded_components_smoke", side_effect=ValueError("fixture error")
+                ) as smoke,
                 patch.object(build_release, "verify_packaged_licenses") as notices,
             ):
                 with self.assertRaisesRegex(ValueError, "fixture error"):
-                    build_release.macos_dmg_smoke(Path("fixture.dmg"))
+                    build_release.macos_dmg_smoke(Path("fixture.dmg"), portable)
             notices.assert_called_once_with(resources / "docs/docs/licenses")
-            smoke.assert_called_once_with(python, resources / "scripts")
+            cli = mount / "AstroT.app/Contents/MacOS/astrot-cli"
+            smoke.assert_called_once_with(cli, portable, resources / "scripts")
             self.assertEqual(run.call_args.args[0], ["hdiutil", "detach", str(mount)])
+
+    def test_the_components_of_an_installer_come_from_the_portable_package(self):
+        with (
+            patch.object(build_release, "smoke_command") as command,
+            patch.object(build_release, "smoke_bundled_runtime") as smoke,
+        ):
+            build_release.downloaded_components_smoke(Path("astrot-cli"), Path("a b.zip"), Path("scripts"))
+        argv, env = command.call_args.args[:2]
+        self.assertEqual(argv[:2], ["astrot-cli", "exec"])
+        self.assertTrue(argv[2].startswith('ai_runtime get "-file=') and argv[2].endswith('a b.zip"'), argv[2])
+        self.assertTrue(smoke.call_args.args[0].is_relative_to(env["ASTROT_AI_DIR"]))
 
     def test_a_busy_disk_image_is_detached_on_a_later_attempt(self):
         busy = subprocess.CalledProcessError(16, ["hdiutil", "detach"])

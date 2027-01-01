@@ -248,7 +248,8 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.interact_size = Vec2::new(24.0, 20.0);
         style.spacing.slider_width = 220.0;
         style.spacing.combo_width = 120.0;
-        style.spacing.scroll.bar_width = 10.0;
+        style.spacing.scroll.bar_width = 5.0;
+        style.spacing.scroll.floating_width = 1.5;
         style.interaction.tooltip_delay = 0.25;
     });
 }

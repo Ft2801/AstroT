@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -90,6 +91,14 @@ def checks(report: Report) -> None:
         ["cargo", "+stable", "build", "--locked", "--keep-going", "-p", "astrot-cli", "-p", "astrot-app"],
         prereqs,
     )
+    if sys.platform == "linux" and shutil.which("xvfb-run"):
+        binaries = [str(ROOT / "target/debug" / name) for name in ("astrot", "astrot-cli")]
+        report.run(
+            "Window on X11 with software OpenGL",
+            ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24", sys.executable, "dev/automation/window_smoke.py", *binaries],
+            ("Development binaries",),
+            dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1"),
+        )
 
 
 def compile_release(report: Report, target: str) -> None:

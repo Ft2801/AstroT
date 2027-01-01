@@ -21,6 +21,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::qt::QuietScroll;
 use std::sync::mpsc::channel;
 
 use astrot_net::update::{self, Release, Verdict};
@@ -77,21 +78,6 @@ fn package_of(release: &Release) -> Option<(String, u64, String)> {
     update::platform_asset(release).map(|a| (a.name.clone(), a.size, a.url.clone()))
 }
 
-/// Reads the feed once. Runs on the worker thread.
-fn fetch_release() -> Result<Release, String> {
-    let body = astrot_net::fetch(&update::latest_release_api(), std::time::Duration::from_secs(20))?;
-    let mut release = update::parse_release(&body)?;
-    // As the reference does: the whole changelog, every version, in place of the notes of the
-    // latest release alone (which stay when the file cannot be read).
-    if let Some(all) = astrot_net::fetch(&update::changelog_url(&release.tag), std::time::Duration::from_secs(20))
-        .ok()
-        .and_then(|text| update::changelog_versions(&text))
-    {
-        release.notes = all;
-    }
-    Ok(release)
-}
-
 /// Height of the row of buttons under the text of the welcome and help windows.
 pub(crate) const FOOTER_H: f32 = 26.0;
 
@@ -115,7 +101,7 @@ impl AstroTApp {
         self.update_rx = Some(rx);
         let sender = tx.clone();
         let _ = std::thread::Builder::new().name("astrot-update-check".into()).spawn(move || {
-            let _ = sender.send(UpdateMsg::Checked(fetch_release()));
+            let _ = sender.send(UpdateMsg::Checked(update::latest_release(std::time::Duration::from_secs(20))));
         });
     }
 
@@ -139,7 +125,8 @@ impl AstroTApp {
                 &release,
                 &asset,
                 &update::download_dir(),
-                std::time::Duration::from_secs(900),
+                // A slow line takes hours for a package of some hundreds of megabytes.
+                std::time::Duration::from_secs(6 * 3600),
                 1 << 30,
                 move |done, total| {
                     let total = total.unwrap_or(0);
@@ -181,9 +168,9 @@ impl AstroTApp {
                     }
                     self.update_rx = None;
                 }
-                UpdateMsg::Checked(Err(_)) => {
+                UpdateMsg::Checked(Err(err)) => {
                     let text = self.tr("The update server cannot be reached at the moment.").to_string();
-                    self.session.log(LogLevel::Warning, text.clone());
+                    self.session.log(LogLevel::Warning, format!("{text} ({err})"));
                     self.update_state = UpdateState::Failed(text);
                     self.update_rx = None;
                 }
@@ -262,7 +249,7 @@ impl AstroTApp {
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
             // The scroll area leaves the room of the Close row below it.
             let room = (ui.available_height() - FOOTER_H - ui.spacing().item_spacing.y).max(60.0);
-            egui::ScrollArea::vertical().id_salt(("welcome", id)).max_height(room).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("welcome", id)).max_height(room).auto_shrink([false, false]).aside(ui, |ui| {
                 ui.label(RichText::new(self.tr("Welcome to AstroT")).size(22.0).strong().color(PALETTE.text_blue));
                 ui.add_space(4.0);
                 ui.label(
@@ -363,6 +350,7 @@ impl AstroTApp {
                     title(ui, &format!("{}: {}", self.tr("Update Available"), release.version), PALETTE.text_blue);
                     body(ui, &running);
                     match package_of(release) {
+                        Some((name, 0, _)) => body(ui, &format!("{} {name}", self.tr("Package:"))),
                         Some((name, size, _)) => {
                             body(ui, &format!("{} {} ({:.1} MB)", self.tr("Package:"), name, size as f64 / 1_048_576.0))
                         }
@@ -381,7 +369,7 @@ impl AstroTApp {
                             .id_salt(("update.notes", id))
                             .max_height(room - 16.0)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .aside(ui, |ui| {
                                 if release.notes.trim().is_empty() {
                                     body(ui, self.tr("The release has no notes."));
                                 } else {

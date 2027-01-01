@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -74,7 +75,7 @@ class WixIdentifiers(unittest.TestCase):
     def test_author_gives_every_staged_file_a_unique_identifier(self):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
-            base = staged / "python/Lib/site-packages/astropy/timeseries/periodograms"
+            base = staged / "data/Lib/site-packages/astropy/timeseries/periodograms"
             for rel in (
                 "lombscargle/core.py",
                 "lombscargle_multiband/core.py",
@@ -97,8 +98,9 @@ class WixIdentifiers(unittest.TestCase):
                 "bin/astrot.exe",
                 "bin/astrot-cli.exe",
                 "bin/a.dll",
-                "python/Lib/x.py",
-                "python/Lib/y.py",
+                "data/Lib/x.py",
+                "data/Lib/y.py",
+                "python/python.exe",
                 "README.txt",
             ):
                 p = staged / rel
@@ -107,6 +109,11 @@ class WixIdentifiers(unittest.TestCase):
             source = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
             root = self.wix.ET.parse(source).getroot()
         local = lambda e: e.tag.rsplit("}", 1)[-1]
+        # An update leaves the icon pinned to the taskbar: the shortcuts stay, with the picture of
+        # the executable and not one in a folder of the version.
+        kept = [e.get("Condition") for e in root.iter() if local(e) == "RemoveShortcuts"]
+        self.assertEqual(kept, ["NOT UPGRADINGPRODUCTCODE"])
+        self.assertTrue(all(e.get("Icon") is None for e in root.iter() if local(e) == "Shortcut"))
         payload = [c for c in root.iter() if local(c) == "Component" and any(local(f) == "File" for f in c)]
         sources = sorted(sorted(f.get("Source") for f in c if local(f) == "File") for c in payload)
         self.assertEqual(
@@ -115,8 +122,9 @@ class WixIdentifiers(unittest.TestCase):
                 ["README.txt"],
                 ["bin/a.dll", "bin/astrot-cli.exe"],
                 ["bin/astrot.exe"],
-                ["python/Lib/x.py", "python/Lib/y.py"],
+                ["data/Lib/x.py", "data/Lib/y.py"],
             ],
+            "one component for each folder, and the Python of the AI tools left to the portable package",
         )
         for component in payload:
             keys = [f for f in component if local(f) == "File" and f.get("KeyPath") == "yes"]
@@ -293,6 +301,39 @@ class FftwBuildSettings(unittest.TestCase):
             missing = subprocess.run(["bash", str(helper), str(moved)], capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("is missing", missing.stderr)
+
+
+class FileTypes(unittest.TestCase):
+    """Every format the application opens is declared to the file managers of each system."""
+
+    def formats(self):
+        raw = (ROOT / "crates/astrot-io/src/raw.rs").read_text(encoding="utf-8")
+        dialog = (ROOT / "crates/astrot-ui/src/filedlg.rs").read_text(encoding="utf-8")
+        lists = (
+            re.search(r"RAW_EXTENSIONS: &\[&str\] = &\[(.*?)\]", raw, re.S),
+            re.search(r"const IMAGE_EXT: &\[&str\] =\s*&\[(.*?)\]", dialog, re.S),
+        )
+        return [set(re.findall(r'"(\w+)"', found[1])) for found in lists]
+
+    def test_macos_windows_and_linux_know_every_format(self):
+        raw, images = self.formats()
+        self.assertGreater(len(raw), 30)
+        info = plistlib.loads((ROOT / "packaging/macos/Info.plist.in").read_bytes())
+        declared = {e for kind in info["CFBundleDocumentTypes"] for e in kind["CFBundleTypeExtensions"]}
+        self.assertEqual((raw | images) - declared, set())
+        sys.path.insert(0, str(ROOT / "packaging/windows"))
+        import wix_installer
+
+        self.assertEqual((raw | images) - set(wix_installer.IMAGE_TYPES), set())
+        mime = (ROOT / "packaging/linux/astrot.mime.xml").read_text(encoding="utf-8")
+        for extension in raw | {"fits", "fit", "fts", "xisf", "jxl"}:
+            self.assertIn(f'pattern="*.{extension}"', mime)
+        desktop = (ROOT / "packaging/linux/astrot.desktop").read_text(encoding="utf-8")
+        types = re.search(r"^MimeType=(.*)$", desktop, re.M)[1].split(";")
+        for name in re.findall(r'<mime-type type="([^"]+)"', mime):
+            self.assertIn(name, types)
+        for name in ("tiff", "png", "jpeg", "webp", "bmp", "x-portable-pixmap", "x-portable-graymap", "x-dcraw"):
+            self.assertIn(f"image/{name}", types)
 
 
 @unittest.skipUnless(platform.system() == "Linux", "Linux shell packaging fixture")

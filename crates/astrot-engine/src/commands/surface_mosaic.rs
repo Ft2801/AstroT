@@ -190,7 +190,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         live::progress("Saving the mosaic", 0.96);
         let path = e.resolve(&super::io::expand_home(p.out.trim()));
-        let path = if path.extension().is_none() { path.with_extension("fit") } else { path };
+        let path = astrot_core::paths::with_default_extension(path, "fit");
         let sample = match p.bits {
             16 => SampleFormat::U16,
             32 => SampleFormat::F32,

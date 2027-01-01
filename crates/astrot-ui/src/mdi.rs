@@ -1116,6 +1116,7 @@ impl AstroTApp {
             return;
         }
         let content = Rect::from_min_max(Pos2::new(inner.min.x, title.max.y), inner.max);
+        let mut bar_at_side = false;
         if let WindowKind::Image { doc } = w.kind {
             self.image_content(ui, id, doc, content);
         } else {
@@ -1127,6 +1128,8 @@ impl AstroTApp {
             p.rect_filled(content, CornerRadius::ZERO, crate::qt::WINDOW);
             let kind = w.kind.clone();
             let compact = is_compact(&kind);
+            let side = crate::qt::BarSide { x: content.max.x - 1.0, used: false };
+            ui.data_mut(|d| d.insert_temp(crate::qt::bar_side_id(), side));
             // A content larger than the window (a small screen, a large scaling) scrolls: the
             // buttons at the bottom stay within reach.
             let virt = self.content_need.contains_key(&id);
@@ -1184,6 +1187,8 @@ impl AstroTApp {
                     (inner, view)
                 }
             };
+            let side: Option<crate::qt::BarSide> = ui.data_mut(|d| d.remove_temp(crate::qt::bar_side_id()));
+            bar_at_side = side.is_some_and(|s| s.used);
             let lack = title_lack.max(used.width() - view.width());
             if self.learn_min_size(id, view, used) | self.fit_to_content(id, view, used, mdi) | self.fit_width(ui.ctx(), id, lack, mdi) {
                 crate::qt::lay_out_again(ui.ctx());
@@ -1196,13 +1201,15 @@ impl AstroTApp {
         // `updateCursor`: neither a shaded nor a maximized window resizes.
         if !w.maximized && !w.shaded && !sized_by_content(&w.kind) {
             const MARGIN: f32 = 8.0;
+            // a scroll bar at the right side is taken with the pointer too
+            let right = if bar_at_side { 4.0 } else { MARGIN };
             let (l, r, tp, b) = (outer.min.x, outer.max.x, outer.min.y, outer.max.y);
             // Edges first, corners last: the corners win where they overlap the edges.
             let handles: [(u8, Rect, egui::CursorIcon); 8] = [
                 (1, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(r, tp + MARGIN)), egui::CursorIcon::ResizeVertical),
                 (2, Rect::from_min_max(Pos2::new(l, b - MARGIN), Pos2::new(r, b)), egui::CursorIcon::ResizeVertical),
                 (4, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(l + MARGIN, b)), egui::CursorIcon::ResizeHorizontal),
-                (8, Rect::from_min_max(Pos2::new(r - MARGIN, tp), Pos2::new(r, b)), egui::CursorIcon::ResizeHorizontal),
+                (8, Rect::from_min_max(Pos2::new(r - right, tp), Pos2::new(r, b)), egui::CursorIcon::ResizeHorizontal),
                 (5, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(l + MARGIN, tp + MARGIN)), egui::CursorIcon::ResizeNwSe),
                 (10, Rect::from_min_max(Pos2::new(r - MARGIN, b - MARGIN), Pos2::new(r, b)), egui::CursorIcon::ResizeNwSe),
                 (9, Rect::from_min_max(Pos2::new(r - MARGIN, tp), Pos2::new(r, tp + MARGIN)), egui::CursorIcon::ResizeNeSw),

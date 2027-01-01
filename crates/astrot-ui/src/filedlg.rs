@@ -27,7 +27,10 @@
 //!
 //! On macOS the panel is a sheet of the main window that answers later: a modal panel runs its own
 //! event loop inside the one of the window, and an event that reaches the window meanwhile
-//! aborts the application. Windows and Linux show the dialog and answer at once.
+//! aborts the application. On Linux the dialog belongs to another program (the portal of the
+//! desktop, or `zenity`) and is waited for beside the window, which a desktop would otherwise call
+//! not responding; where the system has neither, the browser of AstroT opens. Windows shows the
+//! dialog and answers at once.
 
 use std::path::{Path, PathBuf};
 
@@ -74,9 +77,52 @@ fn spellings(exts: &[&str], case_counts: bool) -> Vec<String> {
     all
 }
 
+/// Whether the system can show a dialog. Linux has no dialog of its own: the portal of the desktop
+/// shows it, else `zenity`, and without both nothing would appear. `ASTROT_FILE_BROWSER=1` asks for
+/// the browser of AstroT on any system.
+fn system_has_dialogs() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        if std::env::var_os("ASTROT_FILE_BROWSER").is_some_and(|v| v == "1") {
+            return false;
+        }
+        let var = |name: &str| std::env::var_os(name);
+        !cfg!(target_os = "linux") || on_path("zenity", var("PATH")) || portal(&var)
+    })
+}
+
+/// Whether `program` is in a folder of `path`.
+fn on_path(program: &str, path: Option<std::ffi::OsString>) -> bool {
+    path.is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Whether the desktop has a portal that shows file dialogs: the session bus, the service and a
+/// back end that offers the dialog.
+fn portal(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    let bus = set("DBUS_SESSION_BUS_ADDRESS").is_some() || set("XDG_RUNTIME_DIR").is_some_and(|d| Path::new(&d).join("bus").exists());
+    if !bus {
+        return false;
+    }
+    let data = set("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut folders: Vec<PathBuf> = std::env::split_paths(&data).collect();
+    folders.extend(["/usr/local/share", "/usr/share"].map(PathBuf::from));
+    let service = folders.iter().any(|d| d.join("dbus-1/services/org.freedesktop.portal.Desktop.service").is_file());
+    let back_ends =
+        set("XDG_DESKTOP_PORTAL_DIR").map(PathBuf::from).into_iter().chain(folders.iter().map(|d| d.join("xdg-desktop-portal/portals")));
+    service
+        && back_ends
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flat_map(|files| files.flatten())
+            .filter_map(|f| std::fs::read_to_string(f.path()).ok())
+            .any(|text| text.contains("org.freedesktop.impl.portal.FileChooser"))
+}
+
 /// A dialog to show: its title, folder, filters and proposed name.
-struct Spec {
+pub(crate) struct Spec {
     kind: Kind,
+    /// The browser of AstroT that takes the place of the dialog.
+    mode: BrowserMode,
     title: String,
     dir: String,
     name: String,
@@ -87,12 +133,25 @@ struct Spec {
 
 impl Spec {
     fn new(kind: Kind, title: &str, dir: &str, name: &str) -> Self {
-        Self { kind, title: title.to_string(), dir: dir.to_string(), name: name.to_string(), filters: Vec::new(), ext: None }
+        let mode = match kind {
+            Kind::File => BrowserMode::Pick,
+            Kind::Files => BrowserMode::PickMany,
+            Kind::Folder => BrowserMode::PickDir,
+            Kind::Save => BrowserMode::PickSave,
+        };
+        Self { kind, mode, title: title.to_string(), dir: dir.to_string(), name: name.to_string(), filters: Vec::new(), ext: None }
     }
 
     fn filter(mut self, label: &str, exts: &[&str]) -> Self {
         self.filters.push((label.to_string(), spellings(exts, cfg!(target_os = "linux"))));
         self
+    }
+
+    /// The filters the dialog gets. macOS joins them all in one list of types, where "every file" is
+    /// no type: the files the others leave out could not be chosen, so there are none then.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn types(&self) -> &[(String, Vec<String>)] {
+        if self.filters.iter().any(|(_, exts)| exts.iter().any(|e| e == "*")) { &[] } else { &self.filters }
     }
 
     fn named(mut self, name: &str) -> Self {
@@ -109,7 +168,12 @@ impl Spec {
         Some(self.dir.as_str()).filter(|d| !d.is_empty() && Path::new(d).is_dir())
     }
 
-    fn paths(&self, picked: Vec<PathBuf>) -> Vec<String> {
+    /// The title, the folder and the name of the browser of AstroT, and its kind.
+    pub(crate) fn browser(&self) -> (BrowserMode, String, String, String) {
+        (self.mode, self.title.clone(), self.dir.clone(), self.name.clone())
+    }
+
+    pub(crate) fn paths(&self, picked: Vec<PathBuf>) -> Vec<String> {
         picked
             .into_iter()
             .map(|p| match self.ext {
@@ -121,6 +185,25 @@ impl Spec {
 
     #[cfg(not(target_os = "macos"))]
     fn show(self) -> Shown {
+        if !system_has_dialogs() {
+            return Shown::Browser(self);
+        }
+        if cfg!(target_os = "linux") {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let thread = std::thread::Builder::new().name("astrot-file-dialog".into()).spawn(move || {
+                let _ = tx.send(self.ask());
+            });
+            return match thread {
+                Ok(_) => Shown::Waiting(Waiting { answer: rx }),
+                Err(_) => Shown::Done(Vec::new()),
+            };
+        }
+        Shown::Done(self.ask())
+    }
+
+    /// Shows the dialog and waits for its answer.
+    #[cfg(not(target_os = "macos"))]
+    fn ask(self) -> Vec<String> {
         let mut d = rfd::FileDialog::new().set_title(&self.title);
         if let Some(dir) = self.folder() {
             d = d.set_directory(dir);
@@ -137,18 +220,21 @@ impl Spec {
             Kind::Folder => d.pick_folder().into_iter().collect(),
             Kind::Save => d.save_file().into_iter().collect(),
         };
-        Shown::Done(self.paths(picked))
+        self.paths(picked)
     }
 
     #[cfg(target_os = "macos")]
     fn show(self) -> Shown {
         use rfd::FileHandle;
+        if !system_has_dialogs() {
+            return Shown::Browser(self);
+        }
         panel_hook(true);
         let mut d = rfd::AsyncFileDialog::new().set_title(&self.title);
         if let Some(dir) = self.folder() {
             d = d.set_directory(dir);
         }
-        for (label, exts) in &self.filters {
+        for (label, exts) in self.types() {
             d = d.add_filter(label, exts);
         }
         if !self.name.is_empty() {
@@ -181,20 +267,23 @@ impl Spec {
 #[cfg(target_os = "macos")]
 type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>>>>;
 
-/// A dialog shown: what was picked (nothing when it was cancelled), or the sheet still open.
+/// A dialog shown: what was picked (nothing when it was cancelled), the dialog still open, or the
+/// one the browser of AstroT shows because the system has none.
 pub(crate) enum Shown {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Done(Vec<String>),
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Waiting(Waiting),
+    Browser(Spec),
 }
 
-/// The sheet of macOS still open.
+/// The sheet of macOS, or the dialog of Linux, still open.
 pub(crate) struct Waiting {
     #[cfg(target_os = "macos")]
     future: Answer,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(target_os = "macos")]
     spec: Spec,
+    #[cfg(not(target_os = "macos"))]
+    answer: std::sync::mpsc::Receiver<Vec<String>>,
 }
 
 impl Waiting {
@@ -213,7 +302,12 @@ impl Waiting {
 
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
-        Some(Vec::new())
+        match self.answer.try_recv() {
+            Ok(picked) => Some(picked),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            // the dialog failed: nothing was picked
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Vec::new()),
+        }
     }
 }
 
@@ -239,23 +333,14 @@ pub(crate) fn name_for(title: &str) -> String {
 
 /// `path` with `ext` appended when it has no extension of its own.
 fn with_extension(path: PathBuf, ext: &str) -> String {
-    let mut path = path;
-    // `M42 1.5h` has a dot but no extension
-    let own = path.extension().is_some_and(|e| {
-        let e = e.to_string_lossy();
-        !e.contains(' ') && !e.starts_with(|c: char| c.is_ascii_digit())
-    });
-    if !own {
-        path.as_mut_os_string().push(format!(".{ext}"));
-    }
-    path.to_string_lossy().into_owned()
+    astrot_core::paths::with_default_extension(path, ext).to_string_lossy().into_owned()
 }
 
 /// Shows the dialog of `mode`: several images for Open (the reference opens a selection of files
 /// at once), one path otherwise, nothing when the dialog is cancelled.
 pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Shown {
     let t = crate::l10n::t;
-    let spec = match mode {
+    let mut spec = match mode {
         BrowserMode::Open => {
             let all: Vec<&str> = IMAGE_EXT.iter().chain(RAW_EXT).copied().collect();
             Spec::new(Kind::Files, title, dir, "")
@@ -290,6 +375,7 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Show
             Spec::new(Kind::Save, title, dir, name).filter(t("AstroT Workspace Project"), &["astrotproj"]).extension("astrotproj")
         }
     };
+    spec.mode = mode;
     spec.show()
 }
 
@@ -322,6 +408,41 @@ mod tests {
         assert_eq!(spellings(&["fit", "fz"], true), ["fit", "fz", "FIT", "FZ"]);
         assert_eq!(spellings(&["fit", "fz"], false), ["fit", "fz"]);
         assert_eq!(spellings(&["*"], true), ["*"]);
+    }
+
+    #[test]
+    fn every_file_means_no_list_of_types() {
+        let spec = Spec::new(Kind::File, "", "", "").filter("Scripts", &["ssf"]);
+        assert_eq!(spec.types().len(), 1);
+        assert!(spec.filter("All Files", &["*"]).types().is_empty());
+    }
+
+    /// The portal counts only with the bus of the session, its service and a back end that shows
+    /// the dialog; `zenity` only where the `PATH` leads.
+    #[test]
+    fn the_dialogs_of_linux_are_found_by_what_is_installed() {
+        let root = std::env::temp_dir().join(format!("astrot portal {}", std::process::id()));
+        let (services, portals) = (root.join("dbus-1/services"), root.join("xdg-desktop-portal/portals"));
+        std::fs::create_dir_all(&services).expect("folder");
+        std::fs::create_dir_all(&portals).expect("folder");
+        let data = root.clone().into_os_string();
+        let with_bus = |name: &str| match name {
+            "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1000/bus".into()),
+            "XDG_DATA_DIRS" => Some(data.clone()),
+            _ => None,
+        };
+        std::fs::write(services.join("org.freedesktop.portal.Desktop.service"), "").expect("file");
+        std::fs::write(portals.join("wlr.portal"), "Interfaces=org.freedesktop.impl.portal.Screenshot;").expect("file");
+        if !cfg!(target_os = "linux") {
+            assert!(!portal(&with_bus), "no back end shows file dialogs");
+        }
+        std::fs::write(portals.join("gtk.portal"), "Interfaces=org.freedesktop.impl.portal.FileChooser;").expect("file");
+        assert!(portal(&with_bus));
+        assert!(!portal(&|name| with_bus(name).filter(|_| name != "DBUS_SESSION_BUS_ADDRESS")), "no bus");
+        assert!(!on_path("zenity", Some(data.clone())) && !on_path("zenity", None));
+        std::fs::write(root.join("zenity"), "").expect("file");
+        assert!(on_path("zenity", Some(data.clone())));
+        std::fs::remove_dir_all(&root).expect("clean");
     }
 
     #[test]

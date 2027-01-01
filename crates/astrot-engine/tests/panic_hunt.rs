@@ -145,7 +145,7 @@ fn images(rng: &mut Lcg) -> Vec<Image> {
 
 /// Commands whose exec performs network transfers: out of scope of the fuzz. Cosmic Clarity
 /// installs its AI runtime and models on first use.
-const NETWORK_COMMANDS: [&str; 5] = ["cosmic_setup", "cosmic_clarity", "download_astap", "download_rar", "download_models"];
+const NETWORK_COMMANDS: [&str; 6] = ["ai_runtime", "cosmic_setup", "cosmic_clarity", "download_astap", "download_rar", "download_models"];
 
 #[test]
 fn no_command_panics_on_hostile_input() {

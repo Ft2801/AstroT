@@ -417,8 +417,8 @@ def author(version: str, triple: str, staged: Path) -> Path:
     sub(package, "WixVariable", Id="WixUIBannerBmp", Value=f"{outside}/assets/wix-banner.bmp")
     sub(package, "WixVariable", Id="WixUIDialogBmp", Value=f"{outside}/assets/wix-dialog.bmp")
     sub(package, "Binary", Id=FINISH_BITMAP_ID, SourceFile=f"{outside}/assets/wix-finish.bmp")
-    # Windows reads the icon of a shortcut and of Installed apps from the Icon table only when the
-    # identifier keeps the extension of the file: without ".ico" every shortcut showed a blank icon.
+    # Windows reads the icon of Installed apps from the Icon table only when the identifier keeps
+    # the extension of the file.
     sub(package, "Icon", Id=ICON_ID, SourceFile=f"{outside}/assets/AstroT.ico")
     # `WixUI_InstallDir` reads the directory from the `WIXUI_INSTALLDIR` property; in WiX 4 and 5 the
     # `InstallDirectory` attribute defines that property itself, so a Property element of the same id
@@ -446,6 +446,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # runs after `InstallFinalize`, in the process of the user, so AstroT does not start elevated.
     sequence = sub(package, "InstallExecuteSequence")
     sub(sequence, "Custom", Action="LaunchAstroT", After="InstallFinalize", Condition='AUTOLAUNCH = "1" AND NOT REMOVE')
+    # An update leaves the shortcuts where they are and writes the same ones again: Windows unpins
+    # from the taskbar the application whose shortcuts are removed.
+    sub(sequence, "RemoveShortcuts", Condition="NOT UPGRADINGPRODUCTCODE")
     ui = sub(package, "UI")
     sub(
         ui,
@@ -466,7 +469,14 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # directory (see below); the GUID depends on the path, so every build gives the same one.
     directories: dict[str, ET.Element] = {"": install}
     components: dict[str, ET.Element] = {}
-    files = sorted(p for p in staged.rglob("*") if p.is_file() and p.name != "AstroT.wxs")
+    # The Python of the AI tools stays out of the setup, in the portable package only: thousands of
+    # small files that the antivirus opens one by one before the first page. AstroT takes it from
+    # there the first time a tool needs it (`ai_runtime`).
+    files = sorted(
+        p
+        for p in staged.rglob("*")
+        if p.is_file() and p.name != "AstroT.wxs" and p.relative_to(staged).parts[0] != "python"
+    )
     for path in files:
         relative = path.relative_to(staged)
         parent_key = "" if relative.parent.as_posix() == "." else relative.parent.as_posix()
@@ -508,7 +518,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
         if relative.as_posix() == "bin/astrot.exe":
             # Plain shortcuts to the executable: an advertised one makes Windows Installer verify
             # the installation at every start and run a repair (the "installer not responding"
-            # window and the administrator prompts) whenever a per-user key is missing.
+            # window and the administrator prompts) whenever a per-user key is missing. They take the
+            # icon of the executable: one of the package lives in a folder of its version, which the
+            # next version deletes, and an icon pinned to the taskbar was left without a picture.
             for shortcut_id, folder in (("StartMenuShortcut", "ProgramMenuDir"), ("DesktopShortcut", "DesktopFolder")):
                 sub(
                     file_element,
@@ -519,8 +531,6 @@ def author(version: str, triple: str, staged: Path) -> Path:
                     Description="!(loc.AppDescription)",
                     WorkingDirectory="INSTALLFOLDER",
                     Advertise="no",
-                    Icon=ICON_ID,
-                    IconIndex="0",
                 )
             associate_files(sub, component, file_attrs["Id"])
         if relative.as_posix() == "bin/astrot-cli.exe":
@@ -535,8 +545,6 @@ def author(version: str, triple: str, staged: Path) -> Path:
                 Description="!(loc.CliDescription)",
                 WorkingDirectory="PersonalFolder",
                 Advertise="no",
-                Icon=ICON_ID,
-                IconIndex="0",
             )
             sub(
                 component,
@@ -612,7 +620,13 @@ OWN_TYPES = (
     ("AstroT.Project", "AstroT project", "astrotproj", "application/x-astrot-project"),
     ("AstroT.Script", "AstroT script", "atsf", "application/x-astrot-script"),
 )
-OPEN_WITH = (("AstroT.Script", ("ssf",)), ("AstroT.Image", ("fits", "fit", "fts", "xisf")))
+# Every format AstroT opens (`astrot_io`), the camera RAW files last.
+IMAGE_TYPES = tuple(
+    "fits fit fts fz xisf tif tiff png jpg jpeg webp bmp jxl pnm ppm pgm "
+    "cr2 cr3 crw nef nrw arw dng orf ori rw2 raf pef ptx raw rwl mrw srw "
+    "erf mef mos x3f 3fr fff kdc ari cap iiq srf sr2 dcr tfr nkd dcs".split()
+)
+OPEN_WITH = (("AstroT.Script", ("ssf",)), ("AstroT.Image", IMAGE_TYPES))
 
 
 def associate_files(sub, component: ET.Element, exe_id: str) -> None:

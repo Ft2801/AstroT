@@ -612,6 +612,10 @@ fn percentile_in_range(
 
 /// The percentiles of [`percentile_in_range`] read off its histogram.
 fn percentile_of_counts(histo: &[u64], size: usize, min_val: f32, max_val: f32, min_prct: f32, max_prct: f32) -> (f32, f32) {
+    // an infinite sample leaves no scale to read
+    if !(max_val - min_val).is_finite() {
+        return (min_val, max_val);
+    }
     let histo_size = histo.len();
     let scale = (histo_size - 1) as f32 / (max_val - min_val);
     let mut k = 0usize;
@@ -1208,6 +1212,13 @@ mod tests {
 
     /// Planes of a few levels give the median of the sorted samples, in a time that follows their
     /// size.
+    #[test]
+    fn an_infinite_sample_does_not_stop_the_statistics() {
+        let data: Vec<f32> = (0..500).map(|i| if i == 77 { f32::NEG_INFINITY } else { i as f32 / 500.0 }).collect();
+        let _ = mad_f32(&data, 0.5);
+        assert_eq!(find_min_max_percentile(&data, 0.1, 0.9), Some((f32::NEG_INFINITY, 0.998)));
+    }
+
     #[test]
     fn the_median_of_equal_samples_takes_no_longer() {
         let n = 400_000usize;

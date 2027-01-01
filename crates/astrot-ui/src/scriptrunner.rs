@@ -23,6 +23,7 @@
 
 //! `ScriptDialog` ("Script Runner"): the script text, its variables and the output of a run.
 
+use crate::qt::QuietScroll;
 use egui::{Color32, Layout, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -163,7 +164,7 @@ impl AstroTApp {
                 qt::group(ui, crate::l10n::t("Available Scripts"), |ui| {
                     let list_h = (room - qt::ROW_H - 3.0 * qt::SPACING - 24.0).max(60.0);
                     egui::Frame::NONE.fill(PALETTE.base).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt(("scripts.list", id)).max_height(list_h).auto_shrink([false, false]).show(
+                        egui::ScrollArea::vertical().id_salt(("scripts.list", id)).max_height(list_h).auto_shrink([false, false]).aside(
                             ui,
                             |ui| {
                                 if f.files.is_empty() {
@@ -194,7 +195,7 @@ impl AstroTApp {
                             .id_salt(("scripts.preview", id))
                             .max_height(room - 40.0)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .aside(ui, |ui| {
                                 ui.label(
                                     RichText::new(&f.preview)
                                         .monospace()

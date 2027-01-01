@@ -29,6 +29,7 @@
 //! `LiveStackControl` of the engine, publishing the running stack as the frames arrive. The
 //! stack shows in its own image window and grows with every frame.
 
+use crate::qt::QuietScroll;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -368,7 +369,7 @@ impl AstroTApp {
                             .max_height(log_h)
                             .stick_to_bottom(true)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .aside(ui, |ui| {
                                 let color =
                                     |l: &str| if is_error(l) { crate::theme::PALETTE.log_error } else { egui::Color32::from_gray(200) };
                                 let runs: Vec<_> = f.log.iter().map(|l| (format!("{}\n", crate::l10n::t_dyn(l)), color(l))).collect();

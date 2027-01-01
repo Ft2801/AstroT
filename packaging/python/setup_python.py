@@ -571,6 +571,23 @@ def check_linux_arm64_site(folder: Path) -> None:
         raise ValueError(f"missing or altered Linux ARM64 OpenBLAS safeguard: {dest}")
 
 
+def unused_folders(folder: Path) -> list[Path]:
+    """What no tool of AstroT reads: the Tcl and Tk scripts, IDLE, the C headers, the QML controls,
+    translations and binding sources of Qt, and the test suites of astropy and sympy. They are
+    thousands of small files, and the antivirus opens each one before the setup can start."""
+    windows = (folder / "Lib").is_dir()
+    lib = folder / "Lib" if windows else folder / "lib" / f"python{PYTHON_VERSION.rsplit('.', 1)[0]}"
+    site = lib / "site-packages"
+    found = [lib / name for name in ("idlelib", "lib2to3", "turtledemo")]
+    found += [folder / "tcl", folder / "include"] if windows else []
+    found += [p for p in (folder / "lib").glob("t[ckdhi]*") if p.is_dir()] if not windows else []
+    found += [site / "PyQt6" / "bindings", *(site / "PyQt6" / "Qt6" / name for name in ("qml", "translations", "qsci"))]
+    # `astropy/tests` itself is part of astropy.
+    found += [p for p in (site / "astropy").glob("*/**/tests") if p.is_dir()]
+    found += [p for p in (site / "sympy").glob("**/tests") if p.is_dir()]
+    return [p for p in found if p.is_dir()]
+
+
 def build() -> None:
     system, _ = host()
     archive = runtime_archive(system, TARGET)
@@ -585,7 +602,7 @@ def build() -> None:
     install_no_deps(interpreter_path(), COSMIC_REQUIREMENTS)
     if system == "linux" and TARGET == "aarch64":
         install_linux_arm64_site(DEST)
-    for cache in DEST.rglob("__pycache__"):
+    for cache in [*DEST.rglob("__pycache__"), *unused_folders(DEST)]:
         shutil.rmtree(cache, ignore_errors=True)
 
 

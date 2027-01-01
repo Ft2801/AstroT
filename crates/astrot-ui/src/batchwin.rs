@@ -22,6 +22,7 @@
 //! image of a folder. The window writes the steps in a file and runs `batch_process` on the
 //! worker thread, with its console and its progress bar.
 
+use crate::qt::QuietScroll;
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, RichText};
@@ -204,7 +205,7 @@ impl AstroTApp {
             let ui = &mut cols[0];
             let rest_key = egui::Id::unique(("batch.rest", id));
             let list_h = (ui.available_height() - measured(ui, rest_key, 420.0) - 2.0).max(90.0);
-            let body = egui::ScrollArea::vertical().id_salt(("batch.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("batch.body", id)).auto_shrink([false, false]).beside(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     qt::group(ui, "Steps", |ui| {
                         let before = f.source.clone();
@@ -221,7 +222,7 @@ impl AstroTApp {
                                 .max_height(list_h)
                                 .min_scrolled_height(list_h)
                                 .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                                .aside(ui, |ui| {
                                     if rows.is_empty() {
                                         let text = "Process an image first, or make a Function Bundle: its steps show here.";
                                         ui.add(egui::Label::new(crate::l10n::t(text)).wrap());

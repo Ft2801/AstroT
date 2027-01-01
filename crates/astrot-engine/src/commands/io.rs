@@ -124,7 +124,7 @@ pub fn plan_fits_name_compressible(name: &str, ext: &str, compressed: bool) -> S
 }
 
 /// The engine tries the configured extension, then the other FITS spellings.
-pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
+pub(crate) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
     // an empty file field of a window names no file (not the working directory)
     if name.trim().is_empty() {
         return Err(Error::param("file", "No file selected."));
@@ -133,9 +133,9 @@ pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
     if p.is_file() {
         return Ok(p);
     }
-    for ext in
-        [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "ppm", "pgm", "pnm"]
-    {
+    let known =
+        [e.fits_ext.as_str(), "fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "jxl", "ppm", "pgm", "pnm"];
+    for ext in known {
         let cand = e.resolve(&format!("{name}.{ext}"));
         if cand.is_file() {
             return Ok(cand);
@@ -148,7 +148,33 @@ pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
             return Ok(cand);
         }
     }
+    // Extensions in capitals (`M42.FIT`), which Linux tells from the others.
+    if let Some(found) = in_capitals(&p, &known) {
+        return Ok(found);
+    }
+    // Camera RAW as a last resort.
+    if let Some(found) = in_capitals(&p, astrot_io::raw::RAW_EXTENSIONS) {
+        return Ok(found);
+    }
     Err(Error::io(p, std::io::Error::new(std::io::ErrorKind::NotFound, "no such image file")))
+}
+
+/// The file `path` followed by one of `known`, whatever the case of the extension; the first of
+/// `known` wins.
+fn in_capitals(path: &std::path::Path, known: &[&str]) -> Option<std::path::PathBuf> {
+    let stem = path.file_name()?.to_str()?;
+    let mut hits: Vec<(usize, std::path::PathBuf)> = std::fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name();
+            let ext = name.to_str()?.strip_prefix(stem)?.strip_prefix('.')?;
+            Some((known.iter().position(|k| k.eq_ignore_ascii_case(ext))?, f.path()))
+        })
+        .filter(|(_, p)| p.is_file())
+        .collect();
+    hits.sort();
+    hits.into_iter().next().map(|(_, p)| p)
 }
 
 fn exec_load(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -205,8 +231,9 @@ pub(crate) fn fits_header_of_image(img: &astrot_core::Image, format: SampleForma
 }
 
 pub(crate) fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf {
-    let has_ext = std::path::Path::new(name).extension().is_some();
-    if has_ext { e.resolve(name) } else { e.resolve(&format!("{name}.{ext}")) }
+    // only the extension of an image format counts: `M42.Ha` and `M42 1.5h` have none
+    let known = std::path::Path::new(name).extension().and_then(|x| x.to_str()).and_then(FileFormat::from_extension);
+    if known.is_some() { e.resolve(name) } else { e.resolve(&format!("{name}.{ext}")) }
 }
 
 /// The image of a `save*` command as the file takes it ([`astrot_io::in_range`]), with the line

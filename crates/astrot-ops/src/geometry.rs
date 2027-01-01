@@ -319,6 +319,46 @@ fn bin_impl(img: &Image, factor: usize, sum: bool, ushort: bool) -> Result<Image
     img.with_data(nw, nh, c, out)
 }
 
+/// Binning of a mosaic of 2x2 colour filters: each pixel merges the `factor`x`factor` nearest
+/// samples of its own colour, so the frame is still a mosaic with the same pattern. `ushort` keeps
+/// the integer arithmetic of [`bin_u16`]. The rows and columns that do not fill a whole group of
+/// filters are dropped.
+pub fn bin_mosaic(img: &Image, factor: usize, sum: bool, ushort: bool) -> Result<Image> {
+    if factor < 1 {
+        return Err(Error::param("factor", "must be >= 1"));
+    }
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let step = 2 * factor;
+    let (nw, nh) = (w / step * 2, h / step * 2);
+    if nw == 0 || nh == 0 {
+        return Err(Error::param("factor", "larger than the image"));
+    }
+    let np = nw * nh;
+    let n = (factor * factor) as f64;
+    let mut out = vec![0.0f32; np * c];
+    for (ch, plane) in img.planes().enumerate() {
+        let dst = &mut out[ch * np..(ch + 1) * np];
+        crate::parx::chunks_mut_enum(dst, nw, |y, drow| {
+            let row = y / 2 * step + y % 2;
+            for (x, px) in drow.iter_mut().enumerate() {
+                let col = x / 2 * step + x % 2;
+                let mut acc = 0.0f64;
+                for j in 0..factor {
+                    for i in 0..factor {
+                        let v = f64::from(plane[(row + 2 * j) * w + col + 2 * i]);
+                        acc += if ushort { (v * 65535.0).round().clamp(0.0, 65535.0) } else { v };
+                    }
+                }
+                if !sum {
+                    acc /= n;
+                }
+                *px = if ushort { acc.trunc().min(65535.0) as f32 / 65535.0 } else { acc as f32 };
+            }
+        });
+    }
+    img.with_data(nw, nh, c, out)
+}
+
 /// `ImageBuffer::bin` (`src/ImageBuffer.cpp`): the mean of each `factor` x `factor` block,
 /// the sum accumulated in double precision and scaled by the single-precision
 /// `1/(factor * factor)`; the trailing rows and columns that do not fill a whole block are

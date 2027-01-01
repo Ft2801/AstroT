@@ -52,10 +52,8 @@ fn parse_check(args: &[String]) -> Result<Value> {
 /// Asks the release feed and returns the release with what it says about the running build.
 fn release_report(e: &mut Engine) -> Result<(update::Release, Value, Vec<String>)> {
     e.require_online("check_updates")?;
-    let body = astrot_net::fetch(&update::latest_release_api(), CHECK_TIMEOUT)
+    let release = update::latest_release(CHECK_TIMEOUT)
         .map_err(|err| Error::param("check_updates", format!("the release feed could not be read: {err}")))?;
-    let release =
-        update::parse_release(&body).map_err(|err| Error::param("check_updates", format!("the release feed is not usable: {err}")))?;
     let asset = update::platform_asset(&release);
     let mut messages = Vec::new();
     let available = match update::verdict(CURRENT, release.clone()) {

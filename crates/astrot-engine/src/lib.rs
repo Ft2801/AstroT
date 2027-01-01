@@ -56,6 +56,8 @@ pub mod words;
 
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::acquisition::{Acquisition, FilterTotal, acquisition_summary, integration_forecast};
+pub use commands::ai_ops::uses_ai_components;
+pub use commands::ai_runtime::{AiComponents, ai_components};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::astrospike::spike_stars as astrospike_stars;
 pub use commands::batch_process::{batch_refusal, bundles_file, images_of};
@@ -648,6 +650,12 @@ impl Engine {
         astrot_core::paths::native(&if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) })
     }
 
+    /// The image a name without its extension stands for, in the working directory: the FITS
+    /// spellings first, then the other formats.
+    pub fn find_image(&self, name: &str) -> Option<PathBuf> {
+        commands::find_input(self, name).ok()
+    }
+
     /// The engine's thread budget (`com.max_thread`): the `setcpu` value, every core otherwise.
     pub fn max_threads(&self) -> usize {
         self.threads.unwrap_or_else(astrot_core::host::cores).max(1)
@@ -804,6 +812,7 @@ impl Engine {
         };
         let expanded = commands::params::rows_over_words(canon, self.dialog_defaults(canon).as_ref(), expanded);
         let params = &expanded;
+        let mosaic = needs && self.image.as_ref().is_some_and(commands::is_mosaic);
         let size_before = self.image.as_ref().map(|img| (img.width(), img.height()));
         // A window whose image or file is still to be chosen says so, before the command reads an
         // empty name as the working folder.
@@ -870,7 +879,10 @@ impl Engine {
                 commands::top_down::leave(img, mask, view);
             }
         }
-        let out = result?;
+        let mut out = result?;
+        if mosaic && let Some(img) = self.image.as_mut() {
+            commands::after_mosaic(canon, img, &mut out);
+        }
         // The engine turns integer images into float only in these operations (`soper` and
         // `fdiv` always, `imoper` unless set16bits); see `Metadata::`float``.
         let promotes = match canon {

@@ -563,6 +563,9 @@ pub struct AstroTApp {
     pub native_dialogs: bool,
     /// The file dialog of macOS still open, and what follows its answer.
     pub(crate) file_sheet: Option<(crate::filedlg::Waiting, FileAnswer)>,
+    /// The browser of AstroT shown in place of a dialog the system does not have: its window, what
+    /// was asked and who waits for the answer.
+    pub(crate) file_browser: Option<(u64, crate::filedlg::Spec, FileAnswer)>,
     /// Images read in the background and shown one at a time (the reference's image load queue).
     pub loader: crate::loader::Loader,
     /// The vector logo of the empty workspace, rendered for one size in physical pixels.
@@ -631,6 +634,10 @@ pub struct AstroTApp {
     pub(crate) mask_name: Option<(u64, String)>,
     /// The step that waits to know, then to say, what Cosmic Clarity has to download.
     pub(crate) cosmic_ask: Option<crate::cosmicask::CosmicAsk>,
+    /// The step that waits for the AI components.
+    pub(crate) ai_ask: Option<crate::aiask::AiAsk>,
+    /// The user keeps the AI components of another version until the next start.
+    pub(crate) ai_later: bool,
     /// Every question of the exit has been answered: the host closes the window.
     pub(crate) exit_confirmed: bool,
     /// The verified update package handed to the system once the exit is confirmed.
@@ -901,6 +908,7 @@ impl AstroTApp {
             icons: None,
             native_dialogs: false,
             file_sheet: None,
+            file_browser: None,
             loader: crate::loader::Loader::default(),
             logo_ui: None,
             textures: HashMap::new(),
@@ -937,6 +945,8 @@ impl AstroTApp {
             message_box: None,
             mask_name: None,
             cosmic_ask: None,
+            ai_ask: None,
+            ai_later: false,
             exit_confirmed: false,
             installer_on_exit: None,
             project_baseline: None,
@@ -4332,7 +4342,7 @@ impl AstroTApp {
             self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
             return;
         }
-        // one file dialog at a time: the open sheet answers first
+        // one file dialog at a time: the open one answers first
         if self.file_sheet.is_some() {
             return;
         }
@@ -4344,11 +4354,43 @@ impl AstroTApp {
         match shown {
             crate::filedlg::Shown::Done(chosen) => then(self, chosen),
             crate::filedlg::Shown::Waiting(waiting) => self.file_sheet = Some((waiting, then)),
+            crate::filedlg::Shown::Browser(spec) => {
+                // one at a time: the one left open gives way
+                if let Some((old, _, before)) = self.file_browser.take() {
+                    self.state.close_window(old);
+                    before(self, Vec::new());
+                }
+                let (mode, title, mut dir, name) = spec.browser();
+                if !std::path::Path::new(&dir).is_dir() {
+                    dir = self.session.engine.cwd.display().to_string();
+                }
+                let id = self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
+                self.file_browser = Some((id, spec, then));
+            }
         }
     }
 
-    /// The sheet of the file dialog, polled at every frame until it answers.
+    /// The answer of the browser `id` shown in place of a dialog (nothing when it was cancelled);
+    /// false when that browser is none of them.
+    pub(crate) fn file_browser_answer(&mut self, id: u64, path: Option<String>) -> bool {
+        let Some((_, spec, then)) = self.file_browser.take_if(|(window, ..)| *window == id) else { return false };
+        let picked = spec.paths(path.map(std::path::PathBuf::from).into_iter().collect());
+        then(self, picked);
+        true
+    }
+
+    /// Whether a dialog of the system is open beside the window: the window takes no clicks and no
+    /// keys until it answers.
+    pub fn file_dialog_open(&self) -> bool {
+        self.file_sheet.is_some()
+    }
+
+    /// The file dialog still open, polled at every frame until it answers.
     fn pump_file_sheet(&mut self, ctx: &egui::Context) {
+        // a browser closed from its title bar picked nothing
+        if let Some(id) = self.file_browser.as_ref().map(|(id, ..)| *id).filter(|id| self.state.window(*id).is_none()) {
+            self.file_browser_answer(id, None);
+        }
         let Some((waiting, _)) = self.file_sheet.as_mut() else { return };
         match waiting.poll() {
             Some(chosen) => {
@@ -5229,6 +5271,10 @@ impl AstroTApp {
                 let spawned = std::process::Command::new("xdg-open").arg(&dir).spawn();
                 spawned.map(|_| ()).map_err(|e| format!("Could not open the log folder {}: {e}", dir.display()))
             }
+            UiAction::DownloadAiComponents => {
+                self.download_ai_components();
+                Ok(())
+            }
             UiAction::CheckForUpdates => {
                 self.start_update_check(true);
                 if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
@@ -5601,7 +5647,7 @@ impl AstroTApp {
     }
 
     pub(crate) fn run_one(&mut self, p: Pending) -> Result<(), String> {
-        if self.ask_before_cosmic_download(&p) {
+        if self.ask_before_ai_download(&p) || self.ask_before_cosmic_download(&p) {
             return Ok(());
         }
         match p {

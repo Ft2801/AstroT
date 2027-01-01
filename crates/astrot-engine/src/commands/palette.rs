@@ -251,11 +251,7 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let stretch_note = if p.stretch { format!(", inputs stretched to {:.2}", p.target) } else { String::new() };
     if !p.out.trim().is_empty() {
-        let path = if std::path::Path::new(&p.out).extension().is_some() {
-            e.resolve(&p.out)
-        } else {
-            e.resolve(&format!("{}.{}", p.out, e.fits_ext))
-        };
+        let path = super::io::with_ext(e, &p.out, &e.fits_ext);
         astrot_io::save_as_shown(&path, &out, &astrot_io::SaveOptions { sample: e.save_format, ..Default::default() })?;
         return Ok(Outcome {
             messages: vec![format!("Palette {name} written to {}{stretch_note}", path.display())],

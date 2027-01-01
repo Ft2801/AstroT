@@ -24,6 +24,7 @@
 //! The summary of an acquisition, shown when a stacking ends: frames, integration by filter and
 //! by night, gain and temperature, as a text to copy.
 
+use crate::qt::QuietScroll;
 use std::path::PathBuf;
 
 use astrot_engine::Acquisition;
@@ -141,7 +142,7 @@ impl AstroTApp {
         crate::qt::style(ui);
         let room = (ui.available_height() - crate::qt::ROW_H - 6.0 - 2.0 * ui.spacing().item_spacing.y).max(60.0);
         egui::Frame::NONE.fill(crate::qt::BASE).corner_radius(4).inner_margin(8).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(("acquisition", id)).max_height(room - 16.0).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("acquisition", id)).max_height(room - 16.0).auto_shrink([false, false]).aside(ui, |ui| {
                 // A text to select, not to edit.
                 let mut shown = text.as_str();
                 ui.add(

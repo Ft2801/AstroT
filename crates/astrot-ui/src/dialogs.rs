@@ -580,7 +580,7 @@ impl AstroTApp {
             return;
         };
         if key == "solar_preset_save" {
-            let path = if std::path::Path::new(path).extension().is_none() { format!("{path}.xml") } else { path.to_string() };
+            let path = astrot_core::paths::with_default_extension(path, "xml").to_string_lossy().into_owned();
             let written = astrot_engine::solar_preset_xml(&values)
                 .map_err(|e| e.to_string())
                 .and_then(|xml| astrot_core::atomic::save(&path, xml).map_err(|e| e.to_string()));
@@ -3356,9 +3356,9 @@ impl AstroTApp {
                 let out = if self.native_dialogs && typed.is_none() && !parsed.is_empty() && names.len() == 1 && !code.is_empty() {
                     let picked = match crate::filedlg::save_text(crate::l10n::t("Save AAVSO File"), &default_out) {
                         crate::filedlg::Shown::Done(picked) => picked.into_iter().next(),
-                        // The sheet of macOS answers later: the export runs again with the file picked.
-                        crate::filedlg::Shown::Waiting(waiting) => {
-                            self.file_sheet = Some((waiting, Box::new(move |app, chosen| app.aavso_resume(id, chosen))));
+                        // A dialog that answers later: the export runs again with the file picked.
+                        later => {
+                            self.file_dialog(later, Box::new(move |app, chosen| app.aavso_resume(id, chosen)));
                             None
                         }
                     };
@@ -5326,10 +5326,7 @@ impl AstroTApp {
             }
             BrowserMode::JsSave if self.state.script_runner_save.is_some() => {
                 let window = self.state.script_runner_save.take().unwrap_or_default();
-                let mut p2 = std::path::PathBuf::from(&path);
-                if p2.extension().is_none() {
-                    p2.set_extension("atsf");
-                }
+                let p2 = astrot_core::paths::with_default_extension(&path, "atsf");
                 let text = match self.state.window(window).map(|w| &w.kind) {
                     Some(WindowKind::ScriptRunner(f)) => f.text.clone(),
                     _ => String::new(),
@@ -5346,10 +5343,7 @@ impl AstroTApp {
                 }
             }
             BrowserMode::JsSave => {
-                let mut p2 = std::path::PathBuf::from(&path);
-                if p2.extension().is_none() {
-                    p2.set_extension("js");
-                }
+                let p2 = astrot_core::paths::with_default_extension(&path, "js");
                 match astrot_core::atomic::save(&p2, self.state.js_editor.as_bytes()) {
                     Ok(()) => {
                         if let Some(name) = p2.file_name() {
@@ -5405,7 +5399,7 @@ impl AstroTApp {
                 .id_salt(("browser.entries", id))
                 .auto_shrink([false, false])
                 .max_height(ui.available_height() - 70.0)
-                .show(ui, |ui| {
+                .aside(ui, |ui| {
                     for (is_dir, n) in &entries {
                         let label = if *is_dir { format!("[{n}]") } else { n.clone() };
                         let r = crate::qt::list_row(
@@ -5458,10 +5452,11 @@ impl AstroTApp {
                     });
                 }
                 if ui.button(crate::l10n::t("Cancel")).clicked() {
-                    if matches!(mode, BrowserMode::ProjectOpen | BrowserMode::ProjectSave) {
+                    if self.file_browser_answer(id, None) {
+                        // who asked has been told
+                    } else if matches!(mode, BrowserMode::ProjectOpen | BrowserMode::ProjectSave) {
                         self.project_dialog_cancelled();
-                    }
-                    if mode == BrowserMode::ProjectRelink {
+                    } else if mode == BrowserMode::ProjectRelink {
                         self.project_relink_chosen(None);
                     }
                     self.pending.push(Pending::CloseWindow(id));
@@ -5472,7 +5467,9 @@ impl AstroTApp {
             dir = n;
         }
         if let Some(path) = choose {
-            self.browse_chosen(mode, path, Some(id));
+            if !self.file_browser_answer(id, Some(path.clone())) {
+                self.browse_chosen(mode, path, Some(id));
+            }
             self.pending.push(Pending::CloseWindow(id));
         }
         if let Some(w) = self.state.window_mut(id) {
@@ -5507,7 +5504,7 @@ impl AstroTApp {
                 });
             });
         });
-        egui::ScrollArea::vertical().id_salt(("settings.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).quiet(ui, ("settings.body", id), |ui| {
             // One column: every group under the one before, so the window never needs a
             // horizontal scroll to reach OK and Cancel.
                 crate::qt::group(ui, self.tr("General"), |ui| {
@@ -5620,6 +5617,27 @@ impl AstroTApp {
                     }
                     field(ui, w, "ASTAP Extra Args:", |ui| {
                         ui.add(egui::TextEdit::singleline(&mut d.astap_extra_args).hint_text(crate::examples::shown("-z 2 -s 500")).desired_width(ui.available_width()));
+                    });
+                });
+
+                ui.add_space(4.0);
+                crate::qt::group(ui, self.tr("AI Components"), |ui| {
+                    use astrot_engine::AiComponents;
+                    let state = astrot_engine::ai_components(&self.session.engine);
+                    let (text, button) = match state {
+                        AiComponents::Included => ("They are part of this AstroT.", None),
+                        AiComponents::Installed(_) => ("They are on this computer.", Some("Check")),
+                        AiComponents::Outdated(_) => ("The ones on this computer are of another version.", Some("Update")),
+                        AiComponents::Missing => ("They are not on this computer yet: the AI tools need them.", Some("Download")),
+                    };
+                    ui.horizontal(|ui| {
+                        if let Some(button) = button {
+                            let tip = crate::l10n::t("What Cosmic Clarity, GraXpert, StarNet++, the Aberration Remover and the Python scripts run on");
+                            if ui.button(crate::l10n::t(button)).on_hover_text(tip).clicked() {
+                                self.pending.push(Pending::Ui(crate::menus::UiAction::DownloadAiComponents));
+                            }
+                        }
+                        ui.label(RichText::new(crate::l10n::t(text)).small().color(t.status_text));
                     });
                 });
 

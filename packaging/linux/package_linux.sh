@@ -167,13 +167,13 @@ Section: graphics
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libegl1 | libgl1, libxkbcommon0
-Recommends: libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal | zenity, xdg-utils, libvulkan1
+Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libwayland-cursor0, libwayland-egl1, libdbus-1-3
+Recommends: libgl1-mesa-dri, libxrandr2, xdg-desktop-portal | zenity, xdg-utils, libvulkan1
 Maintainer: Fabio Tempera <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite
- AstroT calibrates, registers, stacks and processes astronomical images: FITS, XISF, TIFF, SER and
- camera RAW, deep-sky and planetary stacking, colour calibration, stretching, star removal and the
+ AstroT calibrates, registers, stacks and processes astronomical images: FITS, XISF, TIFF, PNG,
+ JPEG, JPEG XL, SER and camera RAW, deep-sky and planetary stacking, colour calibration, stretching, star removal and the
  scripting console. The application installs its own desktop entry and icons.
 CONTROL
     cat > "${DEB_ROOT}/DEBIAN/postinst" <<'POSTINST'

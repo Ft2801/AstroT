@@ -209,6 +209,24 @@ fn wheel_steps(ui: &Ui, id: egui::Id) -> f64 {
 
 /// A part of the rows shorter than this is the rounding of the layout, not a row out of sight.
 const UNSEEN: f32 = 3.0;
+/// Rows that end this far from the side of the window, or less, are the rows of the window itself;
+/// the lists inside its groups end further, and keep the bar in their own frame.
+const BAR_REACH: f32 = 14.0;
+/// How far the bar of a column is from its rows, in the space before the next column.
+const BAR_GAP: f32 = 4.0;
+
+/// Where the scroll bars of the window being drawn go: at its right side.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BarSide {
+    /// The place of the right side of the bar.
+    pub x: f32,
+    /// Whether the window has a bar there.
+    pub used: bool,
+}
+
+pub fn bar_side_id() -> egui::Id {
+    egui::Id::unique("qt.bar_side")
+}
 
 /// The scroll areas of the rows of a window: the bar is there only when rows are really out of sight.
 pub trait QuietScroll {
@@ -218,9 +236,56 @@ pub trait QuietScroll {
         key: impl std::hash::Hash + std::fmt::Debug,
         add: impl FnOnce(&mut Ui) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R>;
+
+    /// The bar at the side of the window, in its margin, and not over the right side of the rows.
+    fn aside<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R>;
+
+    /// As [`Self::aside`], for the columns of a window: the bar of one that is not at the side of
+    /// the window goes in the space after it.
+    fn beside<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R>;
+
+    /// As [`Self::aside`], for rows that end up to `reach` from the side of the window.
+    fn aside_from<R>(self, ui: &mut Ui, reach: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R>;
+}
+
+/// Shows a scroll area with its bar at the side of the window when its rows end within `reach` of
+/// it, else `gap` after the rows.
+fn bar_out<R>(
+    area: egui::ScrollArea,
+    ui: &mut Ui,
+    reach: f32,
+    gap: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let side: Option<BarSide> = ui.data(|d| d.get_temp(bar_side_id()));
+    let room = side.map_or(f32::MAX, |s| s.x - ui.max_rect().max.x);
+    let at_side = (0.0..=reach).contains(&room);
+    let out_by = if at_side { room } else { gap };
+    let margin = std::mem::replace(&mut ui.spacing_mut().scroll.bar_outer_margin, -out_by);
+    let out = area.show(ui, |ui| {
+        ui.spacing_mut().scroll.bar_outer_margin = margin;
+        add(ui)
+    });
+    ui.spacing_mut().scroll.bar_outer_margin = margin;
+    if at_side && out.content_size.y > out.inner_rect.height() + UNSEEN {
+        ui.data_mut(|d| d.get_temp_mut_or_default::<BarSide>(bar_side_id()).used = true);
+    }
+    out
 }
 
 impl QuietScroll for egui::ScrollArea {
+    fn aside<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+        bar_out(self, ui, BAR_REACH, 0.0, add)
+    }
+
+    fn beside<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+        bar_out(self, ui, BAR_REACH, BAR_GAP, add)
+    }
+
+    fn aside_from<R>(self, ui: &mut Ui, reach: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+        bar_out(self, ui, reach, 0.0, add)
+    }
+
     fn quiet<R>(
         self,
         ui: &mut Ui,
@@ -235,7 +300,8 @@ impl QuietScroll for egui::ScrollArea {
             let bars = egui::Id::unique("qt.bars");
             ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(bars).push(format!("{hidden:.0} px")));
         }
-        let out = self.id_salt(id).scroll_bar_visibility(if hidden > UNSEEN { VisibleWhenNeeded } else { AlwaysHidden }).show(ui, add);
+        let bar = if hidden > UNSEEN { VisibleWhenNeeded } else { AlwaysHidden };
+        let out = self.id_salt(id).scroll_bar_visibility(bar).beside(ui, add);
         let now = out.content_size.y - out.inner_rect.height();
         ui.data_mut(|d| d.insert_temp(id, now));
         if (now > UNSEEN) != (hidden > UNSEEN) {

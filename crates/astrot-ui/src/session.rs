@@ -1106,43 +1106,9 @@ impl Session {
         }
     }
 
-    /// The engine-style lookup: bare names get the FITS extension, relative paths use the cwd.
+    /// The engine-style lookup of a name given without its extension.
     fn resolve_image_path(&self, file: &str) -> PathBuf {
-        let p = self.engine.resolve(file);
-        if p.exists() || p.extension().is_some() {
-            return p;
-        }
-        for ext in [
-            self.engine.fits_ext.as_str(),
-            "fit",
-            "fits",
-            "fts",
-            "xisf",
-            "tif",
-            "tiff",
-            "png",
-            "jpg",
-            "jpeg",
-            "webp",
-            "bmp",
-            "jxl",
-            "ppm",
-            "pgm",
-            "pnm",
-        ] {
-            let c = p.with_extension(ext);
-            if c.exists() {
-                return c;
-            }
-        }
-        // Camera RAW: scan the full extension list as a last resort.
-        for ext in astrot_io::raw::RAW_EXTENSIONS {
-            let c = p.with_extension(ext);
-            if c.exists() {
-                return c;
-            }
-        }
-        p
+        self.engine.find_image(file).unwrap_or_else(|| self.engine.resolve(file))
     }
 
     pub fn undo(&mut self, doc: u64) -> Result<String> {

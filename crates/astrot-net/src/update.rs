@@ -45,6 +45,64 @@ pub fn latest_release_api() -> String {
     format!("https://api.github.com/repos/{REPOSITORY_SLUG}/releases/latest")
 }
 
+/// The checksum file of the latest release, at the address GitHub forwards to that release. Unlike
+/// the API, which answers 60 requests an hour to a whole network, this address has no such limit.
+pub fn latest_checksums_url() -> String {
+    format!("{REPOSITORY}/releases/latest/download/{CHECKSUMS_ASSET}")
+}
+
+/// The release a checksum file describes: it lists every package, and their names hold the version.
+pub fn release_of_checksums(text: &str) -> Result<Release, String> {
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.trim().split_once(char::is_whitespace))
+        .filter(|(digest, _)| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|(_, name)| name.trim().trim_start_matches('*'))
+        .filter(|name| package_file_name(name).is_ok())
+        .collect();
+    let version =
+        names.iter().find_map(|name| package_version(name)).ok_or_else(|| format!("{CHECKSUMS_ASSET} lists no package of AstroT"))?;
+    let tag = format!("v{version}");
+    let asset = |name: &str| Asset { name: name.to_string(), size: 0, url: format!("{REPOSITORY}/releases/download/{tag}/{name}") };
+    let assets = names.iter().copied().chain([CHECKSUMS_ASSET]).map(asset).collect();
+    Ok(Release { name: tag.clone(), notes: String::new(), page: format!("{REPOSITORY}/releases/tag/{tag}"), assets, tag, version })
+}
+
+/// A release as its checksum file describes it, with the text of the file: the one of `version`,
+/// else the latest.
+pub fn release_with_checksums(version: Option<&str>, timeout: Duration) -> Result<(Release, String), String> {
+    let url = version.map_or_else(latest_checksums_url, |v| format!("{REPOSITORY}/releases/download/v{v}/{CHECKSUMS_ASSET}"));
+    let text = crate::patiently(|| crate::fetch(&url, timeout))?;
+    Ok((release_of_checksums(&text)?, text))
+}
+
+/// The portable package of this system, which holds the AI components.
+pub fn portable_asset(release: &Release) -> Option<&Asset> {
+    let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x86_64" };
+    let os = std::env::consts::OS;
+    release.assets.iter().find(|a| a.name.ends_with(&format!("-{os}-{arch}-portable.zip")))
+}
+
+/// The latest release, with the whole changelog as its notes: from its checksum file, else from
+/// the API. A failure that a moment can heal is tried again.
+pub fn latest_release(timeout: Duration) -> Result<Release, String> {
+    let mut release = crate::patiently(|| {
+        crate::fetch(&latest_checksums_url(), timeout)
+            .and_then(|text| release_of_checksums(&text))
+            .or_else(|err| crate::fetch(&latest_release_api(), timeout).and_then(|json| parse_release(&json)).map_err(|_| err))
+    })?;
+    if let Some(all) = crate::fetch(&changelog_url(&release.tag), timeout).ok().and_then(|text| changelog_versions(&text)) {
+        release.notes = all;
+    }
+    // The checksum file holds no sizes: the one of the package of this system is asked for.
+    if let Some(name) = platform_asset(&release).filter(|a| a.size == 0).map(|a| a.name.clone())
+        && let Some(asset) = release.assets.iter_mut().find(|a| a.name == name)
+    {
+        asset.size = crate::content_length(&asset.url, timeout).unwrap_or(0);
+    }
+    Ok(release)
+}
+
 /// The whole changelog of the project as it stands at a release tag: the update window shows
 /// every version, not only the notes of the latest one.
 pub fn changelog_url(tag: &str) -> String {
@@ -609,6 +667,21 @@ mod tests {
         assert_eq!(release.assets.len(), 9);
         assert!(release.notes.contains("update window"));
         assert_eq!(release.checksums().map(|a| a.name.as_str()), Some("SHA256SUMS.txt"));
+    }
+
+    #[test]
+    fn the_checksum_file_describes_the_release() {
+        let digest = "ab".repeat(32);
+        let text = format!(
+            "{digest}  AstroT-1.4.1-windows-arm64.msi\n{digest}  AstroT-1.4.1-windows-x86_64.msi\n{digest}  ../evil.msi\n{digest} *AstroT-1.4.1-x86_64.AppImage\n"
+        );
+        let release = release_of_checksums(&text).expect("a release");
+        assert_eq!((release.tag.as_str(), release.version.as_str()), ("v1.4.1", "1.4.1"));
+        assert_eq!(release.assets.len(), 4, "the packages and the checksum file, without the unsafe name");
+        let windows = asset_for(&release, &suffixes_for("windows", "x86_64"), foreign_fragments("windows", "x86_64")).expect("a package");
+        assert_eq!(windows.url, format!("{REPOSITORY}/releases/download/v1.4.1/AstroT-1.4.1-windows-x86_64.msi"));
+        assert!(release.checksums().is_some());
+        assert!(release_of_checksums("<html>Not Found</html>").is_err());
     }
 
     #[test]

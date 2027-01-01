@@ -113,6 +113,8 @@ pub enum Topic {
     Recovery,
     /// The download of the AI runtime and of the models of Cosmic Clarity.
     CosmicDownload,
+    /// The download of the AI components the setup leaves out.
+    AiDownload,
     /// Open the page in the browser of the system once the user agrees.
     OpenUrl(String),
 }
@@ -291,6 +293,7 @@ impl AstroTApp {
             // Staying in AstroT also leaves the update for later.
             (Topic::Exit | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
             (Topic::CosmicDownload, answer) => self.cosmic_download_answered(answer),
+            (Topic::AiDownload, answer) => self.ai_download_answered(answer),
             (Topic::LaterSteps, answer) => self.later_steps_answered(answer),
             (Topic::Recovery, answer) => self.recovery_answered(answer),
             (Topic::ProfileMismatch(doc), Answer::Yes) => self.convert_to_workspace(doc),
@@ -463,6 +466,7 @@ impl AstroTApp {
     /// The open message box, modal over the whole window.
     pub(crate) fn message_box_ui(&mut self, ctx: &egui::Context) {
         self.poll_cosmic_plan(ctx);
+        self.poll_ai_download(ctx);
         let Some(mb) = self.message_box.clone() else { return };
         let mut chosen: Option<Answer> = None;
         let modal = crate::qt::modal(ctx, "astrot.message_box").show(ctx, |ui| {

@@ -1471,7 +1471,9 @@ fn open_sequence_inputs(e: &Engine, seq_name: &str, op: &str) -> Result<Sequence
     let seq_file = if requested.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("seq")) {
         requested.clone()
     } else {
-        requested.with_extension("seq")
+        let mut named = requested.clone();
+        named.as_mut_os_string().push(".seq");
+        named
     };
     let exists = seq_file.is_file();
     let mut seq = if exists {

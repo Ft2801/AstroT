@@ -122,7 +122,20 @@ def msiexec_log_excerpt(log: Path, limit: int = 5200) -> str:
     return "\n".join(window)[-limit:]
 
 
-def windows_installed_smoke(setup: Path) -> None:
+def downloaded_components_smoke(cli: Path, portable: Path, scripts: Path) -> None:
+    """The AI components of the installers: none inside, taken from the portable package by AstroT
+    itself, then the tools run on them."""
+    with tempfile.TemporaryDirectory(prefix="astrot-ai-smoke-") as tmp:
+        env = os.environ.copy()
+        for name in ("ASTROT_DATA_DIR", "ASTROT_PYTHON"):
+            env.pop(name, None)
+        env["ASTROT_AI_DIR"] = str(Path(tmp) / "ai")
+        smoke_command([str(cli), "exec", f'ai_runtime get "-file={portable.resolve().as_posix()}"'], env, Path(tmp))
+        python = Path(tmp) / "ai/python" / ("python.exe" if os.name == "nt" else "bin/python3")
+        smoke_bundled_runtime(python, scripts)
+
+
+def windows_installed_smoke(setup: Path, portable: Path) -> None:
     # The GitHub runner is disposable; never silently install on the developer's computer.
     dest = Path(os.environ["RUNNER_TEMP"]) / "AstroT-release-smoke"
     env = os.environ.copy()
@@ -150,14 +163,16 @@ def windows_installed_smoke(setup: Path) -> None:
             raise RuntimeError(f"msiexec install -> exit {proc.returncode}{free}\n{msiexec_log_excerpt(log)}")
         verify_packaged_licenses(dest / "docs/docs/licenses")
         smoke_command([str(dest / "bin/astrot-cli.exe"), "--version"], env, dest)
-        smoke_bundled_runtime(dest / "python/python.exe", dest / "scripts")
+        if (dest / "python").exists():
+            raise ValueError("the setup holds the Python of the AI tools")
+        downloaded_components_smoke(dest / "bin/astrot-cli.exe", portable, dest / "scripts")
     finally:
         # The uninstaller is part of the package: it runs here, and a failure above never leaves a
         # half installation behind on a runner that is kept for later jobs.
         subprocess.run(uninstall, cwd=ROOT, env=env, check=False)
 
 
-def macos_dmg_smoke(image: Path) -> None:
+def macos_dmg_smoke(image: Path, portable: Path) -> None:
     attached = subprocess.run(
         ["hdiutil", "attach", "-plist", "-nobrowse", "-readonly", str(image)], cwd=ROOT, capture_output=True, check=True
     )
@@ -176,10 +191,11 @@ def macos_dmg_smoke(image: Path) -> None:
             ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(bundle)], cwd=ROOT, env=env, check=True
         )
         subprocess.run([str(bundle / "Contents/MacOS/astrot-cli"), "--version"], cwd=ROOT, env=env, check=True)
-        python = next((bundle / "Contents/Resources").glob("python-*/bin/python3"), None)
-        if python is None:
-            raise ValueError("the disk image has no bundled Python")
-        smoke_bundled_runtime(python, bundle / "Contents/Resources/scripts")
+        if any((bundle / "Contents/Resources").glob("python-*")):
+            raise ValueError("the disk image holds the Python of the AI tools")
+        downloaded_components_smoke(
+            bundle / "Contents/MacOS/astrot-cli", portable, bundle / "Contents/Resources/scripts"
+        )
     finally:
         detach_image(mount)
 
@@ -244,6 +260,10 @@ def macos_portable_smoke(archive: Path) -> None:
         )
         smoke_command([str(bundle / "Contents/MacOS/astrot-cli"), "--version"], env, Path(tmp))
         verify_packaged_licenses(bundle / "Contents/Resources/docs/docs/licenses")
+        python = next((bundle / "Contents/Resources").glob("python-*/bin/python3"), None)
+        if python is None:
+            raise ValueError("the portable package has no bundled Python")
+        smoke_bundled_runtime(python, bundle / "Contents/Resources/scripts")
 
 
 def main() -> int:
@@ -382,7 +402,7 @@ def main() -> int:
         if args.github:
             report.call(
                 "Installed Windows smoke",
-                lambda: windows_installed_smoke(ROOT / "dist" / names[0]),
+                lambda: windows_installed_smoke(ROOT / "dist" / names[0], ROOT / "dist" / names[1]),
                 ("Windows installer",),
             )
         else:
@@ -395,7 +415,11 @@ def main() -> int:
             packages += ("Installed Windows smoke",)
     elif system == "macos":
         report.run("macOS disk image", ["bash", "packaging/macos/package_macos.sh", version, target], base)
-        report.call("macOS disk image smoke", lambda: macos_dmg_smoke(ROOT / "dist" / names[0]), ("macOS disk image",))
+        report.call(
+            "macOS disk image smoke",
+            lambda: macos_dmg_smoke(ROOT / "dist" / names[0], ROOT / "dist" / names[1]),
+            ("macOS disk image",),
+        )
         report.call(
             "Portable macOS smoke", lambda: macos_portable_smoke(ROOT / "dist" / names[1]), ("macOS disk image",)
         )

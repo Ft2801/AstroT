@@ -271,6 +271,10 @@ mod probe {
                 continue;
             }
             let before: Vec<u64> = app.state.windows.iter().map(|w| w.id).collect();
+            // a question over the whole window, not a window of its own
+            if item.action == crate::menus::Action::Ui(crate::menus::UiAction::DownloadAiComponents) {
+                continue;
+            }
             if app.invoke_menu(item).is_err() {
                 continue;
             }

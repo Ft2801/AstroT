@@ -115,34 +115,12 @@ if [ -f packaging/README.md ]; then
     cp packaging/README.md "${CONTENTS}/Resources/docs/packaging/"
 fi
 
-# The AI bridges and the Python runtime they run in (packaging/python/setup_python.py). The
-# runtime is native code of one architecture, so the bundle carries one per triple, in
-# Resources/python-<arch>: from deps/python-<arch> (the release workflow gathers both there), or
-# from deps/python for the architecture of this machine.
+# The AI bridges. The Python runtime they run in goes only in the portable package, below.
 mkdir -p "${CONTENTS}/Resources/scripts"
 cp scripts/astrot_onnx.py scripts/cosmic_setup.py scripts/graxpert_bridge.py scripts/rar_worker.py scripts/starnet_converter.py "${CONTENTS}/Resources/scripts/"
 cp scripts/*.atsf "${CONTENTS}/Resources/scripts/"
 HOST_ARCH="$(uname -m)"
 [ "$HOST_ARCH" = "arm64" ] && HOST_ARCH="aarch64"
-ARCHES=()
-if [ "${#TRIPLES[@]}" -eq 0 ]; then
-    ARCHES=("$HOST_ARCH")
-else
-    for triple in "${TRIPLES[@]}"; do
-        ARCHES+=("${triple%%-*}")
-    done
-fi
-for arch in "${ARCHES[@]}"; do
-    src="deps/python-${arch}"
-    if [ ! -d "$src" ] && [ "$arch" = "$HOST_ARCH" ]; then
-        src="deps/python"
-    fi
-    if [ ! -x "${src}/bin/python3" ]; then
-        echo "error: no Python runtime for ${arch} (${src}); run packaging/python/setup_python.py on that architecture" >&2
-        exit 1
-    fi
-    cp -R "$src" "${CONTENTS}/Resources/python-${arch}"
-done
 
 # FFTW for the Fourier transforms (packaging/scripts/build_fftw.sh), in Contents/Frameworks where
 # crates/astrot-fftw looks for it: one build per triple, joined with lipo for a universal bundle.
@@ -176,6 +154,8 @@ printf 'APPL????' > "${CONTENTS}/PkgInfo"
 sign_runtime() {
     local identity="$1"
     shift
+    # the bundle of the disk image has no runtime
+    compgen -G "${CONTENTS}/Resources/python-*" >/dev/null || return 0
     find "${CONTENTS}"/Resources/python-* -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0 |
         while IFS= read -r -d '' file; do
             if file -b "$file" | grep -q 'Mach-O'; then
@@ -184,16 +164,19 @@ sign_runtime() {
         done
 }
 
-if [ -n "${CODESIGN_IDENTITY:-}" ]; then
-    echo "Signing with ${CODESIGN_IDENTITY}"
-    sign_runtime "${CODESIGN_IDENTITY}" --options runtime --timestamp
-    codesign --force --deep --options runtime --timestamp --sign "${CODESIGN_IDENTITY}" "$BUNDLE"
-else
-    echo "Signing ad hoc (set CODESIGN_IDENTITY to sign with a Developer ID)"
-    sign_runtime -
-    codesign --force --deep --sign - "$BUNDLE"
-fi
-codesign --verify --verbose=2 "$BUNDLE"
+sign_bundle() {
+    if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+        echo "Signing with ${CODESIGN_IDENTITY}"
+        sign_runtime "${CODESIGN_IDENTITY}" --options runtime --timestamp
+        codesign --force --deep --options runtime --timestamp --sign "${CODESIGN_IDENTITY}" "$BUNDLE"
+    else
+        echo "Signing ad hoc (set CODESIGN_IDENTITY to sign with a Developer ID)"
+        sign_runtime -
+        codesign --force --deep --sign - "$BUNDLE"
+    fi
+    codesign --verify --verbose=2 "$BUNDLE"
+}
+sign_bundle
 
 mkdir -p dist
 STAGE="packaging/stage/macos/dmg"
@@ -229,6 +212,32 @@ if [ -n "${NOTARIZE_PROFILE:-}" ]; then
     xcrun notarytool submit "dist/${DMG_NAME}" --keychain-profile "${NOTARIZE_PROFILE}" --wait
     xcrun stapler staple "dist/${DMG_NAME}"
 fi
+
+# The Python runtime of the AI tools (packaging/python/setup_python.py), in the portable package
+# only: thousands of files that the system checks before the application opens. AstroT takes it from
+# there the first time a tool needs it (`ai_runtime`). It is native code of one architecture, so the
+# bundle carries one per triple, in Resources/python-<arch>: from deps/python-<arch>, or from
+# deps/python for the architecture of this machine.
+ARCHES=()
+if [ "${#TRIPLES[@]}" -eq 0 ]; then
+    ARCHES=("$HOST_ARCH")
+else
+    for triple in "${TRIPLES[@]}"; do
+        ARCHES+=("${triple%%-*}")
+    done
+fi
+for arch in "${ARCHES[@]}"; do
+    src="deps/python-${arch}"
+    if [ ! -d "$src" ] && [ "$arch" = "$HOST_ARCH" ]; then
+        src="deps/python"
+    fi
+    if [ ! -x "${src}/bin/python3" ]; then
+        echo "error: no Python runtime for ${arch} (${src}); run packaging/python/setup_python.py on that architecture" >&2
+        exit 1
+    fi
+    cp -R "$src" "${CONTENTS}/Resources/python-${arch}"
+done
+sign_bundle
 
 # The portable package: the bundle as it is, runnable from any folder or drive. `ditto` keeps the
 # signature, the links of the Python framework and the extended attributes of the bundle.

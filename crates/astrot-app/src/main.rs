@@ -68,26 +68,71 @@ struct Job {
 /// Whether the main window has been shown: a failure before it is one of the start-up.
 static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Starts AstroT again on X11 when a Wayland session could not open its window and has an X server
-/// too (XWayland): the event loop of the window cannot be made twice in one process. The new
-/// process has no Wayland display, so this happens once.
+/// Starts AstroT again in the next way a window may open on Linux: on X11 when a Wayland session
+/// could not open it and has an X server too (XWayland), then with OpenGL drawn by the processor,
+/// for a driver that does not work. The event loop of the window cannot be made twice in one
+/// process. Each way is tried once: the new process has the variables of its own way set.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn start_on_x11(reason: &str) {
-    use std::os::unix::process::CommandExt;
+fn start_another_way(reason: &str) {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if SHOWN.load(std::sync::atomic::Ordering::Relaxed) || !(set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")) || !set("DISPLAY") {
+    if SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    if (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")) && set("DISPLAY") {
+        astrot_core::logger::warning("Startup", &format!("No window on Wayland ({reason}): starting again on X11"));
+        restart(&on_x11);
+    } else if (set("DISPLAY") || set("WAYLAND_DISPLAY")) && !set("LIBGL_ALWAYS_SOFTWARE") {
+        astrot_core::logger::warning("Startup", &format!("No window ({reason}): starting again with software OpenGL"));
+        restart(&|cmd| {
+            cmd.env("LIBGL_ALWAYS_SOFTWARE", "1").env("__GLX_VENDOR_LIBRARY_NAME", "mesa");
+        });
+    }
+}
+
+/// X11 is what is left without a Wayland display.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn on_x11(cmd: &mut std::process::Command) {
+    cmd.env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+}
+
+/// AstroT again in the place of this process, with the same arguments; it returns only when the
+/// program could not be started.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn restart(change: &dyn Fn(&mut std::process::Command)) {
+    use std::os::unix::process::CommandExt;
     let Ok(program) = std::env::current_exe() else { return };
-    astrot_core::logger::warning("Startup", &format!("No window on Wayland ({reason}): starting again on X11"));
     astrot_core::logger::shutdown();
-    // it returns only when the program could not be started
-    let failed = std::process::Command::new(program)
-        .args(std::env::args_os().skip(1))
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("WAYLAND_SOCKET")
-        .exec();
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(std::env::args_os().skip(1).filter(|a| a != "--x11"));
+    change(&mut cmd);
+    let failed = cmd.exec();
     eprintln!("astrot: {failed}");
+}
+
+/// The libraries the window opens while it starts, which the packages of a small system may not
+/// have: the ones missing in the list of the system (`ldconfig -p`).
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn missing_libraries(list: &str, wayland: bool) -> Vec<&'static str> {
+    const ALWAYS: &[&str] = &["libEGL.so.1", "libxkbcommon.so.0"];
+    const X11: &[&str] = &["libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6", "libxkbcommon-x11.so.0", "libGL.so.1"];
+    const WAYLAND: &[&str] = &["libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"];
+    ALWAYS
+        .iter()
+        .chain(if wayland { WAYLAND } else { X11 })
+        .copied()
+        .filter(|name| !list.lines().any(|l| l.split_whitespace().next() == Some(*name)))
+        .collect()
+}
+
+/// What to install when a library of the window is missing.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn library_advice() -> Option<String> {
+    let out = ["ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"]
+        .iter()
+        .find_map(|p| std::process::Command::new(p).arg("-p").output().ok().filter(|o| o.status.success()))?;
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let missing = missing_libraries(&String::from_utf8_lossy(&out.stdout), wayland);
+    (!missing.is_empty()).then(|| format!("These libraries of the system are missing: {}", missing.join(", ")))
 }
 
 struct AstroTWindow {
@@ -395,6 +440,23 @@ impl eframe::App for AstroTWindow {
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // while a dialog of the system is open the window only waits for it
+        if self.app.file_dialog_open() {
+            raw_input.dropped_files.clear();
+            raw_input.events.retain(|e| {
+                use egui::Event as E;
+                !matches!(
+                    e,
+                    E::PointerButton { pressed: true, .. }
+                        | E::Key { pressed: true, .. }
+                        | E::MouseWheel { .. }
+                        | E::Text(_)
+                        | E::Paste(_)
+                        | E::Copy
+                        | E::Cut
+                )
+            });
+        }
         raw_input.events.append(&mut self.queued);
     }
 }
@@ -414,6 +476,15 @@ fn main() -> eframe::Result {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            // X11 in a Wayland session, for a desktop that handles it better (dragging files from
+            // the file manager among others)
+            "--x11" =>
+            {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+                    restart(&on_x11);
+                }
+            }
             "--control" => port = it.next().and_then(|p| p.parse().ok()),
             "--version" | "-V" => {
                 println!("astrot {}", env!("CARGO_PKG_VERSION"));
@@ -421,7 +492,7 @@ fn main() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "AstroT, the desktop application\n\nusage: astrot [--control PORT] [--version] [file ...]\n\nThe command line is astrot-cli."
+                    "AstroT, the desktop application\n\nusage: astrot [--x11] [--control PORT] [--version] [file ...]\n\n  --x11   on Linux, X11 in place of Wayland\n\nThe command line is astrot-cli."
                 );
                 return Ok(());
             }
@@ -447,64 +518,78 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     #[cfg(target_os = "macos")]
     macopen::install(&files);
-    let result = eframe::run_native(
-        "AstroT",
-        options,
-        Box::new(move |cc| {
-            astrot_ui::assets::install_fonts(&cc.egui_ctx);
-            // A test aid: `ASTROT_ZOOM=1.5` (or 2) shows the interface as a 1280 x 720 screen or a
-            // scaling of 150 % (200 %) would; without it the scale is the one of the system.
-            if let Some(z) = std::env::var("ASTROT_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).filter(|z| (0.5..=4.0).contains(z)) {
-                cc.egui_ctx.set_zoom_factor(z);
-            }
-            let mut app = AstroTApp::new();
-            let console = console::Console::start(cc.egui_ctx.clone(), app.settings.console_window);
-            if let Some(prev) = astrot_core::logger::previous_session_crashed() {
-                app.session.log(
-                    astrot_ui::session::LogLevel::Warning,
-                    format!("The previous session ended unexpectedly; its log is {}", prev.display()),
-                );
-            }
-            // The window of the desktop shows the file dialogs of the system, as the reference does; a
-            // window driven through the control channel keeps the in-app browser, which the
-            // channel can drive (a dialog of the system would hold the window until a person
-            // closed it).
-            app.native_dialogs = port.is_none();
-            #[cfg(target_os = "macos")]
-            let _ = astrot_ui::filedlg::PANEL_HOOK.set(macmenu::panel);
-            // The tools run on a worker thread, so the window keeps answering while they work.
-            app.background_jobs = true;
-            // The preferences the commands save outlive the run, and win over the defaults.
-            app.remember_preferences();
-            app.enable_recovery();
-            // The commands print while they run, in the console and in the window that asked.
-            astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
-            for f in &files {
-                app.open_file(f);
-            }
-            #[cfg(target_os = "macos")]
-            macopen::set_context(cc.egui_ctx.clone());
-            let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
-            Ok(Box::new(AstroTWindow {
-                app,
-                jobs,
-                queued: Vec::new(),
-                waiting_frames: Vec::new(),
-                closing_since: None,
-                native_fade: false,
-                opening: None,
-                native_opening: false,
-                console,
-                awake: Default::default(),
-            }))
-        }),
-    );
+    let run = move || {
+        eframe::run_native(
+            "AstroT",
+            options,
+            Box::new(move |cc| {
+                astrot_ui::assets::install_fonts(&cc.egui_ctx);
+                // A test aid: `ASTROT_ZOOM=1.5` (or 2) shows the interface as a 1280 x 720 screen or a
+                // scaling of 150 % (200 %) would; without it the scale is the one of the system.
+                if let Some(z) = std::env::var("ASTROT_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).filter(|z| (0.5..=4.0).contains(z)) {
+                    cc.egui_ctx.set_zoom_factor(z);
+                }
+                let mut app = AstroTApp::new();
+                let console = console::Console::start(cc.egui_ctx.clone(), app.settings.console_window);
+                if let Some(prev) = astrot_core::logger::previous_session_crashed() {
+                    app.session.log(
+                        astrot_ui::session::LogLevel::Warning,
+                        format!("The previous session ended unexpectedly; its log is {}", prev.display()),
+                    );
+                }
+                // The window of the desktop shows the file dialogs of the system, as the reference does; a
+                // window driven through the control channel keeps the in-app browser, which the
+                // channel can drive (a dialog of the system would hold the window until a person
+                // closed it).
+                // `ASTROT_FILE_BROWSER=1` puts the browser of AstroT in the place of every one of them.
+                app.native_dialogs = port.is_none() || std::env::var_os("ASTROT_FILE_BROWSER").is_some_and(|v| v == "1");
+                #[cfg(target_os = "macos")]
+                let _ = astrot_ui::filedlg::PANEL_HOOK.set(macmenu::panel);
+                // The tools run on a worker thread, so the window keeps answering while they work.
+                app.background_jobs = true;
+                // The preferences the commands save outlive the run, and win over the defaults.
+                app.remember_preferences();
+                app.enable_recovery();
+                // The commands print while they run, in the console and in the window that asked.
+                astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
+                for f in &files {
+                    app.open_file(f);
+                }
+                #[cfg(target_os = "macos")]
+                macopen::set_context(cc.egui_ctx.clone());
+                let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
+                Ok(Box::new(AstroTWindow {
+                    app,
+                    jobs,
+                    queued: Vec::new(),
+                    waiting_frames: Vec::new(),
+                    closing_since: None,
+                    native_fade: false,
+                    opening: None,
+                    native_opening: false,
+                    console,
+                    awake: Default::default(),
+                }))
+            }),
+        )
+    };
+    // A library of the system that is missing ends the start of the window with a panic: it is
+    // told as any other failure of the start.
+    let result = std::panic::catch_unwind(AssertUnwindSafe(run));
     // The programs AstroT started (installs, external tools, scripts) end with it.
     astrot_core::children::end_all();
     astrot_core::scratch::end();
+    let result = match result {
+        Ok(result) => result,
+        Err(panic) if SHOWN.load(std::sync::atomic::Ordering::Relaxed) => std::panic::resume_unwind(panic),
+        Err(panic) => {
+            let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()));
+            Err(eframe::Error::AppCreation(text.unwrap_or_else(|| "the start of the window failed".into()).into()))
+        }
+    };
     if let Err(err) = &result {
         #[cfg(all(unix, not(target_os = "macos")))]
-        start_on_x11(&err.to_string());
+        start_another_way(&err.to_string());
         astrot_core::logger::critical("Startup", &format!("The window could not be created: {err}"));
         report_startup_failure(&err.to_string());
     }
@@ -540,6 +625,11 @@ fn report_startup_failure(reason: &str) {
 
 AstroT draws its interface with OpenGL 2.0 or newer. Install the latest driver of the graphics card (NVIDIA, AMD or Intel); on a virtual machine or a remote desktop session, enable 3D acceleration."
     );
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(advice) = library_advice() {
+        eprintln!("astrot: {advice}");
+        text.push_str(&format!("\n\n{advice}"));
+    }
     if let Some(path) = &log {
         text.push_str(&format!(
             "
@@ -548,10 +638,37 @@ The details are saved in {}",
             path.display()
         ));
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if plain_message(&text) {
+        return;
+    }
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("AstroT")
         .set_description(text)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
+}
+
+/// Shows `text` with the first of the small programs of the desktops that is installed.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn plain_message(text: &str) -> bool {
+    let programs: [(&str, &[&str]); 3] = [
+        ("zenity", &["--error", "--no-markup", "--title=AstroT", "--text"]),
+        ("kdialog", &["--title", "AstroT", "--error"]),
+        ("xmessage", &["-center"]),
+    ];
+    programs.iter().any(|(program, args)| std::process::Command::new(program).args(*args).arg(text).status().is_ok_and(|s| s.success()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_missing_libraries_are_named() {
+        let list = "2 libs found in cache\n\tlibEGL.so.1 (libc6,x86-64) => /lib/libEGL.so.1\n\tlibxkbcommon.so.0 (libc6) => /lib/libxkbcommon.so.0\n\tlibwayland-client.so.0 (libc6) => /lib/a\n\tlibwayland-egl.so.1 (libc6) => /lib/b\n";
+        assert_eq!(missing_libraries(list, true), ["libwayland-cursor.so.0"]);
+        assert!(missing_libraries(list, false).contains(&"libxkbcommon-x11.so.0"));
+    }
 }

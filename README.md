@@ -143,7 +143,7 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
 - **Project**: New Workspace Project, Open Workspace Project, Save Workspace Project, Save Workspace Project As, Close Workspace Project, Delete Workspace Project, Save Checkpoint, Export Metadata as JSON, Export FITS Bundle.
 - **Process > Stretch Tools**: Auto Stretch, ArcSinh Stretch, Curves Transformation, Histogram Transformation, GHS (Generalized Hyperbolic), Star Stretch, Threshold (clamp, clip, zero, binary).
 - **Process > Color Management**: Auto Background Extraction (ABE), Catalog Background Extraction (CBE), Photometric Color Calibration, Spectrophotometric Color Calibration (SPCC), Background Neutralization, SCNR (Remove Green), Magenta Correction, Saturation, Selective Color Correction, Selective Luminance Correction, Temperature & Tint, White Balance, Digital Development (DDP), HiPS Survey Reference, ICC Profile Tool, Soft Proofing.
-- **Process > AI Processing**: Cosmic Clarity, GraXpert, StarNet++, Aberration Remover, RCAstro.
+- **Process > AI Processing**: Cosmic Clarity, GraXpert, StarNet++, Aberration Remover, RCAstro, Download AI Components.
 - **Process > Channel Operations**: Extract Channels, Combine Channels, Align Channels, Linear Fit, Extract Luminance, Recombine Luminance, Remove Pedestal (Auto), Star Recomposition, Image Blending, Perfect Palette Picker, Debayer, Continuum Subtraction, Narrowband Normalization, Narrowband Extraction, Narrowband Integration, NB -> RGB Stars, Swap Red and Blue, Mono to RGB.
 - **Process > Filters & Enhancement**: Deconvolution (RL, Split Bregman, Wiener, Van Cittert), Denoise (VST, DA3D or SOS), Unsharp Mask, Wavelets Processing, Frequency Separation, Edge Preserving Filter, Banding Reduction, Linear Defect Removal, Cosmetic Correction, Isophote Modeler, Negative Processing, Wavescale HDR, WaveScale Dark Structure Enhance, CLAHE, Star Halo Removal, Morphology, Multiscale Decomposition.
 - **Process > Stars, PSF & Optics**: Star Analysis, Aberration Inspector (9-Points), Star Synthesis, PSF Kernel, Dynamic PSF, Dither Analysis, Focal Plane and Sensor Tilt Analysis, Intensity Plot.
@@ -224,7 +224,7 @@ with the commands shown.
   `core.starnet_exe` or `ASTROT_STARNET_EXE`. On macOS open the `.pkg` to install StarNet
   first, then press Search Again in the Settings: the path is the installed program, not the package.
 - **Cosmic Clarity**: sharpening, denoise, super-resolution, satellite and star removal and
-  aberration correction. Its unmodified package ships in the bundled Python; the first time the
+  aberration correction. Its unmodified package ships in the AI components; the first time the
   tool runs, the package's own installer sets up its AI runtime (PyTorch) and downloads the
   proprietary models, with the progress on the console. Settings > Cosmic Clarity can install them
   in advance or repair the runtime.
@@ -239,6 +239,12 @@ with the commands shown.
   `core.asnet_dir` or `ASTROT_ASNET_DIR`.
 - **HiPS surveys**: DSS2, Northern Sky Narrowband Survey, Pan-STARRS and unWISE pictures of the field,
   as references for Catalog Background Extraction or saved by `hips_fetch`; authors and terms are in [ATTRIBUTION.md](ATTRIBUTION.md).
+
+The Python scripts and these AI tools, except RCAstro, run on the AI components, a Python runtime with its libraries. The
+portable packages and the Linux ones hold it; with the Windows installer and the macOS disk image,
+AstroT offers to download it the first time a tool needs it. After a no, it asks again with the
+next tool, and the download stays in Process > AI Processing > Download AI Components, in Settings
+and in the `ai_runtime get` command.
 
 AI model bundles are downloaded on demand, verified by size and SHA-256, and kept outside the
 repository. See [Model bundles](docs/models.md).
@@ -271,7 +277,9 @@ See [Building from source](BUILDING.md) for supported build hosts and package-pr
 
 Obtain a release package for the target platform from the project release channel, verify its checksum, then install or open the package using the platform mechanism. Package creation and verification are documented in [BUILDING.md](BUILDING.md) and [Packaging guide](packaging/README.md).
 
-Release packages include the runtime data required for offline catalog and SPCC workflows.
+Release packages include the runtime data required for offline catalog and SPCC workflows. The
+components of the AI tools are in the portable and Linux packages only: see
+[External integrations](#external-integrations).
 
 Every platform has an installer and a portable package that runs from any folder or drive without
 an installation: the `-portable.zip` archives of Windows (start `astrot.exe` in the unpacked

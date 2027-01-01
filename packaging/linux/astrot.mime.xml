@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The file types of AstroT that the shared MIME database does not know. FITS files use the
-     database's own application/fits; package_linux.sh installs this file in
-     /usr/share/mime/packages. -->
+<!-- The file types of AstroT that the shared MIME database does not know, or that the one of an
+     older system does not. The weight of the camera RAW files is low: the type of the database wins
+     where it has one. package_linux.sh installs this file in /usr/share/mime/packages. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-xisf">
     <comment>XISF image</comment>
@@ -21,5 +21,54 @@
     <sub-class-of type="text/plain"/>
     <glob pattern="*.atsf"/>
     <glob pattern="*.ssf"/>
+  </mime-type>
+  <mime-type type="image/fits">
+    <comment>FITS image</comment>
+    <glob pattern="*.fits"/>
+    <glob pattern="*.fit"/>
+    <glob pattern="*.fts"/>
+    <glob pattern="*.fits.fz"/>
+    <glob pattern="*.fit.fz"/>
+    <glob pattern="*.fts.fz"/>
+  </mime-type>
+  <mime-type type="image/jxl">
+    <comment>JPEG XL image</comment>
+    <glob pattern="*.jxl"/>
+  </mime-type>
+  <mime-type type="image/x-astrot-camera-raw">
+    <comment>Camera RAW image</comment>
+    <glob pattern="*.cr2" weight="40"/>
+    <glob pattern="*.cr3" weight="40"/>
+    <glob pattern="*.crw" weight="40"/>
+    <glob pattern="*.nef" weight="40"/>
+    <glob pattern="*.nrw" weight="40"/>
+    <glob pattern="*.arw" weight="40"/>
+    <glob pattern="*.dng" weight="40"/>
+    <glob pattern="*.orf" weight="40"/>
+    <glob pattern="*.ori" weight="40"/>
+    <glob pattern="*.rw2" weight="40"/>
+    <glob pattern="*.raf" weight="40"/>
+    <glob pattern="*.pef" weight="40"/>
+    <glob pattern="*.ptx" weight="40"/>
+    <glob pattern="*.raw" weight="40"/>
+    <glob pattern="*.rwl" weight="40"/>
+    <glob pattern="*.mrw" weight="40"/>
+    <glob pattern="*.srw" weight="40"/>
+    <glob pattern="*.erf" weight="40"/>
+    <glob pattern="*.mef" weight="40"/>
+    <glob pattern="*.mos" weight="40"/>
+    <glob pattern="*.x3f" weight="40"/>
+    <glob pattern="*.3fr" weight="40"/>
+    <glob pattern="*.fff" weight="40"/>
+    <glob pattern="*.kdc" weight="40"/>
+    <glob pattern="*.ari" weight="40"/>
+    <glob pattern="*.cap" weight="40"/>
+    <glob pattern="*.iiq" weight="40"/>
+    <glob pattern="*.srf" weight="40"/>
+    <glob pattern="*.sr2" weight="40"/>
+    <glob pattern="*.dcr" weight="40"/>
+    <glob pattern="*.tfr" weight="40"/>
+    <glob pattern="*.nkd" weight="40"/>
+    <glob pattern="*.dcs" weight="40"/>
   </mime-type>
 </mime-info>

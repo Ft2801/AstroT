@@ -148,13 +148,17 @@ pub(super) fn bayer_of_header(meta: &astrot_core::Metadata, height: usize) -> Op
 }
 
 /// The Bayer pattern of a mosaic whose pixels were moved (a flip, a quarter turn, a crop):
-/// `before` is the pattern the frame had, `from` gives the old place of a new pixel. The header
-/// keeps the order of its rows, so the pattern is written the way it is read back.
-pub(super) fn move_bayer(img: &mut Image, before: Option<Bayer>, from: impl Fn(usize, usize) -> (usize, usize)) {
+/// `before` is the pattern the frame had and `height` its rows, `from` gives the old place of a new
+/// pixel, both in the rows as stored. The header keeps the order of its rows, so the pattern is
+/// written the way it is read back.
+pub(super) fn move_bayer(img: &mut Image, before: Option<Bayer>, height: usize, from: impl Fn(usize, usize) -> (usize, usize)) {
     let Some(p) = before else { return };
     let mut name = String::new();
     for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let (sx, sy) = from(x, y);
+        // the pattern counts the rows from the bottom of the picture
+        let stored = |row: usize, rows: usize| if img.meta.display_top_down { rows + 1 - row % 2 } else { row } % 2;
+        let (sx, sy) = from(x, stored(y, img.height()));
+        let sy = stored(sy, height);
         name.push(['R', 'G', 'B'][usize::from(p.cell(sy, sx))]);
     }
     let Some(mut q) = Bayer::parse(&name) else { return };

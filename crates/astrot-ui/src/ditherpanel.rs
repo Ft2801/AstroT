@@ -24,6 +24,7 @@
 //! The Dither Analysis window: the offsets of the frames of a registered sequence, their path,
 //! the lengths and the directions of the steps, and what they say of the pattern noise.
 
+use crate::qt::QuietScroll;
 use egui::{Color32, Painter, Pos2, Rect, Stroke, Ui, Vec2};
 use serde_json::Value;
 
@@ -122,7 +123,7 @@ impl crate::app::AstroTApp {
     pub(crate) fn dither_report(&mut self, ui: &mut Ui, rect: Rect, id: u64) {
         let Some(Some(Ok(d))) = self.dither_outcome(ui, id) else { return };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            egui::ScrollArea::vertical().id_salt(("dither.report", id)).max_height(rect.height()).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("dither.report", id)).max_height(rect.height()).auto_shrink([false, false]).aside(ui, |ui| {
                 ui.set_width(rect.width() - 10.0);
                 ui.add_space(4.0);
                 let scale = d["scale"].as_f64();

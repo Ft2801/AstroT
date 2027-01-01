@@ -2535,7 +2535,7 @@ fn project_root(e: &Engine) -> PathBuf {
     if !configured.is_empty() {
         return PathBuf::from(configured);
     }
-    astrot_core::dirs::data_home().unwrap_or_default().join("astrot").join("projects")
+    astrot_core::dirs::data_home().unwrap_or_else(std::env::temp_dir).join("astrot").join("projects")
 }
 
 impl Engine {

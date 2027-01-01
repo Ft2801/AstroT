@@ -199,6 +199,15 @@ pub fn find_stars(img: &Layer<'_>, layer_index: usize, sf: &FinderParams, maxsta
     if nx <= 0 || ny <= 0 || img.data.len() < img.width * img.height {
         return empty;
     }
+    // The blur would carry an invalid sample (the border of a mosaic, a dead area) over its whole
+    // row and column: the background stands in for it.
+    let whole;
+    let img = if img.data[..img.width * img.height].iter().all(|v| v.is_finite()) {
+        img
+    } else {
+        whole = crate::parx::map_collect(img.data, |v| if v.is_finite() { *v } else { img.median as f32 });
+        &Layer { data: &whole, ..*img }
+    };
     // compute_threshold
     let threshold = (img.median * 1.0 + (sf.sigma * 5.0) * img.bgnoise * 1.0) as f32;
     let norm = (img.norm_value * 1.0) as f32;
@@ -740,5 +749,12 @@ mod tests {
         // brightest first; positions in display coordinates (y from the top)
         let s0 = &res.stars[0];
         assert!((s0.xpos - 70.1).abs() < 0.05 && (s0.ypos - (h as f64 - 60.4)).abs() < 0.05, "{s0:?}");
+        // an area without data does not hide the stars of its rows and columns
+        let mut holed = data.clone();
+        for y in 15..40 {
+            holed[y * w + 36..y * w + 44].fill(f32::NAN);
+        }
+        let res = find_stars(&Layer { data: &holed, ..layer }, 0, &FinderParams::default(), None);
+        assert_eq!(res.stars.len(), 3, "{res:?}");
     }
 }

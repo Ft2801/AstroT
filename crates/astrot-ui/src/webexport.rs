@@ -210,7 +210,7 @@ impl AstroTApp {
     /// Writes the picture of the preview; `path` takes the extension of the format.
     fn web_write(&mut self, path: &str, format: &str) {
         let Some(m) = &self.web.made else { return };
-        let path = if Path::new(path).extension().is_none() { format!("{path}.{format}") } else { path.to_string() };
+        let path = astrot_core::paths::with_default_extension(path, format).to_string_lossy().into_owned();
         match astrot_core::atomic::write_atomic(Path::new(&path), &m.bytes) {
             Ok(()) => {
                 self.session.log(LogLevel::Success, format!("Web picture saved: {path}"));

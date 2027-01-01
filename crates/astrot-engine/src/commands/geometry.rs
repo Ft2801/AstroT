@@ -141,7 +141,7 @@ pub(super) fn crop_image(img: &astrot_core::Image, c: [usize; 4], plan_frame: bo
     let mut out = astrot_ops::crop(img, Rect::new(x, row, w, h))?;
     // The world coordinates follow the first row and column kept, in the rows as stored.
     astrot_core::wcs::remap_pixels(&mut out.meta, [1.0, 0.0, 0.0, 1.0], [-(x as f64), -(row as f64)]);
-    super::cfa::move_bayer(&mut out, super::cfa::validated_bayer(img), |cx, cy| (cx + x, cy + row));
+    super::cfa::move_bayer(&mut out, super::cfa::validated_bayer(img), img.height(), |cx, cy| (cx + x, cy + row));
     Ok((out, a))
 }
 
@@ -443,7 +443,7 @@ fn exec_mirrory(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let bayer = super::cfa::validated_bayer(img);
     astrot_ops::mirror_y(img);
-    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - x, y));
+    super::cfa::move_bayer(img, bayer, img.height(), |x, y| (w as usize - 1 - x, y));
     Ok(Outcome::default())
 }
 
@@ -555,7 +555,18 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if tw == 0 || th == 0 {
         return Err(Error::param("degree", "the rotated image has no area"));
     }
-    let homography = astrot_cv::rotate::display_to_ocv(&homography);
+    let mut homography = astrot_cv::rotate::display_to_ocv(&homography);
+    if c.degrees % 90.0 == 0.0 {
+        // With one side even and the other odd the center of a quarter turn falls between two
+        // pixels: the turn is moved by that half pixel, and no pixel is mixed with the next.
+        let k = astrot_register::global::prepare_h(&homography, 1.0, h, th);
+        let (mx, my) = ((w - 1) as f64, (h - 1) as f64);
+        let place = |a: f64, b: f64, t: f64| {
+            if selection.is_some() { t.round() } else { -((a * mx).min(0.0) + (b * my).min(0.0)).round() }
+        };
+        homography[2] += place(k[0], k[1], k[2]) - k[2];
+        homography[5] -= place(k[3], k[4], k[5]) - k[5];
+    }
     let interp = match c.interp {
         Interpolation::Nearest => astrot_cv::Interpolation::Nearest,
         Interpolation::Bilinear => astrot_cv::Interpolation::Linear,
@@ -593,7 +604,7 @@ fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 let at = |v: f64| (v.round() as i64).rem_euclid(2) as usize;
                 (at((m[3] * dx - m[1] * dy) / det), at((m[0] * dy - m[2] * dx) / det))
             };
-            super::cfa::move_bayer(img, bayer, old);
+            super::cfa::move_bayer(img, bayer, h, old);
         } else {
             for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF"] {
                 img.meta.remove(key);
@@ -631,7 +642,7 @@ fn exec_rotatepi(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let bayer = super::cfa::validated_bayer(img);
     astrot_ops::rotate180(img);
-    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - x, h as usize - 1 - y));
+    super::cfa::move_bayer(img, bayer, h as usize, |x, y| (w as usize - 1 - x, h as usize - 1 - y));
     Ok(Outcome::default())
 }
 fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
@@ -641,7 +652,7 @@ fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let bayer = super::cfa::validated_bayer(img);
     *img = astrot_ops::rotate90_cw(img)?;
-    super::cfa::move_bayer(img, bayer, |x, y| (y, h as usize - 1 - x));
+    super::cfa::move_bayer(img, bayer, h as usize, |x, y| (y, h as usize - 1 - x));
     Ok(Outcome::default())
 }
 fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
@@ -650,8 +661,9 @@ fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
     astrot_core::wcs::remap_pixels(&mut e.image_mut()?.meta, [0.0, 1.0, -1.0, 0.0], [0.0, w + 1.0]);
     let img = e.image_mut()?;
     let bayer = super::cfa::validated_bayer(img);
+    let h = img.height();
     *img = astrot_ops::rotate90_ccw(img)?;
-    super::cfa::move_bayer(img, bayer, |x, y| (w as usize - 1 - y, x));
+    super::cfa::move_bayer(img, bayer, h, |x, y| (w as usize - 1 - y, x));
     Ok(Outcome::default())
 }
 
@@ -712,24 +724,67 @@ fn rescaled(meta: &mut astrot_core::Metadata, from: (usize, usize), to: (usize, 
     }
 }
 
+/// What a mosaic loses when its pixels are mixed, said before the result is taken for a good one.
+pub(super) const MIXED_COLORS: &str =
+    "Warning: this frame is a color mosaic that was not debayered: its colors are mixed and the result is monochrome. Debayer it first";
+
+/// Whether `img` is the mosaic of a colour sensor, not debayered yet.
+pub(super) fn is_mosaic(img: &astrot_core::Image) -> bool {
+    img.channels() == 1 && img.meta.bayer_pattern().is_some_and(|p| !p.is_empty() && !p.eq_ignore_ascii_case("none"))
+}
+
+/// Binning of a Bayer frame: the samples of each colour are merged on their own and the frame
+/// stays a mosaic, ready to be debayered. `None` when `img` has no Bayer pattern.
+fn bin_bayer(img: &astrot_core::Image, factor: usize, sum: bool) -> Result<Option<astrot_core::Image>> {
+    let Some(bayer) = super::cfa::validated_bayer(img).filter(|_| img.channels() == 1 && factor > 1) else { return Ok(None) };
+    let mut out = astrot_ops::bin_mosaic(img, factor, sum, super::plan_ushort(img))?;
+    rescaled(&mut out.meta, (factor, factor), (1, 1));
+    // the blocks begin at the first pixel stored, and each keeps the colour of its own
+    super::cfa::move_bayer(&mut out, Some(bayer), img.height(), |x, y| (x, y));
+    Ok(Some(out))
+}
+
 fn exec_binning(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let img = e.image_mut()?;
+    if let Some(out) = bin_bayer(img, factor, false)? {
+        *img = out;
+        return Ok(Outcome::msg(format!(
+            "Binning x{factor}: {}x{}, each color on its own: the Bayer pattern is kept",
+            img.width(),
+            img.height()
+        )));
+    }
+    let mixed = factor > 1 && is_mosaic(img);
     *img = astrot_ops::bin_block(img, factor)?;
     // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
     rescaled(&mut img.meta, (factor, factor), (1, 1));
     let (w, h) = (img.width(), img.height());
-    Ok(Outcome::msg(format!("Binning x{factor}: {w}x{h}")))
+    let mut out = Outcome::msg(format!("Binning x{factor}: {w}x{h}"));
+    if mixed {
+        out.messages.push(MIXED_COLORS.into());
+    }
+    Ok(out)
 }
 
 fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let sum = p.get("sum").and_then(Value::as_bool).unwrap_or(false);
     let img = e.image_mut()?;
+    let how = if sum { "sum" } else { "average" };
+    if let Some(out) = bin_bayer(img, factor, sum)? {
+        *img = out;
+        return Ok(Outcome::msg(format!("Binning x{factor} ({how}), each color on its own: the Bayer pattern is kept")));
+    }
+    let mixed = factor > 1 && is_mosaic(img);
     *img = if super::plan_ushort(img) { astrot_ops::bin_u16(img, factor, sum)? } else { astrot_ops::bin(img, factor, sum)? };
     // the frame keeps the blocks that fit: the scale is the factor, whatever is left over
     rescaled(&mut img.meta, (factor, factor), (1, 1));
-    Ok(Outcome::msg(format!("Binning x{factor} ({})", if sum { "sum" } else { "average" })))
+    let mut out = Outcome::msg(format!("Binning x{factor} ({how})"));
+    if mixed {
+        out.messages.push(MIXED_COLORS.into());
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -805,13 +860,18 @@ fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if nw == 0 || nh == 0 {
         return Err(Error::param("resample", "the resulting image would be empty"));
     }
+    let mixed = is_mosaic(img) && (nw, nh) != (img.width(), img.height());
     *img = if super::plan_ushort(img) {
         astrot_ops::resample_u16(img, nw, nh, c.interp, c.clamp)?
     } else {
         astrot_ops::resample(img, nw, nh, c.interp, c.clamp)?
     };
     rescaled(&mut img.meta, (w as usize, h as usize), (nw, nh));
-    Ok(Outcome::msg(format!("Resample to {nw}x{nh}")))
+    let mut out = Outcome::msg(format!("Resample to {nw}x{nh}"));
+    if mixed {
+        out.messages.push(MIXED_COLORS.into());
+    }
+    Ok(out)
 }
 
 /// The engine `geom_resize_canvas`: the canvas is enlarged or cropped without resampling, with the
@@ -876,6 +936,15 @@ fn parse_resize_canvas(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
+/// The frame on another canvas; the pattern of a mosaic follows a shift of an odd number of pixels.
+fn on_canvas(img: &astrot_core::Image, w: usize, h: usize, (dx, dy): (i64, i64), fill: f32) -> Result<astrot_core::Image> {
+    let bayer = super::cfa::validated_bayer(img).filter(|_| img.channels() == 1);
+    let mut out = astrot_ops::resize_canvas_at(img, w, h, dx, dy, fill)?;
+    let old = |at: usize, shift: i64| (at as i64 - shift).rem_euclid(2) as usize;
+    super::cfa::move_bayer(&mut out, bayer, img.height(), |x, y| (old(x, dx), old(y, dy)));
+    Ok(out)
+}
+
 fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: ResizeCanvasParams = de(v)?;
     let img = e.image()?;
@@ -886,18 +955,15 @@ fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let shown = |nh: usize, dy: i64| if img.meta.display_top_down { dy } else { (nh as i64 - h as i64) - dy };
     if let Some((dx, dy)) = p.at {
         let (nw, nh) = (w + p.width, h + p.height);
-        let out = astrot_ops::resize_canvas_at(img, nw, nh, dx, shown(nh, dy), p.fill)?;
+        let out = on_canvas(img, nw, nh, (dx, shown(nh, dy)), p.fill)?;
         *e.image_mut()? = out;
         return Ok(Outcome::msg(format!("Resize Canvas: {w}x{h} -> {nw}x{nh}, frame at ({dx}, {dy}), fill {:.6}", p.fill)));
     }
     let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
         .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
     let (dx, dy) = astrot_ops::anchor_offsets(w, h, p.width, p.height, anchor);
-    let out = if w == p.width && h == p.height {
-        img.clone()
-    } else {
-        astrot_ops::resize_canvas_at(img, p.width, p.height, dx, shown(p.height, dy), p.fill)?
-    };
+    let out =
+        if w == p.width && h == p.height { img.clone() } else { on_canvas(img, p.width, p.height, (dx, shown(p.height, dy)), p.fill)? };
     *e.image_mut()? = out;
     Ok(Outcome {
         messages: vec![format!("Resize Canvas: {}x{} -> {}x{}, anchor {}, fill {:.6}", w, h, p.width, p.height, anchor.name(), p.fill)],
@@ -1195,7 +1261,137 @@ mod tests {
                 assert!((meta.get_f64(key).unwrap() - size).abs() < 1e-9, "{cmd} {key}: {:?}", meta.get_f64(key));
             }
             assert!(meta.get_f64("XBINNING").is_none(), "{cmd}: the binning of the camera is not known");
-            assert!(meta.bayer_pattern().is_none(), "{cmd}: the colours of the mosaic are mixed");
+            // merged color by color the frame is still a mosaic, resized it is not
+            assert_eq!(meta.bayer_pattern().is_some(), cmd != "resample", "{cmd}");
+        }
+    }
+
+    /// A Bayer frame whose colours are flat (red 0.1, green 0.2, blue 0.4) stays so after a
+    /// binning: each color is merged with itself, in the place the header names, for every pattern,
+    /// order of the rows and odd size.
+    #[test]
+    fn binning_a_bayer_frame_keeps_its_colors() {
+        use astrot_core::CardValue;
+        for (w, h) in [(24, 24), (26, 23), (23, 27)] {
+            for name in ["RGGB", "BGGR", "GBRG", "GRBG"] {
+                for top_down in [false, true] {
+                    for order in ["TOP-DOWN", "BOTTOM-UP"] {
+                        let mut img = Image::filled(w, h, 1, 0.0).unwrap();
+                        img.meta.display_top_down = top_down;
+                        img.meta.set("BAYERPAT", CardValue::Str(name.into()), "");
+                        img.meta.set("ROWORDER", CardValue::Str(order.into()), "");
+                        // the color of each sample as the debayer sees it: rows in memory order
+                        let level = |img: &Image, x: usize, y: usize| {
+                            let row = if img.meta.display_top_down { img.height() - 1 - y } else { y };
+                            let cells = super::super::cfa::validated_bayer(img).unwrap().compiled();
+                            [0.1f32, 0.2, 0.4][usize::from(cells[(row % 2) * 2 + x % 2])]
+                        };
+                        let data: Vec<f32> = (0..w * h).map(|i| level(&img, i % w, i / w)).collect();
+                        let img = img.with_data(w, h, 1, data).unwrap();
+                        for (cmd, line) in [
+                            ("canvas", "resizecanvas -left=3 -top=2 -right=1 -bottom=0 -fill=9"),
+                            ("canvas", "resizecanvas -left=2 -top=3 -right=0 -bottom=5 -fill=9"),
+                            ("canvas", "resizecanvas -width=31 -height=32 -anchor=center -fill=9"),
+                            ("canvas", "resizecanvas -width=17 -height=15 -anchor=bottom-right -fill=9"),
+                            ("crop", "crop 3 2 11 9"),
+                            ("crop", "crop 2 5 12 10"),
+                            ("turn", "mirrorx"),
+                            ("turn", "mirrory"),
+                            ("turn", "rotatepi"),
+                            ("turn", "rot90cw"),
+                            ("turn", "rot90ccw"),
+                        ] {
+                            let mut e = Engine::new();
+                            e.image = Some(img.clone());
+                            e.exec_line(line).unwrap();
+                            let out = e.image.unwrap();
+                            for (i, v) in out.data().iter().enumerate().filter(|(_, v)| **v < 1.0) {
+                                let want = level(&out, i % out.width(), i / out.width());
+                                assert!((v - want).abs() < 1e-4, "{w}x{h} {name} {order} {top_down} {cmd} {line} at {i}: {v}, not {want}");
+                            }
+                        }
+                        for (cmd, factor) in [("binxy", 2usize), ("binxy", 3), ("binning", 2), ("binning", 3), ("binning", 4)] {
+                            let mut e = Engine::new();
+                            e.image = Some(img.clone());
+                            let v = if cmd == "binxy" {
+                                serde_json::json!({ "factor": factor, "sum": false })
+                            } else {
+                                serde_json::json!({ "factor": factor })
+                            };
+                            let said = e.exec_json(cmd, &v).unwrap().messages.join(" ");
+                            assert!(said.contains("the Bayer pattern is kept"), "{said}");
+                            let out = e.image.unwrap();
+                            assert_eq!((out.width(), out.height()), (w / (2 * factor) * 2, h / (2 * factor) * 2));
+                            for (i, v) in out.data().iter().enumerate() {
+                                let want = level(&out, i % out.width(), i / out.width());
+                                assert!(
+                                    (v - want).abs() < 1e-4,
+                                    "{w}x{h} {name} {order} {top_down} {cmd} {factor} at {i}: {v}, not {want}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A quarter turn takes pixels onto pixels whatever the sides, even or odd.
+    #[test]
+    fn a_quarter_turn_by_angle_is_exact() {
+        for (w, h) in [(12usize, 9usize), (9, 12), (12, 8), (9, 7)] {
+            let data: Vec<f32> = (0..w * h).map(|i| ((i * 37) % 101) as f32 / 128.0).collect();
+            let turned = |line: &str| {
+                let mut e = Engine::new();
+                let mut img = Image::from_planar(w, h, 1, data.clone()).unwrap();
+                img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+                e.image = Some(img);
+                e.exec_line(line).unwrap();
+                let out = e.image.unwrap();
+                (out.width(), out.height(), out.meta.get_str("BAYERPAT").map(str::to_string), out.data().to_vec())
+            };
+            for (angle, exact) in [("90", ["cw", "ccw"]), ("180", ["180", "180"]), ("270", ["cw", "ccw"])] {
+                let got = turned(&format!("rotate {angle} -nocrop"));
+                let hit = exact.iter().any(|turn| {
+                    let want = turned(&format!("rotate -turn={turn}"));
+                    (got.0, got.1, &got.2) == (want.0, want.1, &want.2) && got.3.iter().zip(&want.3).all(|(a, b)| (a - b).abs() < 1e-5)
+                });
+                assert!(hit, "{w}x{h} by {angle}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_color_image_made_from_a_mosaic_is_no_mosaic() {
+        let mut img = Image::filled(24, 24, 1, 0.2).unwrap();
+        img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+        let mut e = Engine::new();
+        e.image = Some(img);
+        let said = e.exec_line("gauss 2").unwrap().messages.join(" ");
+        assert!(said.contains(MIXED_COLORS), "{said}");
+        e.exec_line("mono_to_rgb").unwrap();
+        let out = e.image.unwrap();
+        assert_eq!((out.channels(), out.meta.bayer_pattern()), (3, None));
+    }
+
+    /// A mosaic that is resized, or that is not a Bayer one, is mixed: the log says so.
+    #[test]
+    fn a_mixed_mosaic_is_told() {
+        for (pattern, line, told) in [
+            ("RGGB", "resample 0.5", true),
+            ("GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG", "binxy 2", true),
+            ("GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG", "binning 2", true),
+            ("RGGB", "binxy 2", false),
+            ("", "resample 0.5", false),
+        ] {
+            let mut img = Image::filled(48, 48, 1, 0.25).unwrap();
+            if !pattern.is_empty() {
+                img.meta.set("BAYERPAT", astrot_core::CardValue::Str(pattern.into()), "");
+            }
+            let mut e = Engine::new();
+            e.image = Some(img);
+            let said = e.exec_line(line).unwrap().messages.join("\n");
+            assert_eq!(said.contains(MIXED_COLORS), told, "{pattern} {line}: {said}");
         }
     }
 

@@ -95,6 +95,8 @@ fn cmd_live(args: &[String]) -> Result<()> {
             session = args.get(i).cloned();
         } else if a == "--quiet" {
             quiet = true;
+        } else if a == "-d" {
+            i += 1;
         } else if let Some(v) = a.strip_prefix("-frames=") {
             want = Some(v.parse().map_err(|_| Error::param("-frames", "expected a number"))?);
         } else if let Some(v) = a.strip_prefix("-warmup=") {
@@ -315,6 +317,7 @@ fn cmd_exec(lines: &[String]) -> Result<()> {
 }
 
 fn cmd_script(args: &[String]) -> Result<()> {
+    check_args("script", args, &["-d"], &[], 1)?;
     let file = args.first().ok_or_else(|| Error::param("script", "missing script file"))?;
     let text = astrot_core::textfile::read(file).map_err(|e| Error::io(file, e))?;
     let mut e = Engine::new();
@@ -331,12 +334,37 @@ fn cmd_script(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Refuses what a subcommand does not know: an option misspelt must not be ignored. `valued` take
+/// the word that follows them, `alone` take none, and at most `names` words name files.
+fn check_args(sub: &str, args: &[String], valued: &[&str], alone: &[&str], names: usize) -> Result<()> {
+    let mut given = 0;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if valued.contains(&a.as_str()) {
+            if it.next().is_none() {
+                return Err(Error::param(a.as_str(), "missing value"));
+            }
+        } else if a.len() > 1 && a.starts_with('-') {
+            if !alone.contains(&a.as_str()) {
+                return Err(Error::param(sub, format!("unknown option {a}; `astrot-cli {sub} --help` lists them")));
+            }
+        } else {
+            given += 1;
+            if given > names {
+                return Err(Error::param(sub, format!("`{a}` is one word too many; `astrot-cli {sub} --help` shows the usage")));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn flag_value<'a>(args: &'a [String], f: &str) -> Option<&'a String> {
     args.iter().position(|a| a == f).and_then(|i| args.get(i + 1))
 }
 
 /// Preset format: `[{"command": "asinh", "params": {...}}, ...]` (the engine CommandSpec style).
 fn cmd_preset(args: &[String]) -> Result<()> {
+    check_args("preset", args, &["-i", "-o"], &[], 1)?;
     let file = args.first().ok_or_else(|| Error::param("preset", "missing preset file"))?;
     let text = astrot_core::textfile::read(file).map_err(|e| Error::io(file, e))?;
     let steps: Value = serde_json::from_str(&text).map_err(|e| Error::format("JSON", e.to_string()))?;
@@ -367,6 +395,7 @@ fn cmd_info(path: &str) -> Result<()> {
 }
 
 fn cmd_convert(args: &[String]) -> Result<()> {
+    check_args("convert", args, &["-f"], &[], 2)?;
     let (src, dst) = match args {
         [a, b, ..] => (a, b),
         _ => return Err(Error::param("convert", "usage: astrot-cli convert <in> <out> [-f 8|16|32|32f|64f]")),
@@ -416,6 +445,7 @@ fn cmd_data() -> Result<()> {
 /// `render <in> <out.png> [--mode linear|auto|histogram|arcsinh|sqrt|log] [--unlinked]
 ///  [--median 0.25] [--invert] [--false-color] [--channel rgb|r|g|b] [--max WxH]`
 fn cmd_render(args: &[String]) -> Result<()> {
+    check_args("render", args, &["--mode", "--median", "--channel", "--max"], &["--unlinked", "--invert", "--false-color", "--table"], 2)?;
     use astrot_stretch::display::{ChannelView, DisplayMode, DisplayOptions};
     let (src, dst) = match args {
         [a, b, ..] => (a, b),
@@ -479,6 +509,7 @@ fn cmd_render(args: &[String]) -> Result<()> {
 /// Drive the real AstroT UI headlessly with a JSON-lines tour (control-protocol requests) and
 /// write PNG snapshots (`ui.screenshot {"path": ...}` lines, plus the final frame to `-o`).
 fn cmd_snapshot(args: &[String]) -> Result<()> {
+    check_args("snapshot", args, &["--script", "-o", "--size", "--scale"], &[], 0)?;
     let script = flag_value(args, "--script").map(String::as_str);
     let out = flag_value(args, "-o").map(String::as_str).unwrap_or("snapshot.png");
     let (w, h) = match flag_value(args, "--size") {
@@ -554,11 +585,50 @@ usage: astrot-cli [subcommand]      without a subcommand the interactive command
   live [options]                    live stacking
   snapshot [options]                draw the interface without a window
   data                              check the runtime data
-  --version                         the version";
+  --version                         the version
+
+`astrot-cli <subcommand> --help` shows the options of one of them.";
+
+/// What `astrot-cli <subcommand> --help` prints; `None` for a word that is no subcommand.
+fn usage_of(sub: &str) -> Option<&'static str> {
+    Some(match sub {
+        "commands" => "usage: astrot-cli commands [--json]\n\n  --json   the list as JSON, with the parameters of each command",
+        "help" => "usage: astrot-cli help [command]",
+        "exec" => "usage: astrot-cli exec \"line\" ...\n\nEach argument is one command line, quoted: astrot-cli exec \"load M42\" \"stat\"",
+        "script" => "usage: astrot-cli script <file.atsf> [-d folder]\n\n  -d folder   the working folder of the script",
+        "preset" => {
+            "usage: astrot-cli preset <file.json> [-i image] [-o image]\n\n  -i image   the image the preset starts from\n  -o image   where the result is saved"
+        }
+        "shell" => "usage: astrot-cli shell",
+        "parse" => "usage: astrot-cli parse \"line\" ...",
+        "info" => "usage: astrot-cli info <image>",
+        "convert" => {
+            "usage: astrot-cli convert <in> <out> [-f 8|16|32|32f|64f]\n\nThe extension of <out> gives the format.\n\n  -f format   the samples of the file written; 32f when it is not given"
+        }
+        "render" => {
+            "usage: astrot-cli render <in> <out.png> [options]\n\n  --mode linear|auto|histogram|arcsinh|sqrt|log\n  --median 0.25      the target of auto\n  --unlinked         each channel on its own\n  --channel rgb|r|g|b\n  --max WxH          the largest size\n  --invert\n  --false-color\n  --table            the 16-bit table of the view"
+        }
+        "live" => {
+            "usage: astrot-cli live (-session=<script.atsf> | [-dark=file] [-flat=file] [-rotate] [-32bits] [-max] [-noreg] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d folder] [--quiet]\n\nWatches the working folder and stacks each new frame until Ctrl+C."
+        }
+        "snapshot" => {
+            "usage: astrot-cli snapshot [--script tour.jsonl] [-o file.png] [--size WxH] [--scale S]\n\n  --script file   the requests to play, one JSON object per line\n  -o file         the picture written; snapshot.png when it is not given\n  --size WxH      the size of the window; 1280x800 when it is not given\n  --scale S       the scale of the interface"
+        }
+        "data" => "usage: astrot-cli data",
+        _ => return None,
+    })
+}
 
 fn run(args: &[String]) -> Result<()> {
     // Without arguments (a double click, or `astrot-cli` typed alone) the command line opens.
     let Some((sub, rest)) = args.split_first() else { return cmd_shell() };
+    // the help of a subcommand comes before its work: nothing is run and nothing is written
+    if rest.iter().any(|a| a == "--help" || a == "-h")
+        && let Some(usage) = usage_of(sub)
+    {
+        println!("{usage}");
+        return Ok(());
+    }
     match sub.as_str() {
         "--version" | "-V" => {
             println!("astrot-cli {}", env!("CARGO_PKG_VERSION"));
@@ -573,6 +643,7 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         "commands" => {
+            check_args("commands", rest, &[], &["--json"], 0)?;
             cmd_commands(rest.iter().any(|a| a == "--json"));
             Ok(())
         }
@@ -582,7 +653,8 @@ fn run(args: &[String]) -> Result<()> {
         "parse" => cmd_parse(rest),
         "script" => cmd_script(rest),
         "preset" => cmd_preset(rest),
-        "info" => cmd_info(rest.first().ok_or_else(|| Error::param("info", "missing image"))?),
+        "info" => check_args("info", rest, &[], &[], 1)
+            .and_then(|()| cmd_info(rest.first().ok_or_else(|| Error::param("info", "missing image"))?)),
         "convert" => cmd_convert(rest),
         "live" => cmd_live(rest),
         "snapshot" => cmd_snapshot(rest),
@@ -658,4 +730,49 @@ fn run_cli() -> ExitCode {
     };
     astrot_core::logger::shutdown();
     code
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// `--help` after a subcommand only prints: nothing is read, run or written.
+    #[test]
+    fn the_help_of_a_subcommand_does_nothing_else() {
+        let subcommands =
+            ["commands", "help", "exec", "script", "preset", "shell", "parse", "info", "convert", "render", "live", "snapshot", "data"];
+        for sub in subcommands {
+            assert!(USAGE.contains(&format!("\n  {sub} ")), "{sub} is not in the list");
+            assert!(usage_of(sub).unwrap().starts_with(&format!("usage: astrot-cli {sub}")), "{sub}");
+            for help in ["--help", "-h"] {
+                run(&words(&format!("{sub} {help}"))).unwrap();
+            }
+        }
+        assert!(!std::path::Path::new("snapshot.png").exists());
+        assert!(run(&words("nothing --help")).is_err());
+    }
+
+    #[test]
+    fn wrong_options_are_errors() {
+        for line in [
+            "snapshot --hlep",
+            "snapshot picture.png",
+            "snapshot -o",
+            "convert a.fit b.fit -g 16",
+            "convert a.fit b.fit c.fit",
+            "render a.fit b.png --inverted",
+            "script a.atsf -x",
+            "preset a.json -x",
+            "info a.fit b.fit",
+            "commands --jsn",
+        ] {
+            let said = run(&words(line)).unwrap_err().to_string();
+            assert!(said.contains("--help") || said.contains("missing value"), "{line}: {said}");
+        }
+    }
 }

@@ -35,8 +35,11 @@ smallest reproducing sample joins the suite of the reader, so that the problem c
   an error or a power cut in the middle leaves the previous file as it was.
 - **Model downloads** are checked against the size and the SHA-256 pinned in
   `crates/astrot-net/src/models.rs`. A payload that does not match is deleted. A model is data, not
-  program code: inference runs in the bundled Python runtime, or in the optional external program
+  program code: inference runs in the Python runtime of AstroT, or in the optional external program
   the user installed for that tool.
+- **The AI components** that the Windows installer and the macOS disk image leave out are taken from
+  the portable package of an AstroT release, and only after it matches the release's
+  `SHA256SUMS.txt`. The ones already installed are replaced only when the new ones work.
 - **External tools** (the AI runners, the plate solvers) are launched directly with a command line
   built from validated parameters, so a file name cannot become a command. The one exception is
   astrometry.net on Windows, which needs the `bash` of its own installation: the paths in its script

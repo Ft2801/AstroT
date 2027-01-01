@@ -132,6 +132,28 @@ fn path_end(rest: &str, quote: Option<u8>) -> usize {
     rest.len()
 }
 
+/// Whether `path` ends with an extension: `M42 1.5h` and `stack_2026.12.10` have a dot but none.
+pub fn has_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        let e = e.to_string_lossy();
+        e.eq_ignore_ascii_case("3fr") || !(e.is_empty() || e.contains(' ') || e.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// `path` with `ext` after it when it has no extension of its own.
+pub fn with_default_extension(path: impl Into<PathBuf>, ext: &str) -> PathBuf {
+    let mut path = path.into();
+    if !has_extension(&path) {
+        path.as_mut_os_string().push(format!(".{ext}"));
+    }
+    path
+}
+
+/// `path` without its extension, if it has one.
+pub fn without_extension(path: PathBuf) -> PathBuf {
+    if has_extension(&path) { path.with_extension("") } else { path }
+}
+
 /// The name of an image file without its extension, both parts of it for a compressed FITS
 /// (`M42.fit.fz`): what the files made from it are named after.
 pub fn image_stem(path: &Path) -> Option<String> {
@@ -154,6 +176,22 @@ mod tests {
         {
             assert_eq!(image_stem(Path::new(file)).as_deref(), Some(stem), "{file}");
         }
+    }
+
+    #[test]
+    fn a_dot_in_a_name_is_not_an_extension() {
+        for (name, whole) in [
+            ("M42", "M42.fit"),
+            ("M42 1.5h", "M42 1.5h.fit"),
+            ("stack_2026.12.10", "stack_2026.12.10.fit"),
+            ("ngc.7000", "ngc.7000.fit"),
+            ("M42.tif", "M42.tif"),
+            ("a.3fr", "a.3fr"),
+        ] {
+            assert_eq!(with_default_extension(name, "fit"), Path::new(whole));
+        }
+        assert_eq!(without_extension("curve 1.5h".into()), Path::new("curve 1.5h"));
+        assert_eq!(without_extension("curve.csv".into()), Path::new("curve"));
     }
 
     #[test]

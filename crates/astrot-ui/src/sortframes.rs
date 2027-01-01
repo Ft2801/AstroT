@@ -23,6 +23,7 @@
 //! the list, and the folders of the scripts are made, each with its script a click away. The work
 //! is done by the `sortframes` command.
 
+use crate::qt::QuietScroll;
 use std::path::Path;
 
 use astrot_engine::frames::{FrameKind, Set, Sorted};
@@ -209,7 +210,7 @@ impl AstroTApp {
             let ui = &mut cols[0];
             let rest_key = egui::Id::unique(("sort.rest", id));
             let list_h = (ui.available_height() - measured(ui, rest_key, 320.0) - 2.0).max(110.0);
-            let body = egui::ScrollArea::vertical().id_salt(("sort.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("sort.body", id)).auto_shrink([false, false]).beside(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     qt::group(ui, "Folders", |ui| {
                         let w = ["Images in:", "Save in:"].iter().map(|l| qt::text_width(ui, t(l))).fold(0.0, f32::max).ceil() + 8.0;
@@ -252,12 +253,12 @@ impl AstroTApp {
                                 .max_height(list_h)
                                 .min_scrolled_height(list_h)
                                 .auto_shrink([false, false])
-                                .show(ui, |ui| change = self.sort_rows(ui, id, &f));
+                                .aside(ui, |ui| change = self.sort_rows(ui, id, &f));
                         });
                     });
                     if let Some(s) = f.sorted.as_ref().filter(|s| !s.sets.is_empty()) {
                         qt::group(ui, "Folders to stack", |ui| {
-                            egui::ScrollArea::vertical().id_salt(("sort.sets", id)).max_height(210.0).auto_shrink([false, true]).show(
+                            egui::ScrollArea::vertical().id_salt(("sort.sets", id)).max_height(210.0).auto_shrink([false, true]).aside(
                                 ui,
                                 |ui| {
                                     for (i, set) in s.sets.iter().enumerate() {

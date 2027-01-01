@@ -30,6 +30,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod about;
+mod aiask;
 pub mod anim;
 pub mod animexport;
 pub mod app;

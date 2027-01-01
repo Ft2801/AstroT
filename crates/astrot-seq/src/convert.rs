@@ -112,10 +112,17 @@ fn is_convertible_ext(e: &str) -> bool {
     is_fits_ext(e) || matches!(e, "xisf" | "tif" | "tiff" | "png") || astrot_io::raw::is_raw_ext(e)
 }
 
+/// The other pictures, taken only from a folder that has none of the formats above: cameras and
+/// telescopes leave a JPEG preview beside each frame.
+fn is_picture_ext(e: &str) -> bool {
+    matches!(e, "jpg" | "jpeg" | "webp" | "bmp" | "jxl" | "ppm" | "pgm" | "pnm")
+}
+
 /// The files of the working directory the conversion takes, and the message it gives when there
 /// is none: `convertraw` names the RAW files only.
 fn inputs(cwd: &Path, opts: &ConvertOptions) -> Result<Vec<PathBuf>> {
     let files = if opts.raw_only { list_inputs(cwd, astrot_io::raw::is_raw_ext)? } else { list_inputs(cwd, is_convertible_ext)? };
+    let files = if files.is_empty() && !opts.raw_only { list_inputs(cwd, is_picture_ext)? } else { files };
     if files.is_empty() {
         return Err(Error::param(
             "convert",
@@ -547,7 +554,7 @@ fn rewrite_fits(src: &Path, dest: &Path) -> Result<()> {
 /// write out; it may append log lines or fail the conversion.
 pub type ConvertHook<'a> = dyn Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + 'a;
 
-/// the engine `convert` (FITS, XISF, TIFF and PNG inputs): FITS files are linked (the engine's
+/// the engine `convert` (FITS, XISF, TIFF, PNG and camera RAW inputs, or the other pictures): FITS files are linked (the engine's
 /// `allow_link`), other images are rewritten as FITS files keeping their sample format and
 /// header.
 pub fn convert(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {

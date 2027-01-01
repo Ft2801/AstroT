@@ -21,6 +21,7 @@
 //! The Period Analysis window: the light curves of one night or more, their periodogram and the curve
 //! folded on the period. The work is done by `light_period`.
 
+use crate::qt::QuietScroll;
 use std::path::PathBuf;
 
 use astrot_engine::period::Folded;
@@ -259,7 +260,7 @@ impl AstroTApp {
                 let row = qt::ROW_H + ui.spacing().item_spacing.y;
                 let mut gone = None;
                 let height = ROWS * row;
-                egui::ScrollArea::vertical().id_salt(("period.files", id)).max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(
+                egui::ScrollArea::vertical().id_salt(("period.files", id)).max_height(height).min_scrolled_height(height).auto_shrink([false, false]).aside(
                     ui,
                     |ui| {
                         if f.files.is_empty() {

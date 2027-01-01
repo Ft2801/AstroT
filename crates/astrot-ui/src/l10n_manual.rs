@@ -1607,6 +1607,7 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Outil avancé pour fusionner deux images (Base et Dessus) avec des modes courants de fusion des calques et un masquage par plage :",
         "Erweitertes Werkzeug zum Überblenden zweier Bilder (Basis und Ebene) mit gängigen Ebenenmodi und Bereichsmaske:",
     ),
+    ("AI Components", "Componenti AI", "Componentes de IA", "Composants IA", "KI-Komponenten"),
     (
         "AI-Assisted Processing",
         "Elaborazione assistita dall’IA",
@@ -2209,6 +2210,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Distingue los lights, darks, flats, dark flats y bias de una carpeta, y crea con ellos las carpetas que usan los scripts.",
         "Distingue les lights, darks, flats, dark flats et bias d'un dossier, et en tire les dossiers qu'utilisent les scripts.",
         "Unterscheidet Lights, Darks, Flats, Dark-Flats und Bias eines Ordners und legt daraus die Ordner an, die die Skripte verwenden.",
+    ),
+    (
+        "The AI tools and the Python scripts run on components that the setup does not bring, so that it stays small. AstroT asks to download them the first time a tool needs them; after a No it asks again the next time, and they can be downloaded at any moment from Process > AI Processing > Download AI Components or from the Settings. A download that stops goes on from where it was.",
+        "Gli strumenti AI e gli script Python usano componenti che il programma di installazione non porta con sé, così resta piccolo. AstroT chiede di scaricarli la prima volta che servono a uno strumento; dopo un No lo chiede di nuovo la volta successiva, e si possono scaricare in ogni momento da Processo > Elaborazione AI > Scarica componenti AI o dalle Impostazioni. Un download che si ferma riprende da dove era.",
+        "Las herramientas de IA y los scripts de Python usan componentes que el instalador no incluye, para que siga siendo pequeño. AstroT pide descargarlos la primera vez que una herramienta los necesita; tras un No vuelve a preguntar la próxima vez, y se pueden descargar en cualquier momento desde Proceso > Procesamiento IA > Descargar componentes de IA o desde los Ajustes. Una descarga que se detiene sigue desde donde estaba.",
+        "Les outils IA et les scripts Python utilisent des composants que le programme d'installation n'apporte pas, pour rester petit. AstroT demande à les télécharger la première fois qu'un outil en a besoin ; après un Non, il le redemande la fois suivante, et on peut les télécharger à tout moment depuis Traitement > Traitement IA > Télécharger les composants IA ou depuis les Réglages. Un téléchargement interrompu reprend où il en était.",
+        "Die KI-Werkzeuge und die Python-Skripte nutzen Komponenten, die das Installationsprogramm nicht mitbringt, damit es klein bleibt. AstroT fragt nach dem Download, wenn ein Werkzeug sie zum ersten Mal braucht; nach einem Nein fragt es beim nächsten Mal erneut, und sie lassen sich jederzeit unter Prozess > KI-Verarbeitung > KI-Komponenten herunterladen oder in den Einstellungen herunterladen. Ein unterbrochener Download geht dort weiter, wo er war.",
     ),
     (
         "The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.",

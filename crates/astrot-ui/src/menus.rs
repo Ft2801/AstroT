@@ -103,6 +103,8 @@ pub enum UiAction {
     Help,
     /// The update window of the reference (`UpdateDialog`).
     CheckForUpdates,
+    /// The Python runtime of the AI tools, which the setup leaves out.
+    DownloadAiComponents,
     /// The folder of the session logs, in the file manager of the system.
     OpenLogFolder,
     /// The first window of a new user (`WelcomeDialog`).
@@ -211,6 +213,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/AI Processing/StarNet++", Tool("starnet")),
     m("Process/AI Processing/Aberration Remover", Tool("rar")),
     sep("Process/AI Processing/RCAstro...", Tool("rcastro")),
+    sep("Process/AI Processing/Download AI Components", Ui(UiAction::DownloadAiComponents)),
     // --- Process/Channel Operations: the reference entries in the reference order, then the other tools ---
     m("Process/Channel Operations/Extract Channels", Ui(UiAction::ExtractChannels)),
     m("Process/Channel Operations/Combine Channels", Ui(UiAction::CombineChannels)),

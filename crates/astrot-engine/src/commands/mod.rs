@@ -35,6 +35,7 @@
 pub(crate) mod aavso_batch;
 pub(crate) mod acquisition;
 pub(crate) mod ai_ops;
+pub(crate) mod ai_runtime;
 pub(crate) mod annotate;
 mod annotate_objects;
 mod asnet;
@@ -134,6 +135,7 @@ mod settings;
 pub mod solar_objects;
 pub(crate) mod surface_mosaic;
 pub mod timeseries;
+pub(crate) use io::find_input;
 pub(crate) use settings::publish_fftw;
 mod settings_table;
 mod signature_insert;
@@ -355,6 +357,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
 
     v.extend(rcastro::specs());
     v.extend(downloads::specs());
+    v.extend(ai_runtime::specs());
     v.extend(models::specs());
     v.extend(updates::specs());
     v.extend(project::specs());
@@ -525,4 +528,25 @@ pub(crate) fn engine_to_tstar(img: &Image, y: usize, h: usize) -> Result<usize> 
         .checked_sub(y)
         .and_then(|v| v.checked_sub(h))
         .ok_or_else(|| Error::param("crop", format!("area exceeds the image height {}", img.height())))
+}
+
+/// Whether `img` is the mosaic of a colour sensor, not debayered yet.
+pub(crate) fn is_mosaic(img: &Image) -> bool {
+    geometry::is_mosaic(img)
+}
+
+/// The commands that make each pixel out of its neighbours, whatever their colour in a mosaic.
+const MIX_NEIGHBOURS: [&str; 11] =
+    ["classical_denoise", "clahe", "convo", "deconv", "denoise", "epf", "fmedian", "gauss", "multiscale_decomp", "unsharp", "wavelets"];
+
+/// What is left to say and to set after a command ran on a mosaic: a colour image made from it is
+/// no mosaic any more, and mixed colours are told.
+pub(crate) fn after_mosaic(canon: &str, img: &mut Image, out: &mut crate::Outcome) {
+    if img.channels() > 1 {
+        for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF"] {
+            img.meta.remove(key);
+        }
+    } else if MIX_NEIGHBOURS.contains(&canon) && is_mosaic(img) {
+        out.messages.push(geometry::MIXED_COLORS.into());
+    }
 }

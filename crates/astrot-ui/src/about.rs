@@ -32,6 +32,7 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::qt::QuietScroll;
 use egui::{Color32, Layout, RichText};
 
 use crate::app::{AstroTApp, Pending};
@@ -110,7 +111,7 @@ impl AstroTApp {
                 rows.iter().filter(|(n, s)| needle.is_empty() || n.contains(&needle) || s.to_ascii_lowercase().contains(&needle)).collect();
             ui.label(crate::l10n::t_dyn(&format!("{} of {} commands", shown.len(), rows.len())));
             ui.separator();
-            egui::ScrollArea::vertical().id_salt(("palette.list", id)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("palette.list", id)).auto_shrink([false, false]).aside_from(ui, 18.0, |ui| {
                 for (name, summary) in shown {
                     if crate::qt::list_row(ui, false, format!("{name}  -  {summary}")).clicked() {
                         open = Some(name.clone());
@@ -167,7 +168,7 @@ impl AstroTApp {
                 .id_salt(("help.text", id, words.join(" ")))
                 .max_height(ui.available_height() - crate::updates_ui::FOOTER_H - ui.spacing().item_spacing.y)
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .aside(ui, |ui| {
                     for block in &blocks {
                         crate::help_manual::render_text(ui, block, lang, &words);
                     }

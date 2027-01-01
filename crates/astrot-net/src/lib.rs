@@ -1062,7 +1062,8 @@ pub fn download_to_file(
     let result = (|| {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(timeout.min(Duration::from_secs(30)))
-            .timeout(timeout)
+            // A server that sends nothing for a while is given up; a slow one has the whole time.
+            .timeout_read(timeout.min(Duration::from_secs(60)))
             .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
             .build();
         let response = agent.get(url).call().map_err(|_| "the server cannot be reached at the moment".to_string())?;
@@ -1078,7 +1079,11 @@ pub fn download_to_file(
         let mut written: u64 = 0;
         let mut buf = vec![0u8; 512 * 1024];
         let mut reader = response.into_reader();
+        let start = std::time::Instant::now();
         loop {
+            if start.elapsed() > timeout {
+                return Err(format!("the download was interrupted: it took more than {} minutes", timeout.as_secs().div_ceil(60)));
+            }
             let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("the download was interrupted: {e}"))?;
             if n == 0 {
                 break;
@@ -1105,6 +1110,15 @@ pub fn download_to_file(
         let _ = std::fs::remove_file(&partial);
     }
     result
+}
+
+/// The size a server announces for a file, without downloading it.
+pub fn content_length(url: &str, timeout: Duration) -> Option<u64> {
+    if std::env::var_os("ASTROT_NO_NETWORK").is_some() {
+        return None;
+    }
+    let agent = ureq::AgentBuilder::new().timeout(timeout).user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"))).build();
+    agent.head(url).call().ok()?.header("Content-Length")?.parse().ok()
 }
 
 /// The first readable line of the body of an error answer. A web page has none: its first lines are

@@ -701,7 +701,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut s = fold(tables, &a)?;
     let mut messages = s.lines();
     if !a.out.is_empty() {
-        let base = e.resolve(&a.out).with_extension("");
+        let base = astrot_core::paths::without_extension(e.resolve(&a.out));
         let csv = PathBuf::from(format!("{}.csv", base.display()));
         astrot_core::textfile::write(&csv, &s.csv()).map_err(|err| Error::io(&csv, err))?;
         // two turns, to see the whole wave

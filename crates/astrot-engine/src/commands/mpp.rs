@@ -1386,7 +1386,7 @@ fn max_threads(e: &Engine) -> usize {
 }
 
 fn ensure_fit_ext(e: &Engine, path: &str) -> String {
-    if std::path::Path::new(path).extension().is_none() { format!("{path}.{}", e.fits_ext) } else { path.to_string() }
+    astrot_core::paths::with_default_extension(path, &e.fits_ext).to_string_lossy().into_owned()
 }
 
 fn share_path(base: &str, keep: f64) -> String {

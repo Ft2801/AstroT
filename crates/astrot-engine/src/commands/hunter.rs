@@ -218,10 +218,7 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 d.meta.display_top_down = false;
                 d.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
             }
-            let mut path = e.resolve(&diff_out);
-            if path.extension().is_none() {
-                path.set_extension(&e.fits_ext);
-            }
+            let path = super::io::with_ext(e, &diff_out, &e.fits_ext);
             astrot_io::save_as_shown(path, &d, &astrot_io::SaveOptions::default())?;
         }
         let mut dets = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &params);

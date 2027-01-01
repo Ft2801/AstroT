@@ -5,6 +5,19 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.4.1
+
+- Fixed the star search, and some tools, on images with areas without data
+- Fixed file names with a dot, such as `M42 1.5h`, which could lose their end or their extension
+- Fixed the update check, which could say that the server cannot be reached
+- Setup much smaller and quicker to open: the Python environment of the AI tools is downloaded in the app the first time a tool needs it
+- Fixed the file window of macOS, which did not let some formats be chosen
+- On Linux, AstroT starts also where the OpenGL driver does not work, and names the system libraries that are missing
+- Convert also takes JPEG, JPEG XL, WebP, BMP and NetPBM images
+- Fixed Ctrl+C in the command line of Linux and macOS, which did not stop anything
+- Fixed the list of the formats of the `capabilities` command
+- Other minor fixes
+
 ## v1.4.0
 
 - New Sort Frames: tells lights, darks, flats and bias of a folder apart from their headers and makes the folders for the scripts

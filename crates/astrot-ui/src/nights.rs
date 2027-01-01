@@ -23,6 +23,7 @@
 //! frame and stacked together. The run is made of the commands of the other windows, shown in the
 //! console.
 
+use crate::qt::QuietScroll;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -582,7 +583,7 @@ impl AstroTApp {
             let ui = &mut cols[0];
             let rest_key = egui::Id::unique(("nights.rest", id));
             let list_h = (ui.available_height() - measured(ui, rest_key, 260.0) - 2.0).max(90.0);
-            let body = egui::ScrollArea::vertical().id_salt(("nights.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("nights.body", id)).auto_shrink([false, false]).beside(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     qt::group(ui, "Nights", |ui| {
                         egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
@@ -591,7 +592,7 @@ impl AstroTApp {
                                 .max_height(list_h)
                                 .min_scrolled_height(list_h)
                                 .auto_shrink([false, false])
-                                .show(ui, |ui| {
+                                .aside(ui, |ui| {
                                     if f.nights.is_empty() {
                                         let text = "Add the folder of each night, with its lights, darks, flats and bias in folders of their own. A folder that holds several nights adds them all. Lights of different exposure times can be merged in HDR.";
                                         ui.add(egui::Label::new(t(text)).wrap());

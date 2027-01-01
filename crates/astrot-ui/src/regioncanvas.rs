@@ -21,6 +21,7 @@
 //! The image of a window on which regions are drawn with the mouse (a box, an ellipse, a freehand
 //! outline, the box of the background), and the windows built on it: SNR Tool and Magnitude Tool.
 
+use crate::qt::QuietScroll;
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 use serde_json::{Value, json};
 
@@ -220,7 +221,7 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 .id_salt(("mag.form", id))
                 .max_height((h - if measured { 190.0 } else { 90.0 }).max(220.0))
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .aside(ui, |ui| {
                     ui.set_width(ui.available_width() - 10.0);
                     qt::group(ui, crate::l10n::t("Zero point"), |ui| {
                         f.form_combo(ui, lw, "Band:", "band");
@@ -558,26 +559,29 @@ impl crate::app::AstroTApp {
         }
         let Some(Some(Ok(d))) = out else { return };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            egui::ScrollArea::vertical().id_salt(("snr.report", id)).max_height(rect.height()).auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(rect.width() - 12.0);
-                ui.add_space(4.0);
-                let channels: Vec<&Value> = d["values"].as_array().into_iter().flatten().collect();
-                for c in &channels {
-                    let title = format!("{} {}", crate::l10n::t("Channel"), c["name"].as_str().unwrap_or(""));
-                    qt::group(ui, &title, |ui| {
-                        pair(ui, "SNR", format!("{:.3}  ({:.2} dB)", num(&c["snr"]), num(&c["db"])));
-                        pair(ui, "Target median", format!("{:.6}", num(&c["signal"])));
-                        pair(ui, "Background median", format!("{:.6}", num(&c["background"])));
-                        pair(ui, "Background noise", format!("{:.6}", num(&c["noise"])));
-                        pair(ui, "Object signal", format!("{:.6}", num(&c["so"])));
-                    });
+            egui::ScrollArea::vertical().id_salt(("snr.report", id)).max_height(rect.height()).auto_shrink([false, false]).aside(
+                ui,
+                |ui| {
+                    ui.set_width(rect.width() - 12.0);
                     ui.add_space(4.0);
-                }
-                for c in &channels {
-                    distribution(ui, c);
-                    ui.add_space(6.0);
-                }
-            });
+                    let channels: Vec<&Value> = d["values"].as_array().into_iter().flatten().collect();
+                    for c in &channels {
+                        let title = format!("{} {}", crate::l10n::t("Channel"), c["name"].as_str().unwrap_or(""));
+                        qt::group(ui, &title, |ui| {
+                            pair(ui, "SNR", format!("{:.3}  ({:.2} dB)", num(&c["snr"]), num(&c["db"])));
+                            pair(ui, "Target median", format!("{:.6}", num(&c["signal"])));
+                            pair(ui, "Background median", format!("{:.6}", num(&c["background"])));
+                            pair(ui, "Background noise", format!("{:.6}", num(&c["noise"])));
+                            pair(ui, "Object signal", format!("{:.6}", num(&c["so"])));
+                        });
+                        ui.add_space(4.0);
+                    }
+                    for c in &channels {
+                        distribution(ui, c);
+                        ui.add_space(6.0);
+                    }
+                },
+            );
         });
     }
 
@@ -589,75 +593,78 @@ impl crate::app::AstroTApp {
         }
         let Some(Some(Ok(d))) = out else { return };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            egui::ScrollArea::vertical().id_salt(("mag.report", id)).max_height(rect.height()).auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(rect.width() - 12.0);
-                ui.add_space(4.0);
-                let some = |v: &Value, n: usize| v.as_f64().map_or("N/A".to_string(), |x| format!("{x:.n$}"));
-                let names: &[&str] = if d["zero_points"].as_array().is_some_and(|a| a.len() == 3) { &["R", "G", "B"] } else { &[""] };
-                qt::group(ui, crate::l10n::t("Zero point"), |ui| {
-                    pair(ui, "Stars", format!("{} / {}", num(&d["stars"]), num(&d["detected"])));
-                    for (z, name) in d["zero_points"].as_array().into_iter().flatten().zip(names) {
-                        pair(ui, &format!("{} {name}", crate::l10n::t("Zero point")), some(z, 4));
-                    }
-                    pair(ui, "Scatter", some(&d["zp_std"], 4));
-                    pair(ui, "FWHM", format!("{} px", some(&d["fwhm"], 2)));
-                    let crowding = &d["crowding"];
-                    if num(&crowding[0]) >= 0.25 && num(&crowding[2]) >= 10.0 {
-                        let text = format!(
-                            "Dense field: {} of {} stars have a neighbor inside their background annulus.",
-                            num(&crowding[1]),
-                            num(&crowding[2])
-                        );
-                        para(ui, &crate::l10n::t_dyn(&text), Color32::from_rgb(0xe0, 0x9a, 0x30), false);
-                    }
-                });
-                let o = &d["object"];
-                if o.is_null() {
-                    return;
-                }
-                qt::group(ui, crate::l10n::t("Object"), |ui| {
-                    let each = |v: &Value, k: usize| v[k].clone();
-                    for (k, name) in names.iter().enumerate() {
-                        let label = format!("{} {name}", crate::l10n::t("Magnitude"));
-                        pair(
-                            ui,
-                            &label,
-                            format!("{} \u{b1} {} (3\u{3c3})", some(&each(&o["mags"], k), 3), some(&each(&o["mag_err_3sigma"], k), 3)),
-                        );
-                    }
-                    for (k, name) in names.iter().enumerate() {
-                        let label = format!("{} {name}", crate::l10n::t("Surface brightness"));
-                        pair(ui, &label, format!("{} mag/\"\u{b2}", some(&each(&o["surface_brightnesses"], k), 3)));
-                    }
-                    for (k, name) in names.iter().enumerate() {
-                        let label = format!("{} {name}", crate::l10n::t("Sky brightness"));
-                        pair(ui, &label, format!("{} mag/\"\u{b2}", some(&each(&o["sky_surface_brightnesses"], k), 3)));
-                    }
-                    pair(ui, "Area", format!("{} px", num(&o["area_px"])));
-                    if let Some(a) = o["area_arcsec2"].as_f64() {
-                        pair(ui, "Area on the sky", format!("{a:.1} \"\u{b2}"));
-                    }
-                    if let Some(b) = o["bortle_label"].as_str() {
-                        pair(ui, "Estimated Bortle", crate::l10n::t(b).to_string());
-                    }
-                });
-                let check = &o["robustness"];
-                if !check.is_null() {
-                    qt::group(ui, crate::l10n::t("Surface brightness by background"), |ui| {
-                        for row in check["rows"].as_array().into_iter().flatten() {
-                            let name = match row["name"].as_str().unwrap_or("") {
-                                "primary" => "Primary",
-                                "top left" => "Top Left",
-                                "top right" => "Top Right",
-                                "bottom left" => "Bottom Left",
-                                _ => "Bottom Right",
-                            };
-                            pair(ui, name, format!("{} mag/\"\u{b2}", some(&row["surface_brightness"], 3)));
+            egui::ScrollArea::vertical().id_salt(("mag.report", id)).max_height(rect.height()).auto_shrink([false, false]).aside(
+                ui,
+                |ui| {
+                    ui.set_width(rect.width() - 12.0);
+                    ui.add_space(4.0);
+                    let some = |v: &Value, n: usize| v.as_f64().map_or("N/A".to_string(), |x| format!("{x:.n$}"));
+                    let names: &[&str] = if d["zero_points"].as_array().is_some_and(|a| a.len() == 3) { &["R", "G", "B"] } else { &[""] };
+                    qt::group(ui, crate::l10n::t("Zero point"), |ui| {
+                        pair(ui, "Stars", format!("{} / {}", num(&d["stars"]), num(&d["detected"])));
+                        for (z, name) in d["zero_points"].as_array().into_iter().flatten().zip(names) {
+                            pair(ui, &format!("{} {name}", crate::l10n::t("Zero point")), some(z, 4));
                         }
-                        pair(ui, "Spread", format!("{} mag", some(&check["spread"], 3)));
+                        pair(ui, "Scatter", some(&d["zp_std"], 4));
+                        pair(ui, "FWHM", format!("{} px", some(&d["fwhm"], 2)));
+                        let crowding = &d["crowding"];
+                        if num(&crowding[0]) >= 0.25 && num(&crowding[2]) >= 10.0 {
+                            let text = format!(
+                                "Dense field: {} of {} stars have a neighbor inside their background annulus.",
+                                num(&crowding[1]),
+                                num(&crowding[2])
+                            );
+                            para(ui, &crate::l10n::t_dyn(&text), Color32::from_rgb(0xe0, 0x9a, 0x30), false);
+                        }
                     });
-                }
-            });
+                    let o = &d["object"];
+                    if o.is_null() {
+                        return;
+                    }
+                    qt::group(ui, crate::l10n::t("Object"), |ui| {
+                        let each = |v: &Value, k: usize| v[k].clone();
+                        for (k, name) in names.iter().enumerate() {
+                            let label = format!("{} {name}", crate::l10n::t("Magnitude"));
+                            pair(
+                                ui,
+                                &label,
+                                format!("{} \u{b1} {} (3\u{3c3})", some(&each(&o["mags"], k), 3), some(&each(&o["mag_err_3sigma"], k), 3)),
+                            );
+                        }
+                        for (k, name) in names.iter().enumerate() {
+                            let label = format!("{} {name}", crate::l10n::t("Surface brightness"));
+                            pair(ui, &label, format!("{} mag/\"\u{b2}", some(&each(&o["surface_brightnesses"], k), 3)));
+                        }
+                        for (k, name) in names.iter().enumerate() {
+                            let label = format!("{} {name}", crate::l10n::t("Sky brightness"));
+                            pair(ui, &label, format!("{} mag/\"\u{b2}", some(&each(&o["sky_surface_brightnesses"], k), 3)));
+                        }
+                        pair(ui, "Area", format!("{} px", num(&o["area_px"])));
+                        if let Some(a) = o["area_arcsec2"].as_f64() {
+                            pair(ui, "Area on the sky", format!("{a:.1} \"\u{b2}"));
+                        }
+                        if let Some(b) = o["bortle_label"].as_str() {
+                            pair(ui, "Estimated Bortle", crate::l10n::t(b).to_string());
+                        }
+                    });
+                    let check = &o["robustness"];
+                    if !check.is_null() {
+                        qt::group(ui, crate::l10n::t("Surface brightness by background"), |ui| {
+                            for row in check["rows"].as_array().into_iter().flatten() {
+                                let name = match row["name"].as_str().unwrap_or("") {
+                                    "primary" => "Primary",
+                                    "top left" => "Top Left",
+                                    "top right" => "Top Right",
+                                    "bottom left" => "Bottom Left",
+                                    _ => "Bottom Right",
+                                };
+                                pair(ui, name, format!("{} mag/\"\u{b2}", some(&row["surface_brightness"], 3)));
+                            }
+                            pair(ui, "Spread", format!("{} mag", some(&check["spread"], 3)));
+                        });
+                    }
+                },
+            );
         });
     }
 }

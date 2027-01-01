@@ -71,6 +71,26 @@ def changelog_notes(version: str, text: str | None = None) -> str:
     return notes
 
 
+def release_body(version: str, text: str | None = None) -> str:
+    """The text of a release page: a link to every package, then the notes. GitHub shows only the
+    first ten files of a release, in alphabetical order, and hides the others behind a button."""
+    base = f"https://github.com/Ft2801/AstroT/releases/download/v{version}/AstroT-{version}"
+    rows = (
+        ("Windows", "windows-x86_64.msi", "Setup", "windows-x86_64-portable.zip", "Portable"),
+        ("Windows on ARM", "windows-arm64.msi", "Setup", "windows-arm64-portable.zip", "Portable"),
+        ("macOS, Apple Silicon", "macos-arm64.dmg", "Disk image", "macos-arm64-portable.zip", "Portable"),
+        ("macOS, Intel", "macos-x86_64.dmg", "Disk image", "macos-x86_64-portable.zip", "Portable"),
+        ("Linux", "x86_64.AppImage", "AppImage", "linux-x86_64.deb", "Debian and Ubuntu"),
+        ("Linux on ARM", "aarch64.AppImage", "AppImage", "linux-arm64.deb", "Debian and Ubuntu"),
+    )
+    table = "\n".join(f"| {name} | [{a}]({base}-{first}) | [{b}]({base}-{second}) |" for name, first, a, second, b in rows)
+    return (
+        f"### Downloads\n\n| System | | |\n| --- | --- | --- |\n{table}\n\n"
+        "The setup of Windows and the disk image of macOS download the components of the AI tools the first time a tool needs them; the other packages hold everything.\n\n"
+        f"### What's new\n\n{changelog_notes(version, text)}"
+    )
+
+
 def verify_local_assets(folder: Path, version: str) -> list[Path]:
     """Require every expected target, each exact per-target manifest and matching digests."""
     packages: list[Path] = []
@@ -307,8 +327,7 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
     if not re.fullmatch(r"[0-9]+", ci_run):
         raise ValueError("CI workflow run ID is invalid")
     tag = "v" + version
-    # The text of the release is the section of the version in CHANGELOG.md and nothing else.
-    body = changelog_notes(version) if notes is None else notes
+    body = release_body(version) if notes is None else notes
     api.request("GET", "")  # Distinguish an inaccessible private repository from a missing tag.
     api.assert_not_stale(commit, tag)
     release = api.release_for_tag(tag, body)

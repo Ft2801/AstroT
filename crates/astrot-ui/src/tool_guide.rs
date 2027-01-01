@@ -820,6 +820,7 @@ mod tests {
             A::SolarObjects => "Asteroids and Comets",
             A::MovingObjects => "Asteroid Measurement",
             A::Period => "Period Analysis",
+            A::DownloadAiComponents => "AI Components",
             A::AllCommands => "Tool Search & Discovery",
             _ => "",
         }

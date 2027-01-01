@@ -108,9 +108,15 @@ from another directory is refused there instead of being loaded.
 ## Cosmic Clarity
 
 The Cosmic Clarity models are proprietary: AstroT does not distribute them and does not run them
-with its own code. The unmodified Cosmic Clarity package ships in the bundled Python
+with its own code. The unmodified Cosmic Clarity package ships in the Python runtime of the AI components
 (`packaging/python/cosmic-requirements.txt`, installed without its optional GUI dependencies), and
 the tool runs the package's own `cc` command line on a temporary float32 TIFF copy of the image.
+
+The setup of Windows and the disk image of macOS do not hold that Python. AstroT offers to download
+it the first time a tool needs it, and a no is never final: the question comes back with the next
+tool, and the download stays in **Process > AI Processing > Download AI Components**, in the Settings
+and in `ai_runtime get`. Without a connection, `ai_runtime get "-file=..."` takes it from the portable
+package downloaded on another computer. An interrupted download goes on from where it stopped.
 
 The first time the tool runs (or with `cosmic_setup`, the Install Now button of Settings > Cosmic
 Clarity), `scripts/cosmic_setup.py` calls the package's own installer and downloader: they create
@@ -125,8 +131,8 @@ the network once; `cosmic_setup -repair` (the Repair button) reinstalls the runt
 
 The bridge scripts are looked up in `ASTROT_SCRIPTS_DIR`, in the scripts directory of the
 installation or checkout, and in the `scripts/` directory of the working directory. The Python
-interpreter is `core.python_exe`, then `ASTROT_PYTHON`, then the packaged runtime, then the default
-interpreter of the platform. A configured interpreter that does not exist is an error, not a
+interpreter is `core.python_exe`, then `ASTROT_PYTHON`, then the packaged runtime, then the one
+downloaded by `ai_runtime get`, then, on Linux, the default interpreter of the system. A configured interpreter that does not exist is an error, not a
 fallback.
 
 The AI commands also accept these overrides:

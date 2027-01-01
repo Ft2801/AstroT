@@ -21,6 +21,7 @@
 //! The Light Curve window: the images of a folder, the star to measure and its comparison stars
 //! chosen with a click on one of them, and the curve. The work is done by `light_curve -folder=`.
 
+use crate::qt::QuietScroll;
 use std::path::Path;
 
 use astrot_engine::timeseries::{Role, Series, SeriesPoint, axis_step};
@@ -499,7 +500,7 @@ impl AstroTApp {
             .max_height(ROWS * row)
             .min_scrolled_height(ROWS * row)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .aside(ui, |ui| {
                 if f.picks.is_empty() {
                     qt::note(ui, "Click the stars on the image; a second click lets a star go.");
                 }

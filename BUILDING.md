@@ -128,13 +128,13 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.4.0 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.4.1 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
 `dist/AstroT-<version>-macos-x86_64.dmg` (Intel, built on an Intel Mac with `x86_64-apple-darwin`).
-Each one carries the Python runtime of its architecture. Giving both triples to `package_macos.sh`
-builds one universal image instead, with both runtimes.
+The Python runtime of the architecture goes only in the portable zip archive. Giving both triples to
+`package_macos.sh` builds one universal image instead, and a portable archive with both runtimes.
 
 On Intel Macs the AI runtime keeps ONNX Runtime 1.23.2, the last release with an x86_64 wheel;
 Microsoft's newer releases have none. That version does not carry the model-loading fixes of
@@ -173,7 +173,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.4.0 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.4.1 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The
@@ -185,7 +185,9 @@ binaries really need.
 
 The binaries link only the C library and libgcc_s. At run time the desktop binary opens the system
 OpenGL (EGL or GLX), xkbcommon and the X11 or Wayland client libraries: the Debian package depends on
-EGL or GL and on xkbcommon, and recommends the X11 and Wayland libraries.
+them. Without hardware OpenGL it draws with the software renderer of Mesa, and it starts on X11 when
+Wayland has no window to give (`astrot --x11` asks for X11 at once). The file dialogs are the ones of
+the desktop portal, else `zenity`, else the file browser of AstroT (`ASTROT_FILE_BROWSER=1`).
 `astrot-cli` does not need them for off-screen work.
 
 ## Verifying the Build
@@ -240,7 +242,9 @@ The icons and the pictures of the installers are rendered by `packaging/scripts/
 ### The Python Runtime of the AI Tools
 
 The Python bridges in `scripts/` use NumPy, tifffile, Astropy, ONNX Runtime and other pinned
-libraries. Packages carry their own interpreter and these bridge dependencies. AI models remain
+libraries. The portable packages of Windows and macOS and the Linux packages carry their own
+interpreter and these bridge dependencies; the Windows MSI and the macOS disk image leave them out, and the
+application downloads them from the portable package of its release (`ai_runtime get`). AI models remain
 external and are downloaded separately as before. GraXpert and StarNet also require their separately
 distributed executables; the Python runtime does not install those tools. The packages likewise
 do not install the other optional programs the engine can drive: ASTAP (an alternative plate
@@ -279,10 +283,13 @@ path produced incorrect matrix results, so this conservative choice remains unti
 on native SVE/SME hardware supports a change. It may reduce performance. An explicit environment
 setting takes precedence and may re-enable a path that has not been verified.
 
-Installers copy the runtime and bridges next to the application: `{app}\python` and `{app}\scripts`
-on Windows, `Contents/Resources/python-<arch>` and `Contents/Resources/scripts` on macOS, and
-`share/astrot/python` and `share/astrot/scripts` on Linux. AstroT runs the
-interpreter it finds there unless `core.python_exe` or `ASTROT_PYTHON` names another one; a development
+The portable packages and the Linux ones hold the runtime next to the application: `python` on
+Windows, `Contents/Resources/python-<arch>` on macOS, `share/astrot/python` on Linux. The MSI and the
+disk image hold only the bridges: the antivirus opens every file of an installer before its first
+page, and the runtime is thousands of them. There AstroT offers the download the first time a tool
+needs it, or at any time with `ai_runtime get`: it takes the runtime from the portable package of the
+same version, checked against `SHA256SUMS.txt`, into `AstroT/ai` in the data folder of the user. AstroT
+runs the interpreter it finds unless `core.python_exe` or `ASTROT_PYTHON` names another one; a development
 build uses `deps/python` or `deps/python-arm64` of the checkout.
 
 ### Runtime Locations and Overrides
@@ -291,22 +298,23 @@ The paths can be set from Settings or from the environment. An explicitly config
 interpreter or external-tool executable that does not exist is reported instead of being silently
 replaced.
 
-| Setting or variable                          | Meaning                                                                                      |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `ASTROT_CONFIG`                              | Directory of `settings.json`; otherwise the platform configuration directory is used.        |
-| `ASTROT_DATA_DIR`                            | Runtime data directory; release layouts and `~/.cache/astrot-data` are also searched.        |
-| `ASTROT_MODELS_DIR`                          | Root of the AI model store; otherwise the platform data directory holds `AstroT/models`.     |
-| `core.python_exe`, `ASTROT_PYTHON`           | Python interpreter of the AI bridges and `pyscript`.                                         |
-| `ASTROT_SCRIPTS_DIR`                         | Directory searched first for the Python bridge scripts.                                      |
-| `ASTROT_RAR_MODEL`, `ASTROT_RAR_WORKER`      | Aberration-remover model file and worker script.                                             |
-| `ASTROT_ONNX_THREADS`                        | Positive integer limiting the ONNX Runtime CPU thread pool.                                  |
-| `ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER`       | Set to `1` to permit a WebGPU software adapter; the result is not hardware acceleration.     |
-| `ASTROT_GAIA_LIBRARY`                        | Local Gaia library directory.                                                                |
-| `ASTROT_HIPS_CACHE`                          | HiPS tile-cache directory.                                                                   |
-| `ASTROT_UPDATE_DIR`                          | Folder of the packages downloaded by the update check; otherwise the cache of the platform.  |
-| `ASTROT_NO_NETWORK`                          | Set to refuse transfers in the network layer; the `offline` command is the normal interface. |
-| `ASTROT_PACKAGE_DATA_DIR`                    | Data directory copied by the packaging scripts, when it is not `data/`.                      |
-| `ASTROT_FFTW_BUILD_JOBS`, `CARGO_BUILD_JOBS` | Parallelism of the FFTW build helper.                                                        |
+| Setting or variable                          | Meaning                                                                                       |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `ASTROT_CONFIG`                              | Directory of `settings.json`; otherwise the platform configuration directory is used.         |
+| `ASTROT_DATA_DIR`                            | Runtime data directory; release layouts and `~/.cache/astrot-data` are also searched.         |
+| `ASTROT_MODELS_DIR`                          | Root of the AI model store; otherwise the platform data directory holds `AstroT/models`.      |
+| `ASTROT_AI_DIR`                              | Folder of the downloaded AI components; otherwise `AstroT/ai` in the platform data directory. |
+| `core.python_exe`, `ASTROT_PYTHON`           | Python interpreter of the AI bridges and `pyscript`.                                          |
+| `ASTROT_SCRIPTS_DIR`                         | Directory searched first for the Python bridge scripts.                                       |
+| `ASTROT_RAR_MODEL`, `ASTROT_RAR_WORKER`      | Aberration-remover model file and worker script.                                              |
+| `ASTROT_ONNX_THREADS`                        | Positive integer limiting the ONNX Runtime CPU thread pool.                                   |
+| `ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER`       | Set to `1` to permit a WebGPU software adapter; the result is not hardware acceleration.      |
+| `ASTROT_GAIA_LIBRARY`                        | Local Gaia library directory.                                                                 |
+| `ASTROT_HIPS_CACHE`                          | HiPS tile-cache directory.                                                                    |
+| `ASTROT_UPDATE_DIR`                          | Folder of the packages downloaded by the update check; otherwise the cache of the platform.   |
+| `ASTROT_NO_NETWORK`                          | Set to refuse transfers in the network layer; the `offline` command is the normal interface.  |
+| `ASTROT_PACKAGE_DATA_DIR`                    | Data directory copied by the packaging scripts, when it is not `data/`.                       |
+| `ASTROT_FFTW_BUILD_JOBS`, `CARGO_BUILD_JOBS` | Parallelism of the FFTW build helper.                                                         |
 
 The AI-specific paths and the trust rules of the Intel macOS runtime are documented in
 [Model bundles](docs/models.md).

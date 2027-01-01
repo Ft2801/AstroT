@@ -21,6 +21,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::qt::QuietScroll;
 use egui::CornerRadius;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -297,7 +298,7 @@ impl crate::app::AstroTApp {
                     .max_height(300.0)
                     .min_scrolled_height(120.0)
                     .auto_shrink([true, false])
-                    .show(ui, |ui| {
+                    .aside(ui, |ui| {
                         ui.set_min_width(230.0);
                         for (display, _key, _is_view) in &rows {
                             let r = crate::qt::list_row(ui, sel == *display, crate::l10n::t(display));

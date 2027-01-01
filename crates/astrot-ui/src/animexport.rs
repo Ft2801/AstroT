@@ -23,6 +23,7 @@
 //! as an animated GIF, APNG or WebP. The frames are prepared in the background whenever the list
 //! or the stretch changes, and play in the window before they are written.
 
+use crate::qt::QuietScroll;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -320,7 +321,7 @@ impl AstroTApp {
     /// Writes the prepared frames to `path` (with the extension of `format` when it has none).
     fn anim_write(&mut self, ctx: &egui::Context, path: String, format: AnimFormat, opt: AnimOptions) {
         let Some(p) = self.anim.prepared.clone() else { return };
-        let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.{}", format.extension()) } else { path };
+        let path = astrot_core::paths::with_default_extension(path, format.extension()).to_string_lossy().into_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let job = move || {
@@ -489,7 +490,7 @@ impl AstroTApp {
                     ui,
                     |ui| {
                         ui.set_width(258.0);
-                        egui::ScrollArea::vertical().id_salt(("anim.list", id)).max_height(list_h).min_scrolled_height(list_h).show(
+                        egui::ScrollArea::vertical().id_salt(("anim.list", id)).max_height(list_h).min_scrolled_height(list_h).aside(
                             ui,
                             |ui| {
                                 ui.set_width(250.0);

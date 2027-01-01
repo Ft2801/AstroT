@@ -268,6 +268,12 @@ fn resize_meta(m: &mut astrot_core::Metadata, rx: usize, ry: usize, to_x: usize,
     }
     // The world coordinates are scaled with the frame.
     super::geometry::scale_wcs(m, (rx, ry), (to_x, to_y));
+    // mixed pixels have no color of their own any more
+    if (rx, ry) != (to_x, to_y) {
+        for key in ["BAYERPAT", "XBAYROFF", "YBAYROFF"] {
+            m.remove(key);
+        }
+    }
 }
 
 fn exec_seqresample(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -292,12 +298,17 @@ fn exec_seqresample(e: &mut Engine, v: &Value) -> Result<Outcome> {
         stop_on_error: false,
         format: seqproc::orig_bitpix_format,
     };
+    let told = std::sync::atomic::AtomicBool::new(false);
     seqproc::run(e, &seq, &job, &mut |_, img| {
         let (rx, ry) = (img.width(), img.height());
-        let to_x = (rx as f64 * scale) as usize;
-        let to_y = (ry as f64 * scale) as usize;
+        // rounded as `resample` does: a width asked for is the width of the result
+        let to_x = (rx as f64 * scale).round() as usize;
+        let to_y = (ry as f64 * scale).round() as usize;
         if to_x == 0 || to_y == 0 {
             return Err(Error::param("scale", "resulting image is empty"));
+        }
+        if super::geometry::is_mosaic(&img) && (rx, ry) != (to_x, to_y) && !told.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            astrot_core::live::log(super::geometry::MIXED_COLORS);
         }
         let mut out = if super::plan_ushort(&img) {
             astrot_ops::resample_u16(&img, to_x, to_y, p.interp, p.clamp)?

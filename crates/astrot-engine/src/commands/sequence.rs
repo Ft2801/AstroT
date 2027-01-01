@@ -780,11 +780,7 @@ pub(crate) fn load_sequence(e: &Engine, name: &str) -> Result<Sequence> {
 fn replace_ext(path: &str, new_ext_with_suffix: &str) -> String {
     // `.fit.fz` (compressed saves) is one extension pair: strip both levels.
     let base = path.strip_suffix(".fz").unwrap_or(path);
-    let p = std::path::Path::new(base);
-    match p.extension() {
-        Some(_) => p.with_extension("").to_string_lossy().into_owned() + new_ext_with_suffix,
-        None => format!("{base}{new_ext_with_suffix}"),
-    }
+    astrot_core::paths::without_extension(base.into()).to_string_lossy().into_owned() + new_ext_with_suffix
 }
 
 fn save_result(path: &std::path::Path, img: &Image, format: SampleFormat, plan: Option<&astrot_fits::CompressPlan>) -> Result<()> {
@@ -839,7 +835,7 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
             if o.contains('$') {
                 { /* stack -out header keyword substitution: use literal name (full) */ }
             }
-            if std::path::Path::new(o).extension().is_some() { o.clone() } else { format!("{o}{ext}") }
+            if astrot_core::paths::has_extension(std::path::Path::new(o)) { o.clone() } else { format!("{o}{ext}") }
         }
         None => format!("{}{ext}", astrot_stack::default_output_name(&seq)),
     };
@@ -1215,7 +1211,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "convert",
             &["convertraw"],
             "convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]",
-            "Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG), or its RAW files only, to a sequence",
+            "Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG, JPEG, JPEG XL, WebP, BMP, NetPBM), or its RAW files only, to a sequence",
             &[Engine, Application],
             parse_convert,
             exec_convert,

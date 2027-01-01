@@ -22,6 +22,7 @@
 //! found on them, and the report for the Minor Planet Center. The work is done by `moving_objects`
 //! and `moving_report`.
 
+use crate::qt::QuietScroll;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -653,7 +654,7 @@ impl AstroTApp {
             .max_height(ROWS * row)
             .min_scrolled_height(ROWS * row)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .aside(ui, |ui| {
                 let Some(s) = &found else {
                     qt::note(ui, "The objects found are listed here, each with its magnitude and its motion.");
                     return;

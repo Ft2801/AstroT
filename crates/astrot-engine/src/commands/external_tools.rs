@@ -163,7 +163,7 @@ fn exe_dirs(folder: &Path) -> [PathBuf; 4] {
 /// The first executable called one of `stems` in a folder of the usual roots whose name starts
 /// with one of `prefixes` (one level of nesting more, the form of an unpacked archive), then in
 /// the roots themselves, then the bin folders of the system and the `PATH`.
-fn find_program(stems: &[&str], prefixes: &[&str]) -> Option<PathBuf> {
+pub(super) fn find_program(stems: &[&str], prefixes: &[&str]) -> Option<PathBuf> {
     let names = names(stems);
     let roots = install_roots();
     for root in &roots {
@@ -453,6 +453,7 @@ pub(crate) fn cosmic_setup(e: &Engine, repair: bool) -> Result<Vec<String>> {
         return Err(Error::param("cosmic_setup", "network disabled (ASTROT_NO_NETWORK is set)"));
     }
     let python = super::ai_ops::python_exe(e)?;
+    super::ai_runtime::tie_cosmic_runtime(Path::new(&python));
     let script = super::ai_ops::bridge_script("cosmic_setup.py")
         .ok_or_else(|| Error::param("cosmic_setup", "Setup script not found at: scripts/cosmic_setup.py"))?;
     let mut cmd = Command::new(&python);

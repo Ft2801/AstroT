@@ -27,6 +27,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::qt::QuietScroll;
 use egui::{Color32, Layout, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -2424,7 +2425,7 @@ pub(crate) fn progress_column(
                 .max_height(log_h)
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
-                .show(ui, |ui| {
+                .aside(ui, |ui| {
                     let runs: Vec<(String, Color32)> = log
                         .iter()
                         .map(|l| {
@@ -2492,7 +2493,7 @@ impl AstroTApp {
         let list_h = (ui.available_height() - measured(ui, rest_key, 900.0) - 2.0).max(100.0);
         let [left, right] = two_rooms(ui, 0.58);
         ui.scope_builder(left, |ui| {
-            let body = egui::ScrollArea::vertical().id_salt(("stack_cols", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("stack_cols", id)).auto_shrink([false, false]).beside(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, name) in ["Images", "Analysis", "Comet"].iter().enumerate() {
                         if ui.selectable_label(f.tab == i, crate::l10n::t(name)).clicked() {
@@ -2543,7 +2544,7 @@ impl AstroTApp {
                             }
                         });
                         egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
-                            egui::ScrollArea::vertical().id_salt(("stack_files", id)).max_height(list_h).auto_shrink([false, false]).show(
+                            egui::ScrollArea::vertical().id_salt(("stack_files", id)).max_height(list_h).auto_shrink([false, false]).aside(
                                 ui,
                                 |ui| {
                                     let mut set_ref = None;
@@ -2726,7 +2727,7 @@ impl AstroTApp {
         ui.scope_builder(right, |ui| {
             if f.tab == 0 {
                 let room = ui.available_height() - progress_min(ui, ("stack", id));
-                egui::ScrollArea::vertical().id_salt(("stack_right", id)).max_height(room.max(60.0)).auto_shrink([false, true]).show(
+                egui::ScrollArea::vertical().id_salt(("stack_right", id)).max_height(room.max(60.0)).auto_shrink([false, true]).aside(
                     ui,
                     |ui| {
                         group(ui, crate::l10n::t("Quality Filters"), |ui| {
@@ -2949,7 +2950,7 @@ impl AstroTApp {
             let ui = &mut cols[0];
             let rest_key = egui::Id::unique(("prep.rest", id));
             let list_h = (ui.available_height() - measured(ui, rest_key, 600.0) - 2.0).max(86.0);
-            let body = egui::ScrollArea::vertical().id_salt(("prep.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("prep.body", id)).auto_shrink([false, false]).beside(ui, |ui| {
         group(ui, crate::l10n::t("Master Calibration Frames"), |ui| {
             // two by two where four do not fit side by side
             let across = if ui.available_width() < 520.0 { 2 } else { 4 };
@@ -3106,7 +3107,7 @@ impl AstroTApp {
                 ui.label(RichText::new(crate::l10n::t_dyn(&format!("{} files", f.lights.len()))).color(t.status_text));
             });
             egui::Frame::NONE.fill(t.base).inner_margin(2.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt(("prep_lights", id)).max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("prep_lights", id)).max_height(list_h).auto_shrink([false, false]).aside(ui, |ui| {
                     if f.lights.is_empty() {
                         ui.label(RichText::new(crate::l10n::t("(the frames of the folder)")).color(t.status_text).italics());
                     }
@@ -3411,7 +3412,7 @@ impl AstroTApp {
             let rest_key = egui::Id::unique(("planet.rest", id));
             // the list of the frames takes the height the other rows leave
             let list_h = (ui.available_height() - measured(ui, rest_key, 600.0) - 2.0).max(110.0);
-            let body = egui::ScrollArea::vertical().id_salt(("planet_left", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("planet_left", id)).auto_shrink([false, false]).beside(ui, |ui| {
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Folder:"));
@@ -3434,7 +3435,7 @@ impl AstroTApp {
                     }
                 });
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt(("planet_files", id)).max_height(list_h).auto_shrink([false, false]).show(
+                    egui::ScrollArea::vertical().id_salt(("planet_files", id)).max_height(list_h).auto_shrink([false, false]).aside(
                         ui,
                         |ui| {
                             let mut set_ref = None;
@@ -3555,7 +3556,7 @@ let ui = &mut cols[last];
         });
         ui.scope_builder(right, |ui| {
             let room = ui.available_height() - progress_min(ui, ("planet", id));
-            egui::ScrollArea::vertical().id_salt(("planet_right", id)).max_height(room.max(60.0)).auto_shrink([false, true]).show(
+            egui::ScrollArea::vertical().id_salt(("planet_right", id)).max_height(room.max(60.0)).auto_shrink([false, true]).aside(
                 ui,
                 |ui| {
                     group(ui, crate::l10n::t("Rotation of the Disc"), |ui| {
@@ -3761,7 +3762,7 @@ impl AstroTApp {
             let ui = &mut cols[0];
             let rest_key = egui::Id::unique(("reg.rest", id));
             let table_h = (ui.available_height() - measured(ui, rest_key, 600.0) - 2.0).max(80.0);
-            let body = egui::ScrollArea::vertical().id_salt(("reg.body", id)).auto_shrink([false, false]).show(ui, |ui| {
+            let body = egui::ScrollArea::vertical().id_salt(("reg.body", id)).auto_shrink([false, false]).beside(ui, |ui| {
                 group(ui, crate::l10n::t("Image Sequence"), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Folder:"));
@@ -3805,7 +3806,7 @@ impl AstroTApp {
                         });
                     });
                     egui::Frame::NONE.fill(t.base).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).show(
+                        egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).aside(
                             ui,
                             |ui| {
                                 // the names take what the four columns of numbers leave, up to the right edge

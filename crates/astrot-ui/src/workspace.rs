@@ -260,10 +260,7 @@ impl AstroTApp {
                 self.project_close_all(ProjectStep::OpenFile(path), self.state.image_windows());
             }
             BrowserMode::ProjectSave => {
-                let mut file = PathBuf::from(&path);
-                if file.extension().is_none() {
-                    file.set_extension("astrotproj");
-                }
+                let file = astrot_core::paths::with_default_extension(&path, "astrotproj");
                 if let Some(dir) = file.parent().filter(|d| d.is_dir()) {
                     self.session.engine.cwd = astrot_core::paths::native(dir);
                 }

@@ -102,7 +102,28 @@ pub(super) fn python_exe(e: &Engine) -> Result<String> {
     match tool_path(e, "core.python_exe", "ASTROT_PYTHON") {
         Some(p) if Path::new(&p).exists() => Ok(p),
         Some(p) => Err(Error::param("python", format!("The configured Python interpreter was not found.\nExpected path: {p}"))),
-        None => Ok(bundled_python().map_or_else(|| DEFAULT_PYTHON.to_string(), |p| p.to_string_lossy().into_owned())),
+        None => match bundled_python().or_else(super::ai_runtime::installed) {
+            Some(p) => Ok(p.to_string_lossy().into_owned()),
+            // the unit tests run on the Python of the path
+            None if super::ai_runtime::offered() && !cfg!(test) => Err(Error::param("python", super::ai_runtime::MISSING)),
+            None => Ok(DEFAULT_PYTHON.to_string()),
+        },
+    }
+}
+
+/// Whether the interpreter is one chosen by the user or part of this package.
+pub(super) fn own_python(e: &Engine) -> bool {
+    tool_path(e, "core.python_exe", "ASTROT_PYTHON").is_some() || bundled_python().is_some()
+}
+
+/// Whether a command runs on the AI components: the ones that start a program of their own only
+/// when that program is there, since without it they stop before.
+pub fn uses_ai_components(e: &Engine, command: &str) -> bool {
+    let found = |pref: &str, env: &str, program: Program| resolve_program(tool_path(e, pref, env).as_deref(), program).is_ok();
+    match command {
+        "graxpert" => found("core.graxpert_path", "ASTROT_GRAXPERT_EXE", Program::GraXpert),
+        "starnet" => found("core.starnet_exe", "ASTROT_STARNET_EXE", Program::StarNet),
+        _ => matches!(command, "cosmic_clarity" | "cosmic_setup" | "rar" | "pyscript"),
     }
 }
 
@@ -906,10 +927,11 @@ const COSMIC_NO_RUNTIME: &str = "The AI runtime of Cosmic Clarity is incomplete:
 pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // the image is checked before anything is installed
     e.image()?;
+    let python = python_exe(e)?;
+    super::ai_runtime::tie_cosmic_runtime(Path::new(&python));
     if !super::external_tools::cosmic_ready() {
         super::external_tools::cosmic_setup(e, false)?;
     }
-    let python = python_exe(e)?;
     let lead: Vec<String> = ["-X", "utf8", "-I", "-m", super::external_tools::COSMIC_MODULE].map(String::from).to_vec();
     let mut messages: Vec<String> = Vec::new();
     if let Some(models) = super::external_tools::cosmic_models_dir() {
@@ -1359,17 +1381,32 @@ pub(crate) fn astap_executable(e: &Engine) -> Option<String> {
         ]
     } else if cfg!(target_os = "macos") {
         &[
+            "/Applications/ASTAP.app/Contents/MacOS/astap_cli",
             "/Applications/ASTAP.app/Contents/MacOS/astap",
+            "/usr/local/bin/astap_cli",
+            "/opt/homebrew/bin/astap_cli",
             "/usr/local/opt/astap/bin/astap",
             "/usr/local/opt/astap/astap",
             "/usr/local/bin/astap",
             "/opt/homebrew/bin/astap",
         ]
     } else {
-        &["/opt/astap/astap_cli", "/opt/astap/astap", "/usr/local/bin/astap_cli", "/usr/local/bin/astap", "/usr/bin/astap"]
+        &[
+            "/opt/astap/astap_cli",
+            "/opt/astap/astap",
+            "/usr/local/bin/astap_cli",
+            "/usr/local/bin/astap",
+            "/usr/bin/astap_cli",
+            "/usr/bin/astap",
+        ]
     };
     candidates.extend(system.iter().map(PathBuf::from));
-    candidates.into_iter().find(|p| p.is_file()).map(|p| native(&p).to_string_lossy().into_owned())
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        // any other folder of the system or of the `PATH`
+        .or_else(|| super::external_tools::find_program(&["astap_cli", "astap"], &["astap"]))
+        .map(|p| native(&p).to_string_lossy().into_owned())
 }
 
 /// `AstapSolver::getAstapDatabasePath`: the folder set in the Settings when it holds the
@@ -1830,7 +1867,7 @@ mod tests {
         e.online = false;
         if let Err(err) = e.exec_line("cosmic_clarity -mode=sharpen") {
             let text = err.to_string();
-            assert!(text.contains("offline") || text.contains("Cosmic Clarity"), "{text}");
+            assert!(["offline", "Cosmic Clarity", "AI components"].iter().any(|t| text.contains(t)), "{text}");
         }
         let data = e.image().expect("image").data();
         assert!(data.iter().all(|&v| (v - 0.5).abs() < 1e-6), "the frame is left alone");

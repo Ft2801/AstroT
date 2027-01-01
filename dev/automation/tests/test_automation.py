@@ -58,7 +58,7 @@ from common import (
     rosetta_translated,
     workspace_version,
 )
-from publish import GitHub, changelog_notes, publish, verify_local_assets, write_checksums
+from publish import GitHub, changelog_notes, publish, release_body, verify_local_assets, write_checksums
 
 
 class QuietTests(unittest.TestCase):
@@ -641,6 +641,13 @@ class PublicationTests(QuietTests):
             if event[0] in {"POST", "PATCH"} and isinstance(event[2], dict) and "body" in event[2]
         ]
         self.assertEqual(bodies, ["- Only the notes", "- Only the notes"])
+
+    def test_the_release_page_links_every_package(self):
+        body = release_body("1.0.3", "## v1.0.3\n\n- First\n")
+        for target in TARGETS.values():
+            for name in expected_files("1.0.3", target):
+                self.assertIn(f"/releases/download/v1.0.3/{name})", body)
+        self.assertTrue(body.endswith("- First"))
 
     def test_remote_assets_require_matching_digests(self):
         with tempfile.TemporaryDirectory() as tmp:

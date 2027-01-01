@@ -28,6 +28,7 @@
 //! command and its parameters: typed as a command line, or taken from the history of the active
 //! image (what dragging a tool's shortcut onto a bundle does in the reference).
 
+use crate::qt::QuietScroll;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -244,7 +245,7 @@ impl AstroTApp {
     fn name_list(ui: &mut egui::Ui, salt: (&str, u64), names: &[String], selected: Option<usize>, height: f32) -> Option<usize> {
         let mut clicked = None;
         egui::Frame::NONE.fill(crate::qt::BASE).corner_radius(4).inner_margin(4).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(salt).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(salt).max_height(height).auto_shrink([false, false]).aside(ui, |ui| {
                 if names.is_empty() {
                     ui.label(egui::RichText::new(crate::l10n::t("(none)")).color(egui::Color32::from_gray(140)));
                 }
@@ -308,7 +309,7 @@ impl AstroTApp {
                             .id_salt(("bundles.steps", id))
                             .max_height((room - 140.0).max(32.0))
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .aside(ui, |ui| {
                                 let n = f.bundles[bi].steps.len();
                                 for si in 0..n {
                                     ui.horizontal(|ui| {
@@ -453,7 +454,7 @@ impl AstroTApp {
                             .id_salt(("views.docs", id))
                             .max_height((room - 60.0).max(32.0))
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .aside(ui, |ui| {
                                 if docs.is_empty() {
                                     ui.label(crate::l10n::t("No open image."));
                                 }
@@ -504,7 +505,7 @@ impl AstroTApp {
                     .id_salt("bundles.workflow.steps")
                     .max_height((room - 90.0).max(32.0))
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .aside(ui, |ui| {
                         for (i, s) in steps.iter().enumerate() {
                             let mark = if i < f.cursor {
                                 "done"

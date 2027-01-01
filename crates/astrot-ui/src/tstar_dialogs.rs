@@ -991,7 +991,7 @@ fn header_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 );
             }
         });
-        egui::ScrollArea::vertical().id_salt(("hdr.table", f.id)).max_height(table_h).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("hdr.table", f.id)).max_height(table_h).auto_shrink([false, false]).aside(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, (key, value, comment)) in ctx.header_cards.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::click());
@@ -4152,7 +4152,7 @@ fn narrowband_extraction(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             .data(|d| d.get_temp::<String>(nbextract_result_id(id)))
             .unwrap_or_else(|| crate::l10n::t("Mixing matrix: (not yet calibrated)").to_string());
         // the room of the seven lines of a calibration, whatever the text
-        egui::ScrollArea::vertical().id_salt(("nbextract.result", id)).max_height(136.0).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("nbextract.result", id)).max_height(136.0).auto_shrink([false, false]).aside(ui, |ui| {
             ui.label(egui::RichText::new(text).color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa)));
         });
     });
@@ -5525,7 +5525,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         });
         ui.vertical(|ui| {
             ui.set_width(right_w);
-            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).aside(ui, |ui| {
                 raw_section(
                     f,
                     ui,
@@ -5913,7 +5913,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.add_space(qt::SPACING.min(2.0));
         ui.vertical(|ui| {
             ui.set_width(panel_w);
-            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).aside(ui, |ui| {
                 for (title, rows) in SPIKE_GROUPS {
                     qt::group(ui, title, |ui| {
                         // `Enable Halo` / `Enable Rainbow` lead their groups.
@@ -7172,7 +7172,7 @@ fn convert_raw_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 190.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1e, 0x1e, 0x1e));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(2.0)));
-            egui::ScrollArea::vertical().id_salt(("tstar.convert.list", id)).auto_shrink([false, false]).show(&mut inner, |ui| {
+            egui::ScrollArea::vertical().id_salt(("tstar.convert.list", id)).auto_shrink([false, false]).aside(&mut inner, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, path) in files.iter().enumerate() {
                     let name =

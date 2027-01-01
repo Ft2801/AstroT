@@ -24,6 +24,7 @@
 //! The window of the optics analysis: Focal Plane and Sensor Tilt Analysis (one window). The
 //! optics and the detection on the left with the report under them, the picture on the right.
 
+use crate::qt::QuietScroll;
 use crate::theme::TEXT;
 use egui::{Color32, Ui};
 use serde_json::{Value, json};
@@ -228,7 +229,7 @@ impl crate::app::AstroTApp {
     pub(crate) fn optics_report(&mut self, ui: &mut Ui, rect: egui::Rect, id: u64, target: Option<u64>) {
         let Some(Some(Ok(d))) = self.optics_outcome(ui, id, target) else { return };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            egui::ScrollArea::vertical().id_salt(("optics.report", id)).max_height(rect.height()).auto_shrink([false, false]).show(
+            egui::ScrollArea::vertical().id_salt(("optics.report", id)).max_height(rect.height()).auto_shrink([false, false]).aside(
                 ui,
                 |ui| {
                     ui.set_width(rect.width() - 10.0);

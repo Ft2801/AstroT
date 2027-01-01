@@ -1104,7 +1104,9 @@ fn report_full_ui_sweep() {
     for (path, item) in entries {
         let skip = match item.action {
             Action::Tool(c) | Action::Run(c) => c.starts_with("download_"),
-            Action::Ui(a) => matches!(a, UiAction::OpenLogFolder | UiAction::CheckForUpdates | UiAction::ProjectDelete),
+            Action::Ui(a) => {
+                matches!(a, UiAction::OpenLogFolder | UiAction::CheckForUpdates | UiAction::DownloadAiComponents | UiAction::ProjectDelete)
+            }
         };
         if skip {
             report.push(format!("SKIP      {path}"));

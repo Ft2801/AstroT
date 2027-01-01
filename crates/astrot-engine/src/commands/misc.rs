@@ -1251,6 +1251,10 @@ fn exec_help(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: None })
 }
 
+/// The formats `capabilities` names as read and written. The decoders are part of AstroT, so the list
+/// is the same on every system.
+const READ_AND_WRITTEN: &[&str] = &["FITS", "XISF", "TIFF", "PNG", "JPEG", "JPEG XL", "WebP", "BMP", "NetPBM", "SER"];
+
 /// the engine `process_capabilities`: what this build can do. The lines are the ones the engine prints
 /// where they say something about AstroT, the version, the threads, the memory, the symbolic
 /// links and the file formats; the ones about the libraries the engine is built with (OpenMP,
@@ -1263,21 +1267,12 @@ fn exec_capabilities(e: &mut Engine, _: &Value) -> Result<Outcome> {
         messages.push(format!("Detected system available memory: {mb} MB"));
     }
     messages.push(if cfg!(unix) { "Can create symbolic links".to_string() } else { "Cannot create symbolic links".to_string() });
-    for (what, can) in [
-        ("FITS", true),
-        ("XISF", true),
-        ("TIFF", true),
-        ("PNG", true),
-        ("SER", false),
-        ("BMP", false),
-        ("NetPBM", false),
-        ("JPEG", false),
-        ("JPEG XL", false),
-        ("HEIF", false),
-        ("DSLR RAW", false),
-    ] {
-        messages.push(format!("Can{} read and write {what} files", if can { "" } else { "not" }));
+    for what in READ_AND_WRITTEN {
+        messages.push(format!("Can read and write {what} files"));
     }
+    messages.push("Can read AVI files".to_string());
+    messages.push(format!("Can read camera RAW files: {}", astrot_io::raw::RAW_EXTENSIONS.join(", ")));
+    messages.push("Cannot read HEIF files".to_string());
     Ok(Outcome { messages, data: None })
 }
 
@@ -1539,8 +1534,59 @@ mod tests {
         assert!(text.contains("Can read and write XISF files"), "{text}");
         assert!(text.contains("Can read and write TIFF files"), "{text}");
         assert!(text.contains("Can read and write PNG files"), "{text}");
-        assert!(text.contains("Cannot read and write SER files"), "{text}");
+        assert!(text.contains("Can read and write SER files"), "{text}");
+        assert!(text.contains("Can read camera RAW files: cr2, cr3"), "{text}");
+        assert!(!text.contains("Cannot read and write"), "{text}");
         assert!(text.contains("symbolic links"), "{text}");
+    }
+
+    /// What `capabilities` says is what happens: an image is written in each format it names and
+    /// opened again.
+    #[test]
+    fn every_format_of_capabilities_is_written_and_read() {
+        let dir = std::env::temp_dir().join(format!("astrot formats {}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let data: Vec<f32> = (0..3 * 64 * 48).map(|i| (i % 64) as f32 / 80.0 + 0.1).collect();
+        let img = astrot_core::Image::from_planar(64, 48, 3, data).expect("image");
+        let mut e = crate::Engine::new();
+        e.cwd = dir.clone();
+        e.image = Some(img.clone());
+        for what in super::READ_AND_WRITTEN {
+            let (ext, line) = match *what {
+                "FITS" => ("fit", "save frame"),
+                "XISF" => ("xisf", "savexisf frame"),
+                "TIFF" => ("tif", "savetif frame"),
+                "PNG" => ("png", "savepng frame"),
+                "JPEG" => ("jpg", "savejpg frame"),
+                "JPEG XL" => ("jxl", "savejxl frame"),
+                "WebP" => ("webp", "save_webp frame.webp"),
+                "BMP" => ("bmp", "savebmp frame"),
+                "NetPBM" => ("ppm", "savepnm frame"),
+                "SER" => ("ser", ""),
+                other => panic!("{other} has no test"),
+            };
+            let file = dir.join(format!("frame.{ext}"));
+            let back = if *what == "SER" {
+                let mut said = Vec::new();
+                let mut w = astrot_io::ser::SerWriter::create(&file).expect("film");
+                w.append(&img, astrot_io::ser::SerDepth::U16, &mut said).expect("frame");
+                w.finish(&mut said).expect("film");
+                let planes = astrot_io::ser::SerReader::open(&file).expect("film").frame_planes(0).expect("frame");
+                astrot_core::Image::from_planar(64, 48, 3, planes).expect("frame")
+            } else {
+                e.exec_line(line).unwrap_or_else(|e| panic!("{what}: {e}"));
+                // the same file with its extension in capitals, as cameras and old programs write it
+                std::fs::copy(&file, dir.join(format!("{ext}.{}", ext.to_ascii_uppercase()))).expect("copy");
+                let mut other = crate::Engine::new();
+                other.cwd = dir.clone();
+                other.exec_line(&format!("load {ext}")).unwrap_or_else(|e| panic!("{what} in capitals: {e}"));
+                other.image.expect("image")
+            };
+            assert_eq!((back.width(), back.height(), back.channels()), (64, 48, 3), "{what}");
+            let (x, y) = (back.data()[64 * 24 + 32], img.data()[64 * 24 + 32]);
+            assert!((x - y).abs() < 0.03, "{what}: {x}, not {y}");
+        }
+        std::fs::remove_dir_all(&dir).expect("clean");
     }
 
     /// `online` and `offline`: the session goes from one to the other, and says so.

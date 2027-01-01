@@ -924,7 +924,7 @@ pub(super) fn exec(e: &mut Engine, args: &[String]) -> Result<Outcome> {
     tell(&s.left_out, &mut log);
 
     // the files
-    let base = if ask.out.is_empty() { root.join("light_curve") } else { e.resolve(&ask.out).with_extension("") };
+    let base = if ask.out.is_empty() { root.join("light_curve") } else { astrot_core::paths::without_extension(e.resolve(&ask.out)) };
     if let Some(dir) = base.parent() {
         std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
     }
