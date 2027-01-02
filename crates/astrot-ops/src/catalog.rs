@@ -236,7 +236,7 @@ pub fn parse_celestial_catalog(text: &str) -> Result<Vec<Entry>, String> {
             let parsed: Vec<String> =
                 fields.iter().map(|f| f.trim_start_matches('\u{feff}').trim_matches('"').to_ascii_lowercase()).collect();
             if !parsed.iter().any(|c| c == "ra") || !parsed.iter().any(|c| c == "dec") {
-                return Err(format!("celestial/celestial_catalog.csv: line {} does not start with a catalogue header", number + 1));
+                return Err(format!("celestial/celestial_catalog.csv: line {} does not start with a catalog header", number + 1));
             }
             header = Some(parsed);
             continue;
@@ -275,7 +275,7 @@ pub fn parse_celestial_catalog(text: &str) -> Result<Vec<Entry>, String> {
 
 /// Load one bundled list from `dir`, which is the data folder that holds `messier.csv`.
 pub fn load(name: &str, dir: &Path) -> Result<Vec<Entry>, String> {
-    let file = file_of(name).ok_or_else(|| format!("unknown catalogue {name}, it is one of {}", NAMES.join(", ")))?;
+    let file = file_of(name).ok_or_else(|| format!("unknown catalog {name}, it is one of {}", NAMES.join(", ")))?;
     if file == CALDWELL_FILE {
         return parse_csv(CALDWELL, file);
     }
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn messier_catalogue_loads_and_answers_by_designation_and_alias() {
-        let m = load("messier", &data_dir()).expect("the bundled messier catalogue");
+        let m = load("messier", &data_dir()).expect("the bundled messier catalog");
         assert!(m.len() >= 100, "{} records", m.len());
         let m42 = find(&m, "M 42").expect("M42");
         assert_eq!(m42.name, "M42");
@@ -387,17 +387,17 @@ mod tests {
 
     #[test]
     fn designations_are_compared_without_spaces_or_dashes() {
-        let ngc = load("ngc", &data_dir()).expect("the bundled ngc catalogue");
+        let ngc = load("ngc", &data_dir()).expect("the bundled ngc catalog");
         assert!(find(&ngc, "ngc-7000").is_some());
         assert!(find(&ngc, "NGC7000").is_some());
-        let sh2 = load("sh2", &data_dir()).expect("the bundled sh2 catalogue");
+        let sh2 = load("sh2", &data_dir()).expect("the bundled sh2 catalog");
         assert!(find(&sh2, "Sh2 155").is_some());
         assert_eq!(normalize("NGC 7000"), "NGC7000");
     }
 
     #[test]
     fn cone_search_is_sorted_and_clipped() {
-        let m = load("messier", &data_dir()).expect("the bundled messier catalogue");
+        let m = load("messier", &data_dir()).expect("the bundled messier catalog");
         let found = cone_search(&m, 83.82208, -5.39111, 6.0);
         assert_eq!(found.first().map(|(_, e)| e.name.as_str()), Some("M42"));
         assert!(found.iter().all(|(d, _)| *d <= 6.0));
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn celestial_object_list_reads_padded_designations() {
-        let cat = load("celestial", &data_dir()).expect("the bundled celestial catalogue");
+        let cat = load("celestial", &data_dir()).expect("the bundled celestial catalog");
         assert!(cat.len() > 5000, "{} records", cat.len());
         let m1 = find(&cat, "M1").expect("M1");
         assert_eq!(m1.name, "M      1");

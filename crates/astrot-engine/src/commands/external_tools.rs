@@ -431,7 +431,7 @@ pub fn cosmic_plan_command(e: &Engine, repair: bool) -> Result<Command> {
     let script = super::ai_ops::bridge_script("cosmic_setup.py")
         .ok_or_else(|| Error::param("cosmic_setup", "Setup script not found at: scripts/cosmic_setup.py"))?;
     let mut cmd = Command::new(super::ai_ops::python_exe(e)?);
-    cmd.args(["-X", "utf8", "-I"]).arg(script).arg("--plan");
+    cmd.args(["-u", "-X", "utf8", "-I"]).arg(script).arg("--plan");
     if repair {
         cmd.arg("--repair");
     }
@@ -457,7 +457,7 @@ pub(crate) fn cosmic_setup(e: &Engine, repair: bool) -> Result<Vec<String>> {
     let script = super::ai_ops::bridge_script("cosmic_setup.py")
         .ok_or_else(|| Error::param("cosmic_setup", "Setup script not found at: scripts/cosmic_setup.py"))?;
     let mut cmd = Command::new(&python);
-    cmd.args(["-X", "utf8", "-I"]).arg(&script);
+    cmd.args(["-u", "-X", "utf8", "-I"]).arg(&script);
     if repair {
         cmd.arg("--repair");
     }

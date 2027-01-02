@@ -67,7 +67,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::WrongCfa => write!(f, "wrong colour filter array"),
+            Self::WrongCfa => write!(f, "wrong color filter array"),
             Self::Size => write!(f, "raw buffer size does not match the image dimensions"),
         }
     }

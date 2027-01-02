@@ -40,7 +40,7 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
 const USAGE: &str = "moving_objects -folder=folder [-ref=0] [-at=file,x,y,file,x,y] ... [-nofind] [-speed=10] [-limit=0] [-obscode=500] [-hours=0] [-out=file.csv]";
-const REPORT_USAGE: &str = "moving_report file -observer=name -design=Reflector -aperture=metres [-detector=CMOS] [-obscode=XXX] [-only=1,2] [-name=number:designation] ...";
+const REPORT_USAGE: &str = "moving_report file -observer=name -design=Reflector -aperture=meters [-detector=CMOS] [-obscode=XXX] [-only=1,2] [-name=number:designation] ...";
 
 /// Sources of an image that are not stars, the brightest first, that a line is looked for among.
 const MOST_LOOSE: usize = 300;
@@ -416,7 +416,7 @@ fn tie(
     sky: &[SkyStar],
 ) -> std::result::Result<(Bend, f64, usize, (f64, f64)), String> {
     let size = (img.width(), img.height());
-    let few = || "too few stars of the catalogue in it".to_string();
+    let few = || "too few stars of the catalog in it".to_string();
     // the stars of the catalogue near the ones of the image, first loosely
     let reach = (2.0 * fwhm).max(6.0);
     let cells = Cells::new(reach, stars.iter().map(|s| (s.xpos, s.ypos)));
@@ -938,7 +938,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     log.push(format!("Reading the stars of Gaia DR3 down to magnitude {limit:.1}..."));
     astrot_core::live::flush(&mut log);
     let rows = super::catalogue::stars_of_cone(e.online, table, [ra, dec], radius, limit, SKY_STARS)
-        .map_err(|err| fail(format!("the stars of the Gaia catalogue could not be read: {err}")))?;
+        .map_err(|err| fail(format!("the stars of the Gaia catalog could not be read: {err}")))?;
     let years = super::catalogue::proper_motion_years(&img.meta, table.epoch_jd());
     drop(img);
     let sky: Vec<SkyStar> = rows
@@ -977,7 +977,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(fail(format!("three images of one night are needed at least, and {} can be used", tied.len())));
     }
     let worst = tied.iter().map(|f| f.1.tied.rms).fold(0.0, f64::max);
-    log.push(format!("The stars are within {worst:.2} arcsec of the catalogue"));
+    log.push(format!("The stars are within {worst:.2} arcsec of the catalog"));
     astrot_core::live::flush(&mut log);
 
     // what moves

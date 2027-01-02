@@ -408,7 +408,7 @@ fn load_catalogue(path: &std::path::Path) -> Result<Catalogue> {
                 return Err(Error::param("show", "Did not find the minimal set of columns necessary for the catalog input, aborting."));
             }
             if index.6.is_some() != index.7.is_some() {
-                return Err(Error::param("show", "Catalogue line geometry requires both ra1 and dec1 columns."));
+                return Err(Error::param("show", "Catalog line geometry requires both ra1 and dec1 columns."));
             }
             cat.has_name = index.3.is_some();
             cat.has_mag = index.2.is_some();
@@ -561,7 +561,7 @@ fn exec_show(e: &mut Engine, v: &Value) -> Result<Outcome> {
         shown.push(item.clone());
     }
     e.annotations.extend(shown.iter().cloned());
-    messages.push(format!("{} objects found in the image (mag limit 0.00) using input catalogue", shown.len()));
+    messages.push(format!("{} objects found in the image (mag limit 0.00) using input catalog", shown.len()));
     Ok(Outcome {
         messages,
         data: Some(json!({
@@ -616,7 +616,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "show",
             aliases: &[],
             usage: "show [-clear] [-list=file.csv | name RA Dec] [-nolog] [-notag]",
-            summary: "The objects of a catalogue tagged over a plate solved image",
+            summary: "The objects of a catalog tagged over a plate solved image",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: false,
@@ -775,7 +775,7 @@ mod tests {
         let out = e.exec_line("show M31 10.0 20.0").expect("the show runs");
         let text = out.messages.join("\n");
         assert!(text.contains("M31, RA: 00 40 00.0, DEC: +20 00 00.0"), "{text}");
-        assert!(text.ends_with("1 objects found in the image (mag limit 0.00) using input catalogue"), "{text}");
+        assert!(text.ends_with("1 objects found in the image (mag limit 0.00) using input catalog"), "{text}");
         assert_eq!(e.annotations.len(), 1);
         assert_eq!(e.annotations[0].name, "M31");
         let (x, y) = e.annotations[0].position.expect("the position");
@@ -797,7 +797,7 @@ mod tests {
         assert!(e.exec_line("show M31 abc def").is_err());
         let out = e.exec_line("show -clear").expect("the show runs");
         assert_eq!(e.annotations.len(), 0);
-        assert!(out.messages.join("\n").ends_with("0 objects found in the image (mag limit 0.00) using input catalogue"));
+        assert!(out.messages.join("\n").ends_with("0 objects found in the image (mag limit 0.00) using input catalog"));
     }
 
     /// `show name RA Dec -nolog -notag`: the flags come after the three words of the object, and
@@ -809,7 +809,7 @@ mod tests {
         let out = e.exec_line("show M31 10.0 20.0 -nolog").expect("the show runs");
         let text = out.messages.join("\n");
         assert!(!text.contains("M31, RA:"), "{text}");
-        assert!(text.ends_with("1 objects found in the image (mag limit 0.00) using input catalogue"), "{text}");
+        assert!(text.ends_with("1 objects found in the image (mag limit 0.00) using input catalog"), "{text}");
         let data = out.data.expect("the data");
         assert_eq!(data["log"], false);
         assert_eq!(data["tag"], true);
@@ -840,7 +840,7 @@ mod tests {
         let out = e.exec_line("show -list=objects.csv").expect("the show runs");
         let text = out.messages.join("\n");
         assert!(text.contains("M31 (galaxy), RA: 00 40 00.0, DEC: +20 00 00.0 , mag:3.4"), "{text}");
-        assert!(text.ends_with("2 objects found in the image (mag limit 0.00) using input catalogue"), "{text}");
+        assert!(text.ends_with("2 objects found in the image (mag limit 0.00) using input catalog"), "{text}");
         assert_eq!(e.annotations.len(), 2);
         // The one outside of the field is not tagged, and the names are kept for the tag.
         assert!(e.annotations.iter().all(|a| a.name != "Nowhere"));
@@ -885,19 +885,19 @@ mod tests {
                 "name,ra,dec,diameter,ra1,dec1\nM31,{circle_ra:.12},{circle_dec:.12},0.6666666667,,\n,{line_ra:.12},{line_dec:.12},,{line_end_ra:.12},{line_end_dec:.12}\nFar,{far_ra:.12},{far_dec:.12},0.6666666667,,\n"
             ),
         )
-        .expect("the catalogue");
+        .expect("the catalog");
         let mut e = crate::Engine::new();
         e.cwd = dir.clone();
         e.image = Some(img);
-        let out = e.exec_line("show -list=shapes.csv").expect("the catalogue is projected");
+        let out = e.exec_line("show -list=shapes.csv").expect("the catalog is projected");
         assert_eq!(e.annotations.len(), 2, "the visible circle and line remain, the distant circle does not");
         assert!(out.messages.last().is_some_and(|m| m.starts_with("2 objects found")));
         let circle = &e.annotations[0];
         assert_eq!(circle.name, "M31");
         assert!((circle.position.expect("the overlapping circle").0 + 10.0).abs() < 1e-4);
-        assert!((circle.diameter_arcmin.expect("catalogue diameter") - 2.0 / 3.0).abs() < 1e-8);
+        assert!((circle.diameter_arcmin.expect("catalog diameter") - 2.0 / 3.0).abs() < 1e-8);
         let line = &e.annotations[1];
-        assert!(line.name.is_empty(), "unlabelled constellation lines do not acquire a fake `object` label");
+        assert!(line.name.is_empty(), "unlabeled constellation lines do not acquire a fake `object` label");
         let start = line.position.expect("the crossing line start");
         let end = line.end_position.expect("the projected second endpoint");
         assert!(start.0 < 0.0 && end.0 > 0.0, "line crosses the image: {start:?} to {end:?}");

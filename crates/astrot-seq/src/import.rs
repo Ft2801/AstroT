@@ -89,7 +89,8 @@ fn write_sequence(dir: &Path, name: &str, frames: usize, width: usize, height: u
 
 /// Copy the container next to the sequence (a hard link when the file system has them).
 fn place_container(src: &Path, dest: &Path) -> Result<()> {
-    if src == dest {
+    // the same capture under the name of the sequence, also in other letter case: it is in place
+    if astrot_core::paths::same_file(src, dest) {
         return Ok(());
     }
     if dest.exists() {
@@ -128,6 +129,9 @@ fn import_ser(cwd: &Path, src: &Path, opts: &ImportOptions, messages: &mut Vec<S
     let dest = cwd.join(format!("{}.ser", opts.dest_root));
     let deepen = opts.deep && depth == SerDepth::U8;
     if deepen {
+        if astrot_core::paths::same_file(src, &dest) {
+            return Err(Error::param("import", "the 16-bit copy would replace the capture: give the sequence another name"));
+        }
         deepen_container(reader, &dest, messages)?;
     } else {
         place_container(src, &dest)?;
@@ -268,6 +272,15 @@ mod tests {
         assert_eq!(deep.header().depth, SerDepth::U16);
         let old = SerReader::open(dir.join("a.ser")).unwrap().frame_planes(0).unwrap();
         assert!(deep.frame_planes(0).unwrap().iter().zip(&old).all(|(a, b)| (a - b).abs() < 1e-6));
+        // the capture itself under the name of the sequence, in capitals too, is never replaced
+        std::fs::rename(dir.join("a.ser"), dir.join("M42.SER")).unwrap();
+        let before = std::fs::read(dir.join("M42.SER")).unwrap();
+        let opts = ImportOptions { dest_root: "M42".into(), source: Some("M42.SER".into()), ..Default::default() };
+        assert_eq!(import(&dir, &opts).unwrap().converted, 1);
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(import(&dir, &ImportOptions { deep: true, ..opts }).is_err());
+        }
+        assert!(std::fs::read(dir.join("M42.SER")).is_ok_and(|now| now == before));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

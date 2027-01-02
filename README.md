@@ -64,7 +64,7 @@ The Stacking area turns a set of exposures into a single, cleaner image. It cali
 with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and stacks
 them with quality weighting and outlier rejection; live stacking builds the result as new frames
 arrive, leaves out the frames under the quality limits, weighs them by the sharpness of their stars
-and gives every filter of a mono camera its own stack, shown in colour, or keeps the maximum for
+and gives every filter of a mono camera its own stack, shown in color, or keeps the maximum for
 star trails and meteors. The **Planet Stacking** section brings the same workflow to planetary,
 lunar and solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates
 planet rotation and refines detail, and can calibrate the video with a dark and a flat first. FITS,
@@ -75,11 +75,11 @@ script or the CLI.
 flats and bias apart from their headers, and makes the folders for the scripts, with the calibration
 frames that go with each group of lights; the originals stay where they are. To make them by hand, put
 the frames in folders named `biases`, `darks`, `flats` and `lights`, choose the folder that holds them with the house icon at the top left, then open Stacking >
-Run Script and pick a script such as `OSC_Preprocessing` (colour cameras) or `Mono_Preprocessing`.
-For a mosaic, `OSC_Mosaic_Preprocessing` and `Mono_Mosaic_Preprocessing` place every panel on the sky
+Run Script and pick a script such as `OSC_Preprocessing` (color cameras) or `Mono_Preprocessing`.
+For a mosaic, `OSC_Mosaic_Preprocessing`, `Seestar_Mosaic_Preprocessing` and `Mono_Mosaic_Preprocessing` place every panel on the sky
 by plate solving and blend their edges: the lights need approximate coordinates, focal length and
 pixel size in their header. For a Seestar or a DWARF, `Seestar_Preprocessing` and `Dwarf_Preprocessing`
-need only the lights, and the Stacking window offers them when it recognises the frames. The stacked
+need only the lights, and the Stacking window offers them when it recognizes the frames. The stacked
 image, `result.fit`, is written in the same folder. A file that is damaged, or whose copy
 was interrupted, is left out of the stack and named, and the others go on. The Calibration, Registration and Stacking windows do the same steps one at a time: each opens on the frames of the step before it, the
 masters go to a `masters` folder beside the frames and the result to `astrot_result`.
@@ -112,7 +112,7 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
 
 - **Stretch Tools**: brings linear data to a displayable image with automatic, ArcSinh,
   hyperbolic, curve, histogram and star stretches.
-- **Color Management**: extracts and neutralizes background, calibrates colour and applies
+- **Color Management**: extracts and neutralizes background, calibrates color and applies
   selective corrections, channel matching and ICC/soft proofing.
 - **AI Processing**: runs the optional Cosmic Clarity, GraXpert, StarNet++, Aberration Remover and
   RCAstro integrations.
@@ -121,13 +121,13 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   preview of the corners.
 - **Filters & Enhancement**: denoises, deconvolves, sharpens and applies wavelets, morphology,
   defect correction, HDR and local-contrast tools.
-- **Masks & Selective Processing**: builds masks from luminance, colour ranges, stars, channels
+- **Masks & Selective Processing**: builds masks from luminance, color ranges, stars, channels
   or gradients, refines them with blur, feathering and inversion, and confines adjustments and
   restorations to the selected structures.
 - **Stars, PSF & Optics**: measures stars and PSFs and inspects aberrations, sensor tilt, focal
   plane and dithering.
 - **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
-  catalogues, measures magnitudes, SNR and light curves, and exports results.
+  catalogs, measures magnitudes, SNR and light curves, and exports results.
 - **Planetary & Solar**: provides SLaP recipes, derotation, planetary wavelets, solar
   post-processing, lunar and solar mosaics, and planet projection.
 - **Utilities**: covers pixel math, geometry, FITS headers and batch work, sequences, blink
@@ -147,7 +147,7 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
 - **Process > Channel Operations**: Extract Channels, Combine Channels, Align Channels, Linear Fit, Extract Luminance, Recombine Luminance, Remove Pedestal (Auto), Star Recomposition, Image Blending, Perfect Palette Picker, Debayer, Continuum Subtraction, Narrowband Normalization, Narrowband Extraction, Narrowband Integration, NB -> RGB Stars, Swap Red and Blue, Mono to RGB.
 - **Process > Filters & Enhancement**: Deconvolution (RL, Split Bregman, Wiener, Van Cittert), Denoise (VST, DA3D or SOS), Unsharp Mask, Wavelets Processing, Frequency Separation, Edge Preserving Filter, Banding Reduction, Linear Defect Removal, Cosmetic Correction, Isophote Modeler, Negative Processing, Wavescale HDR, WaveScale Dark Structure Enhance, CLAHE, Star Halo Removal, Morphology, Multiscale Decomposition.
 - **Process > Stars, PSF & Optics**: Star Analysis, Aberration Inspector (9-Points), Star Synthesis, PSF Kernel, Dynamic PSF, Dither Analysis, Focal Plane and Sensor Tilt Analysis, Intensity Plot.
-- **Process > Astrometry & Photometry**: Plate Solving, Image Annotator, WCS Mosaic Builder, Copy Astrometric Solution, Astrometric Distortion, Unwarp (Remove SIP Distortion), Crop to Equatorial Rectangle, Field Rotation (Alt-Az), Catalogue Export, Gaia Local Library, Asteroids and Comets, Asteroid Measurement, Light Curve, Period Analysis, Magnitude Tool, SNR Tool, Supernova Hunter.
+- **Process > Astrometry & Photometry**: Plate Solving, Image Annotator, WCS Mosaic Builder, Copy Astrometric Solution, Astrometric Distortion, Unwarp (Remove SIP Distortion), Crop to Equatorial Rectangle, Field Rotation (Alt-Az), Catalog Export, Gaia Local Library, Asteroids and Comets, Asteroid Measurement, Light Curve, Period Analysis, Magnitude Tool, SNR Tool, Supernova Hunter.
 - **Process > Planetary & Solar**: Solar Lunar and Planetary (SLaP), Planet Derotation, Planetary Wavelets, Solar Post-Processing, Lunar & Solar Mosaic, Planet Projection.
 - **Process > Utilities**: Pixel Math, Binning, Upscale, Resize Canvas, Auto Crop, Exposure Merge, Correction Brush, FITS Header Editor, Batch Modify FITS Headers, Batch Rename FITS Files, Blink Comparator, Bundles and Workflows, AstroBin Exporter, Batch Processing, Export for the Web, Export Animation.
 - **Process > Utilities > VeraLux**: VeraLux Alchemy (Narrowband), VeraLux Curves, VeraLux HyperMetric Stretch, VeraLux Nox (Gradient & Background), VeraLux Revela (Structure), VeraLux Silentium (Denoise), VeraLux StarComposer, VeraLux Vectra (Color Grading).
@@ -197,10 +197,10 @@ it, and look at the result. See [Control protocol](docs/control-protocol.md).
 ### Formats and data
 
 - FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, SER, AVI and camera RAW
-  workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
+  workflows, with ICC color management, WCS metadata, history, presets and checkpoints.
 - Pictures for the web in sRGB, reduced and signed, also as HDR JPEG with brighter highlights on the
   screens that support it.
-- Offline Messier/Caldwell/NGC/IC catalogues, bright PGC galaxies, the SPCC spectral database and local Gaia data;
+- Offline Messier/Caldwell/NGC/IC catalogs, bright PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
 - Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
 
@@ -346,7 +346,7 @@ Use `astrot-cli commands` and `astrot-cli help <command>` as the authoritative r
 
 ### Runtime data
 
-Runtime data comprise catalogues, the SPCC database, and the spectral-reference FITS table. `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
+Runtime data comprise catalogs, the SPCC database, and the spectral-reference FITS table. `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
 
 To fetch or refresh the managed data from its pinned sources, use:
 

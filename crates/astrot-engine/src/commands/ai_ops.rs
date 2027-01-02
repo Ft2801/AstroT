@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use astrot_core::cfmt::fmt_g;
 use astrot_core::paths::native;
@@ -111,6 +111,20 @@ pub(super) fn python_exe(e: &Engine) -> Result<String> {
     }
 }
 
+/// The options the bridge scripts start with: text in UTF-8 and every line at once, and for the
+/// interpreter of AstroT nothing of another Python of the computer (its variables, the packages of
+/// the user), which would be loaded in place of the right ones. One chosen by the user keeps them.
+fn python_lead(e: &Engine) -> Vec<String> {
+    let own = tool_path(e, "core.python_exe", "ASTROT_PYTHON").is_none();
+    let words: &[&str] = if own { &["-u", "-X", "utf8", "-E", "-s"] } else { &["-u", "-X", "utf8"] };
+    words.iter().map(|w| (*w).to_string()).collect()
+}
+
+/// [`run_tool`] for a bridge script and its arguments.
+fn run_bridge(e: &Engine, python: &str, script: &[String], timeout_ms: u64, label: &str) -> Result<Vec<String>> {
+    run_tool(python, &[python_lead(e), script.to_vec()].concat(), timeout_ms, label)
+}
+
 /// Whether the interpreter is one chosen by the user or part of this package.
 pub(super) fn own_python(e: &Engine) -> bool {
     tool_path(e, "core.python_exe", "ASTROT_PYTHON").is_some() || bundled_python().is_some()
@@ -120,9 +134,10 @@ pub(super) fn own_python(e: &Engine) -> bool {
 /// when that program is there, since without it they stop before.
 pub fn uses_ai_components(e: &Engine, command: &str) -> bool {
     let found = |pref: &str, env: &str, program: Program| resolve_program(tool_path(e, pref, env).as_deref(), program).is_ok();
+    let command = e.find(command).map_or(command, |spec| spec.name);
     match command {
         "graxpert" => found("core.graxpert_path", "ASTROT_GRAXPERT_EXE", Program::GraXpert),
-        "starnet" => found("core.starnet_exe", "ASTROT_STARNET_EXE", Program::StarNet),
+        "starnet" | "seqstarnet" => found("core.starnet_exe", "ASTROT_STARNET_EXE", Program::StarNet),
         _ => matches!(command, "cosmic_clarity" | "cosmic_setup" | "rar" | "pyscript"),
     }
 }
@@ -162,7 +177,7 @@ impl TempDir {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let path = astrot_core::scratch::folder().join(format!("astrot-{tag}-{}-{}-{id}", std::process::id(), now_millis()));
             match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path.canonicalize().unwrap_or(path))),
+                Ok(()) => return Ok(Self(native(&path.canonicalize().unwrap_or(path)))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(Error::io(&path, e)),
             }
@@ -184,7 +199,7 @@ fn now_millis() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
-/// Start `program` and wait for it, killing it when it runs longer than `timeout_ms`.
+/// Start `program` and wait for it, killing it when it is silent for longer than `timeout_ms`.
 ///
 /// The standard output and the standard error are merged, as the runners of the reference do with
 /// `QProcess::MergedChannels`: every line reaches the console while the tool runs, with no window
@@ -224,14 +239,15 @@ fn run_tool_in(folder: Option<&Path>, program: &str, args: &[String], timeout_ms
         cmd.current_dir(folder);
     }
     // no deadline when the time limits of the long operations are removed (core.no_time_limits)
-    let deadline = crate::limits::process_limit(Duration::from_millis(timeout_ms)).map(|d| Instant::now() + d);
+    let silence = crate::limits::process_limit(Duration::from_millis(timeout_ms));
+    let minutes = silence.unwrap_or_default().as_secs() / 60;
     let title = label.to_string();
     let (status, lines) = super::proc::run_live_watch(
         cmd,
         program,
         label,
-        deadline,
-        || Error::param(label, format!("{label} process timed out after {} minutes.", timeout_ms / MINUTE)),
+        silence,
+        || Error::param(label, format!("{label} was stopped: it gave no sign of life for {minutes} minutes.")),
         move |line| {
             if let Some(done) = percentage(line) {
                 astrot_core::live::progress(&title, done);
@@ -457,7 +473,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             output_file.to_string_lossy().into_owned(),
             raw_output.to_string_lossy().into_owned(),
         ];
-        log.extend(run_tool(&python, &conv_args, 2 * MINUTE, "Output conversion")?);
+        log.extend(run_bridge(e, &python, &conv_args, 2 * MINUTE, "Output conversion")?);
         let bytes = std::fs::read(&raw_output).map_err(|e| Error::io(&raw_output, e))?;
         if bytes.len() != expected_rgb && bytes.len() != expected_mono {
             return Err(Error::param(
@@ -572,8 +588,8 @@ fn graxpert_outputs(input: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
 
 fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let denoise = get_b(p, "denoise", false);
-    let smoothing = get_f(p, "smoothing", 1.0) as f64;
-    let strength = get_f(p, "strength", 0.5) as f64;
+    let smoothing = get_f(p, "smoothing", 0.1) as f64;
+    let strength = get_f(p, "strength", 0.1) as f64;
     let ai_version = p.get("ai_version").and_then(Value::as_str).unwrap_or("Latest (auto)").to_string();
     let gpu = get_b(p, "gpu", true);
     let (exe, note) = resolve_program(tool_path(e, "core.graxpert_path", "ASTROT_GRAXPERT_EXE").as_deref(), Program::GraXpert)
@@ -581,8 +597,11 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
     let img = e.image()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
-    let interleaved = img.to_interleaved();
+    let mut interleaved = img.to_interleaved();
     let mut messages: Vec<String> = note.into_iter().collect();
+    // GraXpert squeezes an image that leaves 0..1 into it and gives it back squeezed: it is done
+    // here instead, and undone on the result.
+    let range = unit_range(&mut interleaved);
 
     let python = python_exe(e)?;
     let bridge = bridge_script("graxpert_bridge.py")
@@ -602,12 +621,12 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
         c.to_string(),
         raw_input.to_string_lossy().into_owned(),
     ];
-    let log = run_tool(&python, &save_args, MINUTE, "Bridge")?;
+    let log = run_bridge(e, &python, &save_args, MINUTE, "Bridge")?;
     add_output(&mut messages, log);
 
     messages.push("Running GraXpert...".into());
     let raw_result = dir.path().join("result.raw");
-    let ((log, (ow, oh, oc), out), warning) = run_with_cpu_retry(gpu, "GraXpert", |use_gpu| {
+    let ((log, (ow, oh, oc), mut out), warning) = run_with_cpu_retry(gpu, "GraXpert", |use_gpu| {
         // Never reuse an incomplete output left by a failed GPU process.
         for partial in graxpert_outputs(&input_file, dir.path())? {
             remove_partial(&partial)?;
@@ -630,7 +649,7 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
             output.to_string_lossy().into_owned(),
             raw_result.to_string_lossy().into_owned(),
         ];
-        let conversion_log = run_tool(&python, &load_args, MINUTE, "Bridge")?;
+        let conversion_log = run_bridge(e, &python, &load_args, MINUTE, "Bridge")?;
         let (ow, oh, oc) = parse_result_marker(&conversion_log)?;
         let out = read_f32(&raw_result)?;
         if out.len() != ow * oh * oc {
@@ -647,11 +666,25 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
         messages.push(warning);
     }
     add_output(&mut messages, log);
+    if let Some((low, span)) = range {
+        crate::parx::each_mut(&mut out[..], |v| *v = *v * span + low);
+    }
     let out = Image::from_interleaved(ow, oh, oc, &out)?;
     let img = e.image_mut()?;
     img.replace_data(ow, oh, oc, out.into_data())?;
     messages.push(format!("GraXpert: {ow}x{oh} {oc}ch"));
     Ok(Outcome { messages, data: Some(json!({ "width": ow, "height": oh, "channels": oc })) })
+}
+
+/// Brings data that leaves 0..1 into it; gives the minimum and the span to undo it with.
+fn unit_range(data: &mut [f32]) -> Option<(f32, f32)> {
+    let (low, high) = crate::parx::extremes(data);
+    let span = high - low;
+    if (low >= 0.0 && high <= 1.0) || !span.is_finite() || span <= 0.0 {
+        return None;
+    }
+    crate::parx::each_mut(data, |v| *v = ((*v - low) / span).clamp(0.0, 1.0));
+    Some((low, span))
 }
 
 /// The `RESULT: <w> <h> <c>` line the bridge prints after loading a result.
@@ -727,7 +760,7 @@ fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .map(str::to_string)
         .or_else(installed_rar_model_path)
         .or_else(|| std::env::var("ASTROT_RAR_MODEL").ok().filter(|s| !s.is_empty()))
-        .ok_or_else(|| Error::param("rar", "Model file not found: (no model configured)."))?;
+        .ok_or_else(|| Error::param("rar", "The model of the Aberration Remover is not on this computer: download it with the button of its window, or with the command download_rar."))?;
     if !Path::new(&model).exists() {
         return Err(Error::param("rar", format!("Model file not found: {model}")));
     }
@@ -778,7 +811,7 @@ fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
             choice,
             store.as_deref(),
         );
-        let log = run_tool(&python, &a, 20 * MINUTE, "AI worker")?;
+        let log = run_bridge(e, &python, &a, 20 * MINUTE, "AI worker")?;
         let size = std::fs::metadata(&output_file).map_err(|e| Error::io(&output_file, e))?.len();
         if size != expected as u64 {
             return Err(Error::param("rar", format!("Result size mismatch. Expected {expected} bytes, got {size}.")));
@@ -932,7 +965,7 @@ pub(super) fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> 
     if !super::external_tools::cosmic_ready() {
         super::external_tools::cosmic_setup(e, false)?;
     }
-    let lead: Vec<String> = ["-X", "utf8", "-I", "-m", super::external_tools::COSMIC_MODULE].map(String::from).to_vec();
+    let lead: Vec<String> = ["-u", "-X", "utf8", "-I", "-m", super::external_tools::COSMIC_MODULE].map(String::from).to_vec();
     let mut messages: Vec<String> = Vec::new();
     if let Some(models) = super::external_tools::cosmic_models_dir() {
         messages.push(format!("Models: {}", models.display()));
@@ -1546,17 +1579,19 @@ pub(crate) fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let blind: Vec<String> = vec!["-r".to_string(), format!("{:.1}", BLIND_RADIUS_DEG)];
     let scale: Vec<String> = if fov > 0.0 { vec!["-fov".to_string(), format!("{fov:.4}")] } else { Vec::new() };
+    // 0 makes ASTAP look for the field itself, and not take it from a header that may be wrong
+    let any_scale = vec!["-fov".to_string(), "0".to_string()];
     let mut attempts: Vec<(String, Vec<String>)> = Vec::new();
     if hinted {
         attempts.push(("hinted solve (with scale)".to_string(), [hint.clone(), scale.clone(), extra.clone()].concat()));
         if !scale.is_empty() {
-            attempts.push(("hinted solve (no scale)".to_string(), [hint, extra.clone()].concat()));
+            attempts.push(("hinted solve (no scale)".to_string(), [hint, any_scale.clone(), extra.clone()].concat()));
         }
-        attempts.push(("blind solve".to_string(), [blind, extra.clone()].concat()));
+        attempts.push(("blind solve".to_string(), [blind, any_scale, extra.clone()].concat()));
     } else {
         attempts.push(("blind solve (with scale)".to_string(), [blind.clone(), scale.clone(), extra.clone()].concat()));
         if !scale.is_empty() {
-            attempts.push(("blind solve".to_string(), [blind, extra.clone()].concat()));
+            attempts.push(("blind solve".to_string(), [blind, any_scale, extra.clone()].concat()));
         }
     }
 
@@ -1606,8 +1641,8 @@ pub(crate) fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
         super::cfa::free_wcs_cards(&mut img.meta);
         img.meta.set("CTYPE1", astrot_core::CardValue::Str("RA---TAN".into()), "TAN (gnomonic) projection");
         img.meta.set("CTYPE2", astrot_core::CardValue::Str("DEC--TAN".into()), "TAN (gnomonic) projection");
-        img.meta.set("RA", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the centre (deg)");
-        img.meta.set("DEC", astrot_core::CardValue::Real(sol.crval2), "Declination of the centre (deg)");
+        img.meta.set("RA", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the center (deg)");
+        img.meta.set("DEC", astrot_core::CardValue::Real(sol.crval2), "Declination of the center (deg)");
         img.meta.set("CRVAL1", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the reference pixel");
         img.meta.set("CRVAL2", astrot_core::CardValue::Real(sol.crval2), "Declination of the reference pixel");
         img.meta.set("CRPIX1", astrot_core::CardValue::Real(sol.crpix1), "Reference pixel axis 1");
@@ -1712,6 +1747,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An image that leaves 0..1 goes out inside it and comes back as it was; the others stay.
+    #[test]
+    fn a_range_beyond_one_is_undone() {
+        let before = [-0.25f32, 0.5, 1.75];
+        let mut data = before;
+        let (low, span) = unit_range(&mut data).unwrap();
+        assert_eq!(data, [0.0, 0.375, 1.0]);
+        for (v, b) in data.iter().zip(before) {
+            assert!((v * span + low - b).abs() < 1e-6);
+        }
+        assert!(unit_range(&mut [0.0, 1.0]).is_none());
+        assert!(unit_range(&mut [2.0, 2.0]).is_none());
+    }
 
     #[test]
     fn the_percentage_of_a_tool_is_read_from_its_lines() {

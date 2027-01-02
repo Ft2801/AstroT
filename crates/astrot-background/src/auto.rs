@@ -457,10 +457,22 @@ fn ag_fit(
 
 /// `ag_estimate_background`: the robust background model of one channel, either the multiscale
 /// surface (`use_poly` false) or the polynomial of the first stage of the simplified model.
-fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoGrad, use_poly: bool, model: &mut [f32]) -> bool {
+/// The samples that `sky` leaves out are empty: they never enter the fit nor its statistics.
+#[allow(clippy::too_many_arguments)]
+fn ag_estimate_background(
+    ch: &[f32],
+    sky: Option<&[bool]>,
+    w: usize,
+    h: usize,
+    radius: i32,
+    p: &AutoGrad,
+    use_poly: bool,
+    model: &mut [f32],
+) -> bool {
     let n = w * h;
     let radius = radius.max(1);
-    let mut new_keep = vec![true; n];
+    let is_sky = |i: usize| sky.is_none_or(|sky| sky[i]);
+    let mut new_keep: Vec<bool> = crate::parx::collect_range(n, is_sky);
     let mut smask = vec![false; n];
     let mut residual = vec![0.0f32; n];
     let mut reference = vec![0.0f32; n];
@@ -488,7 +500,7 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
     let hp_radius = radius.max(2);
     for it in 0..AG_N_ITER {
         crate::parx::each_mut_enum(&mut residual[..n], |i, residual_at| {
-            (*residual_at) = ch[i] - model[i];
+            (*residual_at) = if is_sky(i) { ch[i] - model[i] } else { 0.0 };
         });
         // The rejection reads the high pass of the residual at the scale of the model, not the
         // residual itself: what it has to remove is a structure, a compact deviation, while the
@@ -502,12 +514,14 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
         // The clip is measured on every pixel, not on the ones that survived the previous round:
         // a statistic that only reads the surviving set depends on its own mask, so the window
         // shrinks with it and the surface collapses towards a constant.
-        let nref = n;
-        let (med, sigma) = ag_mad_sigma(&reference[..nref], &mut sortbuf);
+        let (med, sigma) = match sky {
+            None => ag_mad_sigma(&reference[..n], &mut sortbuf),
+            Some(sky) => ag_mad_sigma(&crate::parx::gather(&reference[..n], |i, v| sky[i].then_some(*v)), &mut sortbuf),
+        };
         let hi = med + AG_HIGH_K * sigma;
         let lo = med - AG_LOW_K * sigma;
         crate::parx::each_mut_enum(&mut new_keep[..n], |i, new_keep_at| {
-            (*new_keep_at) = reference[i] <= hi && reference[i] >= lo;
+            (*new_keep_at) = reference[i] <= hi && reference[i] >= lo && is_sky(i);
         });
         if p.protect {
             crate::parx::each_mut_enum(&mut s2[..n], |i, s2_at| {
@@ -529,7 +543,7 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
             let thr = sortbuf[rank];
             kept = 0;
             for i in 0..n {
-                new_keep[i] = reference[i] <= thr;
+                new_keep[i] = reference[i] <= thr && is_sky(i);
                 if new_keep[i] {
                     kept += 1;
                 }
@@ -613,7 +627,15 @@ fn ag_resize_bilinear(img: &[f32], sw: usize, sh: usize, ow: usize, oh: usize) -
 
 /// `auto_gradient_channel`: one channel corrected in place, the input being both source and
 /// result.
-pub fn auto_gradient_channel(image: &mut [f64], w: usize, h: usize, p: &AutoGrad, mode: Correction) -> Result<(), &'static str> {
+/// The pixels of `empty` hold no sky: they stay as they are and out of the model.
+pub fn auto_gradient_channel(
+    image: &mut [f64],
+    empty: Option<&[bool]>,
+    w: usize,
+    h: usize,
+    p: &AutoGrad,
+    mode: Correction,
+) -> Result<(), &'static str> {
     if w < 2 || h < 2 || image.len() < w * h {
         return Err("the frame is too small for the automatic model");
     }
@@ -631,20 +653,28 @@ pub fn auto_gradient_channel(image: &mut [f64], w: usize, h: usize, p: &AutoGrad
         radius = 1;
     }
 
+    // a block with an empty pixel is no measure of the sky
+    let sky: Option<Vec<bool>> = empty.map(|empty| {
+        crate::parx::collect_range(sw * sh, |i| {
+            let (x, y) = (i % sw * f, i / sw * f);
+            (y..y + f).all(|y| empty[y * w + x..y * w + x + f].iter().all(|e| !e))
+        })
+    });
+    let sky = sky.as_deref();
     let mut model_small = vec![0.0f32; sw * sh];
     let ok = if p.simplified {
         // Two stages: the stiff polynomial takes out the bulk of the gradient first, so the
         // sigma the rejection clips on and the threshold of the structure mask are measured on a
         // flattened image instead of on the gradient itself.
         let mut poly = vec![0.0f32; sw * sh];
-        let first = ag_estimate_background(&small, sw, sh, radius, p, true, &mut poly);
+        let first = ag_estimate_background(&small, sky, sw, sh, radius, p, true, &mut poly);
         if !first {
             return Err("the polynomial of the simplified model could not be fitted");
         }
         crate::parx::each_mut_enum(&mut small[..sw * sh], |i, small_at| {
             (*small_at) -= poly[i];
         });
-        let second = ag_estimate_background(&small, sw, sh, radius, p, false, &mut model_small);
+        let second = ag_estimate_background(&small, sky, sw, sh, radius, p, false, &mut model_small);
         if !second {
             return Err("the multiscale model could not be fitted");
         }
@@ -653,14 +683,21 @@ pub fn auto_gradient_channel(image: &mut [f64], w: usize, h: usize, p: &AutoGrad
         });
         true
     } else {
-        ag_estimate_background(&small, sw, sh, radius, p, false, &mut model_small)
+        ag_estimate_background(&small, sky, sw, sh, radius, p, false, &mut model_small)
     };
     if !ok {
         return Err("the multiscale model could not be fitted");
     }
 
     let bg = ag_resize_bilinear(&model_small, sw, sh, w, h);
-    correct(&mut image[..w * h], &bg, mode);
+    let Some(empty) = empty else {
+        correct(&mut image[..w * h], &bg, mode);
+        return Ok(());
+    };
+    let lit = crate::parx::gather(empty, |i, e| (!e).then_some(i));
+    let mut sky: Vec<f64> = crate::parx::map_collect(&lit, |i| image[*i]);
+    correct(&mut sky, &crate::parx::map_collect(&lit, |i| bg[*i]), mode);
+    lit.iter().zip(sky).for_each(|(i, v)| image[*i] = v);
     Ok(())
 }
 
@@ -697,9 +734,15 @@ pub fn apply(
     messages: &mut Vec<String>,
 ) -> Result<(), String> {
     let nch = p.channels();
+    // the model works on the rows from the other end
+    let at = |i: usize| (h - 1 - i / w) * w + i % w;
+    let empty = astrot_core::empty_border(w, h, |i| match &*p {
+        Planes::Words(d) => d.iter().all(|c| c[at(i)] == 0),
+        Planes::Floats(d) => d.iter().all(|c| c[at(i)] == 0.0),
+    });
     // the dithering draws its numbers channel after channel; the models are independent
     let mut images: Vec<_> = (0..nch).map(|c| (channel_image(p, w, h, c, dither.as_deref_mut()), Ok(()))).collect();
-    crate::parx::each_task(&mut images, |(img, done)| *done = auto_gradient_channel(img, w, h, auto, mode));
+    crate::parx::each_task(&mut images, |(img, done)| *done = auto_gradient_channel(img, empty.as_deref(), w, h, auto, mode));
     for (c, (img, done)) in images.into_iter().enumerate() {
         done.map_err(|e| e.to_string())?;
         messages.push(format!("Automatic gradient removed from {} channel.", crate::channel_name(c, nch)));
@@ -796,7 +839,7 @@ mod tests {
         assert!(peak < 1.0 && peak > 0.0);
         let sum: f32 = out.iter().sum();
         assert!((sum - 1.0).abs() < 1e-3, "{sum}");
-        assert!(out[20 * w + 20] == peak, "the peak stays at the centre");
+        assert!(out[20 * w + 20] == peak, "the peak stays at the center");
     }
 
     /// The low pass of a plane stays that plane away from the borders: the fit can represent a
@@ -889,7 +932,7 @@ mod tests {
         let inside = mask.iter().filter(|m| **m).count();
         assert!(inside > 64, "the mask grows around the structure: {inside}");
         assert!(mask[16 * w + 16], "the structure itself is masked");
-        assert!(mask[16 * w + 11], "and so is the neighbourhood");
+        assert!(mask[16 * w + 11], "and so is the neighborhood");
         // a structure below the threshold is not detected
         let small = vec![0.01f32; w * h];
         ag_structure_mask(&small, w, h, 4, 0.05, 0.5, &mut mask, &mut det, &mut grown);
@@ -1036,7 +1079,7 @@ mod gradient_tests {
                 (0..w * h).map(|i| 0.2 + 0.3 * (i % w) as f64 / w as f64 + 0.2 * (i / w) as f64 / h as f64 + sigma * nz[i]).collect();
             let before = stats(&img);
             let mut work = img.clone();
-            auto_gradient_channel(&mut work, w, h, &AutoGrad::default(), Correction::Subtract).expect("a model");
+            auto_gradient_channel(&mut work, None, w, h, &AutoGrad::default(), Correction::Subtract).expect("a model");
             let after = stats(&work);
             assert!(after.1 < before.1 * 0.25, "noise {sigma}: the gradient is still there, std {:.4} -> {:.4}", before.1, after.1);
             assert!((after.0 - before.0).abs() < 0.05, "noise {sigma}: the level moved from {:.4} to {:.4}", before.0, after.0);

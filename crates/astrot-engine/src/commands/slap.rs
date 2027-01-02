@@ -142,7 +142,7 @@ pub const RECIPES: [Recipe; 5] = [
     },
     Recipe {
         name: "SLaP - Planetary",
-        description: "Planetary processing pipeline optimised for small-disc high-magnification RGB or narrowband data.",
+        description: "Planetary processing pipeline optimized for small-disc high-magnification RGB or narrowband data.",
         lanes: &["main", "RGB", "L"],
         steps: &[
             Step {
@@ -165,7 +165,7 @@ pub const RECIPES: [Recipe; 5] = [
                 kind: "split",
                 command: "",
                 lane: "main",
-                note: "Split into RGB colour processing and Luminance sharpening lanes.",
+                note: "Split into RGB color processing and Luminance sharpening lanes.",
                 inputs: &[],
                 outputs: &["rgb_path", "lum_path"],
             },
@@ -221,7 +221,7 @@ pub const RECIPES: [Recipe; 5] = [
                 kind: "command",
                 command: "curves",
                 lane: "main",
-                note: "Final contrast and colour curves.",
+                note: "Final contrast and color curves.",
                 inputs: &["merged"],
                 outputs: &["final"],
             },
@@ -253,7 +253,7 @@ const TIPS: [(&str, [(&str, &str); 6]); 5] = [
                 "WaveScale",
                 "Key tool here. Mask Gamma 5-8 keeps effect outside the bright disc. Compression 1.5-2.0 to lift faint prominences.",
             ),
-            ("Colorize", "Ha palette. Consider separate colourisation of disc vs. prominence."),
+            ("Colorize", "Ha palette. Consider separate colorisation of disc vs. prominence."),
             ("Curves", "Two-zone: S-curve for disc, gentle lift for prominence region."),
         ],
     ),
@@ -278,7 +278,7 @@ const TIPS: [(&str, [(&str, &str); 6]); 5] = [
             ("Multiscale", "5-6 layers. Strong gain (1.5-3.0) on layers 1-4 for fine surface texture. Heavy NR (0.3-0.5) on layer 5+."),
             ("LHE / CLAHE", "Large kernel (128-256 px), moderate contrast (2.0-4.0). Balances highland/mare dynamic range."),
             ("WaveScale", "Useful for compressing the very bright limb or terminator zone. Keep Mask Gamma moderate (3-5)."),
-            ("Colorize", "Natural grey or false-colour blue. Colour adds little scientifically but can be visually striking."),
+            ("Colorize", "Natural gray or false-color blue. Color adds little scientifically but can be visually striking."),
             ("Curves", "Strong S-curve - lunar data tolerates aggressive contrast well."),
         ],
     ),
@@ -399,7 +399,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     if p.palettes {
         let list: Vec<Value> = PALETTES.iter().map(|(name, r, g, b)| json!({ "name": name, "r": r, "g": g, "b": b })).collect();
-        return Ok(Outcome { messages: vec![format!("{} colourise palette(s)", list.len())], data: Some(json!({ "palettes": list })) });
+        return Ok(Outcome { messages: vec![format!("{} colorise palette(s)", list.len())], data: Some(json!({ "palettes": list })) });
     }
     let list: Vec<Value> =
         RECIPES.iter().map(|r| json!({ "name": r.name, "description": r.description, "steps": r.steps.len(), "lanes": r.lanes })).collect();

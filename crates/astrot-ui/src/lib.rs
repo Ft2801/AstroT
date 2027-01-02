@@ -89,6 +89,7 @@ mod tooltips;
 pub mod viewcolor;
 pub mod viewzoom;
 pub mod webexport;
+mod windowjobs;
 use astrot_par as parx;
 mod acquisition_ui;
 mod aligncorners;

@@ -97,7 +97,7 @@ fn parse_savetif(args: &[String]) -> Result<Value> {
 }
 
 /// The engine `expand_home_in_filename`: `~` alone or a leading `~/` is the home directory.
-pub(super) fn expand_home(name: &str) -> String {
+pub(crate) fn expand_home(name: &str) -> String {
     let home = || astrot_core::dirs::home().map(|h| h.display().to_string()).unwrap_or_default();
     if name == "~" {
         astrot_core::paths::native_text(&format!("{}/", home()))
@@ -141,9 +141,9 @@ pub(crate) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
             return Ok(cand);
         }
     }
-    // Compressed spellings: `x.fit.fz`, `x.fits.fz`, `x.fts.fz`.
-    for ext in [e.fits_ext.as_str(), "fit", "fits", "fts"] {
-        let cand = e.resolve(&format!("{name}.{ext}.fz"));
+    // Compressed spellings: `x.fit.fz`, `x.fits.fz`, `x.fts.fz`, also of a name with its extension.
+    for ext in [&format!(".{}", e.fits_ext), ".fit", ".fits", ".fts", ""] {
+        let cand = e.resolve(&format!("{name}{ext}.fz"));
         if cand.is_file() {
             return Ok(cand);
         }
@@ -182,8 +182,12 @@ fn exec_load(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let path = find_input(e, &expand_home(&pp.path))?;
     let img = astrot_io::load_plan(&path)?;
     let bits = if super::plan_ushort(&img) { 16 } else { 32 };
-    let msg = if astrot_core::live::active() {
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let fits =
+        path.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "fit" | "fits" | "fts" | "fz"));
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let msg = if astrot_core::live::active() && !fits {
+        format!("Reading image: file {file}, {} layer(s), {}x{} pixels", img.channels(), img.width(), img.height())
+    } else if astrot_core::live::active() {
         format!("Reading FITS: file {file}, {} layer(s), {}x{} pixels, {bits} bits", img.channels(), img.width(), img.height())
     } else {
         format!("Reading image: file {}, {} layer(s), {}x{} pixels", path.display(), img.channels(), img.width(), img.height())
@@ -236,6 +240,31 @@ pub(crate) fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf 
     if known.is_some() { e.resolve(name) } else { e.resolve(&format!("{name}.{ext}")) }
 }
 
+/// `path` as a file of `format`: a name that ends with the extension of another one gets `ext` after
+/// it, so that no file says it is what it is not.
+pub(crate) fn as_format(path: std::path::PathBuf, format: FileFormat, ext: &str) -> std::path::PathBuf {
+    let own = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| FileFormat::from_extension(x) == Some(format) || format == FileFormat::Fits && x.eq_ignore_ascii_case("fz"));
+    if own {
+        return path;
+    }
+    let mut path = path;
+    path.as_mut_os_string().push(format!(".{ext}"));
+    path
+}
+
+/// The name of a `save*` command, with the keywords of the header it holds (`$OBJECT:%s$`).
+fn name_of(e: &Engine, command: &'static str, name: &str) -> Result<String> {
+    let parsed = path_parse(Some(&e.image()?.meta), e.sequence.as_deref(), &e.prefs, name, Mode::WriteNofail, &e.cwd);
+    if parsed.status as i32 > 0 {
+        let why = parsed.messages.first().cloned().unwrap_or_else(|| "parse error".to_string());
+        return Err(Error::param(command, why));
+    }
+    Ok(parsed.out.unwrap_or_else(|| name.to_string()))
+}
+
 /// The image of a `save*` command as the file takes it ([`astrot_io::in_range`]), with the line
 /// that says how many samples had to change.
 fn ready_to_save<'a>(
@@ -255,7 +284,11 @@ fn ready_to_save<'a>(
 
 fn save_as(e: &Engine, name: &str, ext: &str, opts: SaveOptions) -> Result<Outcome> {
     let img = e.image()?;
-    let path = with_ext(e, name, ext);
+    let format = opts.format.or_else(|| FileFormat::from_extension(ext));
+    let path = match format {
+        Some(format) => as_format(e.resolve(name), format, ext),
+        None => with_ext(e, name, ext),
+    };
     let (img, note) = ready_to_save(img, &path, &opts);
     astrot_io::save(&path, &img, &opts)?;
     let messages = std::iter::once(format!("Saving image: {}", path.display())).chain(note).collect();
@@ -401,7 +434,7 @@ fn save_tif(e: &mut Engine, p: &Value, sample: SampleFormat) -> Result<Outcome> 
         flip_rows,
         ..Default::default()
     };
-    save_exact(e, &format!("{}.tif", tp.path), opts)
+    save_exact(e, &format!("{}.tif", name_of(e, "savetif", &tp.path)?), opts)
 }
 
 /// AstroTIFF (`-astro`): the FITS header of the image, one 80 character card per line,
@@ -434,7 +467,8 @@ fn exec_savepng(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: PathParam = de(p)?;
     let sample = if e.image()?.meta.source_format == Some(SampleFormat::U8) { SampleFormat::U8 } else { SampleFormat::U16 };
     let flip_rows = !e.image()?.meta.display_top_down;
-    save_exact(e, &format!("{}.png", pp.path), SaveOptions { format: Some(FileFormat::Png), sample, flip_rows, ..Default::default() })
+    let name = name_of(e, "savepng", &pp.path)?;
+    save_exact(e, &format!("{name}.png"), SaveOptions { format: Some(FileFormat::Png), sample, flip_rows, ..Default::default() })
 }
 
 /// `savepnm`: 16-bit NetPBM (`.pgm` mono, `.ppm` colour), written from the top row of
@@ -442,7 +476,7 @@ fn exec_savepng(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn exec_savepnm(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: PathParam = de(p)?;
     let img = e.image()?;
-    let path = e.resolve(&astrot_io::export::netpbm_name(&expand_home(&pp.path), img.channels()));
+    let path = e.resolve(&astrot_io::export::netpbm_name(&name_of(e, "savepnm", &pp.path)?, img.channels()));
     let bytes = astrot_io::export::netpbm_bytes(img, !img.meta.display_top_down)?;
     astrot_io::export::write_bytes(&path, &bytes)?;
     Ok(Outcome::msg(format!(
@@ -458,7 +492,7 @@ fn exec_savepnm(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn exec_savebmp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: PathParam = de(p)?;
     let img = e.image()?;
-    let path = e.resolve(&format!("{}.bmp", expand_home(&pp.path)));
+    let path = e.resolve(&format!("{}.bmp", name_of(e, "savebmp", &pp.path)?));
     let bytes = astrot_io::export::bmp_bytes(img, img.meta.display_top_down)?;
     astrot_io::export::write_bytes(&path, &bytes)?;
     Ok(Outcome::msg(format!("Saving BMP: file {}, {} layer(s), {}x{} pixels", path.display(), img.channels(), img.width(), img.height())))
@@ -571,14 +605,7 @@ fn exec_savejxl(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("savejxl", "Error: effort must be an integer between 1 and 9."));
     }
     let img = e.image()?.clone();
-    // Validate path parsing like the engine does
-    let raw = format!("{}.jxl", pp.path);
-    let parsed = path_parse(Some(&img.meta), e.sequence.as_deref(), &e.prefs, &raw, Mode::WriteNofail, &e.cwd);
-    if parsed.status as i32 > 0 {
-        let msg = parsed.messages.first().cloned().unwrap_or_else(|| "parse error".to_string());
-        return Err(Error::param("savejxl", msg));
-    }
-    let path = e.resolve(&raw);
+    let path = e.resolve(&format!("{}.jxl", name_of(e, "savejxl", &pp.path)?));
     if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
@@ -638,9 +665,10 @@ fn exec_savexisf(e: &mut Engine, p: &Value) -> Result<Outcome> {
         other => return Err(Error::param("codec", format!("unknown codec `{other}`"))),
     };
     let sample = SampleFormat::parse(&xp.format).ok_or_else(|| Error::param("format", "unknown sample format"))?;
+    let name = name_of(e, "savexisf", &xp.path)?;
     save_as(
         e,
-        &xp.path,
+        &name,
         "xisf",
         SaveOptions { format: Some(FileFormat::Xisf), sample, xisf: XisfOptions { codec, shuffle: xp.shuffle }, ..Default::default() },
     )
@@ -989,7 +1017,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_first,
             exec_savepng,
         ),
-        s("savepnm", &[], "savepnm filename", "Save as 16-bit NetPBM (PGM mono, PPM colour)", &[Engine], true, parse_first, exec_savepnm),
+        s("savepnm", &[], "savepnm filename", "Save as 16-bit NetPBM (PGM mono, PPM color)", &[Engine], true, parse_first, exec_savepnm),
         s("savebmp", &[], "savebmp filename", "Save as 24-bit BMP", &[Engine], true, parse_first, exec_savebmp),
         s(
             "savejpg",

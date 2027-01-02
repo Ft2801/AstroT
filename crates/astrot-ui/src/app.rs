@@ -403,7 +403,24 @@ impl Pending {
                     | UiAction::TileHorizontal
                     | UiAction::Help
                     | UiAction::About
-            )
+            ) | Pending::CloseWindow(_)
+        )
+    }
+
+    /// What is refused while a tool is on the worker thread, instead of waiting for its end: a
+    /// step back in the history would then take away what the tool has just made, and Apply
+    /// pressed again would run it twice.
+    fn refused_during_job(&self) -> bool {
+        matches!(
+            self,
+            Pending::Ui(UiAction::Undo | UiAction::Redo)
+                | Pending::JumpHistory { .. }
+                | Pending::RedoHistory { .. }
+                | Pending::EditStep { .. }
+                | Pending::RemoveStep { .. }
+                | Pending::RestoreSteps { .. }
+                | Pending::ApplyTool(_)
+                | Pending::ResetTool(_)
         )
     }
 }
@@ -844,6 +861,10 @@ pub struct AstroTApp {
     pub(crate) js_rt: crate::jsconsole::ScriptRuntime,
     /// Open scripted `Dialog` (the reference JSDialog): egui-rendered while a JS run waits.
     pub(crate) js_dialog: Option<crate::jsconsole::JsDialogState>,
+    /// The images whose color profile is still to ask about.
+    pub(crate) profile_questions: std::collections::VecDeque<u64>,
+    /// The calls of the running script that wait for the engine.
+    js_calls: std::collections::VecDeque<(crate::jsconsole::HostCall, std::sync::mpsc::Sender<crate::jsconsole::HostReply>)>,
     /// Cached `.js` file list of the scripts directory (`dir`, `names`).
     pub(crate) js_scripts_dir_cache: Option<(std::path::PathBuf, Vec<String>)>,
     /// The search field of the API Reference page.
@@ -898,7 +919,8 @@ pub(crate) struct SharpChannels {
 impl AstroTApp {
     pub fn new() -> Self {
         let mut session = Session::new();
-        session.engine.cwd = astrot_core::paths::native(&writable_working_dir(&session.engine.cwd));
+        let recent = crate::recent::Recent::load();
+        session.engine.cwd = astrot_core::paths::native(&starting_folder(&recent.folder, &session.engine.cwd));
         session.log(LogLevel::Info, format!("AstroT {} ready.", env!("CARGO_PKG_VERSION")));
         let mut me = Self {
             step_dir: None,
@@ -1009,7 +1031,7 @@ impl AstroTApp {
             slider_drag: false,
             full_frame: None,
             pending_textures: HashMap::new(),
-            recent: crate::recent::Recent::load(),
+            recent,
             advice: None,
             advice_go: None,
             first_steps: None,
@@ -1044,6 +1066,8 @@ impl AstroTApp {
             resize_drag: None,
             js_rt: crate::jsconsole::ScriptRuntime::new(),
             js_dialog: None,
+            js_calls: std::collections::VecDeque::new(),
+            profile_questions: std::collections::VecDeque::new(),
             js_scripts_dir_cache: None,
             js_api_filter: String::new(),
             js_last_state: crate::jsconsole::ScriptState::Ready,
@@ -1064,8 +1088,10 @@ impl AstroTApp {
         // A settings file that could not be read is reported once, with the copy that
         // preserved it: the defaults of this session are not a silent reset.
         if let Some(problem) = me.settings_load.problem.clone() {
-            let detail = me.settings_load.preserved.as_ref().map(|p| format!(" The file was kept as {}.", p.display())).unwrap_or_default();
-            me.session.log(crate::session::LogLevel::Warning, format!("{problem}{detail} The settings of this session are the defaults."));
+            me.session.log(crate::session::LogLevel::Warning, problem);
+            if let Some(kept) = &me.settings_load.preserved {
+                me.session.log(crate::session::LogLevel::Warning, format!("The settings file was kept as {}", kept.display()));
+            }
         }
         me.settings.apply_to_engine(&mut me.session.engine);
         me
@@ -1693,13 +1719,9 @@ impl AstroTApp {
             ui.painter().rect_filled(rect, egui::CornerRadius::same(crate::qt::RADIUS), PALETTE.menu_selected);
         }
         let color = if enabled { PALETTE.text } else { PALETTE.panel_header_text };
-        ui.painter().text(
-            rect.left_center() + egui::vec2(8.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            text,
-            egui::FontId::proportional(13.0),
-            color,
-        );
+        let font = egui::FontId::proportional(13.0);
+        let shown = crate::qt::elide_in(ui.painter(), text, font.clone(), rect.width() - 16.0);
+        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, shown, font, color);
         resp
     }
 
@@ -1745,7 +1767,7 @@ impl AstroTApp {
             for (path, name) in list.iter().zip(&names) {
                 if Self::menu_row(ui, name, true).on_hover_text(path).clicked() {
                     if images {
-                        self.loader.start(vec![std::path::PathBuf::from(path)]);
+                        self.loader.start(vec![std::path::PathBuf::from(path)], self.repaint.as_ref());
                     } else {
                         self.project_file_chosen(crate::state::BrowserMode::ProjectOpen, path.clone());
                     }
@@ -3301,7 +3323,7 @@ impl AstroTApp {
         }
         let images: Vec<std::path::PathBuf> = files.into_iter().filter(|p| crate::loader::accepts(p)).collect();
         if !images.is_empty() {
-            self.loader.start(images);
+            self.loader.start(images, self.repaint.as_ref());
         }
         let Some(folder) = folders.first() else { return };
         let target = self.state.windows.iter().rev().find(|w| {
@@ -3425,7 +3447,7 @@ impl AstroTApp {
                 }
                 ui.painter().rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Inside);
                 let label = Rect::from_min_size(Pos2::new(rect.min.x + 4.0, thumb.max.y + 3.0), Vec2::new(rect.width() - 8.0, 18.0));
-                let elided = widgets::elide(ui.painter(), &title, FontId::proportional(crate::theme::TEXT), thumb.width() - 4.0);
+                let elided = crate::qt::elide_in(ui.painter(), &title, FontId::proportional(crate::theme::TEXT), thumb.width() - 4.0);
                 ui.painter().text(label.center(), Align2::CENTER_CENTER, elided, FontId::proportional(crate::theme::TEXT), t.tab_text);
                 if resp.on_hover_text(crate::l10n::t(&title)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     if self.state.window(id).is_some_and(|w| w.shaded) {
@@ -3817,6 +3839,10 @@ impl AstroTApp {
             self.note_rect("js.stop", sb.rect);
             if sb.clicked() {
                 self.js_rt.stop();
+                self.js_calls.clear();
+                if self.runs_for_script() {
+                    self.stop_work();
+                }
                 self.js_push(crate::jsconsole::LineKind::Warn, "Cancellation requested.".to_string());
             }
             // Clear: the code and the output
@@ -4433,7 +4459,7 @@ impl AstroTApp {
         if mode == crate::state::BrowserMode::Open {
             // `MainWindow::openFile`: the selection is read in parallel in the background.
             let paths = crate::parx::map_collect(&chosen[..], |p| self.session.engine.resolve(p));
-            self.loader.start(paths);
+            self.loader.start(paths, self.repaint.as_ref());
             return;
         }
         for path in chosen {
@@ -4610,7 +4636,7 @@ impl AstroTApp {
         if let (Some(need), Some(have)) = (crate::dialogs::required_channels(&canon), channels)
             && need != have
         {
-            let text = if need == 3 { "This tool needs a colour (RGB) image." } else { "This tool needs a monochrome image." };
+            let text = if need == 3 { "This tool needs a color (RGB) image." } else { "This tool needs a monochrome image." };
             self.session.log(LogLevel::Warning, format!("{}: {text}", crate::dialogs::tool_title(&canon)));
             self.show_console_temporarily(2.0);
             return Err(text.into());
@@ -4824,7 +4850,19 @@ impl AstroTApp {
 
     /// Run a command on an explicit document and apply its structured output to the visible UI.
     pub(crate) fn run_on_doc(&mut self, doc: u64, command: &str, params: &Value) -> Result<(), String> {
-        match self.session.apply(doc, command, params) {
+        let result = self.session.apply(doc, command, params);
+        self.ran_on_doc(doc, command, params, result)
+    }
+
+    /// What follows a tool run on an image: its lines in the console and its overlays.
+    fn ran_on_doc(
+        &mut self,
+        doc: u64,
+        command: &str,
+        params: &Value,
+        result: astrot_core::Result<astrot_engine::Outcome>,
+    ) -> Result<(), String> {
+        match result {
             Ok(out) => {
                 let clear = params.get("clear").and_then(Value::as_bool).unwrap_or(false);
                 self.update_display_overlays(doc, command, clear, out.data.as_ref());
@@ -5598,6 +5636,10 @@ impl AstroTApp {
         for p in pending {
             // While a tool runs on the worker thread the engine is lent out: what needs it waits
             // for the result, the view actions run at once.
+            if self.engine_busy() && p.refused_during_job() {
+                self.must_wait();
+                continue;
+            }
             if self.engine_busy() && !p.runs_during_job() {
                 self.pending.push(p);
                 continue;
@@ -5677,6 +5719,11 @@ impl AstroTApp {
             // files the loader opens in the background.
             Pending::OpenPlanet(path) => self.open_planet(&path).map(|_| ()),
             Pending::ShowResult(r) => self.show_result(r),
+            Pending::OpenPath(path) if self.background_jobs => {
+                let path = astrot_core::paths::native_text(&path);
+                self.loader.start(vec![std::path::PathBuf::from(path)], self.repaint.as_ref());
+                Ok(())
+            }
             Pending::OpenPath(path) => self.open_path(&path).map(|_| ()).map_err(|e| self.log_open_error(&path, &e)),
             Pending::SavePath(doc, path, sample, burn) => {
                 // The reference's "Burn Annotations": the frame as the viewer shows it, with the overlay of
@@ -5702,6 +5749,7 @@ impl AstroTApp {
             Pending::SetHome(dir) => {
                 let r = self.session.engine.exec_line(&format!("cd \"{dir}\"")).map(|_| ()).map_err(|e| e.to_string());
                 if r.is_ok() {
+                    self.recent.set_folder(&self.session.engine.cwd);
                     self.session.log(LogLevel::Success, format!("Home Directory changed to: {dir}"));
                 }
                 r
@@ -6138,11 +6186,12 @@ impl AstroTApp {
         }
         self.js_rt.poll_done();
         self.js_publish_views();
-        let mut pending_calls = Vec::new();
         while let Ok(req) = self.js_rt.ui.rx.try_recv() {
-            pending_calls.push(req);
+            self.js_calls.push_back(req);
         }
-        for (call, reply) in pending_calls {
+        // while a tool runs on the worker thread the engine is lent out, and the script waits
+        while !self.engine_busy() {
+            let Some((call, reply)) = self.js_calls.pop_front() else { break };
             self.js_host_call(call, reply);
         }
         // Finish banner, exactly once per run (`onScriptFinished`): keep the status
@@ -6179,6 +6228,68 @@ impl AstroTApp {
     /// Answer one script-console host request (`HostCall` -> `HostReply`), using the same
     /// session primitives the command console uses so `executeOn(view.image)` lands on the
     /// same engine path as a hand-typed command.
+    /// A tool of a script with the values of its window, run here.
+    fn js_exec_values(&mut self, id: i64, cmd: &str, json: &str, reply: &std::sync::mpsc::Sender<crate::jsconsole::HostReply>) {
+        use crate::jsconsole::HostReply as R;
+        let done = (|| -> Result<String, String> {
+            let spec = self.session.engine.find(cmd).ok_or_else(|| format!("Tool: unknown tool `{cmd}`"))?;
+            let (canon, needs) = (spec.name.to_string(), spec.needs_image);
+            let values: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("{canon}: invalid values: {e}"))?;
+            let values = self.resolve_views(&canon, values)?;
+            let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+            // The way the Apply button of the window runs the tool: on the image when there
+            // is one (a download never touches it), on the session otherwise.
+            let start = self.session.log.len();
+            match did.filter(|_| !canon.starts_with("download_")) {
+                Some(d) => self.run_on_doc(d, &canon, &values)?,
+                None if needs => return Err("Please select an image first.".into()),
+                None => {
+                    let out = self.session.engine.exec_json(&canon, &values).map_err(|e| e.to_string())?;
+                    for m in out.messages {
+                        self.session.log(LogLevel::Info, m);
+                    }
+                }
+            }
+            Ok(self.session.log[start.min(self.session.log.len())..].iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"))
+        })();
+        let _ = reply.send(match done {
+            Ok(t) => R::Text(t),
+            Err(e) => R::Error(e),
+        });
+    }
+
+    /// The same on the worker thread, the script waiting for the answer.
+    fn js_tool(
+        &mut self,
+        doc: u64,
+        job: crate::session::ApplyJob,
+        command: String,
+        values: Value,
+        reply: std::sync::mpsc::Sender<crate::jsconsole::HostReply>,
+    ) {
+        use crate::jsconsole::HostReply as R;
+        let ctx = self.repaint.clone().unwrap_or_default();
+        let (start, stopped) = (self.session.log_bump, reply.clone());
+        let work = move |engine: &mut astrot_engine::Engine| -> crate::continuumjob::Done {
+            let result = astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(engine, &job));
+            Box::new(move |app, _| {
+                let result = app.session.finish_apply(job, result);
+                let done = app.ran_on_doc(doc, &command, &values, result);
+                app.js_publish_views();
+                let new = (app.session.log_bump - start) as usize;
+                let log = &app.session.log[app.session.log.len().saturating_sub(new)..];
+                let _ = reply.send(match done {
+                    Ok(()) => R::Text(log.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n")),
+                    Err(e) => R::Error(e),
+                });
+            })
+        };
+        let stopped: crate::continuumjob::Done = Box::new(move |_, _| {
+            let _ = stopped.send(R::Error(crate::linejobs::STOPPED.to_string()));
+        });
+        self.start_window_work(&ctx, crate::continuumjob::SCRIPT, work, stopped);
+    }
+
     pub(crate) fn js_host_call(&mut self, call: crate::jsconsole::HostCall, reply: std::sync::mpsc::Sender<crate::jsconsole::HostReply>) {
         use crate::jsconsole::{HostCall as C, HostReply as R};
         let respond = |r: R| {
@@ -6213,9 +6324,17 @@ impl AstroTApp {
                 self.session.log(level, msg);
                 respond(R::Unit);
             }
-            C::Sleep { ms } => {
-                std::thread::sleep(std::time::Duration::from_millis(ms.min(60000)));
-                respond(R::Unit);
+            // on the worker thread, the script waiting for the answer
+            C::Exec { id, cmd } if self.background_jobs => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                let reply = reply.clone();
+                self.run_line_for_script(did, cmd, move |app, out| {
+                    app.js_publish_views();
+                    let _ = reply.send(match out.last().and_then(|l| l.strip_prefix("error: ")) {
+                        Some(e) => R::Error(e.to_string()),
+                        None => R::Text(out.join("\n")),
+                    });
+                });
             }
             C::Exec { id, cmd } => {
                 let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
@@ -6419,33 +6538,24 @@ impl AstroTApp {
                     None => respond(R::Error("no image".into())),
                 }
             }
-            C::ExecValues { id, cmd, json } => {
-                let reply = (|| -> Result<String, String> {
+            C::ExecValues { id, cmd, json } if self.background_jobs && !cmd.starts_with("download_") => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                let prepared = (|| -> Result<Option<(u64, crate::session::ApplyJob, Value)>, String> {
                     let spec = self.session.engine.find(&cmd).ok_or_else(|| format!("Tool: unknown tool `{cmd}`"))?;
-                    let (canon, needs) = (spec.name.to_string(), spec.needs_image);
-                    let values: serde_json::Value = serde_json::from_str(&json).map_err(|e| format!("{canon}: invalid values: {e}"))?;
+                    let canon = spec.name.to_string();
+                    let values: Value = serde_json::from_str(&json).map_err(|e| format!("{canon}: invalid values: {e}"))?;
+                    let Some(doc) = did else { return Ok(None) };
                     let values = self.resolve_views(&canon, values)?;
-                    let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
-                    // The way the Apply button of the window runs the tool: on the image when there
-                    // is one (a download never touches it), on the session otherwise.
-                    let start = self.session.log.len();
-                    match did.filter(|_| !canon.starts_with("download_")) {
-                        Some(d) => self.run_on_doc(d, &canon, &values)?,
-                        None if needs => return Err("Please select an image first.".into()),
-                        None => {
-                            let out = self.session.engine.exec_json(&canon, &values).map_err(|e| e.to_string())?;
-                            for m in out.messages {
-                                self.session.log(LogLevel::Info, m);
-                            }
-                        }
-                    }
-                    Ok(self.session.log[start.min(self.session.log.len())..].iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"))
+                    let job = self.session.prepare_apply(doc, &canon, &values).map_err(|e| e.to_string())?;
+                    Ok(Some((doc, job, values)))
                 })();
-                respond(match reply {
-                    Ok(t) => R::Text(t),
-                    Err(e) => R::Error(e),
-                });
+                match prepared {
+                    Err(e) => respond(R::Error(e)),
+                    Ok(None) => self.js_exec_values(id, &cmd, &json, &reply),
+                    Ok(Some((doc, job, values))) => self.js_tool(doc, job, cmd, values, reply),
+                }
             }
+            C::ExecValues { id, cmd, json } => self.js_exec_values(id, &cmd, &json, &reply),
             C::Menu { path } => {
                 respond(match crate::menus::find(&path) {
                     Some(item) => match self.invoke_menu(item) {
@@ -6749,7 +6859,17 @@ fn dir_is_writable(dir: &std::path::Path) -> bool {
     ok
 }
 
-/// The working folder the application starts in: the folder it was started from when a file can be
+/// The working folder of a new session: the one chosen last, when it is still there and a file can
+/// be written in it, else the one of [`writable_working_dir`].
+fn starting_folder(chosen: &str, current: &std::path::Path) -> std::path::PathBuf {
+    let chosen = std::path::Path::new(chosen);
+    if chosen.is_absolute() && chosen.is_dir() && dir_is_writable(chosen) {
+        return chosen.to_path_buf();
+    }
+    writable_working_dir(current)
+}
+
+/// The working folder without one chosen before: the folder it was started from when a file can be
 /// written there, else the Documents folder of the user, the home folder or the temporary folder.
 /// Started from the Start menu or a desktop shortcut the process runs in its installation folder
 /// (`C:\Program Files\AstroT`), where nothing may be written: the files the commands write beside
@@ -6870,6 +6990,14 @@ mod tests {
     fn the_working_folder_falls_back_to_a_writable_one() {
         let writable = std::env::temp_dir();
         assert_eq!(writable_working_dir(&writable), writable);
+        // the folder chosen in the last session comes first, unless it is gone
+        let chosen_before = writable.join("chosen");
+        std::fs::create_dir_all(&chosen_before).unwrap();
+        assert_eq!(starting_folder(&chosen_before.display().to_string(), &writable), chosen_before);
+        std::fs::remove_dir(&chosen_before).unwrap();
+        for gone in [chosen_before.display().to_string(), String::new()] {
+            assert_eq!(starting_folder(&gone, &writable), writable);
+        }
         // A folder that does not exist cannot take a file, like a read-only installation folder.
         let missing = writable.join(format!("astrot-no-such-folder-{}", std::process::id())).join("deeper");
         let chosen = writable_working_dir(&missing);
@@ -7775,7 +7903,7 @@ mod tests {
         edited.default_stretch = astrot_stretch::display::DisplayMode::AutoStretch;
         app.run_one(Pending::ApplySettings { id, draft: Box::new(edited) }).expect("the Settings OK applies the draft");
         assert_eq!(app.settings.language, crate::l10n::Lang::It);
-        assert_eq!(app.session.engine.threads, Some(2), "the engine honours the setcpu preference");
+        assert_eq!(app.session.engine.threads, Some(2), "the engine honors the setcpu preference");
         assert_eq!(app.session.engine.fits_ext, "fts");
         assert_eq!(app.tr("Settings"), "Impostazioni", "chrome labels translate immediately");
         assert_eq!(app.tr("Console"), "Console");
@@ -8070,18 +8198,12 @@ mod tests {
         app.pending.push(Pending::ApplyTool(tool));
         host.frame(&mut app);
         assert!(app.job.is_some(), "the command runs on the worker thread");
-        // A command that needs the engine waits for the result instead of running against the
-        // lent engine; a view action runs at once.
+        // A step back is refused while the command runs, and never taken later on the result; a
+        // view action runs at once.
         app.pending.push(Pending::Ui(UiAction::Undo));
         app.pending.push(Pending::Ui(UiAction::ZoomIn));
-        let running = app.job.is_some();
         host.frame(&mut app);
-        if running && app.job.is_some() {
-            assert!(app.pending.contains(&Pending::Ui(UiAction::Undo)), "the undo waits for the result");
-        }
-        // On a fast machine the result is back before that frame and the undo runs on it.
-        let undone = !app.pending.contains(&Pending::Ui(UiAction::Undo));
-        app.pending.retain(|p| *p != Pending::Ui(UiAction::Undo));
+        assert!(!app.pending.contains(&Pending::Ui(UiAction::Undo)), "the undo does not wait");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.job.is_some() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -8090,7 +8212,8 @@ mod tests {
         assert!(app.job.is_none(), "the result came back");
         host.frame(&mut app);
         let d = app.session.doc(doc).unwrap();
-        if undone {
+        // on a fast machine the result is back before that frame, and the undo runs on it
+        if !d.redo.is_empty() {
             assert!(d.history.is_empty() && d.undo.is_empty() && d.redo.len() == 1, "the step was applied, then undone");
         } else {
             assert_eq!(d.history.len(), 1, "one step in the history: {:?}", d.history);
@@ -8179,8 +8302,8 @@ mod tests {
         app.show_doc(doc);
         let item = crate::menus::find("Process/Color Management/SCNR (Remove Green)").unwrap();
         let err = app.invoke_menu(item).unwrap_err();
-        assert_eq!(err, "This tool needs a colour (RGB) image.");
+        assert_eq!(err, "This tool needs a color (RGB) image.");
         assert!(!app.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Tool { .. })), "no tool window opened");
-        assert!(app.session.log.last().is_some_and(|l| l.text == "SCNR: This tool needs a colour (RGB) image."));
+        assert!(app.session.log.last().is_some_and(|l| l.text == "SCNR: This tool needs a color (RGB) image."));
     }
 }

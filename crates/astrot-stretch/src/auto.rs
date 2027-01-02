@@ -39,6 +39,8 @@ pub struct AutoStretchParams {
     pub median: f32,
     /// How much the darkest parts stand out from the background.
     pub shadows: f32,
+    /// Brightness of what lies between the background and the cores.
+    pub midtones: f32,
     /// How much of the bright cores is recovered.
     pub highlights: f32,
     pub contrast: f32,
@@ -50,7 +52,7 @@ pub struct AutoStretchParams {
 
 impl Default for AutoStretchParams {
     fn default() -> Self {
-        Self { median: 0.2, shadows: 0.5, highlights: 0.5, contrast: 0.5, stars: 0.5, color: 0.5 }
+        Self { median: 0.2, shadows: 0.5, midtones: 0.35, highlights: 0.5, contrast: 0.5, stars: 0.5, color: 0.5 }
     }
 }
 
@@ -339,11 +341,38 @@ fn scale_for(x: f64, y: f64, p: f64) -> f64 {
     libm::exp((low + high) / 2.0)
 }
 
+/// How far the midtones move at the ends of their range: under 3 the levels keep their order.
+const MIDTONES: f64 = 2.4;
+
+/// Moves the levels `u`, from 0 (the background) to 1 (the top), by the midtones `m`: 0.5 leaves
+/// them, less darkens them and more brightens them. Both ends and the levels next to the
+/// background, where the noise is, stay where they are.
+fn midtones(u: f64, m: f64) -> f64 {
+    let down = |u: f64, k: f64| u - k * u * u * (1.0 - u);
+    let k = MIDTONES * 2.0 * (m - 0.5).abs();
+    if m <= 0.5 {
+        return down(u, k);
+    }
+    // the same curve turned over
+    let (mut low, mut high) = (0.0f64, 1.0f64);
+    for _ in 0..50 {
+        let mid = (low + high) / 2.0;
+        if down(mid, k) < u {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    (low + high) / 2.0
+}
+
 /// The curve of the broad shapes over the logarithm of their level above the background.
 struct Tone {
     from: f32,
     step: f32,
     table: Vec<f32>,
+    /// The curve before darker midtones: the detail keeps the contrast it has there.
+    before: Option<Vec<f32>>,
 }
 
 impl Tone {
@@ -369,16 +398,20 @@ impl Tone {
         }
         let s = scale_for(libm::exp(f64::from(anchor - top)), low, bend);
         let whole = power(1.0 / s, bend);
+        let (ground, mid) = (contrast(low), f64::from(p.midtones));
         const N: usize = 16384;
         let from = anchor.min(0.0) - 8.0;
         let step = (top - from) / (N - 1) as f32;
-        let table = (0..N)
-            .map(|i| {
+        let curve = |bent: bool| -> Vec<f32> {
+            let level = |i: usize| {
                 let x = libm::exp(f64::from(from + i as f32 * step - top)).min(1.0);
-                (cap * contrast((power(x / s, bend) / whole).clamp(0.0, 1.0))) as f32
-            })
-            .collect();
-        Self { from, step, table }
+                let t = contrast((power(x / s, bend) / whole).clamp(0.0, 1.0));
+                let t = if bent && t > ground { ground + (1.0 - ground) * midtones((t - ground) / (1.0 - ground), mid) } else { t };
+                (cap * t) as f32
+            };
+            (0..N).map(level).collect()
+        };
+        Self { from, step, table: curve(mid != 0.5), before: (mid < 0.5).then(|| curve(false)) }
     }
 
     /// The level at `v` and how fast it grows there.
@@ -386,8 +419,15 @@ impl Tone {
         let x = ((v - self.from) / self.step).clamp(0.0, (self.table.len() - 1) as f32);
         let i = (x as usize).min(self.table.len() - 2);
         let (a, b) = (self.table[i], self.table[i + 1]);
-        let grows = if x >= (self.table.len() - 1) as f32 { 0.0 } else { (b - a) / self.step };
-        (a + (x - i as f32) * (b - a), grows)
+        let level = a + (x - i as f32) * (b - a);
+        if x >= (self.table.len() - 1) as f32 {
+            return (level, 0.0);
+        }
+        let mut grows = (b - a) / self.step;
+        if let Some(t) = &self.before {
+            grows = grows.max((t[i + 1] - t[i]) / self.step * level / t[i].max(1e-6));
+        }
+        (level, grows)
     }
 }
 
@@ -398,9 +438,14 @@ impl AutoStretchParams {
         if !(MEDIAN_RANGE.0..=MEDIAN_RANGE.1).contains(&p.median) {
             return Err(Error::param("median", format!("must be between {} and {}", MEDIAN_RANGE.0, MEDIAN_RANGE.1)));
         }
-        for (name, v) in
-            [("shadows", p.shadows), ("highlights", p.highlights), ("contrast", p.contrast), ("stars", p.stars), ("color", p.color)]
-        {
+        for (name, v) in [
+            ("shadows", p.shadows),
+            ("midtones", p.midtones),
+            ("highlights", p.highlights),
+            ("contrast", p.contrast),
+            ("stars", p.stars),
+            ("color", p.color),
+        ] {
             if !(0.0..=1.0).contains(&v) {
                 return Err(Error::param(name, "must be between 0 and 1"));
             }
@@ -588,11 +633,23 @@ mod tests {
             let row = |c: usize| img.plane(c).unwrap()[150 * 400 + 185..150 * 400 + 215].to_vec();
             let (red, blue) = (row(0), row(2));
             let span = |v: &[f32]| v.iter().copied().fold(0.0, f32::max) - v.iter().copied().fold(1.0, f32::min);
-            assert!(red.iter().zip(&blue).all(|(r, b)| *r > b * 1.1), "the colour stays: {red:?} {blue:?}");
+            assert!(red.iter().zip(&blue).all(|(r, b)| *r > b * 1.1), "the color stays: {red:?} {blue:?}");
             assert!(blue.iter().all(|v| *v < 0.95), "nothing burns: {blue:?}");
             span(&blue)
         };
         assert!(core(1.0) > 1.5 * core(0.0), "{} {}", core(1.0), core(0.0));
+    }
+
+    /// The midtones move, the background and the brightest light stay, and no level passes another.
+    #[test]
+    fn the_midtones_move_alone() {
+        let tone = |m: f32| Tone::new(&AutoStretchParams { midtones: m, ..Default::default() }, 0.0, 4.0);
+        let (dark, plain, light) = (tone(0.0), tone(0.5), tone(1.0));
+        for t in [&dark, &light] {
+            assert!((t.at(0.0).0 - plain.at(0.0).0).abs() < 1e-3 && (t.at(4.0).0 - plain.at(4.0).0).abs() < 1e-4);
+            assert!(t.table.windows(2).all(|w| w[1] >= w[0]), "the levels keep their order");
+        }
+        assert!(dark.at(1.5).0 < plain.at(1.5).0 - 0.05 && light.at(1.5).0 > plain.at(1.5).0 + 0.05);
     }
 
     #[test]

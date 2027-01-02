@@ -401,10 +401,7 @@ fn get_b(p: &Value, key: &str, default: bool) -> bool {
 }
 
 pub(crate) fn load_aux(e: &Engine, f: &str) -> Result<Image> {
-    let mut path = e.resolve(f);
-    if !path.is_file() {
-        path = e.resolve(&format!("{f}.{}", e.fits_ext));
-    }
+    let path = e.image_path(f);
     astrot_io::load(&path)
 }
 
@@ -436,7 +433,7 @@ fn exec_star_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let mut planes: Vec<&mut [f32]> = img.planes_mut().collect();
     runners::star_stretch(&mut planes, amount, boost, scnr);
-    Ok(Outcome::msg(format!("Star Stretch: amount {amount}, colour boost {boost}{}", if scnr { ", SCNR" } else { "" })))
+    Ok(Outcome::msg(format!("Star Stretch: amount {amount}, color boost {boost}{}", if scnr { ", SCNR" } else { "" })))
 }
 
 // ---- wavescale_hdr ---------------------------------------------------------------------
@@ -501,7 +498,8 @@ fn exec_wavescale(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let opacity = get_f(p, "opacity", 1.0);
     let img = e.image_mut()?;
-    // The reference's worker always writes three channels (a mono image is read as r = g = b).
+    // A mono image is read as r = g = b, and comes back as the mean of the three.
+    let mono = img.channels() == 1;
     let out = {
         let planes: Vec<&[f32]> = img.planes().collect();
         let src = [
@@ -519,9 +517,9 @@ fn exec_wavescale(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 });
             }
         }
-        [a, b, c].concat()
+        if mono { crate::parx::collect_range(a.len(), |i| (a[i] + b[i] + c[i]) / 3.0) } else { [a, b, c].concat() }
     };
-    let res = img.with_data(w, h, 3, out)?;
+    let res = img.with_data(w, h, if mono { 1 } else { 3 }, out)?;
     *img = res;
     Ok(Outcome::msg(format!(
         "Wavescale HDR: {} scales, compression {}, mask gamma {}, dimming gamma {}, opacity {}",
@@ -1068,7 +1066,7 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
         let img = e.image_mut()?;
         let (w, h) = (img.width(), img.height());
         if img.channels() < 3 {
-            return Err(Error::param("background_neutralization", "the median and pivot modes need a colour image"));
+            return Err(Error::param("background_neutralization", "the median and pivot modes need a color image"));
         }
         let mut planes: Vec<&mut [f32]> = img.planes_mut().take(3).collect();
         astrot_color::color_ops::background_neutralize(&mut planes, w, h, (left, top, rw.max(1), rh.max(1)), mode, pedestal);
@@ -1103,7 +1101,10 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
         });
     }
     if samples.iter().any(Vec::is_empty) {
-        return Ok(Outcome::msg("Background Neutralization: the rectangle holds no sample, nothing changed"));
+        return Err(Error::param(
+            "background_neutralization",
+            "no area of the sky is given: use -left=, -top=, -width= and -height=, or -find",
+        ));
     }
     let mut medians = [0.0_f64; 3];
     let mut avg_med = 0.0_f64;
@@ -1193,7 +1194,7 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The reference builds a uniform full-weight mask when the frame has fewer than three channels; with
     // no hue to measure here, the honest result is the frame left as it is.
     if img.channels() < 3 {
-        return Ok(Outcome::msg("Selective color: the frame has a single channel, so there is no colour to select"));
+        return Ok(Outcome::msg("Selective color: the frame has a single channel, so there is no color to select"));
     }
     let (w, h) = (img.width(), img.height());
     let mut data = interleave(img);
@@ -1473,7 +1474,7 @@ fn parse_star_recomposition(args: &[String]) -> Result<Value> {
         "weightedlum" | "human" | "lum" => 1,
         "evenlum" | "even" => 2,
         "saturation" | "sat" => 3,
-        other => return Err(Error::param("color", format!("unknown colour method `{other}`"))),
+        other => return Err(Error::param("color", format!("unknown color method `{other}`"))),
     };
     let clip = match words::opt(args, "clip").unwrap_or("clip").to_ascii_lowercase().as_str() {
         "clip" => 0,
@@ -2328,9 +2329,9 @@ fn parse_mask_shapes(args: &[String]) -> Result<Value> {
         } else if a == "-invrange" {
             invrange = true;
         } else if let Some(v) = a.strip_prefix("-colorfuzz=") {
-            colorfuzz = v.parse().map_err(|_| Error::param("mask_shapes", format!("invalid colour fuzziness {v}")))?;
+            colorfuzz = v.parse().map_err(|_| Error::param("mask_shapes", format!("invalid color fuzziness {v}")))?;
             if !(0.0..=60.0).contains(&colorfuzz) {
-                return Err(Error::param("mask_shapes", "colour fuzziness is 0..60 degrees like the reference slider"));
+                return Err(Error::param("mask_shapes", "color fuzziness is 0..60 degrees like the reference slider"));
             }
         } else {
             return Err(Error::param("mask_shapes", format!("unknown argument {a}")));
@@ -2750,7 +2751,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "background_neutralization",
             "background_neutralization [-left=0] [-top=0] [-width=0] [-height=0] [-find] [-box=50] [-margin=100] [-sample=mean|median] [-mode=offset|pivot] [-pedestal]",
-            "Background Neutralization: the means of the rectangle become the grey of the image",
+            "Background Neutralization: the means of the rectangle become the gray of the image",
             true,
             parse_background_neutralization,
             exec_background_neutralization,
@@ -2766,7 +2767,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "star_stretch",
             "star_stretch [-amount=5] [-boost=1] [-scnr]",
-            "Rational star stretch with a colour boost and optional green suppression.",
+            "Rational star stretch with a color boost and optional green suppression.",
             true,
             parse_star_stretch,
             exec_star_stretch,
@@ -2796,7 +2797,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "nb_normalization",
                 "nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]",
-                "Narrowband Normalization: normalised channels mapped to an RGB palette",
+                "Narrowband Normalization: normalized channels mapped to an RGB palette",
                 false,
                 parse_nbn,
                 exec_nbn,
@@ -2842,7 +2843,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "WaveScale HDR: a trous compression of the coarse scales under a luminance mask",
             true,
             parse_wavescale,
-            exec_wavescale,
+            |e, p| super::border::without(e, p, exec_wavescale),
         ),
         s(
             "star_halo_removal",
@@ -2850,7 +2851,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Star Halo Removal: the ring around every detected star dimmed towards its edge",
             true,
             parse_star_halo_removal,
-            exec_star_halo_removal,
+            |e, p| super::border::without(e, p, exec_star_halo_removal),
         ),
         s(
             "continuum_subtract",
@@ -3381,7 +3382,7 @@ mod mask_gen_tests {
         let p = params(&json!({"type": "red"}));
         let m = generate_tstar_mask(&img, &json!([]), &p, w, h, 0.0).unwrap();
         assert_eq!(m[0], 1.0, "hue 353..357 is red through the wrap, m[0] = {}", m[0]);
-        assert_eq!(m[1], 0.0, "the grey pixel (sat < 0.1) is neutral");
+        assert_eq!(m[1], 0.0, "the gray pixel (sat < 0.1) is neutral");
         assert_eq!(m[2], 0.0, "pure green is not red");
         let p = params(&json!({"type": "green"}));
         let m = generate_tstar_mask(&img, &json!([]), &p, w, h, 0.0).unwrap();
@@ -3459,7 +3460,7 @@ mod mask_gen_tests {
         let asin_ = display_luts(3, &planes);
         assert!((asin_[0][(0.5 * 65535.0) as usize] - (50_f32.asinh() / 100_f32.asinh())).abs() < 0.02);
         let eq = display_luts(2, &planes);
-        assert!(eq[0][0] <= eq[0][65535], "histogram equalisation is monotonic");
+        assert!(eq[0][0] <= eq[0][65535], "histogram equalization is monotonic");
     }
 
     // ------------------------------------------------ named mask registry (MaskManager)

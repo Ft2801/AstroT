@@ -1144,7 +1144,7 @@ mod tests {
         let (kernel, report) = estimate_kernel_l0(&blurry, w, h, 1, &opts).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(kernel.len(), 11 * 11);
         let sum: f32 = kernel.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-4, "the kernel is normalised, sum {sum}");
+        assert!((sum - 1.0).abs() < 1e-4, "the kernel is normalized, sum {sum}");
         assert!(kernel.iter().all(|&v| v >= 0.0));
         // the estimated kernel peaks in the middle and holds most of its weight there
         let peak = kernel.iter().cloned().fold(0.0f32, f32::max);

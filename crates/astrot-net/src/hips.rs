@@ -56,6 +56,9 @@ pub mod survey {
 
 /// `HiPSClient::fetchFITS` posts to this endpoint.
 pub const ENDPOINT: &str = "https://alasky.cds.unistra.fr/hips-image-services/hips2fits";
+/// Its second server, asked when the first one fails or is silent for [`HEAD_START`].
+pub const MIRROR: &str = "https://alaskybis.cds.unistra.fr/hips-image-services/hips2fits";
+const HEAD_START: Duration = Duration::from_secs(45);
 /// `CBEDialog::onApply`: `MAX_HIPS_DIM`, the cap on the requested size.
 pub const MAX_DIM: usize = 2048;
 /// `CBEDialog::m_paddingFactor`: the margin the field of view and the size are grown by.
@@ -185,7 +188,8 @@ pub fn fetch_url(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
     if std::env::var_os("ASTROT_NO_NETWORK").is_some() {
         return Err("network disabled (ASTROT_NO_NETWORK is set)".to_string());
     }
-    let agent = ureq::AgentBuilder::new().timeout(timeout).user_agent(USER_AGENT).build();
+    let agent =
+        ureq::AgentBuilder::new().timeout(timeout).timeout_connect(timeout.min(Duration::from_secs(8))).user_agent(USER_AGENT).build();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::Status(..) | ureq::Error::Transport(_) => "the sky survey server cannot be reached at the moment".to_string(),
     })?;
@@ -324,7 +328,12 @@ impl Cache {
             let path = self.put(cutout, &bytes)?;
             return Ok(path);
         }
-        let body = crate::patiently(|| fetch_url(&cutout.url_with(endpoint), timeout))?;
+        let servers: &[&str] = if endpoint == ENDPOINT { &[ENDPOINT, MIRROR] } else { &[endpoint] };
+        let ask = |server: &&str| {
+            let url = cutout.url_with(server);
+            crate::Source::new(server, move || fetch_url(&url, timeout))
+        };
+        let body = crate::patiently(|| crate::first_answer(servers.iter().map(ask).collect(), HEAD_START))?;
         let path = self.put(cutout, &body)?;
         self.cleanup();
         Ok(path)

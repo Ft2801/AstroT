@@ -315,7 +315,15 @@ pub(crate) fn download_field_spectra(e: &Engine, img: &astrot_core::Image) -> Re
 fn tap_query(server: &str, adql: &str) -> std::result::Result<String, String> {
     let query: String = adql.split_whitespace().collect::<Vec<_>>().join("+").replace('<', "%3C");
     let url = format!("{server}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}");
-    astrot_net::patiently(|| astrot_net::fetch(&url, Duration::from_secs(120)))
+    let mut urls = vec![url.clone()];
+    if server == astrot_net::server::GAIA {
+        urls.push(astrot_net::gaia_mirror(&url));
+    }
+    let ask = |url: &String| {
+        let asked = url.clone();
+        astrot_net::Source::new(url, move || astrot_net::fetch(&asked, Duration::from_secs(120)))
+    };
+    astrot_net::patiently(|| astrot_net::first_answer(urls.iter().map(ask).collect(), Duration::from_secs(4)))
 }
 
 fn download_stars(ra: f64, dec: f64, radius: f64, mag: f64, max: usize) -> std::result::Result<Vec<Source>, String> {
@@ -431,7 +439,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "gaia_library",
         aliases: &["gaia_local_library"],
         usage: "gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-nostars] [-max=20000]",
-        summary: "Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations",
+        summary: "Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalog and the spectral calibrations",
         origins: &[Origin::Toolkit],
         needs_image: false,
         records_history: false,

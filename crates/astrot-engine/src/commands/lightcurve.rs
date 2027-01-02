@@ -697,11 +697,11 @@ fn read_nina_file(
         rows.push(line.split(',').map(|f| f.trim().to_string()).collect());
     }
     let Some(header) = header else {
-        return Err(Error::message("No columns found in the catalogue"));
+        return Err(Error::message("No columns found in the catalog"));
     };
     let column = |name: &str| header.iter().position(|c| c.eq_ignore_ascii_case(name));
     let (Some(type_col), Some(ra_col), Some(dec_col)) = (column("type"), column("ra"), column("dec")) else {
-        return Err(Error::message("Missing column in the catalogue"));
+        return Err(Error::message("Missing column in the catalog"));
     };
     let name_col = column("name");
     let mut areas: Vec<PsfBox> = Vec::new();
@@ -917,9 +917,9 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
             Err(err) => {
                 if star == 0 {
-                    return Err(Error::message(format!("Failed to analyse the variable star photometry ({err})")));
+                    return Err(Error::message(format!("Failed to analyze the variable star photometry ({err})")));
                 }
-                messages.push(format!("Failed to analyse the photometry of reference star {star}"));
+                messages.push(format!("Failed to analyze the photometry of reference star {star}"));
             }
         }
     }

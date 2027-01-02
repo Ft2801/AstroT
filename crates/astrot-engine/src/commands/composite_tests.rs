@@ -107,7 +107,7 @@ fn every_deconvolution_method_sharpens_a_blurred_star() {
         let after = plane(&e, 0);
         assert_finite(&e, method);
         let (w1, p1) = (width(&after, SIZE), peak(&after));
-        assert!(p1 > p0, "`{method}` did not brighten the centre: {p0} -> {p1}");
+        assert!(p1 > p0, "`{method}` did not brighten the center: {p0} -> {p1}");
         assert!(w1 < w0, "`{method}` did not narrow the star: {w0:.3} -> {w1:.3}");
     }
 }
@@ -187,7 +187,7 @@ fn the_cosmetic_tool_repairs_a_hot_pixel_and_leaves_the_field() {
     let p = plane(&e, 0);
     let centre = p[16 * 32 + 16];
     assert!(centre < 0.3, "the hot pixel is still hot: {centre}");
-    assert!((centre - 0.2).abs() < 1e-2, "the hot pixel takes the value of its neighbours: {centre}");
+    assert!((centre - 0.2).abs() < 1e-2, "the hot pixel takes the value of its neighbors: {centre}");
     let moved = p.iter().enumerate().filter(|(i, v)| *i != 16 * 32 + 16 && (**v - 0.2).abs() > 1e-6).count();
     assert_eq!(moved, 0, "{moved} clean pixels were touched");
     // A frame without defects comes out as it went in.

@@ -86,7 +86,7 @@ impl Default for AnimForm {
 const SOURCES: [&str; 2] = ["Open images", "Image files"];
 const STRETCHES: [&str; 2] = ["Linear", "AutoStretch"];
 const FORMATS: [&str; 3] = ["GIF", "APNG", "WebP"];
-const CANCELLED: &str = "Cancelled.";
+const CANCELLED: &str = "Canceled.";
 
 fn format_of(i: usize) -> AnimFormat {
     match i {

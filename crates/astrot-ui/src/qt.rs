@@ -614,12 +614,16 @@ pub fn combo_fixed(
     combo_within(ui, id, current, options, width, 0.0)
 }
 
-/// `text` without its middle part when it is wider than `width`: the names of the frames of a
-/// session differ at the end. For the choice of a box, the rows of a list and the labels that show
-/// the name of a file, which would otherwise widen their window.
+/// `text` without its middle part when it is wider than `width`, as much from its start as from its
+/// end: every program names its files in its own way. For the choice of a box, the rows of a list
+/// and the labels that show the name of a file, which would otherwise widen their window.
 pub fn elide(ui: &Ui, text: &str, width: f32) -> String {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let wide = |s: String| ui.painter().layout_no_wrap(s, font.clone(), Color32::WHITE).size().x > width;
+    elide_in(ui.painter(), text, egui::TextStyle::Button.resolve(ui.style()), width)
+}
+
+/// [`elide`] for a text painted in `font`.
+pub fn elide_in(p: &egui::Painter, text: &str, font: egui::FontId, width: f32) -> String {
+    let wide = |s: String| p.layout_no_wrap(s, font.clone(), Color32::WHITE).size().x > width;
     if !wide(text.to_string()) {
         return text.to_string();
     }
@@ -649,21 +653,29 @@ const ROW_SELECTED: Color32 = Color32::from_rgb(120, 58, 4);
 /// A row of a list: the highlight fills the room of the list from side to side, with the text at
 /// [`LIST_PAD`] from its start; a text longer than the row is cut and shown whole on hover.
 pub fn list_row(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
-    row_of(ui, selected, text.into(), false)
+    let text = text.into();
+    let whole = text.text().to_string();
+    row_of(ui, selected, text, &whole, false)
 }
 
-/// The width of a menu made of [`menu_item`] rows: its longest text.
+/// The widest a menu or the list of a box grows for the name of a file, which is cut beyond it.
+pub const MENU_MAX: f32 = 460.0;
+
+/// The width of a menu made of [`menu_item`] rows: its longest text, up to [`MENU_MAX`].
 pub fn menu_fit(ui: &mut Ui, texts: &[&str]) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let long = |t: &&str| ui.painter().layout_no_wrap((*t).to_string(), font.clone(), Color32::WHITE).size().x;
-    let w = (texts.iter().map(long).fold(0.0, f32::max) + 2.0 * LIST_PAD).ceil();
+    let w = (texts.iter().map(long).fold(0.0, f32::max) + 2.0 * LIST_PAD).ceil().min(MENU_MAX);
     ui.set_min_width(w);
     ui.set_max_width(w);
 }
 
 /// A row of a menu or of the list of a combo box, which grows to the longest of its rows.
 pub fn menu_item(ui: &mut Ui, selected: bool, text: impl Into<egui::RichText>) -> Response {
-    row_of(ui, selected, text.into(), true)
+    let text = text.into();
+    let whole = text.text().to_string();
+    let shown = elide(ui, &whole, ui.available_width().max(MENU_MAX) - 2.0 * LIST_PAD);
+    row_of(ui, selected, if shown == whole { text } else { shown.into() }, &whole, true)
 }
 
 /// A row of the list of a combo box that sets `current` to `value`.
@@ -676,17 +688,18 @@ pub fn menu_pick<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: imp
     r
 }
 
-fn row_of(ui: &mut Ui, selected: bool, text: egui::RichText, grow: bool) -> Response {
-    let whole = text.text().to_string();
+/// `whole` is the text before it was cut: what a screen reader says and what the hover shows.
+fn row_of(ui: &mut Ui, selected: bool, text: egui::RichText, whole: &str, grow: bool) -> Response {
+    let cut = text.text() != whole;
     // a panel sliding in clips what passes its edge
     let room = ui.available_width().min(if grow { f32::INFINITY } else { ui.clip_rect().right() - ui.cursor().left() });
     let wrap = if grow { egui::TextWrapMode::Extend } else { egui::TextWrapMode::Truncate };
     let galley = egui::WidgetText::from(text).into_galley(ui, Some(wrap), (room - 2.0 * LIST_PAD).max(1.0), egui::TextStyle::Button);
-    let cut = galley.elided;
+    let cut = cut || galley.elided;
     let width = if grow { room.max(galley.size().x + 2.0 * LIST_PAD) } else { room.max(2.0 * LIST_PAD) };
     let height = (galley.size().y + 6.0).max(ROW_H);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &whole));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, whole));
     let back = if selected { Some(ROW_SELECTED) } else { (r.hovered() || r.has_focus()).then_some(crate::theme::PALETTE.menu_selected) };
     if let Some(back) = back {
         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), back);
@@ -699,22 +712,30 @@ fn row_of(ui: &mut Ui, selected: bool, text: egui::RichText, grow: bool) -> Resp
 
 /// A row of a list with the name of a file.
 pub fn name_row(ui: &mut Ui, selected: bool, name: &str, color: Option<Color32>, width: f32) -> Response {
-    let mut text = egui::RichText::new(name);
-    if let Some(c) = color {
-        text = text.color(c);
-    }
+    let width = width.min(ui.available_width());
     ui.scope(|ui| {
         ui.set_max_width(width);
-        list_row(ui, selected, text)
+        let room = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left());
+        let mut text = egui::RichText::new(elide(ui, name, room - 2.0 * LIST_PAD));
+        if let Some(c) = color {
+            text = text.color(c);
+        }
+        row_of(ui, selected, text, name, false)
     })
     .inner
 }
 
 /// A label with the name of a file, cut to the room left and shown whole on hover.
 pub fn name_label(ui: &mut Ui, text: &str) -> Response {
+    let color = ui.visuals().text_color();
+    name_label_in(ui, text, color)
+}
+
+/// [`name_label`] in a colour of its own.
+pub fn name_label_in(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let shown = elide(ui, text, ui.available_width() - 2.0);
     let cut = shown != text;
-    let r = ui.label(shown);
+    let r = ui.label(egui::RichText::new(shown).color(color));
     if cut { r.on_hover_text(text) } else { r }
 }
 
@@ -962,5 +983,23 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(shown, [40.0, 40.0, 90.0, 20.0]);
+    }
+
+    /// A list keeps its width, whatever is asked for its rows: the column at its side stays in.
+    #[test]
+    fn a_row_of_a_list_never_widens_its_column() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        for asked in [120.0, 900.0, f32::INFINITY] {
+            let mut used = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(egui::vec2(300.0, 200.0), |ui| {
+                    name_row(ui, false, "a_very_long_name_of_a_frame_that_does_not_fit_in_the_list_0001.fit", None, asked);
+                    used = ui.min_rect().width();
+                });
+            });
+            output.textures_delta.clear();
+            assert!(used <= asked.min(300.0) + 1.0, "{asked}: {used}");
+        }
     }
 }

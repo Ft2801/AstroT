@@ -108,6 +108,14 @@ pub struct StagedFile {
 impl StagedFile {
     /// Stage a write for `destination`.
     pub fn new(destination: &Path) -> Result<Self> {
+        // on Windows `M42:Ha.fit` would be a hidden part of a file `M42`, and the others are refused
+        if cfg!(windows)
+            && let Some(name) = destination.file_name().map(|n| n.to_string_lossy())
+            && let Some(wrong) = name.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            let why = format!("a file name cannot hold the character {wrong}");
+            return Err(Error::io(destination, std::io::Error::new(std::io::ErrorKind::InvalidInput, why)));
+        }
         let parent = parent_of(destination);
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))?;

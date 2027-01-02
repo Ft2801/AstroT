@@ -169,7 +169,7 @@ mod probe {
         "Classical Filters",
         "NoiseXTerminator",
         "StarXTerminator",
-        "The channels of one colour image",
+        "The channels of one color image",
         "Layers (one to eight frames)",
         "Ellipse",
         "Frames of a Folder",

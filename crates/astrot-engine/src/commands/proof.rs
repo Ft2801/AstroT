@@ -152,9 +152,9 @@ fn parse(args: &[String]) -> Result<Value> {
         }
     }
     let working = words::opt(args, "working").unwrap_or("DisplayP3");
-    let working = space_key(working).ok_or_else(|| Error::param("working", format!("unknown colour space `{working}`")))?;
+    let working = space_key(working).ok_or_else(|| Error::param("working", format!("unknown color space `{working}`")))?;
     let display = match words::opt(args, "display") {
-        Some(d) => space_key(d).ok_or_else(|| Error::param("display", format!("unknown colour space `{d}`")))?,
+        Some(d) => space_key(d).ok_or_else(|| Error::param("display", format!("unknown color space `{d}`")))?,
         None => working,
     };
     let intent = words::opt(args, "intent").unwrap_or("relative");
@@ -187,7 +187,7 @@ fn convert(
     let flags = Flags::NO_CACHE | flags;
     let t: Transform<[u8; 3], [u8; 3], ThreadContext, DisallowCache> =
         Transform::new_flags_context(ctx, from, PixelFormat::RGB_8, to, PixelFormat::RGB_8, intent, flags)
-            .map_err(|e| Error::param("soft_proof", format!("the colour transform could not be built: {e}")))?;
+            .map_err(|e| Error::param("soft_proof", format!("the color transform could not be built: {e}")))?;
     let mut out = vec![[0u8; 3]; px.len()];
     const PART: usize = 1 << 14;
     crate::parx::chunks_mut_enum(&mut out, PART, |k, dst| t.transform_pixels(&px[k * PART..k * PART + dst.len()], dst));
@@ -299,7 +299,7 @@ pub(super) const PARAMS: &[Param] = &[
         key: "working",
         label: "Working color space",
         kind: ParamKind::Choice { options: SPACES, default: "DisplayP3" },
-        tooltip: "The colour space the frame is in (the working colour space of the settings)",
+        tooltip: "The color space the frame is in (the working color space of the settings)",
     },
     Param {
         key: "display",
@@ -317,7 +317,7 @@ pub(super) const PARAMS: &[Param] = &[
         key: "intent",
         label: "Rendering intent",
         kind: ParamKind::Choice { options: &[("relative", "Relative Colorimetric"), ("perceptual", "Perceptual")], default: "relative" },
-        tooltip: "Relative colorimetric keeps the colours the medium can hold and clips the others; perceptual compresses the whole gamut",
+        tooltip: "Relative colorimetric keeps the colors the medium can hold and clips the others; perceptual compresses the whole gamut",
     },
     Param {
         key: "bpc",
@@ -335,13 +335,13 @@ pub(super) const PARAMS: &[Param] = &[
         key: "display_gamut",
         label: "Show display out-of-gamut areas",
         kind: ParamKind::Bool { default: false },
-        tooltip: "Red where the display cannot show the colour",
+        tooltip: "Red where the display cannot show the color",
     },
     Param {
         key: "proof_gamut",
         label: "Show proof out-of-gamut areas",
         kind: ParamKind::Bool { default: false },
-        tooltip: "Blue where the proof profile cannot hold the colour",
+        tooltip: "Blue where the proof profile cannot hold the color",
     },
 ];
 
@@ -395,7 +395,7 @@ mod tests {
         e.image = Some(frame());
         let out = e.exec_line("soft_proof -working=DisplayP3 -display=sRGB -display_gamut").unwrap();
         let outside = out.data.unwrap()["display_outside"].as_u64().unwrap();
-        assert!(outside > 0, "saturated P3 colours fall outside sRGB");
+        assert!(outside > 0, "saturated P3 colors fall outside sRGB");
         let img = e.image().unwrap();
         let n = img.width() * img.height();
         let red = (0..n).filter(|&i| img.data()[i] == 1.0 && img.data()[n + i] == 0.0 && img.data()[2 * n + i] == 0.0).count();

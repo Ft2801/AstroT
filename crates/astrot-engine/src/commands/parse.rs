@@ -132,19 +132,17 @@ fn exec_pyscript(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let interpreter = super::ai_ops::python_exe(e)?;
     let mut cmd = std::process::Command::new(&interpreter);
-    let output = astrot_core::children::output(super::proc::no_window(&mut cmd).arg(&script).args(&p.arguments).current_dir(&e.cwd))
-        .map_err(|err| astrot_core::Error::param("pyscript", format!("Python could not be started ({interpreter}): {err}")))?;
+    cmd.args(["-u", "-X", "utf8"]).arg(&script).args(&p.arguments).current_dir(&e.cwd);
+    // no limit of time: a script of the user takes what it takes, and Stop ends it
+    let (status, lines) = super::proc::run_live(cmd, &interpreter, "pyscript", None, || astrot_core::Error::Cancelled)?;
+    let code = status.code().unwrap_or(-1);
+    if !status.success() {
+        let mut tail = lines[lines.len().saturating_sub(20)..].to_vec();
+        tail.push(format!("The Python script {} ended with status {code}", script.display()));
+        return Err(astrot_core::Error::param("pyscript", tail.join("\n")));
+    }
     let mut messages: Vec<String> = Vec::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines().chain(String::from_utf8_lossy(&output.stderr).lines()) {
-        if !line.trim().is_empty() {
-            messages.push(line.to_string());
-        }
-    }
-    let code = output.status.code().unwrap_or(-1);
-    if !output.status.success() {
-        messages.push(format!("The Python script {} ended with status {code}", script.display()));
-        return Err(astrot_core::Error::param("pyscript", messages.join("\n")));
-    }
+    super::ai_ops::add_output(&mut messages, lines);
     Ok(Outcome { messages, data: Some(json!({ "script": script.to_string_lossy(), "status": code })) })
 }
 

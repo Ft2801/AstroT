@@ -56,7 +56,7 @@ cd ..
 cd lights
 convert light -out=../process
 cd ../process
-calibrate light -dark=../masters/dark_stacked -flat=../masters/pp_flat_stacked
+calibrate light -dark=../masters/dark_stacked -flat=../masters/pp_flat_stacked -cc=dark
 
 # ==========================================
 # STEP 5: Plate solve and align on the sky
@@ -67,6 +67,6 @@ seqapplyreg pp_light -framing=max
 # ==========================================
 # STEP 6: Stack the panels
 # ==========================================
-# The overlaps are normalised and the panel edges blended
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -overlap_norm -feather=20 -32b -out=../result
+# The frames are normalized and the panel edges blended
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -feather=20 -32b -out=../result
 cd ..

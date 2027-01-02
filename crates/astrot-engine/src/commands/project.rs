@@ -35,37 +35,6 @@ pub(super) const PROJECT_FILE: &str = ".astrot_project.json";
 /// The subfolders of the reference project, in creation order.
 const PROJECT_DIRS: [&str; 6] = ["biases", "darks", "flats", "lights", "process", "output"];
 
-fn current_isodate() -> String {
-    // RFC 3339 of the reference (`Qt::ISODate`): substitute with a compact timestamp that is
-    // stable enough for the JSON document (no ISODate formatter in the crate deps).
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let days = seconds / 86_400;
-    let time = seconds % 86_400;
-    let (mut y, mut m, mut d) = (1970i64, 1u32, days as i64 + 1);
-    // Days -> civil date (the only no-dependency path that survives the tests).
-    loop {
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let days_in_year = if leap { 366 } else { 365 };
-        if d > days_in_year {
-            d -= days_in_year;
-            y += 1;
-        } else {
-            const DAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-            let mut month_len = DAYS[(m - 1) as usize];
-            if m == 2 && leap {
-                month_len = 29;
-            }
-            if d > month_len {
-                d -= month_len;
-                m += 1;
-            } else {
-                break;
-            }
-        }
-    }
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", time / 3600, (time % 3600) / 60, time % 60)
-}
-
 /// Path relative to `root` where possible, absolute otherwise (`QDir::relativeFilePath`). A relative
 /// one is stored with `/`, which every system reads: a project can move from one to another.
 fn relativize(root: &Path, path: &Path) -> String {
@@ -143,7 +112,7 @@ pub(crate) fn exec_new_project(e: &mut Engine, p: &Value) -> Result<Outcome> {
             masters[k] = json!(relativize(&root, &master_path));
         }
     }
-    let doc = json!({ "version": 1, "name": name, "created": current_isodate(), "masters": masters });
+    let doc = json!({ "version": 1, "name": name, "created": astrot_core::time::iso_utc_now(), "masters": masters });
     let file = root.join(PROJECT_FILE);
     astrot_core::atomic::save(&file, serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string()))
         .map_err(|e| Error::io(&file, e))?;

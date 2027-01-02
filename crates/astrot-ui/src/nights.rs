@@ -405,6 +405,14 @@ impl NightsForm {
         lines
     }
 
+    /// The sequence of the lights of a night before the registration, as [`Self::night_lines`] makes it.
+    fn calibrated_name(&self, k: usize) -> &'static str {
+        let night = &self.nights[k];
+        let source = self.calibration(night);
+        let calibrated = night.mosaic || [BIAS, DARK, FLAT].iter().any(|kind| source[*kind] != Source::None);
+        if calibrated { "pp_light_" } else { "light_" }
+    }
+
     /// The registered sequence of a night, as its folder and its name.
     fn registered(&self, k: usize) -> Option<(PathBuf, String)> {
         let dir = self.work_dir(k);
@@ -415,6 +423,8 @@ impl NightsForm {
     fn rest_lines(&self, made: &mut HashMap<(usize, String), PathBuf>) -> Option<Vec<String>> {
         let (dir, seq) = self.registered(0)?;
         let reference = dir.join(seq_frames(&dir, &seq).first()?);
+        // a night without calibration frames has a sequence with another name
+        let registered = |k: usize| if k == 0 { seq.clone() } else { format!("r_{}", self.calibrated_name(k)) };
         let mut lines: Vec<String> = (1..self.nights.len()).flat_map(|k| self.night_lines(k, Some(&reference), made)).collect();
         let hdr = self.hdr && self.several_times();
         // the ratio of the exposures is measured between the stacks, which keep their own scale
@@ -424,7 +434,7 @@ impl NightsForm {
         lines.push(format!("cd {}", q(&self.out_dir().display().to_string())));
         let mut stacks = Vec::new();
         for (i, (exposure, rows)) in groups.iter().enumerate() {
-            let sequences: Vec<String> = rows.iter().map(|k| self.work_dir(*k).join(&seq).display().to_string()).collect();
+            let sequences: Vec<String> = rows.iter().map(|k| self.work_dir(*k).join(registered(*k)).display().to_string()).collect();
             let name = if hdr { format!("all_{}_", i + 1) } else { "all_".to_string() };
             // a single sequence is stacked where it is
             let from = if let [one] = sequences.as_slice() {
@@ -532,7 +542,10 @@ impl AstroTApp {
         let mut found = match NightFolder::read(dir) {
             Ok(rows) => rows,
             Err(e) => {
-                let inside: Vec<NightFolder> = subfolders(dir).iter().filter_map(|d| NightFolder::read(d).ok()).flatten().collect();
+                // the folder of an earlier stack of the nights holds their frames, and is not one of them
+                let made = |d: &Path| name_of(d).starts_with("astrot_") || d.join("night_1").is_dir();
+                let inside: Vec<NightFolder> =
+                    subfolders(dir).iter().filter(|d| !made(d)).filter_map(|d| NightFolder::read(d).ok()).flatten().collect();
                 if inside.is_empty() {
                     if let Some(f) = self.nights_form(id) {
                         f.log.push(format!("error: {e}"));
@@ -896,6 +909,21 @@ mod tests {
         if std::env::var_os("KEEP").is_none() {
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn the_result_of_an_earlier_stack_is_not_a_night() {
+        let dir = std::env::temp_dir().join(format!("astrot nights twice {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for at in ["a/lights", "b/lights", "astrot_nights", "M42/night_1", "M42"] {
+            (0..3).for_each(|i| light(&dir.join(format!("{at}/l_{i}.fit")), i, 0.0, 0.0, &|_, _| 1.0));
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let id = app.open_nights();
+        app.add_nights(id, &dir.display().to_string());
+        let names: Vec<String> = app.nights_form(id).unwrap().nights.iter().map(|n| name_of(Path::new(&n.folder))).collect();
+        assert_eq!(names, ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

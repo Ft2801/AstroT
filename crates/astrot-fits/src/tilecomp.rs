@@ -1569,6 +1569,17 @@ pub fn write_zimage_image(
     sample: astrot_core::SampleFormat,
     plan: &CompressPlan,
 ) -> Result<()> {
+    write_zimage_image_checksum(path, img, sample, plan, false)
+}
+
+/// [`write_zimage_image`] with the checksums of the compressed image, if asked for.
+pub fn write_zimage_image_checksum(
+    path: &std::path::Path,
+    img: &astrot_core::Image,
+    sample: astrot_core::SampleFormat,
+    plan: &CompressPlan,
+    checksum: bool,
+) -> Result<()> {
     use astrot_core::SampleFormat as SF;
     let channels = img.channels();
     let mut planes: Vec<Vec<f32>> = Vec::with_capacity(channels);
@@ -1598,8 +1609,17 @@ pub fn write_zimage_image(
             });
         }
     }
-    let meta: Vec<Card> = img.meta.cards.iter().filter(|c| !crate::is_structural(&c.key)).cloned().collect();
-    let bytes = write_zimage(img.width(), img.height(), channels, &planes, zbitpix, bzero, &meta, plan)?;
+    let meta = crate::image_cards(&img.meta);
+    let (width, height) = (img.width(), img.height());
+    let mut bytes = empty_primary();
+    let mut image = write_zimage_extension(width, height, channels, &planes, zbitpix, bzero, &meta, plan, 1)?;
+    if checksum {
+        image = crate::checksum::add_checksum(&image, &astrot_core::time::iso_utc_now())?;
+    }
+    bytes.extend_from_slice(&image);
+    if let Some(profile) = &img.meta.icc_profile {
+        bytes.extend_from_slice(&crate::icc_extension_bytes(profile)?);
+    }
     astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
 }
 
@@ -1680,13 +1700,11 @@ pub fn write_zimage_extension(
     };
     let rice_bytepix: usize = if quantized_float { 4 } else { esize };
 
-    // cfitsio chooses the per-HDU dither seed from the wall clock + HDU index
-    // (`fits_set_quantize_dither`\<0 -> clock-based); it is stored in `ZDITHER0`.
-    // Seeds stay inside [1, 10000].
+    // The seed of the dither, in `ZDITHER0`, comes from the samples (the checksum choice of the
+    // format): the same image always gives the same file. Seeds stay inside [1, 10000].
     let dither_seed: u64 = if plan.dither != DitherMethod::NoDither && quantized_float {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis() as u64 / 10).unwrap_or(0);
-        (secs.wrapping_add(millis).wrapping_add(hdu_index) % N_RANDOM as u64) + 1
+        let sum = planes[0].iter().take(tw * th).fold(0u64, |sum, v| sum.wrapping_add(u64::from(v.to_bits())));
+        (sum.wrapping_add(hdu_index) % N_RANDOM as u64) + 1
     } else {
         0
     };
@@ -1964,6 +1982,19 @@ pub fn write_zimage_extension(
     Ok(out)
 }
 
+/// The empty HDU a file with a compressed image starts with.
+fn empty_primary() -> Vec<u8> {
+    let mut out = Vec::new();
+    let cards = [
+        Card::new("SIMPLE", CardValue::Logical(true), "file does conform to FITS standard"),
+        Card::new("BITPIX", CardValue::Int(16), "number of bits per data pixel"),
+        Card::new("NAXIS", CardValue::Int(0), "number of data axes"),
+        Card::new("EXTEND", CardValue::Logical(true), "FITS dataset may contain extensions"),
+    ];
+    write_header(&mut out, &cards);
+    out
+}
+
 /// Serialise an image to a complete `.fz` FITS byte stream (placeholder
 /// primary plus the `COMPRESSED_IMAGE` binary-table extension), like cfitsio's
 /// file-level compressed images written by the engine's `savefits`.
@@ -1978,14 +2009,7 @@ pub fn write_zimage(
     meta_cards: &[Card],
     plan: &CompressPlan,
 ) -> Result<Vec<u8>> {
-    let prim: Vec<Card> = vec![
-        Card::new("SIMPLE", CardValue::Logical(true), "file does conform to FITS standard"),
-        Card::new("BITPIX", CardValue::Int(16), "number of bits per data pixel"),
-        Card::new("NAXIS", CardValue::Int(0), "number of data axes"),
-        Card::new("EXTEND", CardValue::Logical(true), "FITS dataset may contain extensions"),
-    ];
-    let mut out = Vec::new();
-    write_header(&mut out, &prim);
+    let mut out = empty_primary();
     // A whole `.fz` file: primary + one extension, so the extension is HDU 1
     // (cfitsio curhdu when the engine writes its frame through `savefits`).
     out.extend_from_slice(&write_zimage_extension(width, height, channels, planes, zbitpix, bzero, meta_cards, plan, 1)?);

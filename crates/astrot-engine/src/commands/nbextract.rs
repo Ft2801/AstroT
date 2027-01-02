@@ -859,7 +859,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             mono.meta = img.meta.clone();
             mono.meta.source_format = Some(astrot_core::SampleFormat::F32);
             mono.meta.set("NBE_LINE", CardValue::Str(l.names[k].clone()), "Extracted emission line");
-            mono.meta.set("NBE_CTR", CardValue::Real(l.center[k]), "Centre of the passband (nm)");
+            mono.meta.set("NBE_CTR", CardValue::Real(l.center[k]), "Center of the passband (nm)");
             mono.meta.set("NBE_BW", CardValue::Real(l.bw[k]), "Width of the passband (nm)");
             for (key, value, comment) in &cards {
                 mono.meta.set(key, value.clone(), comment);
@@ -884,7 +884,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         name: "nbextract",
         aliases: &[],
         usage: USAGE,
-        summary: "Narrowband extraction: the two emission lines a dual band colour frame is a mixture of, calibrated on its stars",
+        summary: "Narrowband extraction: the two emission lines a dual band color frame is a mixture of, calibrated on its stars",
         origins: &[Origin::Toolkit],
         needs_image: true,
         records_history: false,

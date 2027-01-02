@@ -125,7 +125,7 @@ fn dither_report(p: &DitherParams, a: &astrot_ops::dither::DitherAnalysis, files
     let px = |v: f64| scale.map_or(format!("{v:.2} px"), |k| format!("{v:.2} px ({:.2} arcsec)", v * k));
     let mut lines = vec![
         format!("Dither analysis of {}", p.file),
-        format!("Frames analysed: {} of {}, failed {}", s.n, a.n_total, a.n_failed),
+        format!("Frames analyzed: {} of {}, failed {}", s.n, a.n_total, a.n_failed),
         format!("Meridian flips: {}", s.n_flip_transitions),
         format!("RMS offset: {}", px(s.rms_offset)),
         format!("Mean offset: {}, largest {}", px(s.mean_radius), px(s.max_radius)),
@@ -144,7 +144,7 @@ fn dither_report(p: &DitherParams, a: &astrot_ops::dither::DitherAnalysis, files
         lines.push("Walking noise pattern detected: the dither offsets form a near-linear track.".to_string());
     }
     if s.is_clustered {
-        lines.push("Dither clustering detected: too many frames share their position with their neighbours.".to_string());
+        lines.push("Dither clustering detected: too many frames share their position with their neighbors.".to_string());
     }
     if !s.is_walking && !s.is_clustered {
         lines.push("Dither quality looks good".to_string());
@@ -252,7 +252,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "dither_analysis",
             aliases: &["dithering_analysis"],
             usage: "dither_analysis <sequence.seq|file.sasd> [-out=report.txt] [-frames]",
-            summary: "Dither analysis of a registered sequence: where the centre of every frame went, the size of the steps, meridian flips, walking noise and clusters",
+            summary: "Dither analysis of a registered sequence: where the center of every frame went, the size of the steps, meridian flips, walking noise and clusters",
             origins: &[Origin::Toolkit],
             needs_image: false,
             records_history: false,
@@ -313,7 +313,7 @@ mod tests {
         let data = out.data.clone().expect("the data");
         assert_eq!(data["frames"], 6);
         assert_eq!(data["n_flip_transitions"], 1);
-        assert!(out.messages.iter().any(|m| m.contains("Frames analysed: 6 of 6")), "{out:?}");
+        assert!(out.messages.iter().any(|m| m.contains("Frames analyzed: 6 of 6")), "{out:?}");
         let report = std::fs::read_to_string(dir.join("report.txt")).expect("the report");
         assert!(report.contains("Dither analysis of run.sasd"), "{report}");
         assert!(report.contains("Meridian flips: 1"), "{report}");

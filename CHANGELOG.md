@@ -5,6 +5,23 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.4.2
+
+- Every tool that asks for an image file also takes one of the open images
+- Long file names no longer widen menus and windows
+- XISF images keep the astrometric solution made by other programs
+- WCS Mosaic Builder is several times quicker
+- Registration and Stacking debayer the raw frames of color cameras by themselves
+- The result of a stack left in the folder of its frames is no longer stacked with them
+- Plate solving of a sequence asks the star catalogue once for all the frames
+- A warning tells when a folder holds frames of different filters
+- Added the Midtones control in Auto Stretch, for images that look washed out
+- Batch Crop leaves out the images that the rectangle does not reach
+- Background extraction, stretching and other tools no longer count as sky the empty borders left by registration and mosaics
+- Tools that only measure an image no longer add a step to its history
+- Fixed several tools that could overwrite an original image, when the result had the same name in the same folder
+- Other minor fixes for UI/UX, IO operations, network and batch processing
+
 ## v1.4.1
 
 - Fixed the star search, and some tools, on images with areas without data

@@ -34,9 +34,9 @@ cd ..
 cd lights
 convert light -out=../process
 cd ../process
-calibrate light -dark=dark_stacked -flat=pp_flat_stacked
+calibrate light -dark=dark_stacked -flat=pp_flat_stacked -cc=dark
 seqsubsky pp_light 1
 register bkg_pp_light
-stack r_bkg_pp_light rej 3 3 -norm=addscale -output_norm -out=../result
+stack r_bkg_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../result
 cd ..
 close

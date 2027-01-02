@@ -161,7 +161,7 @@ impl AstroTApp {
                     qt::value_slider(ui, &mut f.limit, (8.0, 24.0, 1, 0.5), "");
                 });
                 field(ui, w, "Observatory code:", |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut f.obscode).hint_text(t("Empty: centre of the Earth")).desired_width(200.0));
+                    let r = ui.add(egui::TextEdit::singleline(&mut f.obscode).hint_text(t("Empty: center of the Earth")).desired_width(200.0));
                     r.on_hover_text(t("Code of your observatory at the Minor Planet Center: the nearest asteroids are seen in another place from the surface of the Earth"));
                 });
                 field(ui, w, "Time correction:", |ui| {
@@ -188,7 +188,7 @@ impl AstroTApp {
                                 ui.label(t(&o.kind));
                                 ui.label(o.mag.map_or_else(|| "-".to_string(), |m| format!("{m:.1}")));
                                 ui.label(format!("{:.1}\"/h {}", o.motion, compass(o.direction)));
-                                ui.label(format!("{:.2} {}", o.distance, t("au")));
+                                ui.label(if o.distance > 0.0 { format!("{:.2} {}", o.distance, t("au")) } else { "-".to_string() });
                                 ui.end_row();
                             }
                         });

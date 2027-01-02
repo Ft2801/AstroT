@@ -164,7 +164,7 @@ fn smooth_reproduces_kernels_and_leaves_constants_untouched() {
     let sum: f64 = k3.iter().map(|&v| f64::from(v)).sum();
     assert!((sum - 1.0).abs() < 1e-6, "kernel normalized: {sum}");
     assert!((k3[0] - k3[2]).abs() < 1e-7, "kernel symmetric");
-    assert!(k3[1] > k3[0], "kernel peaked at the centre");
+    assert!(k3[1] > k3[0], "kernel peaked at the center");
     // The impulse response of the separable 3x3 gaussian at its centre equals k3[1]^2.
     let width = 9usize;
     let mut impulse = vec![0f32; width * width];
@@ -172,7 +172,7 @@ fn smooth_reproduces_kernels_and_leaves_constants_untouched() {
     let mut dst = vec![0f32; width * width];
     smooth::gaussian_blur_32f_ksize(&impulse, &mut dst, width, width, 3, 0.0);
     let center = f64::from(dst[4 * width + 4]);
-    assert!((center - f64::from(k3[1]) * f64::from(k3[1])).abs() < 1e-6, "impulse centre: {center}");
+    assert!((center - f64::from(k3[1]) * f64::from(k3[1])).abs() < 1e-6, "impulse center: {center}");
     // Neighbour taps follow k3[i]*k3[1] / k3[1]^2 ratios consistent with separability.
     let right = f64::from(dst[4 * width + 5]);
     assert!((right - f64::from(k3[0]) * f64::from(k3[1])).abs() < 1e-6, "impulse right: {right}");
@@ -211,8 +211,8 @@ fn lab_hits_the_d65_anchors_and_inverts_itself() {
     // Pure greys have zero chroma and climb [0, 100].
     for v in [0.25f32, 0.5, 0.75] {
         lab::bgr_to_lab_32f(&[v, v, v], &mut out, 1);
-        assert!(out[1].abs() < 1e-4 && out[2].abs() < 1e-4, "grey chroma: {:?}", out);
-        assert!(out[0] > 0.0 && out[0] < 100.0, "grey lightness in range");
+        assert!(out[1].abs() < 1e-4 && out[2].abs() < 1e-4, "gray chroma: {:?}", out);
+        assert!(out[0] > 0.0 && out[0] < 100.0, "gray lightness in range");
     }
     // Roundtrip through both directions returns the source triples.
     let mut rng = 0x9e37_79b9_7f4a_7c15u64;

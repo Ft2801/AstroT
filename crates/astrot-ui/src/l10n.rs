@@ -410,7 +410,19 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
                     && (v.starts_with('/') || (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')))
                     && !v.contains(": ")
             };
-            if !(tpl.slots.len() > 3 && letters > 12) && !values.first().is_some_and(|v| known(v) || command(v) || path(v)) {
+            // The image the line is about ("pa.fit: matched to the reference").
+            let image = |v: &str| {
+                letters >= 10
+                    && tpl.pieces[1].starts_with(": ")
+                    && !v.contains(": ")
+                    && v.rsplit_once('.').is_some_and(|(name, ext)| {
+                        !name.is_empty()
+                            && ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"]
+                                .iter()
+                                .any(|e| ext.eq_ignore_ascii_case(e))
+                    })
+            };
+            if !(tpl.slots.len() > 3 && letters > 12) && !values.first().is_some_and(|v| known(v) || command(v) || path(v) || image(v)) {
                 continue;
             }
         }
@@ -550,6 +562,69 @@ pub(crate) fn all_rows() -> impl Iterator<Item = &'static (&'static str, &'stati
 mod tests {
     use super::*;
     use crate::l10n_tables::TABLE_LEN;
+
+    /// The program speaks to its user informally in every language.
+    #[test]
+    fn the_translations_use_the_informal_address() {
+        let formal = [
+            "Ihr",
+            "Ihre",
+            "Ihren",
+            "Ihrem",
+            "Ihrer",
+            "Ihres",
+            "Ihnen",
+            "vous",
+            "Vous",
+            "votre",
+            "Votre",
+            "vos",
+            "Vos",
+            "Veuillez",
+            "veuillez",
+            "Cliquez",
+            "cliquez",
+            "Choisissez",
+            "Sélectionnez",
+            "sélectionnez",
+            "Utilisez",
+            "utilisez",
+            "usted",
+            "Usted",
+            "Seleccione",
+            "seleccione",
+            "Introduzca",
+            "Elija",
+            "elija",
+            "Descargue",
+            "descargue",
+        ];
+        for (file, text) in [
+            ("l10n_tables", include_str!("l10n_tables.rs")),
+            ("l10n_ui", include_str!("l10n_ui.rs")),
+            ("l10n_extra", include_str!("l10n_extra.rs")),
+            ("l10n_engine", include_str!("l10n_engine.rs")),
+            ("l10n_manual", include_str!("l10n_manual.rs")),
+            ("control_tips_data", include_str!("control_tips_data.rs")),
+            ("tooltip_data", include_str!("tooltip_data.rs")),
+            ("tool_guide", include_str!("tool_guide.rs")),
+        ] {
+            for (k, line) in text.lines().enumerate() {
+                let words: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
+                let found = words.iter().find(|w| formal.contains(w));
+                assert_eq!(found, None, "{file}.rs:{}: {line}", k + 1);
+                let german = words.windows(2).any(|w| w[1] == "Sie" && w[0].ends_with("en"));
+                assert!(!german, "{file}.rs:{}: {line}", k + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_about_an_image_is_translated() {
+        let line = "M 31 left.fit: matched to the reference, gain 1.000 1.002 0.998, offset +0.0 -1.2 +3.4";
+        let it = super::t_dyn_in(super::Lang::It, line);
+        assert_eq!(it, "M 31 left.fit: pareggiato al riferimento, guadagno 1.000 1.002 0.998, scostamento +0.0 -1.2 +3.4");
+    }
 
     #[test]
     fn the_shortcuts_of_macos_name_the_command_key() {
@@ -732,7 +807,7 @@ mod tests {
         let it = |s| t_dyn_in(Lang::It, s).into_owned();
         assert_eq!(it("Curves Transformation: 4 control points"), "Trasformazione a curve: 4 punti di controllo");
         assert_eq!(
-            it("whitebalance: star based, sigma 3, 154 stars, gains 1.0000 1.0922 1.0318, colour matrix at strength 0.50"),
+            it("whitebalance: star based, sigma 3, 154 stars, gains 1.0000 1.0922 1.0318, color matrix at strength 0.50"),
             it("whitebalance: star based, sigma 3, 154 stars, gains 1.0000 1.0922 1.0318") + ", matrice colore a intensità 0.50"
         );
         assert_eq!(it("SCNR Applied to x.fit"), it("ArcSinh Stretch Applied to x.fit").replace(tr(Lang::It, "ArcSinh Stretch"), "SCNR"));
@@ -768,7 +843,7 @@ mod tests {
     #[test]
     fn translations_match_tstar_catalogues_and_fall_back_to_english() {
         assert_eq!(tr(Lang::It, "Settings"), "Impostazioni");
-        assert_eq!(tr(Lang::Fr, "Linear"), "Linéaire", "french uses the AstroT catalogue string");
+        assert_eq!(tr(Lang::Fr, "Linear"), "Linéaire", "french uses the AstroT catalog string");
         assert_eq!(tr(Lang::Es, "Settings"), "Ajustes");
         assert_eq!(tr(Lang::It, "this string does not exist"), "this string does not exist");
         assert_eq!(tr(Lang::En, "Settings"), "Settings");

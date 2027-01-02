@@ -24,6 +24,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod solution;
+
 use std::io::Read;
 use std::path::Path;
 
@@ -59,6 +61,9 @@ struct BlockRef {
     embedded: Option<String>,
 }
 
+/// What the names of the properties of the astrometric solution begin with.
+const SOLUTION: &str = "PCL:AstrometricSolution:";
+
 /// The property that tells the files of AstroT whose first row is the top one.
 const ROW_ORDER: &str = "AstroT:RowOrder";
 
@@ -68,11 +73,15 @@ struct ImageHeader {
     height: usize,
     channels: usize,
     sample_format: String,
+    /// The samples are stored with their highest byte first.
+    big_endian: bool,
     planar: bool,
     color_space: String,
     block: BlockRef,
     cards: Vec<Card>,
     properties: Vec<(String, String, String)>,
+    /// The numbers of the astrometric solution, by the last parts of their names.
+    solution: Vec<(String, BlockRef)>,
     icc: Option<BlockRef>,
     /// The values a float sample runs between.
     bounds: Option<(f64, f64)>,
@@ -128,6 +137,8 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
     let mut seen = 0usize;
     let mut in_data = false;
     let mut in_property: Option<(String, String)> = None;
+    // The text that follows is the block of the last number of the solution.
+    let mut in_solution = false;
     let mut embedded_text = String::new();
     // An `inline` block keeps its data as the text of its own element: the image, or its profile.
     let mut in_icc = false;
@@ -162,6 +173,7 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                                 height: h,
                                 channels: c,
                                 sample_format: attr(e, "sampleFormat").unwrap_or_default(),
+                                big_endian: attr(e, "byteOrder").is_some_and(|o| o.trim().eq_ignore_ascii_case("big")),
                                 planar: attr(e, "pixelStorage").map(|s| s != "Normal").unwrap_or(true),
                                 color_space: attr(e, "colorSpace").unwrap_or_else(|| "Gray".into()),
                                 block: BlockRef {
@@ -200,9 +212,15 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                         if let Some(img) = current.as_mut() {
                             let id = attr(e, "id").unwrap_or_default();
                             let ty = attr(e, "type").unwrap_or_default();
+                            let location = attr(e, "location");
+                            if let (Some(part), Some(location)) = (id.strip_prefix(SOLUTION), &location) {
+                                in_solution = !is_empty;
+                                let block = BlockRef { location: location.clone(), compression: attr(e, "compression"), embedded: None };
+                                img.solution.push((part.to_string(), block));
+                            }
                             match attr(e, "value") {
                                 Some(v) => img.properties.push((id, ty, v)),
-                                None if attr(e, "location").is_some() => img.properties.push((id, ty, "<data block>".into())),
+                                None if location.is_some() => img.properties.push((id, ty, "<data block>".into())),
                                 None if !is_empty => in_property = Some((id, ty)),
                                 None => img.properties.push((id, ty, String::new())),
                             }
@@ -235,6 +253,10 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                 let s = t.unescape().map_err(|e| Error::format(FMT, format!("XML text: {e}")))?;
                 if in_data {
                     embedded_text.push_str(&s);
+                } else if in_solution {
+                    if let Some((_, block)) = current.as_mut().and_then(|img| img.solution.last_mut()) {
+                        block.embedded.get_or_insert_default().push_str(&s);
+                    }
                 } else if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
                     img.properties.push((id, ty, s.trim().to_string()));
                 } else if in_icc {
@@ -249,6 +271,10 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                         in_data = false;
                         if in_icc {
                             icc_text = std::mem::take(&mut embedded_text);
+                        } else if in_solution {
+                            if let Some((_, block)) = current.as_mut().and_then(|img| img.solution.last_mut()) {
+                                block.embedded = Some(std::mem::take(&mut embedded_text));
+                            }
                         } else if let Some(img) = current.as_mut()
                             && img.block.location.starts_with("embedded")
                             && img.block.embedded.is_none()
@@ -257,6 +283,7 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
                         }
                     }
                     b"Property" => {
+                        in_solution = false;
                         if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
                             img.properties.push((id, ty, String::new()));
                         }
@@ -445,7 +472,10 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
         other => return Err(Error::unsupported("read XISF", format!("sample format `{other}`"))),
     };
     let n = hdr.width * hdr.height * hdr.channels;
-    let bytes = load_block(file, &hdr.block, n * bps)?;
+    let mut bytes = load_block(file, &hdr.block, n * bps)?;
+    if hdr.big_endian && bps > 1 {
+        bytes.chunks_exact_mut(bps).for_each(<[u8]>::reverse);
+    }
     if bytes.len() < n * bps {
         return Err(Error::format(FMT, format!("data block too small: {} < {}", bytes.len(), n * bps)));
     }
@@ -470,7 +500,9 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
         samples = Image::from_interleaved(hdr.width, hdr.height, hdr.channels, &samples)?.into_data();
     }
     let mut img = Image::from_planar(hdr.width, hdr.height, hdr.channels, samples)?;
+    let solution = solution::read(file, &hdr);
     let mut meta = Metadata { cards: hdr.cards, xisf_properties: hdr.properties, source_format: Some(fmt), ..Default::default() };
+    solution::keep(&mut meta, solution);
     if let Some(icc) = &hdr.icc {
         meta.icc_profile = load_block(file, icc, 64 << 20).ok().filter(|p| !p.is_empty());
     }
@@ -525,7 +557,10 @@ pub fn read_header(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)> {
     let xml = std::str::from_utf8(&xml).map_err(|_| Error::format(FMT, "XML header is not UTF-8"))?;
     let hdr = parse_header(xml.trim_end_matches('\0'), 0)?;
     let (w, h) = (hdr.width, hdr.height);
+    // The blocks beyond the header are not read here: the solution is without its distortion.
+    let solution = solution::read(&[], &hdr);
     let mut meta = Metadata { cards: hdr.cards, xisf_properties: hdr.properties, ..Default::default() };
+    solution::keep(&mut meta, solution);
     if hdr.channels == 1
         && meta.bayer_pattern().is_none()
         && let Some(pattern) = hdr.mosaic
@@ -674,7 +709,12 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
         body.push_str(&format!("<FITSKeyword name=\"HISTORY\" value=\"\" comment=\"{}\"/>\n", xml_escape(h)));
     }
     for (id, ty, v) in img.meta.xisf_properties.iter().filter(|(id, _, v)| !id.starts_with("AstroT:") && v != "<data block>") {
-        body.push_str(&format!("<Property id=\"{}\" type=\"{}\" value=\"{}\"/>\n", xml_escape(id), xml_escape(ty), xml_escape(v)));
+        // The format keeps a text inside its element, and a number in an attribute.
+        body.push_str(&if ty == "String" {
+            format!("<Property id=\"{}\" type=\"String\">{}</Property>\n", xml_escape(id), xml_escape(v))
+        } else {
+            format!("<Property id=\"{}\" type=\"{}\" value=\"{}\"/>\n", xml_escape(id), xml_escape(ty), xml_escape(v))
+        });
     }
     if let Some(icc) = img.meta.icc_profile.as_deref().filter(|p| !p.is_empty()) {
         let text = base64::engine::general_purpose::STANDARD.encode(icc);
@@ -691,7 +731,7 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
              xsi:schemaLocation=\"http://www.pixinsight.com/xisf http://pixinsight.com/xisf/xisf-1.0.xsd\">\n\
              <Image geometry=\"{}:{}:{}\" sampleFormat=\"{sf_name}\" bounds=\"0:1\" colorSpace=\"{color}\" \
              pixelStorage=\"Planar\" location=\"attachment:{pos}:{}\"{compression}>\n{body}</Image>\n\
-             <Metadata>\n<Property id=\"XISF:CreatorApplication\" type=\"String\" value=\"AstroT {}\"/>\n<Property id=\"{ROW_ORDER}\" type=\"String\" value=\"TOP-DOWN\"/>\n</Metadata>\n</xisf>",
+             <Metadata>\n<Property id=\"XISF:CreatorApplication\" type=\"String\">AstroT {}</Property>\n<Property id=\"{ROW_ORDER}\" type=\"String\">TOP-DOWN</Property>\n</Metadata>\n</xisf>",
             img.width(),
             img.height(),
             img.channels(),
@@ -815,6 +855,17 @@ mod tests {
         let img = read_image_bytes(&file, 0).unwrap();
         assert_eq!(img.meta.source_format, Some(SampleFormat::F16));
         assert_eq!(img.plane(0).unwrap(), &[1.0, 0.5, 5.960_464_5e-8, 65504.0]);
+    }
+
+    #[test]
+    fn samples_with_the_highest_byte_first() {
+        let xml = "<?xml version=\"1.0\"?><xisf version=\"1.0\"><Image geometry=\"2:1:1\" sampleFormat=\"UInt16\" \
+                   byteOrder=\"big\" colorSpace=\"Gray\" location=\"inline:hex:0001ff00\"/></xisf>";
+        let mut file = Vec::from(&SIGNATURE[..]);
+        file.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(xml.as_bytes());
+        assert_eq!(read_image_bytes(&file, 0).unwrap().data(), &[1.0 / 65535.0, 65280.0 / 65535.0]);
     }
 
     #[test]

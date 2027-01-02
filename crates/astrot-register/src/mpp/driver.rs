@@ -431,7 +431,7 @@ pub fn mpp_analyze(
         return Err("ENODATA".into());
     }
     if n_included < n {
-        log(&format!("mpp: {} of {} frames excluded by the frame selector; analysing the remaining {}", n - n_included, n, n_included));
+        log(&format!("mpp: {} of {} frames excluded by the frame selector; analyzing the remaining {}", n - n_included, n, n_included));
     }
 
     let bps = if cfg.bitdepth == 8 { 1usize } else { 2 };

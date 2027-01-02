@@ -980,9 +980,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         } else if cur == "-drizzle" || cur.starts_with("-pixfrac=") || cur.starts_with("-kernel=") || cur.starts_with("-flat=") {
             // drizzle options are consumed (and validated) by parse_drizzle_options above
         } else if let Some(r) = parse_filter_arg(cur, &mut fcfg) {
-            if let Some(m) = r {
-                messages.push(m);
-            }
+            r.map_err(|why| Error::param("seqapplyreg", why))?;
         } else {
             return Err(Error::param("seqapplyreg", format!("Unknown parameter {cur}, aborting.")));
         }
@@ -1183,10 +1181,8 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         }
         // -flat=<file>: read the master flat (32-bit float after load).
         if let Some(flat_path) = &sel.flat_path {
-            let fp = {
-                let cand = std::path::PathBuf::from(flat_path);
-                if cand.is_absolute() { cand } else { e.cwd.join(cand) }
-            };
+            // As every image of a command, its name can come without the extension.
+            let fp = e.image_path(flat_path);
             match astrot_io::load(&fp) {
                 Err(err) => return fail(messages, &format!("NOT USING FLAT: cannot open the file ({err})")),
                 Ok(flat) => {
@@ -1271,7 +1267,7 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
                             None => {
                                 return fail(
                                     messages,
-                                    "Sequence file points to master distorsion file but its specification is empty in the preferences",
+                                    "Sequence file points to master distortion file but its specification is empty in the preferences",
                                 );
                             }
                         }

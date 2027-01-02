@@ -53,7 +53,7 @@ pub struct SampleCanvas {
     /// Last list written into the window values, to avoid rewriting them every frame.
     emitted: Option<Vec<[i32; 2]>>,
     /// Background texture with the document it was baked from (id, undo depth).
-    bg: Option<(egui::TextureHandle, u64, usize)>,
+    bg: Option<(egui::TextureHandle, u64, u64)>,
 }
 
 impl std::fmt::Debug for SampleCanvas {
@@ -97,7 +97,7 @@ impl crate::app::AstroTApp {
             ui.label(RichText::new(crate::l10n::t("No image selected.")).small());
             return false;
         };
-        let Some((w, h, undo_len)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.undo.len())) else {
+        let Some((w, h, revision)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.revision)) else {
             return false;
         };
         if w == 0 || h == 0 {
@@ -105,7 +105,7 @@ impl crate::app::AstroTApp {
         }
         let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
         let (pw, ph) = Self::sample_canvas_proxy(w, h);
-        let tex = self.sample_canvas_bg(ui, id, doc_id, undo_len, pw, ph);
+        let tex = self.sample_canvas_bg(ui, id, doc_id, revision, pw, ph);
         let entry = self.sample_canvases.inner.entry(id).or_default();
         // The samples the window already carries (a script, a reopened dialog) become markers.
         if !entry.init {
@@ -241,17 +241,9 @@ impl crate::app::AstroTApp {
 
     /// Background of the canvas: the document downsampled to the proxy and stretched with the
     /// automatic stretch, rebuilt when the frame or its undo depth changes.
-    fn sample_canvas_bg(
-        &mut self,
-        ui: &egui::Ui,
-        window_id: u64,
-        doc_id: u64,
-        undo_len: usize,
-        pw: f32,
-        ph: f32,
-    ) -> Option<egui::TextureId> {
+    fn sample_canvas_bg(&mut self, ui: &egui::Ui, window_id: u64, doc_id: u64, revision: u64, pw: f32, ph: f32) -> Option<egui::TextureId> {
         let mut cache = self.sample_canvases.inner.entry(window_id).or_default().bg.take();
-        let tex = self.doc_proxy_texture(ui, &format!("bgcanvas.{window_id}"), doc_id, undo_len, pw, ph, &mut cache);
+        let tex = self.doc_proxy_texture(ui, &format!("bgcanvas.{window_id}"), doc_id, revision, pw, ph, &mut cache);
         if let Some(entry) = self.sample_canvases.inner.get_mut(&window_id) {
             entry.bg = cache;
         }
@@ -262,21 +254,21 @@ impl crate::app::AstroTApp {
     /// background the canvases of the tool windows paint. `cache` holds the handle of the caller
     /// (the handle must outlive the frame: a dropped `TextureHandle` frees the texture), and it is
     /// rebuilt when the document or its undo depth changes.
-    #[allow(clippy::too_many_arguments)] // the caller key, the document, the undo depth and the raster
+    #[allow(clippy::too_many_arguments)] // the caller key, the document, the revision and the raster
     pub(crate) fn doc_proxy_texture(
         &self,
         ui: &egui::Ui,
         key: &str,
         doc_id: u64,
-        undo_len: usize,
+        revision: u64,
         pw: f32,
         ph: f32,
-        cache: &mut Option<(egui::TextureHandle, u64, usize)>,
+        cache: &mut Option<(egui::TextureHandle, u64, u64)>,
     ) -> Option<egui::TextureId> {
         let (iw, ih) = (pw.max(1.0) as usize, ph.max(1.0) as usize);
-        if let Some((tex, cached_doc, cached_undo)) = cache
+        if let Some((tex, cached_doc, cached_revision)) = cache
             && *cached_doc == doc_id
-            && *cached_undo == undo_len
+            && *cached_revision == revision
         {
             return Some(tex.id());
         }
@@ -303,7 +295,7 @@ impl crate::app::AstroTApp {
         let img = egui::ColorImage::from_rgb([iw, ih], &rgb);
         let tex = ui.ctx().load_texture(key.to_string(), img, TextureOptions::NEAREST);
         let tex_id = tex.id();
-        *cache = Some((tex, doc_id, undo_len));
+        *cache = Some((tex, doc_id, revision));
         Some(tex_id)
     }
 }

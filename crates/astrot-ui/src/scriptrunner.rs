@@ -61,7 +61,7 @@ pub(crate) fn frame_folders(text: &str) -> Vec<String> {
 /// The scripts of the "Predefined" combo.
 const PREDEFINED: &[(&str, &str)] = &[
     ("Auto stretch and save", "autostretch\nsave ${NAME}_stretched"),
-    ("Background, colour and stretch", "background\npcc\nautostretch"),
+    ("Background, color and stretch", "background\npcc\nautostretch"),
     ("Median filter and save", "fmedian 3 1\nsave ${NAME}_filtered"),
 ];
 
@@ -158,7 +158,7 @@ impl AstroTApp {
         let (mut refresh, mut close, mut open_script) = (false, false, false);
         let room = (ui.available_height() - qt::ROW_H - 3.0 * qt::SPACING).max(120.0);
         let width = ui.available_width();
-        let left_w = (width * 0.34).max(200.0).min(width - 120.0);
+        let left_w = (width * 0.42).max(200.0).min(width - 120.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(left_w, room), Layout::top_down(egui::Align::Min), |ui| {
                 qt::group(ui, crate::l10n::t("Available Scripts"), |ui| {
@@ -171,7 +171,7 @@ impl AstroTApp {
                                     ui.label(crate::l10n::t("(No scripts found)"));
                                 }
                                 for (i, (name, path)) in f.files.clone().iter().enumerate() {
-                                    let r = qt::list_row(ui, f.selected == Some(i), crate::l10n::t(name));
+                                    let r = qt::name_row(ui, f.selected == Some(i), crate::l10n::t(name), None, ui.available_width());
                                     if r.clicked() {
                                         f.selected = Some(i);
                                         f.preview = astrot_core::textfile::read(path).unwrap_or_default();
@@ -458,7 +458,7 @@ fn script_dirs(chosen: std::path::PathBuf) -> Vec<std::path::PathBuf> {
     }
     let mut unique: Vec<std::path::PathBuf> = Vec::new();
     for dir in dirs.into_iter().filter(|d| d.is_dir()) {
-        let canonical = dir.canonicalize().unwrap_or(dir);
+        let canonical = astrot_core::paths::native(&dir.canonicalize().unwrap_or(dir));
         if !unique.contains(&canonical) {
             unique.push(canonical);
         }

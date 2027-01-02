@@ -239,7 +239,7 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let first = result.rows.first().map(|r| r.sma()).unwrap_or(0.0);
     Ok(Outcome {
         messages: vec![format!(
-            "Isophote model: {n} ellipse(s) from sma {first:.2} to {last:.2} px, centre ({:.2}, {:.2}), eps {:.3}, pa {:.2} deg",
+            "Isophote model: {n} ellipse(s) from sma {first:.2} to {last:.2} px, center ({:.2}, {:.2}), eps {:.3}, pa {:.2} deg",
             p.cx, p.cy, p.eps, p.pa
         )],
         data: Some(json!({

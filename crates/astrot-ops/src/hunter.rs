@@ -320,10 +320,22 @@ fn morph_mask(m: &[bool], w: usize, h: usize, r: usize, erode: bool) -> Vec<bool
     crate::parx::map_collect(&out, |&v| v > 0.5)
 }
 
+/// Under this a pixel holds no data: the border an alignment leaves.
+const EMPTY: f32 = 1e-7;
+
+/// The samples of `a` where `has` says there is data; all of them when nothing is empty.
+fn with_data<'a>(a: &'a [f32], has: &[bool]) -> std::borrow::Cow<'a, [f32]> {
+    if has.iter().all(|v| *v) || !has.iter().any(|v| *v) {
+        return a.into();
+    }
+    a.iter().zip(has).filter(|(_, h)| **h).map(|(v, _)| *v).collect::<Vec<f32>>().into()
+}
+
 /// `_build_star_mask(ref, k_sigma=10, dilate_px=0)`: the reference above its median plus
-/// `k_sigma` clipped sigmas.
+/// `k_sigma` clipped sigmas, both of the part that holds data.
 pub fn star_mask(gray: &[f32], k_sigma: f64) -> Vec<bool> {
-    let (med, sig) = sigma_clipped_stats(gray, 3.0, 5, 400_000);
+    let has: Vec<bool> = crate::parx::map_collect(gray, |v| v.abs() > EMPTY);
+    let (med, sig) = sigma_clipped_stats(&with_data(gray, &has), 3.0, 5, 400_000);
     let t = (med + k_sigma * sig) as f32;
     crate::parx::map_collect(gray, |&v| v > t)
 }
@@ -363,14 +375,25 @@ fn aperture_flux(img: &[f32], w: usize, h: usize, cx: f64, cy: f64, bg: f64, r: 
 }
 
 /// `_photometric_match`: the search frame rescaled to the reference by the clipped median of the
-/// flux ratios of the reference stars (the ratio of the noises when too few stars qualify).
+/// flux ratios of the reference stars (the ratio of the noises when too few stars qualify). Only
+/// the part of the field that both frames hold is looked at.
 pub fn photometric_match(search: &[f32], reference: &[f32], w: usize, h: usize, aperture: i64) -> (Vec<f32>, MatchInfo) {
-    let (bg_r, nz_r) = sigma_clipped_stats(reference, 3.0, 5, 400_000);
-    let (bg_s, nz_s) = sigma_clipped_stats(search, 3.0, 5, 400_000);
+    let both: Vec<bool> = crate::parx::collect_range(w * h, |k| search[k].abs() > EMPTY && reference[k].abs() > EMPTY);
+    let whole = both.iter().all(|v| *v);
+    let (bg_r, nz_r) = sigma_clipped_stats(&with_data(reference, &both), 3.0, 5, 400_000);
+    let (bg_s, nz_s) = sigma_clipped_stats(&with_data(search, &both), 3.0, 5, 400_000);
     let mut info = MatchInfo { gain: 1.0, bg_ref: bg_r, bg_search: bg_s, noise_ref: nz_r, noise_search: nz_s, n_stars: 0, method: "none" };
     let npix = ((2 * aperture + 1) * (2 * aperture + 1)) as f64;
     let mut ratios = Vec::new();
     for (cx, cy) in photometry_sources(reference, w, h, bg_r, nz_r) {
+        // the whole square of the star, in both frames
+        let inside = |y: i64| {
+            let row = (cy.round_ties_even() as i64 + y) * w as i64 + cx.round_ties_even() as i64;
+            both.get((row - aperture).max(0) as usize..=(row + aperture).max(0) as usize).is_some_and(|r| r.iter().all(|v| *v))
+        };
+        if !whole && !(-aperture..=aperture).all(inside) {
+            continue;
+        }
         let f_r = aperture_flux(reference, w, h, cx, cy, bg_r, aperture);
         let f_s = aperture_flux(search, w, h, cx, cy, bg_s, aperture);
         if f_r <= 0.0 || f_s <= 0.0 || f_r < 10.0 * nz_r * npix.sqrt() || f_s < 10.0 * nz_s * npix.sqrt() {
@@ -417,10 +440,9 @@ pub fn photometric_match(search: &[f32], reference: &[f32], w: usize, h: usize, 
 /// empty or not finite (eroded by a 9x9 ellipse), with the clipped sigma of the valid pixels.
 pub fn make_diff(search: &[f32], reference: &[f32], w: usize, h: usize, aperture: i64) -> (Vec<f32>, Vec<bool>, f64, MatchInfo) {
     let (matched, info) = photometric_match(search, reference, w, h, aperture);
-    let tiny = 1e-7f32;
     let raw: Vec<f32> = crate::parx::collect_range(w * h, |k| matched[k] - reference[k]);
     let mut valid: Vec<bool> = crate::parx::collect_range(w * h, |k| {
-        raw[k].is_finite() && search[k].is_finite() && reference[k].is_finite() && search[k].abs() > tiny && reference[k].abs() > tiny
+        raw[k].is_finite() && search[k].is_finite() && reference[k].is_finite() && search[k].abs() > EMPTY && reference[k].abs() > EMPTY
     });
     if !valid.iter().all(|v| *v) {
         valid = morph_mask(&valid, w, h, 4, true);
@@ -530,6 +552,23 @@ mod tests {
         let search = field(w, h, Some((75.0, 50.0)));
         let stars = star_mask(&reference, 10.0);
         let (diff, valid, sigma, _) = make_diff(&search, &reference, w, h, 3);
+        let found = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &DetectParams::default());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!((found[0].cx - 75.0).abs() < 1.5 && (found[0].cy - 50.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn the_part_without_data_does_not_count() {
+        let (w, h) = (150usize, 130usize);
+        let mut reference = field(w, h, None);
+        let mut search: Vec<f32> = field(w, h, Some((75.0, 50.0))).iter().map(|v| v * 0.5 + 0.02).collect();
+        for y in 0..h {
+            reference[y * w..y * w + 55].fill(0.0);
+            search[y * w + 110..(y + 1) * w].fill(0.0);
+        }
+        let stars = star_mask(&reference, 10.0);
+        let (diff, valid, sigma, info) = make_diff(&search, &reference, w, h, 3);
+        assert!((info.gain - 2.0).abs() < 0.1, "{info:?}");
         let found = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &DetectParams::default());
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0].cx - 75.0).abs() < 1.5 && (found[0].cy - 50.0).abs() < 1.5);

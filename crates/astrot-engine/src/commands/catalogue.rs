@@ -80,10 +80,10 @@ fn plan_catalogue(name: &str) -> std::result::Result<&'static str, String> {
         "hyperleda" => Ok("hyperleda"),
         // The Gaia Local Library (`gaia_library download`).
         "localgaia" => Ok("localgaia"),
-        "exo" => Err("the exoplanet archive is not one of the catalogues AstroT queries".into()),
-        "aavso_chart" => Err("the AAVSO chart service is not one of the catalogues AstroT queries".into()),
-        "solsys" => Err("the solar system object service is not one of the catalogues AstroT queries".into()),
-        other => Err(format!("{other} is not a catalogue")),
+        "exo" => Err("the exoplanet archive is not one of the catalogs AstroT queries".into()),
+        "aavso_chart" => Err("the AAVSO chart service is not one of the catalogs AstroT queries".into()),
+        "solsys" => Err("the solar system object service is not one of the catalogs AstroT queries".into()),
+        other => Err(format!("{other} is not a catalog")),
     }
 }
 
@@ -151,7 +151,7 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     // The local catalogue keeps the columns of the Gaia table.
     let table =
-        astrot_net::table(if local { "gaia" } else { &p.catalog }).ok_or_else(|| Error::param("catquery", "the catalogue is not known"))?;
+        astrot_net::table(if local { "gaia" } else { &p.catalog }).ok_or_else(|| Error::param("catquery", "the catalog is not known"))?;
     let mut messages = Vec::new();
     // The search runs around the given position, or around the centre of the plate-solved frame
     // with half its field of view as the radius when none is given.
@@ -166,11 +166,11 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 .ok_or_else(|| Error::param("catquery", "no position was given and the loaded image is not plate solved"))?;
             let centre = wcs
                 .pixel_to_world([img.width() as f64 * 0.5, img.height() as f64 * 0.5])
-                .ok_or_else(|| Error::param("catquery", "the centre of the image does not project through its WCS"))?;
+                .ok_or_else(|| Error::param("catquery", "the center of the image does not project through its WCS"))?;
             let fov = wcs.field_of_view(img.width(), img.height());
             let radius = p.radius.unwrap_or(fov[0].max(fov[1]) / 2.0);
             messages.push(format!(
-                "Searching around the centre of the frame: RA {:.4} Dec {:+.4}, radius {radius:.3} deg",
+                "Searching around the center of the frame: RA {:.4} Dec {:+.4}, radius {radius:.3} deg",
                 centre[0], centre[1]
             ));
             (centre[0], centre[1], radius)
@@ -178,7 +178,7 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     if let Some(code) = p.obscode.as_deref() {
         // Only the solar-system catalogue uses it, and that one is not queried by AstroT.
-        messages.push(format!("-obscode={code} is only used by the solar system catalogue and is ignored"));
+        messages.push(format!("-obscode={code} is only used by the solar system catalog and is ignored"));
     }
     let limit = p.limitmag.filter(|m| *m >= 0.0);
     let rows = if local {
@@ -186,7 +186,7 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         astrot_net::cone_search(table, ra, dec, radius, limit, CATQUERY_MOST)
     }
-    .map_err(|err| Error::param("catquery", format!("the catalogue query failed: {err}")))?;
+    .map_err(|err| Error::param("catquery", format!("the catalog query failed: {err}")))?;
     // The window leaves the name empty for the usual one.
     let target = e.resolve(if p.out.trim().is_empty() { "cat.csv" } else { &p.out });
     astrot_core::atomic::save(&target, astrot_net::to_csv(table, &rows))
@@ -297,7 +297,7 @@ pub(super) fn stars_of_cone(
         rows
     };
     let from_disk = |rows: Vec<astrot_net::Row>| {
-        astrot_core::live::log(&format!("Using already downloaded catalogue {}", t.name));
+        astrot_core::live::log(&format!("Using already downloaded catalog {}", t.name));
         brightest(rows)
     };
     if let Some(rows) = kept() {
@@ -350,7 +350,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "catquery",
         aliases: &[],
         usage: CATQUERY_USAGE,
-        summary: "Query a catalogue around a position and save the result to a CSV file",
+        summary: "Query a catalog around a position and save the result to a CSV file",
         origins: &[Origin::Engine],
         needs_image: false,
         records_history: false,
@@ -387,7 +387,7 @@ mod tests {
             de(&parse_catquery(&cat_args(&["-cat=gaia", "-ra=10", "-dec=20", "-radius=1"])).expect("the words")).expect("params");
         assert_eq!((p.catalog.as_str(), p.ra, p.dec, p.radius), ("gaia", Some(10.0), Some(20.0), Some(1.0)));
         assert_eq!(p.out, "cat.csv");
-        assert!(parse_catquery(&cat_args(&["-cat=localgaia"])).is_ok(), "the Gaia Local Library is a catalogue");
+        assert!(parse_catquery(&cat_args(&["-cat=localgaia"])).is_ok(), "the Gaia Local Library is a catalog");
         assert!(parse_catquery(&cat_args(&["-cat=nonsense"])).is_err());
         assert!(parse_catquery(&cat_args(&["-ra=10"])).is_err(), "the pair goes together");
         assert!(parse_catquery(&cat_args(&["-obscode=AB"])).is_err(), "three letters");

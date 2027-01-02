@@ -639,7 +639,7 @@ pub fn spec() -> CommandSpec {
         needs_image: true,
         records_history: true,
         parse: parse_hms,
-        exec: exec_hms,
+        exec: |e, p| crate::commands::border::without(e, p, exec_hms),
         params: &[],
     }
 }

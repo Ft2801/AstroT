@@ -1195,7 +1195,7 @@ mod tests {
                 corner_error += (f64::from(map.sample_bilinear(corner)) - truth).abs();
             }
         }
-        assert!(centre_error < corner_error, "centre {centre_error} against corner {corner_error}");
+        assert!(centre_error < corner_error, "center {centre_error} against corner {corner_error}");
     }
 
     #[test]
@@ -1257,7 +1257,7 @@ mod tests {
     fn the_all_sky_projections_put_the_centre_of_the_figure_in_the_middle() {
         for projection in [Projection::Mollweide, Projection::Aitoff, Projection::Carree] {
             let grid = Grid::all_sky(projection, Sky::new(0.3, 0.0), 200, 100);
-            let (px, py) = grid.position_of(Sky::new(0.3, 0.0)).expect("the centre of the map");
+            let (px, py) = grid.position_of(Sky::new(0.3, 0.0)).expect("the center of the map");
             assert!((px - 100.0).abs() < 1e-9 && (py - 50.0).abs() < 1e-9, "{projection:?}: ({px},{py})");
             // The rows on either side of the middle line are at opposite latitudes.
             let above = grid.direction(100, 49).expect("above the middle");
@@ -1276,7 +1276,7 @@ mod tests {
     fn the_frame_rotation_puts_the_galactic_centre_at_zero() {
         // The galactic centre and the north galactic pole, as the rotation defines them.
         let centre = Sky::new(266.405_f64.to_radians(), (-28.936_f64).to_radians()).to_galactic();
-        assert!(Sky::new(0.0, 0.0).distance(&centre) < 1e-5, "galactic centre at {} {}", centre.lon, centre.lat);
+        assert!(Sky::new(0.0, 0.0).distance(&centre) < 1e-5, "galactic center at {} {}", centre.lon, centre.lat);
         let pole = Sky::new(192.85948_f64.to_radians(), 27.12825_f64.to_radians()).to_galactic();
         assert!(Sky::new(0.0, FRAC_PI_2).distance(&pole) < 1e-5, "north galactic pole at {} {}", pole.lon, pole.lat);
         // The rotation is a rotation: it preserves the distance between two directions, to the

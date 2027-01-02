@@ -799,7 +799,9 @@ impl AstroTApp {
         } else {
             help.push_str(&format!("\n{}\n", self.tr(spec.summary)));
         }
-        for param in spec.params {
+        // the place of the box is drawn on the image: only the command line gives it in numbers
+        let drawn = |key: &str| command == "crop_rotate" && matches!(key, "left" | "top" | "rotated");
+        for param in spec.params.iter().filter(|p| !drawn(p.key)) {
             if let Some(text) = crate::tooltips::for_param(command, param) {
                 let label = param.label.trim().trim_end_matches(':');
                 fields.push(format!("- **{}**: {text}", self.tr(label)));
@@ -1061,7 +1063,7 @@ impl AstroTApp {
         let full_title = self.tr(&w.title).to_string();
         let left_overhang = title_text_x - (title.min.x + 5.0);
         let shown_title = if w.shaded {
-            crate::widgets::elide(
+            crate::qt::elide_in(
                 &tp,
                 &full_title,
                 FontId::proportional(crate::theme::TEXT),
@@ -3176,6 +3178,51 @@ pub(crate) struct CropBox {
 }
 
 impl CropBox {
+    /// The box in the values of the Rotate & Crop window.
+    pub(crate) fn of(values: &serde_json::Value) -> Self {
+        let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        Self { cx: n("cx"), cy: n("cy"), w: n("crop_w"), h: n("crop_h"), angle: n("angle") }
+    }
+
+    /// Its place and its size under their names in those values.
+    pub(crate) fn parts(&self) -> [(&'static str, f64); 4] {
+        [("cx", self.cx), ("cy", self.cy), ("crop_w", self.w), ("crop_h", self.h)]
+    }
+
+    /// The box in whole pixels, as it is cut.
+    fn settle(&mut self) {
+        (self.cx, self.cy, self.w, self.h, _) = astrot_ops::whole_crop(self.cx, self.cy, self.w, self.h, self.angle);
+    }
+
+    /// After a width (`wide`) or a height typed in the window: the other side follows the ratio, a
+    /// box that was not there yet goes in the middle of the image, and one that is not turned stays
+    /// inside it.
+    pub(crate) fn typed(&mut self, wide: bool, ratio: f64, frame: Option<(f64, f64)>) {
+        let follow = |b: &mut Self, wide: bool| {
+            if ratio > 0.0 {
+                if wide { b.h = (b.w / ratio).round() } else { b.w = (b.h * ratio).round() }
+            }
+        };
+        follow(self, wide);
+        let Some((fw, fh)) = frame else { return };
+        if self.cx == 0.0 && self.cy == 0.0 {
+            (self.cx, self.cy) = (fw / 2.0, fh / 2.0);
+        }
+        if self.angle == 0.0 {
+            if self.w > fw {
+                self.w = fw;
+                follow(self, true);
+            }
+            if self.h > fh {
+                self.h = fh;
+                follow(self, false);
+            }
+            self.cx = self.cx.clamp(self.w / 2.0, fw - self.w / 2.0);
+            self.cy = self.cy.clamp(self.h / 2.0, fh - self.h / 2.0);
+        }
+        self.settle();
+    }
+
     /// A point of the frame in the coordinates of the box, unturned, from its centre.
     fn local(&self, q: (f64, f64)) -> (f64, f64) {
         let (s, c) = self.angle.to_radians().sin_cos();
@@ -3341,9 +3388,8 @@ impl AstroTApp {
         }) else {
             return;
         };
-        let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
         let ratio = values.get("aspect").and_then(serde_json::Value::as_str).and_then(|s| s.parse::<f64>().ok()).unwrap_or(-1.0);
-        let mut b = CropBox { cx: n("cx"), cy: n("cy"), w: n("crop_w"), h: n("crop_h"), angle: n("angle") };
+        let mut b = CropBox::of(&values);
         let before = b;
         let z = f64::from(zoom);
         let to_frame = |pos: Pos2| (f64::from(pos.x - origin.x) / z, f64::from(pos.y - origin.y) / z);
@@ -3359,6 +3405,7 @@ impl AstroTApp {
                 .find(|d| self.state.window(window).is_some_and(|w| matches!(w.kind, WindowKind::Image { doc } if doc == d.id)))
         {
             b.constrain(ratio, d.image.width() as f64, d.image.height() as f64);
+            b.settle();
         }
         ui.data_mut(|d| d.insert_temp(ratio_id, ratio));
         let tol = 10.0 / z;
@@ -3406,6 +3453,7 @@ impl AstroTApp {
                 }
                 if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                     self.crop_drag = None;
+                    b.settle();
                 }
             } else if let Some(hover) = resp.hover_pos() {
                 ui.ctx().set_cursor_icon(crop_cursor(b.handle_at(to_frame(hover), tol), b.angle));
@@ -3414,10 +3462,9 @@ impl AstroTApp {
         if b != before
             && let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(tool).map(|w| &mut w.kind)
         {
-            values["cx"] = serde_json::json!(b.cx);
-            values["cy"] = serde_json::json!(b.cy);
-            values["crop_w"] = serde_json::json!(b.w);
-            values["crop_h"] = serde_json::json!(b.h);
+            for (key, v) in b.parts() {
+                values[key] = serde_json::json!(v);
+            }
         }
         if b.w <= 0.0 || b.h <= 0.0 {
             return;
@@ -3465,6 +3512,23 @@ mod crop_box_tests {
         assert!((b.w - 50.0).abs() < 1e-9, "{b:?}");
         assert_eq!(crop_cursor(CROP_RIGHT, 90.0), egui::CursorIcon::ResizeVertical);
         assert_eq!(crop_cursor(CROP_RIGHT, 0.0), egui::CursorIcon::ResizeHorizontal);
+    }
+
+    #[test]
+    fn a_typed_size_moves_the_box_and_stays_inside_the_image() {
+        let frame = Some((300.0, 200.0));
+        let mut b = CropBox { cx: 0.0, cy: 0.0, w: 120.0, h: 0.0, angle: 0.0 };
+        // no box yet: it goes in the middle, and its other side follows the ratio
+        b.typed(true, 1.5, frame);
+        assert_eq!((b.cx, b.cy, b.w, b.h), (150.0, 100.0, 120.0, 80.0));
+        // larger than the image: as large as it allows, the ratio kept
+        b.h = 900.0;
+        b.typed(false, 1.5, frame);
+        assert_eq!((b.cx, b.cy, b.w, b.h), (150.0, 100.0, 300.0, 200.0));
+        // near a corner it moves inside, free of the ratio
+        let mut b = CropBox { cx: 290.0, cy: 190.0, w: 100.0, h: 15.0, angle: 0.0 };
+        b.typed(true, -1.0, frame);
+        assert_eq!((b.cx, b.cy, b.w, b.h), (250.0, 190.5, 100.0, 15.0));
     }
 
     #[test]

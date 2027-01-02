@@ -1269,13 +1269,13 @@ mod tests {
         assert_eq!((img.width, img.height), (1000, 700));
         // Toolbar background (18,18,18) at the top-left corner area (inside the toolbar).
         let top = img.pixel(500, 2).unwrap();
-        assert_eq!(&top[..3], &[18, 18, 18], "toolbar colour {top:?}");
+        assert_eq!(&top[..3], &[18, 18, 18], "toolbar color {top:?}");
         // MDI background (15,15,15) near the bottom-left of the MDI area.
         let mdi = img.pixel(60, 600).unwrap();
-        assert_eq!(&mdi[..3], &[15, 15, 15], "mdi colour {mdi:?}");
+        assert_eq!(&mdi[..3], &[15, 15, 15], "mdi color {mdi:?}");
         // Status bar (13,13,13) at the very bottom.
         let st = img.pixel(500, 695).unwrap();
-        assert_eq!(&st[..3], &[13, 13, 13], "status colour {st:?}");
+        assert_eq!(&st[..3], &[13, 13, 13], "status color {st:?}");
         assert!(img.to_png().unwrap().len() > 1000);
     }
 
@@ -1293,7 +1293,7 @@ mod tests {
         let marker = base.pixel(24, 10).expect("marker pixel");
         assert!(marker[1] > 100 && marker[1] > marker[0], "the green Pipeline-style crosshair is blended over the image");
         let changed = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0).count();
-        assert!(changed > 20, "the marker and its name are both rasterised");
+        assert!(changed > 20, "the marker and its name are both rasterized");
     }
 
     #[test]
@@ -1311,10 +1311,10 @@ mod tests {
             ],
         );
         let ring = base.pixel(48, 30).expect("circle edge");
-        assert!(ring[1] > 40 && ring[1] > ring[0], "the catalogue radius is drawn as a circle: {ring:?}");
+        assert!(ring[1] > 40 && ring[1] > ring[0], "the catalog radius is drawn as a circle: {ring:?}");
         let line = base.pixel(48, 60).expect("line crossing the crop");
         assert!(line[1] > 100 && line[1] > line[0], "constellation lines crossing the crop are clipped and retained: {line:?}");
-        assert_eq!(base.pixel(30, 30).expect("circle centre")[1], 0, "the large-object symbol is not a point crosshair");
+        assert_eq!(base.pixel(30, 30).expect("circle center")[1], 0, "the large-object symbol is not a point crosshair");
     }
 
     #[test]
@@ -1354,7 +1354,7 @@ mod tests {
         let mut base = Rgba { width: 100, height: 80, data };
         draw_tilt_overlay(&mut base, 100, 80, (0.0, 0.0, 100.0, 80.0), metrics);
         let peach = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 200 && pixel[1] > 100 && pixel[2] > 80).count();
-        assert!(peach > 100, "the quadrilateral and FWHM labels are rasterised: {peach}");
+        assert!(peach > 100, "the quadrilateral and FWHM labels are rasterized: {peach}");
     }
 
     #[test]
@@ -1450,7 +1450,7 @@ mod tests {
             &[AnnotationMark { x: 32.0, y: 32.0, label: "Ori".into(), radius: None, end: None, label_only: true }],
         );
         assert_eq!(base.pixel(32, 17).expect("no crosshair")[1], 0);
-        assert!(base.data.as_chunks::<4>().0.iter().any(|p| p[1] > 100), "the constellation label is rasterised");
+        assert!(base.data.as_chunks::<4>().0.iter().any(|p| p[1] > 100), "the constellation label is rasterized");
     }
 
     #[test]
@@ -1487,7 +1487,7 @@ mod tests {
         });
         let rgba = host.render();
         let px = rgba.pixel(100, 100).unwrap();
-        assert!(px[0] > 200, "a kept handle keeps the texture alive for the rasteriser: {px:?}");
+        assert!(px[0] > 200, "a kept handle keeps the texture alive for the rasterizer: {px:?}");
         drop(keep);
         // And once every handle is gone, the texture is freed for the next frame as egui intends.
         host.frame_ui(|ui| {
@@ -1501,6 +1501,6 @@ mod tests {
         });
         let rgba = host.render();
         let px = rgba.pixel(100, 100).unwrap();
-        assert!(px[0] < 100, "a freed texture is skipped by the rasteriser: {px:?}");
+        assert!(px[0] < 100, "a freed texture is skipped by the rasterizer: {px:?}");
     }
 }

@@ -64,7 +64,7 @@ pub mod time;
 pub mod wcs;
 pub use astrot_par::stop;
 pub use error::{Error, Result, catch_panic};
-pub use geom::Rect;
+pub use geom::{Rect, empty_border};
 pub use image::{Image, MAX_CHANNELS, MAX_DIMENSION};
 pub use meta::{Card, CardValue, Metadata, RowOrder, SampleFormat};
 pub use samples::Samples;

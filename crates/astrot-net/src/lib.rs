@@ -291,7 +291,7 @@ pub fn first_answer<T: Send + 'static>(sources: Vec<Source<T>>, head_start: Dura
         if std::time::Instant::now() >= next
             && let Some(source) = left.pop_front()
         {
-            say(&format!("Asking {} for the stars", source.name));
+            say(&format!("Asking {}", source.name));
             let (tx, over) = (tx.clone(), ends.0.clone());
             std::thread::spawn(move || {
                 let _ = tx.send((source.name, while_awaited(over, source.ask)));
@@ -305,7 +305,7 @@ pub fn first_answer<T: Send + 'static>(sources: Vec<Source<T>>, head_start: Dura
                 return Ok(answer);
             }
             Ok((name, Err(err))) => {
-                say(&format!("{name} does not give the stars"));
+                say(&format!("{name} does not give the answer"));
                 failures.push(err);
                 next = std::time::Instant::now();
             }
@@ -325,7 +325,14 @@ fn take_back_servers() {
     if let Ok(mut failed) = MIRROR_FAILED_AT.lock() {
         *failed = [None; VIZIER_MIRRORS.len()];
     }
+    SLOW_MIRRORS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// Every server failed once: the next election of the mirrors takes a slow one too.
+static SLOW_MIRRORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the health check waits for a mirror when nothing else answers.
+const SLOW_PROBE_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// When the server of the reference failed last: until [`PRIMARY_REST`] has passed the requests
 /// go straight to the mirrors, instead of waiting for the server once more on every frame of a
@@ -427,10 +434,12 @@ fn mirror_order() -> Vec<usize> {
             return order;
         }
     }
+    let slow = SLOW_MIRRORS.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let wait = if slow { SLOW_PROBE_TIMEOUT } else { PROBE_TIMEOUT };
     let order = elect(
         &awake,
-        |k| fetch(&PROBE_CONE.url(VIZIER_MIRRORS[k]), PROBE_TIMEOUT).is_ok_and(|body| asu_to_csv(&body, &PROBE_COLUMNS).is_some()),
-        PROBE_TIMEOUT + Duration::from_millis(500),
+        move |k| fetch(&PROBE_CONE.url(VIZIER_MIRRORS[k]), wait).is_ok_and(|body| asu_to_csv(&body, &PROBE_COLUMNS).is_some()),
+        wait + Duration::from_millis(500),
     );
     if let Ok(mut held) = MIRROR_ORDER.lock() {
         *held = (!order.is_empty()).then(|| (std::time::Instant::now(), order.clone()));
@@ -576,18 +585,27 @@ pub mod server {
     pub const VIZIER: &str = "http://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
     /// `SIMBAD_TAP_QUERY`.
     pub const SIMBAD: &str = "https://simbad.u-strasbg.fr/simbad/sim-tap/sync";
-    /// The SIMBAD mirror of the CfA, asked when Strasbourg does not answer.
-    pub const SIMBAD_MIRROR: &str = "https://simbad.harvard.edu/simbad/sim-tap/sync";
+    /// The SIMBAD mirrors of the CfA and of IDIA (South Africa), asked when Strasbourg does not
+    /// answer.
+    pub const SIMBAD_MIRRORS: [&str; 2] =
+        ["https://simbad.cfa.harvard.edu/simbad/sim-tap/sync", "https://simbad.idia.ac.za/simbad/sim-tap/sync"];
     /// `GAIA_DR3_QUERY` (the reference posts asynchronously; the synchronous endpoint answers
     /// the same ADQL and is used here). It carries the gaiadr3 tables but not the sampled XP
     /// spectra; the ARI Heidelberg serves gaiadr4 alone since the fourth release (December 2026).
     pub const GAIA: &str = "https://gea.esac.esa.int/tap-server/tap/sync";
+    /// The copy of Gaia DR3 of the MAST archive (STScI): the same columns, in a table without the
+    /// name of the release in front.
+    pub const GAIA_DR3_MIRROR: &str = "https://mast.stsci.edu/vo-tap/api/v0.1/gaiadr3/sync";
     /// The mirror of the ARI Heidelberg, with the gaiadr4 tables, asked for DR4 when the ESA
     /// archive does not answer.
     pub const GAIA_DR4_MIRROR: &str = "https://gaia.ari.uni-heidelberg.de/tap/sync";
     /// The TAP service of the GAVO data center, with the sampled XP spectra of Gaia DR3
     /// (`gdr3spec.withpos`: 41 fluxes from 400 to 800 nm).
     pub const GAIA_SPECTRA: &str = "https://dc.g-vo.org/tap/sync";
+    /// The same service, asked for APASS and PPMXL when VizieR does not answer.
+    pub const GAVO: &str = "https://dc.g-vo.org/tap/sync";
+    /// The list of variable stars of the AAVSO.
+    pub const AAVSO_VSX: &str = "https://vsx.aavso.org/index.php";
 }
 
 /// One catalogue the engine knows, with the table code and the columns of its TAP query.
@@ -1042,6 +1060,18 @@ pub fn download_to_file(
     dest: &std::path::Path,
     timeout: Duration,
     max_bytes: u64,
+    progress: impl FnMut(u64, Option<u64>) + Send + 'static,
+) -> Result<u64, String> {
+    // a server that goes silent in the middle of the file does not hold a stop
+    let (url, dest) = (url.to_string(), dest.to_path_buf());
+    stoppable(move || download_here(&url, &dest, timeout, max_bytes, progress))
+}
+
+fn download_here(
+    url: &str,
+    dest: &std::path::Path,
+    timeout: Duration,
+    max_bytes: u64,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
     // Scripts and test harnesses can disable the network entirely (CI, offline labs, the
@@ -1088,7 +1118,7 @@ pub fn download_to_file(
             if n == 0 {
                 break;
             }
-            if astrot_core::stop::token().requested() {
+            if nobody_waits() || astrot_core::stop::token().requested() {
                 return Err("stopped".to_string());
             }
             written += n as u64;
@@ -1097,6 +1127,9 @@ pub fn download_to_file(
             }
             std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
             progress(written, total);
+        }
+        if total.is_some_and(|bytes| bytes != written) {
+            return Err(format!("the download was interrupted: {written} bytes of {}", total.unwrap_or(0)));
         }
         std::io::Write::flush(&mut file).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
         drop(file);
@@ -1171,25 +1204,40 @@ fn fetch_here(url: &str, timeout: Duration) -> Result<String, String> {
         .timeout(timeout)
         // A host that does not accept the connection fails fast, so the mirrors get their turn.
         .timeout_connect(timeout.min(Duration::from_secs(8)))
-        .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalogue TAP client)"))
+        .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalog TAP client)"))
         .build();
     let response = agent.get(url).call().map_err(|err| describe_error(url, err))?;
-    let mut body = String::new();
-    response
-        .into_reader()
-        .take(LONGEST_ANSWER + 1)
-        .read_to_string(&mut body)
-        .map_err(|err| format!("the answer could not be read: {err}"))?;
+    let mut bytes = Vec::new();
+    let mut reader = response.into_reader().take(LONGEST_ANSWER + 1);
+    let mut part = [0u8; 16 * 1024];
+    loop {
+        // Another server was quicker, or the work was stopped: the connection closes here.
+        if nobody_waits() {
+            return Err("another server answered first".to_string());
+        }
+        match reader.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&part[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(format!("the answer could not be read: {err}")),
+        }
+    }
+    let body = String::from_utf8(bytes).map_err(|err| format!("the answer could not be read: {err}"))?;
     // A table cut in the middle would pass for a whole one.
     if body.len() as u64 > LONGEST_ANSWER {
         return Err(format!("the answer is longer than {} MB: ask for a smaller field or for brighter stars", LONGEST_ANSWER >> 20));
     }
     // a table asked as CSV that comes back as a page or a VOTable is the error of the service
     // (a maintenance page, a redirection, a DALI error), not an empty table
-    if url.contains("FORMAT=csv") && body.trim_start().starts_with('<') {
+    let csv = url.contains("FORMAT=csv") || url.contains("?format=csv");
+    if csv && body.trim_start().starts_with('<') {
         let text: String = body.split(['<', '>']).skip(1).step_by(2).collect::<Vec<_>>().join(" ");
         let hint = text.split_whitespace().take(16).collect::<Vec<_>>().join(" ");
         return Err(format!("the server answered a page instead of a table ({hint})"));
+    }
+    // a table without stars still has the line with the names of its columns
+    if csv && body.trim().is_empty() {
+        return Err("the server answered a page instead of a table (empty)".to_string());
     }
     Ok(body)
 }
@@ -1227,9 +1275,202 @@ fn cone_search_with(
     if !(ra.is_finite() && dec.is_finite() && radius_deg.is_finite()) || radius_deg <= 0.0 {
         return Err("the cone search needs a finite position and a positive radius".into());
     }
-    let mut rows = first_answer(cone_sources(*t, ra, dec, radius_deg, limit_mag, exact), HEAD_START)?;
+    // Another catalogue, or another release, is asked only when nobody gives the one wanted.
+    let mut rows = match first_answer(cone_sources(*t, ra, dec, radius_deg, limit_mag, exact), HEAD_START) {
+        Ok(rows) => rows,
+        Err(err) if t.server == server::VIZIER && std::env::var_os("ASTROT_NO_NETWORK").is_none() => {
+            let others = stand_ins(t, ra, dec, radius_deg, limit_mag);
+            if others.is_empty() {
+                return Err(err);
+            }
+            first_answer(others, HEAD_START).map_err(|second| format!("{err}; {second}"))?
+        }
+        Err(err) => return Err(err),
+    };
     keep_brightest(&mut rows, max.max(1));
     Ok(rows)
+}
+
+/// The same query of the Gaia archive on the mirror that holds its release.
+pub fn gaia_mirror(url: &str) -> String {
+    if url.contains("gaiadr4.") {
+        url.replacen(server::GAIA, server::GAIA_DR4_MIRROR, 1)
+    } else {
+        wide_circle(&url.replacen(server::GAIA, server::GAIA_DR3_MIRROR, 1).replace("gaiadr3.gaia_source", "gaia_source"))
+    }
+}
+
+/// The MAST refuses a circle of more than one degree: a wider one is asked as the box around it and
+/// the distance from its centre, which give the same stars.
+fn wide_circle(url: &str) -> String {
+    const START: &str = "CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',";
+    const END: &str = "))=1";
+    let parts = url.split_once(START).and_then(|(head, rest)| rest.split_once(END).map(|(circle, tail)| (head, circle, tail)));
+    let Some((head, circle, tail)) = parts else { return url.to_string() };
+    let numbers: Vec<f64> = circle.replace("%2B", "+").split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let [ra, dec, radius] = numbers[..] else { return url.to_string() };
+    if radius <= 1.0 {
+        return url.to_string();
+    }
+    let (south, north) = (dec - radius, dec + radius);
+    let mut clause = format!("(dec>={south:.6})+AND+(dec<={north:.6})");
+    // A circle with a pole in it holds every right ascension.
+    if south > -90.0 && north < 90.0 {
+        let half = (radius.to_radians().sin() / dec.to_radians().cos()).clamp(-1.0, 1.0).asin().to_degrees();
+        let (west, east) = ((ra - half).rem_euclid(360.0), (ra + half).rem_euclid(360.0));
+        let joined = if west <= east { "AND" } else { "OR" };
+        clause.push_str(&format!("+AND+((ra>={west:.6})+{joined}+(ra<={east:.6}))"));
+    }
+    clause.push_str(&format!(
+        "+AND+(SIN(RADIANS(dec))*SIN(RADIANS({dec:.6}))%2BCOS(RADIANS(dec))*COS(RADIANS({dec:.6}))*COS(RADIANS(ra-({ra:.6})))>=COS(RADIANS({radius:.6})))"
+    ));
+    format!("{head}{clause}{tail}")
+}
+
+/// The stars of Gaia DR3 in a cone, as the CSV of a TAP answer, from the archive of the ESA or its
+/// mirror: what a plate solve needs when the servers of its own catalogue are silent.
+pub fn gaia_stars(ra: f64, dec: f64, radius_deg: f64, limit_mag: f64) -> Result<String, String> {
+    let gaia = table("gaia").ok_or_else(|| "no Gaia table".to_string())?;
+    let url = cone_url(gaia, ra, dec, radius_deg, Some(limit_mag), 0);
+    let ask = |url: String| Source::new(&url.clone(), move || fetch(&url, Duration::from_secs(120)));
+    let body = first_answer(vec![ask(url.clone()), ask(gaia_mirror(&url))], HEAD_START)?;
+    say(INSTEAD_GAIA);
+    Ok(body)
+}
+
+/// What the log says when the stars come from another catalogue.
+const INSTEAD_GAIA: &str = "The catalog cannot be reached: the stars come from Gaia DR3";
+const INSTEAD_APASS: &str = "The catalog cannot be reached: the stars come from APASS DR10";
+const INSTEAD_VSX: &str = "The catalog cannot be reached: the stars come from the VSX of the AAVSO";
+
+/// The tables of the GAVO data centre that stand in for those of VizieR: the same catalogue, or one
+/// with the same magnitudes, and then what the log says of it.
+fn gavo_table(name: &str) -> Option<(Table, Option<&'static str>)> {
+    let apass = Table {
+        name: "apass",
+        code: "apass.dr10",
+        server: server::GAVO,
+        ra: "ra",
+        dec: "dec",
+        mag: "mag_v",
+        bmag: "mag_b",
+        rpmag: "",
+        pmra: "",
+        pmdec: "",
+        teff: None,
+        name_col: None,
+    };
+    match name {
+        "apass" => Some((apass, None)),
+        "apass_r" => Some((Table { mag: "mag_r", ..apass }, None)),
+        "nomad" | "tycho2" => Some((apass, Some(INSTEAD_APASS))),
+        // its motions are in degrees per year
+        "ppmxl" => Some((
+            Table {
+                code: "ppmxl.main",
+                ra: "raj2000",
+                dec: "dej2000",
+                mag: "jmag",
+                bmag: "",
+                pmra: "pmra*3600000",
+                pmdec: "pmde*3600000",
+                ..apass
+            },
+            None,
+        )),
+        _ => None,
+    }
+}
+
+/// The variable stars of a cone from the AAVSO, which keeps the VSX.
+fn vsx_rows(ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>) -> Result<Vec<Row>, String> {
+    let mut url = format!("{}?view=api.list&format=json&ra={ra:.6}&dec={dec:.6}&radius={radius_deg:.4}", server::AAVSO_VSX);
+    if let Some(mag) = limit_mag.filter(|m| m.is_finite()) {
+        url.push_str(&format!("&tomag={mag:.1}"));
+    }
+    parse_vsx(&fetch(&url, Duration::from_secs(60))?)
+}
+
+fn parse_vsx(text: &str) -> Result<Vec<Row>, String> {
+    let json: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("the answer could not be read: {e}"))?;
+    let objects = json.get("VSXObjects").ok_or_else(|| "the answer holds no list of stars".to_string())?;
+    let list = match objects.get("VSXObject") {
+        Some(serde_json::Value::Array(list)) => list.clone(),
+        Some(one @ serde_json::Value::Object(_)) => vec![one.clone()],
+        _ => Vec::new(),
+    };
+    let number = |star: &serde_json::Value, key: &str| -> Option<f64> {
+        // `12.2 B`, `<15.3`, or a plain number
+        let text = star.get(key)?.as_str()?.trim_start_matches(['<', '>', '(']).split([' ', ')']).next()?.to_string();
+        text.parse().ok()
+    };
+    Ok(list
+        .iter()
+        .filter_map(|star| {
+            Some(Row {
+                name: star.get("Name").and_then(|n| n.as_str()).unwrap_or_default().to_string(),
+                ra: number(star, "RA2000")?,
+                dec: number(star, "Declination2000")?,
+                mag: number(star, "MaxMag"),
+                bmag: None,
+                rpmag: None,
+                pmra: None,
+                pmdec: None,
+                teff: None,
+            })
+        })
+        .collect())
+}
+
+/// The servers of VizieR that hold table `t`: its own, then the mirrors.
+fn vizier_sources(t: Table, url: String, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>) -> Vec<Source<Vec<Row>>> {
+    let mut sources = Vec::new();
+    if !primary_resting() {
+        sources.push(Source::new(server::VIZIER, move || {
+            let answer = fetch(&url, Duration::from_secs(60));
+            primary_answered(answer.is_ok());
+            answer.and_then(|body| parse_csv(&body))
+        }));
+    }
+    sources.push(Source { name: "VizieR".to_string(), ask: Box::new(move || mirror_rows(&t, ra, dec, radius_deg, limit_mag)) });
+    sources
+}
+
+/// The servers that hold table `t` of VizieR outside VizieR.
+fn stand_ins(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>) -> Vec<Source<Vec<Row>>> {
+    let ask = |t: Table, url: String, to: f64, note: Option<&'static str>| {
+        Source::new(&url.clone(), move || {
+            let rows = parse_csv(&fetch(&url, Duration::from_secs(60))?)?;
+            if let Some(note) = note {
+                say(note);
+            }
+            Ok(to_epoch(rows, t.epoch_jd(), to))
+        })
+    };
+    if t.name == "gaiadr3"
+        && let Some(gaia) = table("gaia")
+    {
+        let url = cone_url(gaia, ra, dec, radius_deg, limit_mag, 0);
+        return vec![ask(*gaia, url.clone(), t.epoch_jd(), None), ask(*gaia, gaia_mirror(&url), t.epoch_jd(), None)];
+    }
+    if matches!(t.name, "vsx" | "gcvs") {
+        let other = t.name == "gcvs";
+        return vec![Source::new(server::AAVSO_VSX, move || {
+            let rows = vsx_rows(ra, dec, radius_deg, limit_mag)?;
+            if other {
+                say(INSTEAD_VSX);
+            }
+            Ok(rows)
+        })];
+    }
+    gavo_table(t.name)
+        .map(|(twin, note)| {
+            // APASS has no motions, so the epoch of its positions does not matter
+            let url = format!("{}&MAXREC=1000000", cone_url(&twin, ra, dec, radius_deg, limit_mag, 0));
+            ask(twin, url, twin.epoch_jd(), note)
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The servers that hold table `t`, in the order they are asked.
@@ -1246,32 +1487,26 @@ fn cone_sources(t: Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<
     let mut sources = Vec::new();
     match t.server {
         server::VIZIER => {
-            if !primary_resting() {
-                sources.push(Source::new(server::VIZIER, move || {
-                    let answer = fetch(&url, Duration::from_secs(60));
-                    primary_answered(answer.is_ok());
-                    answer.and_then(|body| parse_csv(&body))
-                }));
-            }
-            sources.push(Source { name: "VizieR".to_string(), ask: Box::new(move || mirror_rows(&t, ra, dec, radius_deg, limit_mag)) });
+            sources.extend(vizier_sources(t, url, ra, dec, radius_deg, limit_mag));
         }
-        // SIMBAD: the mirror of the CfA carries the same TAP service.
+        // SIMBAD: the mirrors carry the same TAP service.
         server::SIMBAD => {
-            let mirror = url.replacen(server::SIMBAD, server::SIMBAD_MIRROR, 1);
-            sources.extend([tap(url), tap(mirror)]);
+            let mirrors = server::SIMBAD_MIRRORS.map(|m| url.replacen(server::SIMBAD, m, 1));
+            sources.push(tap(url));
+            sources.extend(mirrors.map(tap));
         }
-        // Gaia DR3 of the ESA archive: the same release is table I/355 of VizieR, on its own TAP
-        // server and on the mirrors. DR4 is asked to the mirror of Heidelberg first. Then DR3 of
+        // Gaia DR3 of the ESA archive: the same table is at the MAST, and the same release is table
+        // I/355 of VizieR, on its own TAP server and on the mirrors. DR4 is asked to the mirror of Heidelberg first. Then DR3 of
         // VizieR, whose positions are at J2000: the rows are moved to the epoch of the table asked,
         // as the callers propagate them from that epoch.
         server::GAIA => {
-            let second = t.code.starts_with("gaiadr4.").then(|| url.replacen(server::GAIA, server::GAIA_DR4_MIRROR, 1));
-            sources.push(tap(url));
-            sources.extend(second.map(tap));
+            let second = gaia_mirror(&url);
+            sources.extend([tap(url), tap(second)]);
             if let Some(vizier) = table("gaiadr3") {
                 let (from, to) = (vizier.epoch_jd(), t.epoch_jd());
+                let url = cone_url(vizier, ra, dec, radius_deg, limit_mag, 0);
                 sources.extend(
-                    cone_sources(*vizier, ra, dec, radius_deg, limit_mag, false)
+                    vizier_sources(*vizier, url, ra, dec, radius_deg, limit_mag)
                         .into_iter()
                         .map(|s| Source { name: s.name, ask: Box::new(move || (s.ask)().map(|rows| to_epoch(rows, from, to))) }),
                 );
@@ -1312,9 +1547,14 @@ fn mirror_rows(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<
 pub const SESAME: &str = "https://cds.unistra.fr/cgi-bin/nph-sesame";
 
 /// The name resolvers, in the order they are asked: the two of the engine (`CDSSESAME`, then
-/// `VIZIERSESAME` at the CfA), then the one of `SimbadSearcher` (`cdsweb.u-strasbg.fr`).
-pub const SESAME_SERVERS: [&str; 3] =
-    [SESAME, "https://vizier.cfa.harvard.edu/viz-bin/nph-sesame", "https://cdsweb.u-strasbg.fr/cgi-bin/nph-sesame"];
+/// `VIZIERSESAME` at the CfA), then the one of `SimbadSearcher` (`cdsweb.u-strasbg.fr`) and the
+/// mirror of IDIA (South Africa).
+pub const SESAME_SERVERS: [&str; 4] = [
+    SESAME,
+    "https://vizier.cfa.harvard.edu/viz-bin/nph-sesame",
+    "https://cdsweb.u-strasbg.fr/cgi-bin/nph-sesame",
+    "https://vizier.idia.ac.za/viz-bin/nph-sesame",
+];
 
 /// `g_uri_escape_string(name, NULL, FALSE)`: every byte outside the unreserved set escaped.
 fn uri_escape(text: &str) -> String {
@@ -1354,7 +1594,8 @@ pub fn sesame(name: &str) -> Result<(f64, f64), String> {
 fn sesame_once(name: &str) -> Result<(f64, f64), String> {
     // A resolver that did not answer is left aside for [`PRIMARY_REST`], as the catalogue server
     // is: the next lookups go to the one that answers without waiting again.
-    static FAILED_AT: std::sync::Mutex<[Option<std::time::Instant>; 3]> = std::sync::Mutex::new([None; 3]);
+    static FAILED_AT: std::sync::Mutex<[Option<std::time::Instant>; SESAME_SERVERS.len()]> =
+        std::sync::Mutex::new([None; SESAME_SERVERS.len()]);
     let resting = |k: usize| FAILED_AT.lock().ok().and_then(|f| f[k]).is_some_and(|at| at.elapsed() < PRIMARY_REST);
     let mark = |k: usize, failed: bool| {
         if let Ok(mut f) = FAILED_AT.lock() {
@@ -1536,25 +1777,23 @@ pub fn parse_simbad_ascii(text: &str, query: &str) -> Result<SimbadObject, Strin
     Ok(SimbadObject { name: name.unwrap_or_else(|| query.to_string()), ra, dec, mag: vmag, bmag, pmra, pmdec })
 }
 
-/// Query SIMBAD for a single object by identifier (primary CDS server then CfA mirror).
+/// Query SIMBAD for a single object by identifier (the CDS, then its mirrors).
 pub fn simbad_lookup(name: &str) -> Result<SimbadObject, String> {
     let query = &astrot_core::names::object(name);
     if query.is_empty() {
         return Err("empty object identifier".into());
     }
     let path = format!("/simbad/sim-id?output.format=ASCII&Ident={}", uri_escape(query));
-    let urls = [format!("https://simbad.u-strasbg.fr{path}"), format!("https://simbad.harvard.edu{path}")];
-    let body = patiently(|| {
-        let mut last_err = String::new();
-        for url in &urls {
-            match fetch(url, Duration::from_secs(30)) {
-                Ok(body) => return Ok(body),
-                Err(err) => last_err = err,
-            }
-        }
-        Err(last_err)
-    })?;
+    let servers = [server::SIMBAD, server::SIMBAD_MIRRORS[0], server::SIMBAD_MIRRORS[1]];
+    let urls = servers.map(|s| s.replace("/simbad/sim-tap/sync", &path));
+    let body = patiently(|| first_answer(urls.iter().map(|url| page(url, 30)).collect(), HEAD_START))?;
     parse_simbad_ascii(&body, query)
+}
+
+/// A page asked as it is.
+fn page(url: &str, seconds: u64) -> Source<String> {
+    let asked = url.to_string();
+    Source::new(url, move || fetch(&asked, Duration::from_secs(seconds)))
 }
 
 /// Ephemeris of a Solar System object returned by IMCCE Miriade (`ephemcc.php`).
@@ -1611,16 +1850,81 @@ pub fn miriade_lookup(prefix: &str, name: &str, date_obs: &str, observer: Option
         uri_escape(date_obs.trim()),
         uri_escape(&obs)
     );
-    let body = patiently(|| fetch(&url, Duration::from_secs(30)))?;
-    parse_miriade_ephemcc(&body)
+    let first = patiently(|| fetch(&url, Duration::from_secs(30))).and_then(|body| parse_miriade_ephemcc(&body));
+    first.or_else(|err| horizons_lookup(prefix, name.trim(), date_obs, observer).map_err(|second| format!("{err}; {second}")))
 }
+
+/// The object as the Horizons service of the JPL names it: a planet or a moon by its number, an
+/// asteroid or a dwarf planet by its name or number, a comet by its designation.
+fn horizons_name(prefix: &str, name: &str) -> Option<String> {
+    const PLANETS: [&str; 9] = ["mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto"];
+    let low = name.to_ascii_lowercase();
+    match prefix {
+        "p" => PLANETS.iter().position(|p| *p == low).map(|k| format!("{}99", k + 1)),
+        "c" => {
+            // `C/2022 E3 (ZTF)` and `1P/Halley`: the part that designates it
+            let plain = name.split('(').next().unwrap_or(name).trim();
+            let periodic = plain.split('/').next().filter(|n| n.len() > 1 && n.starts_with(|c: char| c.is_ascii_digit()));
+            Some(format!("DES={};CAP;NOFRAG", periodic.unwrap_or(plain)))
+        }
+        "a" | "dp" => Some(format!("{name};")),
+        _ => None,
+    }
+}
+
+/// The ephemeris from the Horizons service of the JPL, when the IMCCE does not answer.
+fn horizons_lookup(prefix: &str, name: &str, date_obs: &str, observer: Option<(f64, f64, f64)>) -> Result<SsoEphemeris, String> {
+    let command = horizons_name(prefix, name).ok_or_else(|| format!("{name} was not found"))?;
+    let when = date_obs.trim().trim_end_matches('Z').replace('T', " ");
+    let mut url = format!(
+        "https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND={}&EPHEM_TYPE=OBSERVER&MAKE_EPHEM=YES&OBJ_DATA=NO&TLIST={}&QUANTITIES={}&CSV_FORMAT=YES&ANG_FORMAT=DEG",
+        uri_escape(&format!("'{command}'")),
+        uri_escape(&format!("'{when}'")),
+        uri_escape("'1,9'")
+    );
+    url += &match observer {
+        // kilometres, where the header has metres
+        Some((lon, lat, elev)) => format!(
+            "&CENTER={}&COORD_TYPE=GEODETIC&SITE_COORD={}",
+            uri_escape("'coord@399'"),
+            uri_escape(&format!("'{lon:.6},{lat:.6},{:.4}'", elev / 1000.0))
+        ),
+        None => format!("&CENTER={}", uri_escape("'500@399'")),
+    };
+    let body = patiently(|| fetch(&url, Duration::from_secs(30)))?;
+    let kind = match prefix {
+        "p" => "Planet",
+        "c" => "Comet",
+        "dp" => "Dwarf Planet",
+        _ => "Asteroid",
+    };
+    parse_horizons(&body, name, kind)
+}
+
+/// The row of a Horizons table: the date, two empty marks, the coordinates and the magnitude.
+fn parse_horizons(text: &str, name: &str, kind: &str) -> Result<SsoEphemeris, String> {
+    let row = text.lines().skip_while(|l| !l.contains("$$SOE")).nth(1).filter(|l| !l.contains("$$EOE"));
+    let fields: Vec<&str> = row.ok_or_else(|| format!("{name} was not found"))?.split(',').map(str::trim).collect();
+    let number = |k: usize| fields.get(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+    let (Some(ra), Some(dec)) = (number(3), number(4)) else { return Err(format!("{name} was not found")) };
+    Ok(SsoEphemeris { name: name.to_string(), kind: kind.to_string(), ra, dec, mag: number(5) })
+}
+
+/// How long the NASA archive has before the other one is asked: the two lists differ, and the
+/// first is the one of every other search.
+const EXOPLANET_START: Duration = Duration::from_secs(30);
 
 /// Query the NASA Exoplanet Archive TAP (`pscomppars`) in a sky cone.
 pub fn exo_cone_search(ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result<Vec<Row>, String> {
     let url = format!(
         "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query=select+pl_name+as+name,ra,dec,sy_vmag+as+mag+from+pscomppars+where+contains(point('ICRS',ra,dec),circle('ICRS',{ra:.6},{dec:.6},{radius_deg:.6}))=1"
     );
-    let body = patiently(|| fetch(&url, Duration::from_secs(60)))?;
+    // the Encyclopaedia of exoplanetary systems, of the observatory of Paris
+    let second = format!(
+        "http://voparis-tap-planeto.obspm.fr/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=SELECT+target_name+as+name,ra,dec,mag_v+as+mag+FROM+exoplanet.epn_core+WHERE+CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.6},{},{radius_deg:.6}))=1",
+        format!("{dec:.6}").replace('+', "%2B")
+    );
+    let body = patiently(|| first_answer(vec![page(&url, 60), page(&second, 60)], EXOPLANET_START))?;
     let mut rows = parse_csv(&body)?;
     keep_brightest(&mut rows, max.max(1));
     Ok(rows)
@@ -1695,11 +1999,199 @@ pub fn skybot_cone_search(ra: f64, dec: f64, radius_deg: f64, epoch: &str, obsco
         uri_escape(obscode.trim())
     );
     // the service answers with an error of its own when it is busy
-    patiently(|| fetch(&url, Duration::from_secs(60)).and_then(|body| parse_skybot(&body)))
+    patiently(|| fetch(&url, Duration::from_secs(60)).and_then(|body| parse_skybot(&body))).or_else(|err| {
+        say("Asking ssd-api.jpl.nasa.gov for the asteroids, which takes up to a minute");
+        jpl_cone_search(ra, dec, radius_deg, epoch, obscode).map_err(|second| format!("{err}; {second}"))
+    })
+}
+
+/// The asteroids and comets of a field from the JPL, when the IMCCE does not answer: without their
+/// families and distances, and without the planets.
+fn jpl_cone_search(ra: f64, dec: f64, radius_deg: f64, epoch: &str, obscode: &str) -> Result<Vec<SkyObject>, String> {
+    // a Julian date, or a date in whole seconds
+    let when = epoch.trim().trim_end_matches('Z');
+    let when = if when.contains('T') { when.split('.').next().unwrap_or(when).replace('T', "_") } else { when.to_string() };
+    let radius = radius_deg.clamp(0.001, 10.0);
+    // the angles in whole parts, with dashes between them and M for the minus
+    let parts = |v: f64| {
+        let s = (v.abs() * 3600.0).round() as i64;
+        format!("{:02}-{:02}-{:02}", s / 3600, s / 60 % 60, s % 60)
+    };
+    let url = format!(
+        "https://ssd-api.jpl.nasa.gov/sb_ident.api?mpc-code={}&obs-time={}&two-pass=true&suppress-first-pass=true&fov-ra-center={}&fov-dec-center={}{}&fov-ra-hwidth={:.4}&fov-dec-hwidth={radius:.4}",
+        uri_escape(obscode.trim()),
+        uri_escape(&when),
+        parts(ra.rem_euclid(360.0) / 15.0),
+        if dec < 0.0 { "M" } else { "" },
+        parts(dec),
+        (radius / dec.to_radians().cos().abs().max(0.01)).min(180.0),
+    );
+    let mut found = parse_sb_ident(&fetch(&url, Duration::from_secs(150))?)?;
+    // the service takes a rectangle
+    found.retain(|o| {
+        let (d, d0) = (o.dec.to_radians(), dec.to_radians());
+        let cos = d.sin() * d0.sin() + d.cos() * d0.cos() * (o.ra - ra).to_radians().cos();
+        cos.clamp(-1.0, 1.0).acos().to_degrees() <= radius
+    });
+    Ok(found)
+}
+
+/// The answer of the small-body identification service: a list of names, places, magnitudes and
+/// motions.
+fn parse_sb_ident(text: &str) -> Result<Vec<SkyObject>, String> {
+    let json: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("the answer could not be read: {e}"))?;
+    let rows = json.get("data_second_pass").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let angle = |v: &str| v.replace([' ', '\''], ":").replace('"', "");
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let text = |k: usize| row.get(k).and_then(|v| v.as_str()).unwrap_or_default().trim();
+            let number = |k: usize| text(k).parse::<f64>().ok().filter(|v| v.is_finite());
+            // `143947 (2003 YQ117)`, `1 Ceres (A801 AA)`, `(2009 UC94)`
+            let whole = text(0);
+            let (number_of, rest) = match whole.split_once(' ') {
+                Some((n, rest)) if n.bytes().all(|b| b.is_ascii_digit()) => (n, rest.trim()),
+                _ => ("", whole),
+            };
+            let name = match rest.split_once('(') {
+                Some((before, _)) if !before.trim().is_empty() => before.trim(),
+                _ => rest.trim_matches(|c| c == '(' || c == ')'),
+            };
+            Some(SkyObject {
+                number: number_of.to_string(),
+                name: name.to_string(),
+                class: if whole.contains('/') { "Comet".into() } else { String::new() },
+                ra: parse_hms_str(text(1))?,
+                dec: parse_dms_str(&angle(text(2)))?,
+                mag: number(6),
+                motion: (number(7).unwrap_or(0.0), number(8).unwrap_or(0.0)),
+                ..SkyObject::default()
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
+    /// A server that answers every request with `answer` and then does what `after` says.
+    fn server(answer: Vec<u8>, after: impl Fn(&mut std::net::TcpStream) + Send + Sync + 'static) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("the address").port();
+        let after = std::sync::Arc::new(after);
+        std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let (answer, after) = (answer.clone(), after.clone());
+                std::thread::spawn(move || {
+                    let _ = std::io::Read::read(&mut socket, &mut [0u8; 4096]);
+                    let _ = std::io::Write::write_all(&mut socket, &answer);
+                    after(&mut socket);
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}/query?FORMAT=csv")
+    }
+
+    fn http(status: &str, length: usize, body: &str) -> Vec<u8> {
+        format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").into_bytes()
+    }
+
+    /// Whatever a server does, a table is whole or it is an error that says what happened.
+    #[test]
+    fn a_server_that_misbehaves_is_an_error_and_never_half_a_table() {
+        let table = "ra,dec\n1,2\n3,4\n";
+        let wait = Duration::from_millis(700);
+        let quiet = |_: &mut std::net::TcpStream| std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(fetch(&server(http("200 OK", table.len(), table), |_| ()), wait).as_deref(), Ok(table));
+        let bad = |answer: Vec<u8>| fetch(&server(answer, |_| ()), wait).expect_err("not a table");
+        for (err, says) in [
+            (bad(http("200 OK", 900, table)), "could not be read"),
+            (bad(http("503 Service Unavailable", 4, "busy")), "error 503: busy"),
+            (bad(http("404 Not Found", 29, "<html><style>a{}</style></html>")), "error 404"),
+            (bad(http("200 OK", 27, "<html><b>Maintenance</b></html>")), "a page instead of a table"),
+            (bad(http("200 OK", 0, "")), "a page instead of a table"),
+            (bad(b"not http at all\r\n\r\n".to_vec()), "failed"),
+            (bad(Vec::new()), ""),
+            (fetch(&server(Vec::new(), quiet), wait).expect_err("silence"), ""),
+            (fetch(&server(http("200 OK", 900, table), quiet), wait).expect_err("silence in the middle"), "could not be read"),
+        ] {
+            assert!(err.contains(says) && !err.contains("style"), "{says}: {err}");
+        }
+    }
+
+    /// A download that does not end leaves the old file as it was and nothing beside it.
+    #[test]
+    fn a_broken_download_leaves_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("astrot_download_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let dest = dir.join("stars.bin");
+        std::fs::write(&dest, "old").expect("the old file");
+        let names = || std::fs::read_dir(&dir).expect("the folder").count();
+        let wait = Duration::from_secs(5);
+        for answer in [http("200 OK", 900, "short"), http("500 Error", 3, "bad"), http("200 OK", 5000, &"x".repeat(5000)), Vec::new()] {
+            assert!(download_to_file(&server(answer, |_| ()), &dest, wait, 4000, |_, _| ()).is_err());
+            assert_eq!((std::fs::read(&dest).expect("the file"), names()), (b"old".to_vec(), 1));
+        }
+        let (tx, seen) = std::sync::mpsc::channel();
+        let url = server(http("200 OK", 3, "new"), |_| ());
+        assert_eq!(download_to_file(&url, &dest, wait, 4000, move |n, all| tx.send((n, all)).expect("the receiver")), Ok(3));
+        assert_eq!((std::fs::read(&dest).expect("the file"), names()), (b"new".to_vec(), 1));
+        assert_eq!(seen.iter().last(), Some((3, Some(3))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_mirrors_are_asked_for_the_same_table() {
+        let gaia = table("gaia").expect("the table");
+        let url = gaia_mirror(&cone_url(gaia, 83.8, -5.4, 0.1, Some(11.0), 0));
+        assert!(url.starts_with(server::GAIA_DR3_MIRROR) && url.contains("+FROM+gaia_source+"), "{url}");
+        let fourth = gaia_mirror(&cone_url(table("gaiadr4").expect("the table"), 83.8, -5.4, 0.1, None, 0));
+        assert!(fourth.starts_with(server::GAIA_DR4_MIRROR) && fourth.contains("gaiadr4.gaia_source"), "{fourth}");
+        // the mirror refuses a circle of more than one degree
+        let wide = gaia_mirror(&cone_url(gaia, 1.0, 5.4, 2.0, Some(11.0), 0));
+        assert!(!wide.contains("CIRCLE") && wide.contains("+OR+") && wide.ends_with("+AND+(phot_g_mean_mag<=11.0)"), "{wide}");
+        assert!(wide.contains("(dec>=3.400000)+AND+(dec<=7.400000)"), "{wide}");
+        let pole = gaia_mirror(&cone_url(gaia, 1.0, 89.5, 2.0, None, 0));
+        assert!(!pole.contains("(ra>="), "{pole}");
+    }
+
+    /// Every catalogue of stars has somebody else to ask when VizieR is silent.
+    #[test]
+    fn the_catalogues_of_vizier_have_a_stand_in() {
+        for (name, count) in
+            [("gaiadr3", 2), ("apass", 1), ("apass_r", 1), ("nomad", 1), ("tycho2", 1), ("ppmxl", 1), ("vsx", 1), ("gcvs", 1)]
+        {
+            let t = table(name).expect("the table");
+            assert_eq!(stand_ins(t, 56.75, 24.1, 0.5, Some(12.0)).len(), count, "{name}");
+        }
+        let stars = parse_vsx(
+            r#"{"VSXObjects":{"VSXObject":[{"Name":"LZ Tau","RA2000":"55.90263","Declination2000":"24.23231","MaxMag":"12.2 B"},{"Name":"X","RA2000":"1","Declination2000":"-2","MaxMag":"<15.3"}]}}"#,
+        )
+        .expect("the list");
+        assert_eq!((stars[0].name.as_str(), stars[0].ra, stars[0].mag), ("LZ Tau", 55.90263, Some(12.2)));
+        assert_eq!(stars[1].mag, Some(15.3));
+        assert!(parse_vsx(r#"{"VSXObjects":[]}"#).is_ok_and(|v| v.is_empty()), "an empty field");
+    }
+
+    #[test]
+    fn the_answers_of_the_jpl_are_read() {
+        assert_eq!(horizons_name("p", "Jupiter").as_deref(), Some("599"));
+        assert_eq!(horizons_name("c", "C/2022 E3 (ZTF)").as_deref(), Some("DES=C/2022 E3;CAP;NOFRAG"));
+        assert_eq!(horizons_name("c", "1P/Halley").as_deref(), Some("DES=1P;CAP;NOFRAG"));
+        let table = "head\n$$SOE\n 2023-Feb-25 00:00:00.000, , ,   191.16528,   12.93773,    7.261,  6.484,\n$$EOE\n";
+        let ceres = parse_horizons(table, "Ceres", "Asteroid").expect("the row");
+        assert_eq!((ceres.ra, ceres.dec, ceres.mag), (191.16528, 12.93773, Some(7.261)));
+        assert!(parse_horizons("No matches found.", "x", "Asteroid").is_err());
+        let found = parse_sb_ident(
+            r#"{"data_second_pass":[["143947 (2003 YQ117)","05:33:52.99","-05 16'39.9\"","-1.E3","440.","1093.","18.8","4.319E+01","3.424E+01"],["1 Ceres (A801 AA)","05:33:05.61","+05 21'20.7\"","","","","21.5","2.3","1.1"]]}"#,
+        )
+        .expect("the list");
+        assert_eq!((found[0].number.as_str(), found[0].name.as_str()), ("143947", "2003 YQ117"));
+        assert!((found[0].dec + 5.277_75).abs() < 1e-4 && (found[0].ra - 83.470_79).abs() < 1e-4, "{found:?}");
+        assert_eq!((found[1].name.as_str(), found[1].motion), ("Ceres", (2.3, 1.1)));
+        assert!(parse_sb_ident(r#"{"summary":{}}"#).is_ok_and(|v| v.is_empty()), "an empty field");
+    }
+
     #[test]
     fn a_busy_archive_is_asked_again() {
         let err = parse_skybot("# Flag: -1\n# Ticket: 12\n").expect_err("an error");

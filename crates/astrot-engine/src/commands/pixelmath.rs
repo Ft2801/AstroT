@@ -174,6 +174,24 @@ fn rescale_value(w: Option<&String>) -> Result<f32> {
     Ok(v)
 }
 
+/// The range of `-rescale`, when asked for, and whether the exposures are added up (`-nosum`): in
+/// any order, with both limits of the range or none.
+fn options_of(words: &[String]) -> Result<(Option<(f32, f32)>, bool)> {
+    let (mut rescale, mut do_sum) = (None, true);
+    let mut left = words.iter().peekable();
+    while let Some(w) = left.next() {
+        match w.as_str() {
+            "-nosum" => do_sum = false,
+            "-rescale" if left.peek().is_some_and(|next| !next.starts_with('-')) => {
+                rescale = Some((rescale_value(left.next())?, rescale_value(left.next())?));
+            }
+            "-rescale" => rescale = Some((0.0, 1.0)),
+            other => return Err(Error::param("arguments", format!("Unknown parameter {other}, aborting."))),
+        }
+    }
+    Ok((rescale, do_sum))
+}
+
 /// A loaded pixel math operand in the engine's memory order (float, as `force_float` reads it).
 struct Operand {
     image: Image,
@@ -382,18 +400,7 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if !count.is_multiple_of(2) {
         return Err(Error::param("expression", "There is an unmatched $. Please check the expression."));
     }
-    // Options (`for (int i = 2; i < 5; i++)` over the engine words).
-    let nb = p.options.len() + 2;
-    let mut rescale: Option<(f32, f32)> = None;
-    let mut do_sum = true;
-    for i in 0..3 {
-        match p.options.get(i).map(String::as_str) {
-            Some("-rescale") if nb == 5 => rescale = Some((rescale_value(p.options.get(i + 1))?, rescale_value(p.options.get(i + 2))?)),
-            Some("-rescale") => rescale = Some((0.0, 1.0)),
-            Some("-nosum") => do_sum = false,
-            _ => {}
-        }
-    }
+    let (rescale, do_sum) = options_of(&p.options)?;
     let names = variable_names(&cleaned);
     if names.len() > MAX_IMAGES {
         return Err(Error::param("expression", format!("A maximum of {MAX_IMAGES} images can be used in a single expression.")));
@@ -403,8 +410,8 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for n in &names {
         let op = load_operand(e, n)?;
         let d = (op.image.width(), op.image.height(), op.image.channels());
-        if dims.is_some_and(|x| x != d) {
-            return Err(Error::param("expression", "Image must have same dimension"));
+        if let Some(first) = dims.filter(|x| *x != d) {
+            return Err(Error::param("expression", super::unlike(first, d)));
         }
         dims.get_or_insert(d);
         operands.push(op);
@@ -412,8 +419,8 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if has_gfit {
         let g = e.image()?;
         let d = (g.width(), g.height(), g.channels());
-        if dims.is_some_and(|x| x != d) {
-            return Err(Error::param("expression", "Image must have same dimension"));
+        if let Some(first) = dims.filter(|x| *x != d) {
+            return Err(Error::param("expression", super::unlike(first, d)));
         }
         dims.get_or_insert(d);
     }

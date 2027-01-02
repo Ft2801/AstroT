@@ -317,7 +317,7 @@ mod tests {
         for (value, wavelength) in spectrum.y.iter().zip(wavelengths()) {
             assert!((value - wavelength / at_500).abs() < 1e-9, "{value} vs {wavelength}");
         }
-        assert!((spectrum.y[crate::spcc::RELCOUNT_INDEX] - 1.0).abs() < 1e-12, "the normalising sample is one");
+        assert!((spectrum.y[crate::spcc::RELCOUNT_INDEX] - 1.0).abs() < 1e-12, "the normalizing sample is one");
     }
 
     #[test]

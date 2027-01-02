@@ -666,7 +666,7 @@ pub fn spec() -> CommandSpec {
         needs_image: true,
         records_history: true,
         parse: parse_nox,
-        exec: exec_nox,
+        exec: |e, p| crate::commands::border::without(e, p, exec_nox),
         params: &[],
     }
 }

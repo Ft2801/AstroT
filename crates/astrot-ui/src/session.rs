@@ -480,17 +480,20 @@ pub(crate) fn title_of(path: &Path) -> String {
 }
 
 /// `processed * alpha + original * (1 - alpha)` with the mask weight as alpha, in single
-/// precision, on images of the same geometry; a sample the command left alone keeps its value.
+/// precision, on images of the same geometry; a sample the command left alone keeps its value. A
+/// mono original that became a colour image counts as the same plane in each of its channels.
 pub(crate) fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Image, mask: &[f32]) {
     if processed.width() != original.width()
         || processed.height() != original.height()
-        || processed.channels() != original.channels()
+        || processed.channels() != original.channels() && original.channels() != 1
         || processed.meta.display_top_down != original.meta.display_top_down
         || mask.len() != original.pixel_count()
     {
         return;
     }
-    for (plane, orig) in processed.planes_mut().zip(original.planes()) {
+    let gray = (original.channels() == 1).then(|| original.data());
+    for (c, plane) in processed.planes_mut().enumerate() {
+        let Some(orig) = gray.or_else(|| original.plane(c)) else { continue };
         crate::parx::each_mut_enum(plane, |i, v| {
             let (alpha, o) = (mask[i], orig[i]);
             if alpha <= 0.0 {
@@ -719,6 +722,16 @@ impl Session {
                 return Err(e);
             }
         };
+        // A measure leaves the image as it was: no step to undo, and nothing to save.
+        let same_mask = |a: Option<&Samples>, b: Option<&Samples>| a.map(Samples::id) == b.map(Samples::id);
+        if new_view.is_none()
+            && let (Some(image), Some(d)) = (new_image.as_ref(), self.doc(doc))
+            && image.samples().id() == d.image.samples().id()
+            && image.meta == d.image.meta
+            && same_mask(next_mask.as_ref(), d.mask.as_ref())
+        {
+            new_image = None;
+        }
         let parent = self.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
         if masked
             && astrot_engine::limited_by_mask(&canon, &params)
@@ -1528,6 +1541,23 @@ mod tests {
         assert_eq!(d, Some(id));
         assert_eq!(s.doc(id).unwrap().image.width(), 3);
         assert!(s.exec_line(None, "neg").is_err());
+    }
+
+    #[test]
+    fn a_measure_is_no_step_and_leaves_nothing_to_save() {
+        let (mut s, id) = session_with_image();
+        let d = s.doc_mut(id).unwrap();
+        d.clean_revision = d.revision;
+        s.exec_line(Some(id), "stat").unwrap();
+        s.apply(id, "stat", &json!({})).unwrap();
+        let sky = s.add_image("sky", synthetic_sky(300, 200, 1, 3).unwrap(), None);
+        let (_, viewer) = s.engine.parse_words("psf_viewer", &["-auto=on".to_string()]).unwrap();
+        s.apply(sky, "psf_viewer", &viewer).unwrap();
+        assert!(s.doc(sky).unwrap().undo.is_empty());
+        let d = s.doc(id).unwrap();
+        assert!(d.undo.is_empty() && d.history.is_empty() && !s.is_modified(id));
+        s.exec_line(Some(id), "neg").unwrap();
+        assert!(s.is_modified(id) && s.doc(id).unwrap().undo.len() == 1);
     }
 
     /// From the console an AI tool opens its result as a new image, as its window does; a

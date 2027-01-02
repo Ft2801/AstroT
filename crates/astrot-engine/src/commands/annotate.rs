@@ -172,11 +172,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let drawn = list.len();
     match out_path {
         Some(path) => {
-            let path = e.resolve(&path);
             // a name without a known extension is a FITS
-            let known = path.extension().and_then(|x| x.to_str()).and_then(astrot_io::FileFormat::from_extension);
-            let save = astrot_io::SaveOptions { format: known.or(Some(astrot_io::FileFormat::Fits)), ..Default::default() };
-            astrot_io::save_as_shown(&path, &burned, &save)?;
+            let path = super::io::with_ext(e, &path, &e.fits_ext);
+            astrot_io::save_as_shown(&path, &burned, &astrot_io::SaveOptions::default())?;
             Ok(Outcome::msg(format!("annotate: {drawn} objects burnt into {}", path.display())))
         }
         None => {
@@ -234,7 +232,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "annotate",
         aliases: &["annotator", "draw_annotations"],
         usage: "annotate [-grid=on|off] [-grid_step=deg] [-compass=on|off] [-scalebar=off|auto|arcsec] [-reticle=on|off] [-font=f] [-out=file]",
-        summary: "Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution",
+        summary: "Image Annotator: burn the catalog labels, the grid, the compass and the scale bar into the frame at its own resolution",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,
@@ -372,6 +370,6 @@ mod tests {
         let burned = burn(&solved(200, 200), &[line], &BurnOptions::default()).unwrap();
         // Twenty pixels of segment across the middle of the frame, at the scale of the solution.
         assert!(ink(&burned) >= 15, "the segment is drawn: {} pixels", ink(&burned));
-        assert!(burned.get(100, 100, 1).unwrap_or(0.0) > 0.05, "the segment crosses the centre");
+        assert!(burned.get(100, 100, 1).unwrap_or(0.0) > 0.05, "the segment crosses the center");
     }
 }

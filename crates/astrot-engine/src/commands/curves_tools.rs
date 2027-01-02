@@ -273,7 +273,7 @@ fn exec_saturation(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The reference SaturationDialog works on the channels the frame has: a mono frame has no colour
     // to saturate, so the operation leaves it as it is and says so.
     if img.channels() < 3 {
-        return Ok(Outcome::msg("Saturation: the frame has a single channel, so there is no colour to saturate"));
+        return Ok(Outcome::msg("Saturation: the frame has a single channel, so there is no color to saturate"));
     }
     color_math::saturation(&mut planes(img), &sp);
     Ok(Outcome::msg(format!("Saturation: amount {}, background factor {}", sp.amount, sp.bg_factor)))
@@ -443,7 +443,7 @@ fn parse_recombine(args: &[String]) -> Result<Value> {
     }
     let sat = opt_num(args, "sat", 0.0)?;
     if !(-1.0..=3.0).contains(&sat) {
-        return Err(Error::param("sat", "runs from -1 (greyscale) to 3"));
+        return Err(Error::param("sat", "runs from -1 (grayscale) to 3"));
     }
     let chroma_nr = opt_num(args, "chroma_nr", 0.0)?;
     if !(0.0..=50.0).contains(&chroma_nr) {
@@ -461,10 +461,7 @@ fn parse_recombine(args: &[String]) -> Result<Value> {
 
 fn exec_recombine(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let f = p.get("file").and_then(Value::as_str).ok_or_else(|| Error::param("file", "missing"))?;
-    let mut path = e.resolve(f);
-    if !path.is_file() {
-        path = e.resolve(&format!("{f}.{}", e.fits_ext));
-    }
+    let path = e.image_path(f);
     let l = astrot_io::load(&path)?;
     let cs = match p.get("colorspace").and_then(Value::as_i64) {
         Some(1) => ColorSpaceMode::Hsv,
@@ -476,7 +473,7 @@ fn exec_recombine(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if img.channels() < 3 {
         return Err(Error::param(
             "recombine_luminance",
-            "a luminance can only be recombined into a colour frame: this one has a single channel",
+            "a luminance can only be recombined into a color frame: this one has a single channel",
         ));
     }
     if l.channels() != 1 {
@@ -610,12 +607,12 @@ mod tests {
         assert_eq!(now, before, "the magenta correction must leave a mono frame as it was");
         // `saturation` without a model runs the dialog model, which has no colour to act on.
         let out = e.exec_json("saturation", &json!({})).expect("a mono frame is accepted");
-        assert!(out.messages.iter().any(|m| m.contains("no colour to saturate")), "{:?}", out.messages);
+        assert!(out.messages.iter().any(|m| m.contains("no color to saturate")), "{:?}", out.messages);
         let now = e.image.as_ref().map(|i| i.data().to_vec()).unwrap_or_default();
         assert_eq!(now, before, "saturation must leave a mono frame as it was");
         // The factor model of the same command (`satu`) has no hue to stretch either.
         let out = e.exec_json("saturation", &json!({"mode": "factor", "amount": 1.5})).expect("a mono frame is accepted");
-        assert!(out.messages.iter().any(|m| m.contains("no colour to saturate")), "{:?}", out.messages);
+        assert!(out.messages.iter().any(|m| m.contains("no color to saturate")), "{:?}", out.messages);
         let now = e.image.as_ref().map(|i| i.data().to_vec()).unwrap_or_default();
         assert_eq!(now, before, "the factor model must leave a mono frame as it was");
         // The lightness and chroma axes of `curves` are named as skipped, the channel curve runs.

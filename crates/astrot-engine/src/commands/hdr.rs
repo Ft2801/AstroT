@@ -119,6 +119,8 @@ struct HdrImage {
     mask: Vec<u8>,
     /// Validity weight in [0, 1], `None` means always valid.
     h: Option<Vec<f32>>,
+    /// The empty pixels around the frame, which count for nothing.
+    empty: Option<Vec<bool>>,
 }
 
 /// `sampled_median`: the median of at most a million evenly spaced samples.
@@ -145,7 +147,11 @@ fn channel_stats(im: &mut HdrImage, nch: usize, npix: usize) {
                 mx = v;
             }
         }
-        (sampled_median(&x[..npix]), mx, sum)
+        let bg = match &im.empty {
+            Some(empty) => sampled_median(&crate::parx::gather(&x[..npix], |i, v| (!empty[i]).then_some(*v))),
+            None => sampled_median(&x[..npix]),
+        };
+        (bg, mx, sum)
     });
     for (ch, (bg, mx, sum)) in found.into_iter().enumerate() {
         im.bg[ch] = bg;
@@ -232,6 +238,13 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
         let mut n = 0usize;
         let mut sum = 0.0f64;
         let mut valid = true;
+        if im
+            .empty
+            .as_ref()
+            .is_some_and(|e| (y0 - 1..=y0 + NOISE_BLOCK).any(|y| e[y * rx + x0 - 1..=y * rx + x0 + NOISE_BLOCK].contains(&true)))
+        {
+            return (0.0, -1.0);
+        }
         'outer: for yy in y0..y0 + NOISE_BLOCK {
             for xx in x0..x0 + NOISE_BLOCK {
                 let c = x[yy * rx + xx];
@@ -548,7 +561,7 @@ fn flag_deficits(l: &mut HdrImage, s: &HdrImage, nch: usize, npix: usize) {
     let l_bg = &l.bg;
     let l_var = |ch: usize, x: f64| l_s2[ch] + l_k[ch] * (x - l_bg[ch]).max(0.0);
     crate::parx::each_mut_enum(&mut l.mask[..npix], |p, m| {
-        if *m != 0 {
+        if *m != 0 || s.empty.as_ref().is_some_and(|e| e[p]) {
             return;
         }
         for ch in 0..nch {
@@ -603,7 +616,7 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("arguments", "HDR composition needs at least two images"));
     }
     let mut messages = Vec::new();
-    let paths: Vec<_> = p.files.iter().map(|f| e.resolve(f)).collect();
+    let paths: Vec<_> = p.files.iter().map(|f| e.image_path(f)).collect();
     if let Some(k) = paths.iter().position(|path| !path.is_file()) {
         return Err(Error::param("file", format!("{} is not a FITS image", p.files[k])));
     }
@@ -616,6 +629,9 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 format!("HDR composition: all images must have the same size and number of channels ({} differs)", p.files[i]),
             ));
         }
+    }
+    if nch > 3 {
+        return Err(Error::param("file", "HDR composition works on mono or color images"));
     }
     let npix = rx * ry;
 
@@ -641,6 +657,7 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
             d: [0.0; 3],
             mask: vec![0; npix],
             h: None,
+            empty: astrot_core::empty_border(rx, ry, |px| (0..nch).all(|ch| img.plane(ch).is_some_and(|v| v[px] == 0.0))),
         };
         channel_stats(&mut im, nch, npix);
         im
@@ -699,6 +716,9 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         };
         let mut excl = ims[i - 1].mask.clone();
         dilate_mask(&mut excl, rx, ry, p.feather.max(1) as usize);
+        if let Some(empty) = &ims[i].empty {
+            crate::parx::each_mut_enum(&mut excl[..], |px, m| *m |= u8::from(empty[px]));
+        }
         let fit = {
             let (l, s) = (&ims[i - 1], &ims[i]);
             fit_pair(l, s, &excl, nch, npix, c0)
@@ -776,6 +796,17 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let mut mask = l.mask.clone();
         l.h = Some(feather_mask(&mut mask, rx, ry, p.feather.max(0) as usize));
         l.mask = mask;
+    }
+
+    for im in &mut ims {
+        if let Some(empty) = &im.empty {
+            let h = im.h.get_or_insert_with(|| vec![1.0; npix]);
+            crate::parx::each_mut_enum(&mut h[..], |px, v| {
+                if empty[px] {
+                    *v = 0.0;
+                }
+            });
+        }
     }
 
     // merging: two passes, the weights of the second one come from the estimated radiance
@@ -969,10 +1000,13 @@ mod tests {
     #[test]
     fn the_inputs_are_checked() {
         let d = dir("check");
-        let (long, _short) = pair(&d);
+        let (long, short) = pair(&d);
         let mut e = Engine::new();
         e.cwd = d.clone();
         assert!(e.exec_line(&format!("hdr {long}")).is_err());
+        // the names can come without their extension
+        let bare = long.strip_suffix(".fit").expect("a FITS name");
+        assert!(e.exec_line(&format!("hdr {bare} {}", short.strip_suffix(".fit").expect("a FITS name"))).is_ok());
         let err = e.exec_line(&format!("hdr {long} missing.fit")).expect_err("missing").to_string();
         assert!(err.contains("is not a FITS image"), "{err}");
         let _ = std::fs::remove_dir_all(&d);

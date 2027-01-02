@@ -168,13 +168,20 @@ fn yyjson_pretty(v: &Value) -> String {
 
 fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let file = p.get("file").and_then(Value::as_str).unwrap_or_default();
-    let mut path = e.resolve(file);
-    if !path.is_file() {
-        let ext = e.fits_ext.clone();
-        path = e.resolve(&format!("{file}.{ext}"));
-    }
-    let headers: Vec<Value> =
-        astrot_fits::read_header_keyvals(&path)?.into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect();
+    let path = e.image_path(file);
+    let cards = match astrot_io::detect(&path) {
+        Some(astrot_io::FileFormat::Fits) => astrot_fits::read_header_cards(&path)?,
+        _ => Vec::new(),
+    };
+    // a plain FITS as its header says it; the others, and an image in an extension, by their cards
+    let plain = cards.iter().any(|c| c.key == "NAXIS" && c.value.as_i64() > Some(0)) && cards.iter().all(|c| c.key != "XTENSION");
+    let keyvals = if plain && !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("fz")) {
+        astrot_fits::read_header_keyvals(&path)?
+    } else {
+        let cards = if cards.is_empty() { astrot_io::read_header(&path)?.0.cards } else { cards };
+        astrot_fits::cards_keyvals(&cards)
+    };
+    let headers: Vec<Value> = keyvals.into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect();
 
     let mut out = Outcome::default();
     let statistics = if !p.get("nostats").and_then(Value::as_bool).unwrap_or(false) {

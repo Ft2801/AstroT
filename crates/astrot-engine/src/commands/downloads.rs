@@ -88,7 +88,15 @@ fn exec_download_astap(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         format!("Downloading the ASTAP D50 star database ({url}) ..."),
         "This is a large download and may take several minutes.".into(),
     ];
-    let bytes = astrot_net::download_to_file(&url, &dest, crate::limits::transfer_limit(NET_TIMEOUT), ASTAP_MAX, |_, _| {})
+    let mut shown = None;
+    let progress = move |done: u64, total: Option<u64>| {
+        let percent = total.filter(|t| *t > 0).map(|t| done * 100 / t);
+        if percent.is_some() && percent != shown {
+            shown = percent;
+            astrot_core::live::progress("Downloading the ASTAP D50 star database", percent.unwrap_or(0) as f64 / 100.0);
+        }
+    };
+    let bytes = astrot_net::download_to_file(&url, &dest, crate::limits::transfer_limit(NET_TIMEOUT), ASTAP_MAX, progress)
         .map_err(|err| Error::param("download_astap", format!("Failed to download ASTAP D50 Database: {err}")))?;
     messages.push(format!("Downloaded the installer ({bytes} bytes) to {}", dest.display()));
 

@@ -225,7 +225,7 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     ui.set_width(ui.available_width() - 10.0);
                     qt::group(ui, crate::l10n::t("Zero point"), |ui| {
                         f.form_combo(ui, lw, "Band:", "band");
-                        region_row(f, ui, lw, "Catalogue:", "cat", "auto, gaia, simbad, apass or a CSV file");
+                        region_row(f, ui, lw, "Catalog:", "cat", "auto, gaia, simbad, apass or a CSV file");
                         f.form_spin(ui, lw, "Detection sigma:", "sigma");
                         f.form_spin(ui, lw, "Zero point clip:", "clip");
                         f.form_spin(ui, lw, "Systematic floor (mag):", "sys");
@@ -274,8 +274,8 @@ pub(crate) fn magnitude_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         let lw2 = Form::form_width(ui, &["STARID:", "Check star:", "Check mag:", "Filter:", "Airmass:", "JD:"]);
                         for (label, key, hint) in [
                             ("STARID:", "av_starid", "Name of the target"),
-                            ("Check star:", "av_kname", "Suggested from the catalogue"),
-                            ("Check mag:", "av_kmag", "From the catalogue"),
+                            ("Check star:", "av_kname", "Suggested from the catalog"),
+                            ("Check mag:", "av_kmag", "From the catalog"),
                             ("Filter:", "av_filter", "From the FILTER card (mono frames)"),
                             ("Airmass:", "av_airmass", "From the header"),
                             ("JD:", "av_jd", "From DATE-OBS, mid-exposure"),
@@ -434,8 +434,8 @@ impl crate::app::AstroTApp {
         let p = ui.painter().with_clip_rect(rect);
         p.rect_filled(rect, 0.0, Color32::from_rgb(20, 20, 20));
         let Some(doc) = target else { return };
-        let Some((w, h, undo, flip)) =
-            self.session.doc(doc).map(|d| (d.image.width(), d.image.height(), d.undo.len(), !d.image.meta.display_top_down))
+        let Some((w, h, revision, flip)) =
+            self.session.doc(doc).map(|d| (d.image.width(), d.image.height(), d.revision, !d.image.meta.display_top_down))
         else {
             return;
         };
@@ -443,7 +443,7 @@ impl crate::app::AstroTApp {
             return;
         }
         let (pw, ph) = Self::sample_canvas_proxy(w, h);
-        let tex = self.defect_canvas_bg(ui, id, doc, undo, pw, ph);
+        let tex = self.defect_canvas_bg(ui, id, doc, revision, pw, ph);
         let (fw, fh) = (w as f32, h as f32);
         let fit = (rect.width() / fw).min(rect.height() / fh);
         let resp = ui.interact(rect, egui::Id::unique(("region.canvas", id)), egui::Sense::click_and_drag());
@@ -541,7 +541,7 @@ impl crate::app::AstroTApp {
     fn region_message(&self, ui: &Ui, rect: Rect, outcome: &Option<Option<Result<std::sync::Arc<Value>, String>>>, hint: &str) -> bool {
         let (text, colour) = match outcome {
             None => (hint.to_string(), Color32::LIGHT_GRAY),
-            Some(None) => ("Analysing\u{2026}".to_string(), Color32::LIGHT_GRAY),
+            Some(None) => ("Analyzing\u{2026}".to_string(), Color32::LIGHT_GRAY),
             Some(Some(Err(e))) => (e.rsplit("`: ").next().unwrap_or(e).to_string(), Color32::from_rgb(255, 160, 160)),
             Some(Some(Ok(_))) => return false,
         };

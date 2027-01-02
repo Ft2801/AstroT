@@ -7,7 +7,7 @@ the manifest, checks them against the pinned size and SHA-256, and keeps them ou
 repository, in a store the user owns. The GraXpert files come from the third-party
 `jromanghf/graxpert-models` Hugging Face mirror; the other files come from their project releases.
 
-This page documents the store, the manifest, the commands and the licences.
+This page documents the store, the manifest, the commands and the licenses.
 
 ## The store
 
@@ -147,13 +147,13 @@ On Intel macOS the legacy-runtime rule above still applies to an explicitly sele
 must be a regular file of the trusted model store, passed with the store folder. A custom
 `ASTROT_RAR_MODEL` or `-model=` outside that store is refused before the runtime loads it.
 
-## Licences
+## Licenses
 
-The networks are **not** part of AstroT and are **not** covered by its GPL-3.0-or-later licence.
+The networks are **not** part of AstroT and are **not** covered by its GPL-3.0-or-later license.
 Each bundle belongs to the project that publishes it, under the terms that project states; the
-manifest records the licence of every bundle and the JSON output of `models list` includes it. The
+manifest records the license of every bundle and the JSON output of `models list` includes it. The
 GraXpert networks are published under CC BY-NC-SA 4.0, whose non-commercial condition is distinct
-from the GPL-3.0 licence of the GraXpert application; the files are fetched from the third-party
+from the GPL-3.0 license of the GraXpert application; the files are fetched from the third-party
 Hugging Face mirror named above. The aberration models are published under CC BY-NC-SA 4.0.
 The Cosmic Clarity models are proprietary and are downloaded by the downloader of the Cosmic
 Clarity package on the user's computer. The user accepts the applicable terms by downloading a bundle.

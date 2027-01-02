@@ -37,7 +37,7 @@ use crate::state::WindowKind;
 /// The line that closes an operation the user has stopped.
 pub(crate) const STOPPED: &str = "Stopped by the user.";
 /// The same as the end of a job reports it to its window.
-pub(crate) const STOPPED_LINE: &str = "error: operation cancelled";
+pub(crate) const STOPPED_LINE: &str = "error: operation canceled";
 
 static QUEUE: Mutex<Vec<(Kind, String)>> = Mutex::new(Vec::new());
 
@@ -99,6 +99,13 @@ pub(crate) struct LineJob {
     /// The working folder at the start: a script that stops halfway goes back to it.
     home: std::path::PathBuf,
     done: Option<JobDone>,
+}
+
+impl LineJob {
+    /// The job answers a call of the script console, which reads all that it printed.
+    fn of_script_console(&self) -> bool {
+        self.window.is_none() && self.done.is_some()
+    }
 }
 
 impl std::fmt::Debug for LineJob {
@@ -226,6 +233,17 @@ impl AstroTApp {
         }
     }
 
+    /// A line of the script console on the image `doc`: `done` gets every line it printed.
+    pub(crate) fn run_line_for_script(&mut self, doc: Option<u64>, line: String, done: impl FnOnce(&mut AstroTApp, Vec<String>) + 'static) {
+        self.start_lines(None, vec![(1, line)], doc, false, false, Some(Box::new(done)));
+    }
+
+    /// Whether the work on the worker thread belongs to the script console.
+    pub(crate) fn runs_for_script(&self) -> bool {
+        self.line_job.as_ref().is_some_and(LineJob::of_script_console)
+            || self.continuum_job.as_ref().is_some_and(|j| j.window == crate::continuumjob::SCRIPT)
+    }
+
     fn start_lines(
         &mut self,
         window: Option<u64>,
@@ -293,7 +311,10 @@ impl AstroTApp {
         // What a tool still prints between the close of its window and its end is not shown.
         let closed = self.job.as_ref().is_some_and(|j| j.closed)
             || window.is_some_and(|w| self.state.window(w).is_none())
-            || self.continuum_job.as_ref().is_some_and(|j| self.state.window(j.window).is_none());
+            || self
+                .continuum_job
+                .as_ref()
+                .is_some_and(|j| j.window != crate::continuumjob::SCRIPT && self.state.window(j.window).is_none());
         for (kind, line) in drain_queue() {
             if closed {
                 continue;
@@ -313,6 +334,9 @@ impl AstroTApp {
                     {
                         entry.log.push(line.clone());
                     }
+                    if let Some(job) = self.line_job.as_mut().filter(|j| j.of_script_console()) {
+                        job.out.push(line.clone());
+                    }
                     // A tool with its own console keeps its log there.
                     if window.is_some() {
                         self.job_log(window, "info", &line);
@@ -331,6 +355,7 @@ impl AstroTApp {
         match run.rx.try_recv() {
             Ok((engine, result)) => {
                 let Some(run) = job.running.take() else { return };
+                self.pump_live_log();
                 self.session.restore_engine(engine);
                 let result = self.session.finish_line(run.work, result);
                 self.sync_settings_from_engine();
@@ -379,6 +404,9 @@ impl AstroTApp {
             }
         }
         if let Some(j) = self.line_job.as_mut() {
+            if j.of_script_console() {
+                j.out.append(&mut left);
+            }
             // The window has shown them already: the end of the job only needs the failure.
             if let Err(e) = finished {
                 j.out.push(format!("error: {e}"));
@@ -413,7 +441,7 @@ impl AstroTApp {
                 } else {
                     self.session.log(LogLevel::Info, format!("Running command: {name}"));
                 }
-            } else {
+            } else if !job.of_script_console() {
                 self.session.log(LogLevel::Action, format!("> {line}"));
             }
             let doc = own.filter(|d| self.session.doc(*d).is_some()).or_else(|| if active_doc { self.state.active_doc() } else { None });
@@ -456,7 +484,7 @@ impl AstroTApp {
             job.out.push(format!("error: {}", Error::Cancelled));
         }
         self.live_progress = None;
-        if job.script && job.failed {
+        if job.failed {
             self.session.engine.cwd = job.home.clone();
         }
         if job.script && !job.failed {

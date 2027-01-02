@@ -46,6 +46,7 @@ mod atrous;
 mod background;
 pub(crate) mod batch_process;
 mod blemish_tools;
+mod border;
 mod catalogue;
 mod cbe;
 mod cfa;
@@ -55,6 +56,7 @@ pub mod colour;
 #[cfg(test)]
 mod composite_tests;
 mod continuum;
+mod continuum_photometry;
 mod convert_fits;
 mod convo_extra;
 mod curves_tools;
@@ -135,7 +137,15 @@ mod settings;
 pub mod solar_objects;
 pub(crate) mod surface_mosaic;
 pub mod timeseries;
-pub(crate) use io::find_input;
+pub(crate) use io::{expand_home, find_input};
+
+/// Why two images of these sizes (width, height, channels) cannot be used together.
+pub(crate) fn unlike(a: (usize, usize, usize), b: (usize, usize, usize)) -> String {
+    if (a.0, a.1) == (b.0, b.1) {
+        return format!("The images have a different number of channels ({} and {}): use two mono images or two color images", a.2, b.2);
+    }
+    format!("The images have different sizes: {}x{} and {}x{}", a.0, a.1, b.0, b.1)
+}
 pub(crate) use settings::publish_fftw;
 mod settings_table;
 mod signature_insert;

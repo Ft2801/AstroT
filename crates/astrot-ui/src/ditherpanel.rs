@@ -51,7 +51,7 @@ pub(crate) fn dither_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             qt::group(ui, crate::l10n::t("Registered Sequence"), |ui| f.file_field(ui, "file"));
             let w = ui.available_width();
             let file = f.s("file");
-            let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Analyse")).color(Color32::WHITE));
+            let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Analyze")).color(Color32::WHITE));
             if ui.add_enabled_ui(!file.trim().is_empty(), |ui| ui.add_sized([w, qt::ROW_H], b)).inner.clicked() {
                 let line = format!("dither_analysis \"{}\"", file.trim());
                 ui.data_mut(|d| d.insert_temp(crate::regioncanvas::line_id(id), line));
@@ -149,7 +149,7 @@ impl crate::app::AstroTApp {
                         para(ui, crate::l10n::t("Dither clustering detected"), WARN, true);
                         para(
                             ui,
-                            crate::l10n::t("Too many frames share their position with their neighbours and with them their fixed pattern noise: dither every frame, or more often."),
+                            crate::l10n::t("Too many frames share their position with their neighbors and with them their fixed pattern noise: dither every frame, or more often."),
                             Color32::from_rgb(0xbb, 0xbb, 0xbb),
                             false,
                         );
@@ -197,9 +197,9 @@ impl crate::app::AstroTApp {
             other => {
                 p.rect_filled(rect, 2.0, PANE);
                 let (text, colour) = match other {
-                    None => ("Choose a registered sequence, then press Analyse.".to_string(), Color32::LIGHT_GRAY),
+                    None => ("Choose a registered sequence, then press Analyze.".to_string(), Color32::LIGHT_GRAY),
                     Some(Some(Err(e))) => (e.rsplit("`: ").next().unwrap_or(&e).to_string(), Color32::from_rgb(255, 160, 160)),
-                    _ => ("Analysing\u{2026}".to_string(), Color32::LIGHT_GRAY),
+                    _ => ("Analyzing\u{2026}".to_string(), Color32::LIGHT_GRAY),
                 };
                 let g = p.layout(crate::l10n::t_dyn(&text).to_string(), egui::FontId::proportional(14.0), colour, rect.width() - 40.0);
                 p.galley(rect.center() - g.size() / 2.0, g, colour);
@@ -214,7 +214,7 @@ impl crate::app::AstroTApp {
             |c: usize, r: usize| Rect::from_min_size(rect.min + Vec2::new(c as f32 * (size.x + gap), r as f32 * (size.y + gap)), size);
         let font = egui::FontId::proportional(crate::theme::TEXT);
         // the offsets, from the first frame (dark) to the last
-        let axes = pane(&p, cell(0, 0), "Offsets of the centre");
+        let axes = pane(&p, cell(0, 0), "Offsets of the center");
         let (at, half) = cloud(axes, &x, &y);
         crosshair(&p, axes, half);
         // a number is written where it covers no other number

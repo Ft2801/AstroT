@@ -341,7 +341,7 @@ fn parse_ght_family(args: &[String], st: StretchType, usage: &str) -> Result<Val
             return Err(Error::param("BP", "must be specified between 0.0 and 1.0 using -BP="));
         }
     } else {
-        let d = d_cli.ok_or_else(|| Error::param("D", "must be specified between 0.0 and 1.0 using -D="))?;
+        let d = d_cli.ok_or_else(|| Error::param("D", "must be specified between 0.0 and 10.0 using -D="))?;
         if !(d > 0.0 && d <= 10.0) {
             return Err(Error::param("D", "must be > 0.0 and <= 10.0"));
         }
@@ -482,7 +482,7 @@ fn parse_ghs(args: &[String]) -> Result<Value> {
                     "weightedlum" | "human" | "lum" => ColourModel::HumanLuminance,
                     "evenlum" | "even" => ColourModel::EvenLuminance,
                     "saturation" | "sat" => ColourModel::Saturation,
-                    other => return Err(Error::param("color", format!("unknown colour mode `{other}`"))),
+                    other => return Err(Error::param("color", format!("unknown color mode `{other}`"))),
                 }
             }
             _ if l.starts_with("-clipmode=") => {
@@ -522,6 +522,7 @@ fn parse_astro_stretch(args: &[String]) -> Result<Value> {
         let slot = match name.as_str() {
             "-median" | "-target" => &mut p.median,
             "-shadows" => &mut p.shadows,
+            "-midtones" => &mut p.midtones,
             "-highlights" => &mut p.highlights,
             "-contrast" => &mut p.contrast,
             "-stars" => &mut p.stars,
@@ -781,7 +782,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "astro_stretch",
             // its names before it had a maths of its own
             &["stat_stretch", "statstretch", "statistical_stretch"],
-            "astro_stretch [-median=0.2] [-shadows=0.5] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]",
+            "astro_stretch [-median=0.2] [-shadows=0.5] [-midtones=0.35] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]",
             "Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve",
             &[Application],
             parse_astro_stretch,

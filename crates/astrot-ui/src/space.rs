@@ -90,8 +90,11 @@ fn registration(f: &RegisterForm, sample: u64) -> Option<Need> {
     let count = f.files.len() as u64;
     let frame = Frame::of(&first)?;
     let import = if f.seq.is_empty() { imported(&first, frame, count) } else { 0 };
+    // the debayered frames are written once before their registration, and once after
+    let debayer = f.seq.is_empty() && f.debayer;
+    let (channels, copies) = if debayer { (3, 2) } else { (frame.channels, 1) };
     Some(Need {
-        bytes: import + frame.with(frame.channels, sample).bytes() * count,
+        bytes: import + frame.with(channels, sample).bytes() * count * copies,
         dir: f.work_path(),
         replaces: vec![format!("{}{}", crate::seqtools::REGISTER_PREFIX, f.seq_name())],
     })

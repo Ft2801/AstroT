@@ -30,16 +30,16 @@ Welcome! This guide covers the tools and workflows available in this application
 This single guide explains the whole application from the first start to the final image. Scroll through it, or use the Tool Search panel to reach a tool directly.
 ## Before You Start
 - **Optional models:** manage downloadable AI models in Settings; configure any required external processing tool there.
-- **Plate solving:** the native solver needs nothing to install: it matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale. ASTAP, when installed, solves offline with its own star database.
+- **Plate solving:** the native solver needs nothing to install: it matches the stars with the Gaia catalog online, from the center of the field and the pixel scale. ASTAP, when installed, solves offline with its own star database.
 - **External processing tools:** set their locations in Settings when a model or workflow requires them.
-- **Online catalogues:** some astrometric and photometric tools query remote services; a query that fails for a passing reason is tried again after a pause, on the mirrors too, the console reports connection problems, and the tools are available again when service resumes.
+- **Online catalogs:** some astrometric and photometric tools query remote services; a query that fails for a passing reason is tried again after a pause, on the mirrors too, the console reports connection problems, and the tools are available again when service resumes.
 ## Recommended Workflow
 Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
 ### 1. From Frames to a Stacked Image
 - **Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Convert Images to Sequence).
 - **Calibrate:** subtract the master bias and the master dark and divide by the master flat (Stacking, Preprocessing).
-- **Register:** align every frame on the reference with the stars (Stacking, Registration). Mosaics are registered from their plate solutions.
-- **Stack:** combine the aligned frames with rejection and normalization (Stacking, Stacking). For a mosaic add the overlap normalization and the feathering.
+- **Register:** align every frame on the reference with the stars (Stacking, Registration). Mosaics are registered from their plate solutions. The raw frames of a color camera are debayered by themselves; the result of an earlier stack is left out.
+- **Stack:** combine the aligned frames with rejection and normalization (Stacking, Stacking). For a mosaic add the feathering; the overlap normalization suits a few panels, and with many frames it takes minutes.
 - **Or run a script:** put the frames in the folders biases, darks, flats and lights, choose the folder that holds them with the house icon at the top left and run a script such as OSC_Preprocessing (Stacking, Run Script): it does these four steps in one click, for color cameras, mono cameras and mosaics.
 ### 2. On the Linear Image
 - **Crop:** remove the dark or uneven edges that the alignment leaves around the image.
@@ -72,7 +72,7 @@ Panel widget that computes and displays global pixel statistics, FWHM, roundness
 ### Welcome Dialog
 Startup screen displaying a quick start guide and preliminary setup instructions for new users.
 - **What would you like to do?:** the workspace offers eight functions in its top right corner. Right click one to put another function in its place, or to go back to the default ones. The panel gives way to the tools: it comes back when none is open. The panel can be turned off in Settings.
-- **First Steps:** a card in the corner of the workspace follows the first image through a complete workflow, from the crop to the colour calibration, the stretch and the save. It goes on when each step is done, and any step can be skipped; the First Steps button of the welcome window opens it again.
+- **First Steps:** a card in the corner of the workspace follows the first image through a complete workflow, from the crop to the color calibration, the stretch and the save. It goes on when each step is done, and any step can be skipped; the First Steps button of the welcome window opens it again.
 ## Workspace Projects
 Organize your astrophotography workflow using Workspace Projects. A project maintains a dedicated working directory where all associated images, calibration files, and processing results are stored.
 ### Creating a New Project
@@ -146,9 +146,10 @@ Enable in Settings for smoother gradients and reduced banding in auto-stretched 
 Brings a linear image, still dark after the stack, to its final look in one step. Start from the values it opens with and change them one at a time: the preview follows.
 - **Median:** the brightness of the sky; the subject and the stars follow it
 - **Shadows:** how much the darkest parts stand out from the sky: higher gives depth to the dark nebulae and shows more noise
+- **Midtones:** brightness of what lies between the background and the cores: lower it when a nebula or a galaxy looks washed out, raise it to bring up the faint parts
 - **Highlights:** how much of the bright cores is recovered: they keep their detail and their colors instead of turning white
 - **Contrast:** how much the subject stands out, without changing the brightness of the sky
-- **Stars and Color:** how much the stars stand out, and how strong the colors are; at 0 the image is grey
+- **Stars and Color:** how much the stars stand out, and how strong the colors are; at 0 the image is gray
 ### GHS (Generalized Hyperbolic Stretch)
 Advanced stretch tool with full control:
 - **D (Stretch):** Controls stretch intensity (0-10)
@@ -178,7 +179,7 @@ Removes gradients and light pollution from your image:
 Calibrates colors using star catalog data:
 - Requires plate-solved image (WCS data)
 - Uses reference stars for accurate color calibration
-- Before the calibration, the stars of the image are compared with the catalogue: when the plate solution does not fit them, the tool stops and offers to solve the image again
+- Before the calibration, the stars of the image are compared with the catalog: when the plate solution does not fit them, the tool stops and offers to solve the image again
 ### Background Neutralization
 Neutralizes color casts in the background sky:
 - Select a region of pure background
@@ -187,7 +188,7 @@ Neutralizes color casts in the background sky:
 Visualizes the color distribution of stars after Photometric Color Calibration:
 - Shows Red/Green and Blue/Green scatter plots
 - Compares measured star colors (Image) vs expected colors (Catalog)
-- Opens with Show Star Colour Distribution in the Photometric Color Calibration window, once a calibration is done
+- Opens with Show Star Color Distribution in the Photometric Color Calibration window, once a calibration is done
 - Useful for verifying calibration accuracy
 ### SCNR (Selective Color Noise Reduction)
 Removes the green cast that color cameras often leave in the sky and in the nebulae: almost nothing in the sky is really green. Use it after the color calibration, and lower the amount if the image turns magenta.
@@ -195,7 +196,7 @@ Removes the green cast that color cameras often leave in the sky and in the nebu
 Scientific color calibration based on spectral response curves and stellar photometry:
 - Uses spectral database data (filters, sensors, SED curves) for physically grounded calibration
 - Works with plate-solved images and measured star photometry
-- Before the calibration, the stars of the image are compared with the catalogue: when the plate solution does not fit them, the tool stops and offers to solve the image again
+- Before the calibration, the stars of the image are compared with the catalog: when the plate solution does not fit them, the tool stops and offers to solve the image again
 - Supports model fitting and optional chromatic gradient correction
 ### Saturation
 Makes the colors stronger or weaker, all together or only around the hue you choose. Work on a stretched image and in small steps; keep the background factor low, so that the noise of the sky does not become colored.
@@ -206,7 +207,7 @@ Advanced background extraction using catalog reference images:
 - Retrieves a reference image from an online sky survey using the image's WCS coordinates.
 - Compares your image with the reference: what the reference shows is sky and stays, what only your image shows is gradient and is removed
 - The two DSS2 surveys cover the whole sky; DSS2 Red also shows the nebulae in H-alpha
-- NSNS shows the wide and faint nebulae best, without saturation; it covers the sky north of about -17° and its licence is for non-commercial use
+- NSNS shows the wide and faint nebulae best, without saturation; it covers the sky north of about -17° and its license is for non-commercial use
 - Needs the plate solution of the image: when it is missing, the image is solved first
 ### Temperature & Tint
 Adjust the color balance of the image by shifting towards warm (red) or cool (blue) tones and balancing green/magenta tints. Useful for manual white balance correction.
@@ -307,7 +308,7 @@ Advanced Stacking Options:
 - **Open Result:** brings the stacked image to the front. The window is reduced to its title bar; the arrow in the bar opens it again.
 - **Acquisition Summary:** when the stack ends, a text to copy with the frames, the total integration by filter and by night, the gain and the sensor temperature
 - **If you go on:** the Acquisition Summary also says how much the noise would drop with more hours under the same sky
-- **Smart telescopes:** frames of a Seestar or of a DWARF, recognised from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.
+- **Smart telescopes:** frames of a Seestar or of a DWARF, recognized from their header, can go through the script of that telescope, which converts, calibrates, registers and stacks them in one go; the script opens set to their folder and saves the result beside it.
 Stacking Workflow:
 - Load Registered Images: Select the aligned image sequence
 - Choose Stacking Mode: Select algorithm matching your needs and data quality
@@ -339,7 +340,7 @@ Stacks the frames of a watched folder while they are captured: every new frame i
 - **Align the frames on the stars:** turn it off for star trails, where the stars must leave their trace.
 - **Start / Stop:** begins or ends the session; the stack shows in its own image window and grows with every frame.
 - **Frame Quality:** frames whose stars are too wide, not round enough or too few are left out of the stack; with the weighting a softer frame counts less than a sharp one. The first frame is the reference and is always kept.
-- **Filters:** with a mono camera every filter, read from the FILTER keyword, gets its own stack aligned on the first frame, and the stacks are shown together in colour with the chosen palette.
+- **Filters:** with a mono camera every filter, read from the FILTER keyword, gets its own stack aligned on the first frame, and the stacks are shown together in color with the chosen palette.
 - **Frames:** the measures of every frame in a plot; the frames left out of the stack are red, and a click on a point shows its values.
 @tool convert
 ### Output & Quality Assessment
@@ -353,11 +354,11 @@ After stacking, the result is ready for post-processing:
 ### Extract Channels
 Splits RGB image into separate R, G, B windows.
 ### Combine Channels
-Joins separate red, green and blue images into one colour image, which opens as a new view.
+Joins separate red, green and blue images into one color image, which opens as a new view.
 - **Red, Green, Blue:** an open image from the list, or a file chosen with Browse. The open images are matched to the channels by their name (_R, FILTER-G, blue) or by the FILTER keyword of their header
-- **Luminance:** an optional mono image whose brightness replaces the one of the colours (LRGB)
+- **Luminance:** an optional mono image whose brightness replaces the one of the colors (LRGB)
 - **Linear Fit (Match medians):** brings the channels to the same median before joining them
-- **Layers:** up to eight images, each with its own colour, weight and shift in pixels, in place of the three channels
+- **Layers:** up to eight images, each with its own color, weight and shift in pixels, in place of the three channels
 ### Linear Fit
 Fits the levels of images linearly. Useful before combining separate channels into a color image, or to bring two images to the same brightness.
 - **The channels of this image to each other:** the reference is the brightest channel, the faintest one, or R, G or B
@@ -371,7 +372,7 @@ Advanced tool to blend two images (Base and Top) with common layer-blending mode
 - **Range Masking:** Control the range of pixels from the top image that are applied using Low/High range and feathering.
 - **Channel Choice:** Select specific channels (R, G, B, or All) when blending a monochrome image onto a color one.
 ### Debayer
-Turns the raw frame of a color camera, which looks like a grey checkerboard, into a color image. Leave the pattern on automatic: change it only if the colors come out wrong. Frames to be calibrated with darks and flats must be debayered after the calibration.
+Turns the raw frame of a color camera, which looks like a gray checkerboard, into a color image. Leave the pattern on automatic: change it only if the colors come out wrong. Frames to be calibrated with darks and flats must be debayered after the calibration.
 ### Extract Luminance
 Extracts the luminance (brightness) channel from an RGB image into a separate grayscale window. Useful for processing the L channel independently before recombining.
 ### Recombine Luminance
@@ -385,7 +386,7 @@ Create stunning narrowband composites with full control:
 - Preview of the color palette
 ### Continuum Subtraction
 Enhances narrowband details by subtracting broadband continuum/star light:
-- Subtracts a scaled continuum image (or RGB channel) from narrowband data
+- The stars of the two images give the scale of the continuum, which is then subtracted: only emission stays, while a nebula that reflects the light of its stars goes dark
 - Adjust Q-Factor to control subtraction strength
 - Reveals faint nebular structures hidden by stars
 ### Align Channels
@@ -460,9 +461,9 @@ Displays a 3x3 grid of zoomed panels from the corners, edges, and center of your
 Identifies the exact sky coordinates of your image:
 - Adds WCS (World Coordinate System) metadata
 - Required for PCC and annotation tools
-- The native solver matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale (read from the header when present)
+- The native solver matches the stars with the Gaia catalog online, from the center of the field and the pixel scale (read from the header when present)
 - Object names can be typed in any way: m42, M 42 and Messier 42, or ngc7000 and NGC 7000, are the same object
-- ASTAP, when installed, solves offline with its own star database, also without a known centre
+- ASTAP, when installed, solves offline with its own star database, also without a known center
 ### Image Annotator
 Manual + automatic annotation system for scientific overlays and presentation exports:
 - Automatic catalogs: Messier, Caldwell, NGC, IC, LdN, Sh2, HyperLeda (PGC), Stars and Constellations, with a compass
@@ -474,6 +475,7 @@ Manual + automatic annotation system for scientific overlays and presentation ex
 Assembles multiple plate-solved images into a single seamless mosaic:
 - Select two or more open images - all must carry valid WCS astrometric solutions
 - Choose a reference anchor image that defines the output projection plane and pixel scale
+- Every panel is brought to the level of the reference before the blend, so that the joins do not show
 - Set the feathering distance (pixels) to control the width of the blending transition between panels
 @tool copy_astrometry
 @tool astrometric_distortion
@@ -539,9 +541,10 @@ Apply mathematical expressions to images:
 ### Rotate & Crop
 Crop and rotate the image with precision:
 - Draw a crop selection directly on the image
+- **Width and Height:** the size of the cropped image in pixels. They follow the box while you draw or resize it; typed, they resize the box, or place a new one in the middle of the image
 - Set an aspect ratio constraint or crop freely
 - Rotate by any angle in degrees
-- Batch Crop: applies the same crop to all currently open images
+- Batch Crop: applies the same crop to all currently open images, leaving out the ones it does not reach
 ### Image Binning
 Reduce image dimensions by combining adjacent pixels:
 - Improves signal-to-noise ratio by coherent data aggregation
@@ -677,9 +680,9 @@ Browse and execute built-in processing scripts:
 - Pre-built workflows for common astrophotography tasks
 - Preview script content before executing
 - Double-click a script, or use Run Script, to open it in the Script Runner
-- Mosaics: OSC_Mosaic_Preprocessing and Mono_Mosaic_Preprocessing calibrate the panels, place each one on the sky by plate solving and blend their edges; the lights need approximate coordinates, focal length and pixel size in their header
+- Mosaics: OSC_Mosaic_Preprocessing, Seestar_Mosaic_Preprocessing and Mono_Mosaic_Preprocessing calibrate the panels, place each one on the sky by plate solving and blend their edges; the lights need approximate coordinates, focal length and pixel size in their header
 - Long and short exposures: OSC_HDR_Preprocessing and Mono_HDR_Preprocessing stack lights_long and lights_short by themselves, with the darks of each, and merge the two stacks in HDR
-- Smart telescopes: Seestar_Preprocessing and Dwarf_Preprocessing stack the lights of a Seestar or of a DWARF without calibration frames; the Stacking window offers them when it recognises the frames from their header
+- Smart telescopes: Seestar_Preprocessing and Dwarf_Preprocessing stack the lights of a Seestar or of a DWARF without calibration frames; the Stacking window offers them when it recognizes the frames from their header
 ### Script Runner
 Write and run custom processing scripts (.atsf):
 - The script runs in the working folder, the one of the house icon at the top left: the preprocessing scripts look there for biases, darks, flats and lights, and the window names the ones that are missing

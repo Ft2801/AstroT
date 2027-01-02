@@ -75,12 +75,12 @@ cd lights_short
 convert short -out=../process
 cd ../process
 calibrate short -dark=../masters/dark_short_stacked -flat=../masters/pp_flat_stacked -cc=dark -cfa -equalize_cfa -debayer
-register pp_short -extref=../result_long.fit
+register pp_short -extref=../result_long
 stack r_pp_short rej 3 3 -norm=addscale -32b -out=../result_short
 cd ..
 
 # ==========================================
 # STEP 6: Merge the Two Stacks
 # ==========================================
-hdr result_long.fit result_short.fit
+hdr result_long result_short
 save result

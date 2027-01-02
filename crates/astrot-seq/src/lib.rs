@@ -95,7 +95,8 @@ pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
 }
 
 fn check_seq_of(dir: &Path, ext: &str) -> Result<Vec<String>> {
-    let mut found: BTreeMap<String, (i32, i32, i32)> = BTreeMap::new();
+    // the numbers of the frames of each name, and the length they are written with
+    let mut found: BTreeMap<String, (std::collections::BTreeSet<i32>, i32)> = BTreeMap::new();
     let mut names = Vec::new();
     for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
@@ -122,20 +123,20 @@ fn check_seq_of(dir: &Path, ext: &str) -> Result<Vec<String>> {
             continue;
         }
         if let Some((base, idx, fixed)) = index_and_basename(&name, ext) {
-            let e = found.entry(base).or_insert((i32::MAX, 0, fixed));
-            e.0 = e.0.min(idx);
-            e.1 = e.1.max(idx);
-            e.2 = e.2.max(fixed);
+            let e = found.entry(base).or_insert_with(|| (Default::default(), fixed));
+            e.0.insert(idx);
+            e.1 = e.1.max(fixed);
         }
     }
-    for (base, (beg, end, fixed)) in found {
+    for (base, (numbers, fixed)) in found {
+        let (Some(&beg), Some(&end)) = (numbers.first(), numbers.last()) else { continue };
         if beg == end || end <= 0 {
             continue;
         }
         let mut seq = Sequence::new_regular(dir.to_path_buf(), base.clone(), beg, 0, fixed);
         seq.fz = ext.ends_with(".fz");
         seq.imgparam.clear();
-        for i in beg..=end {
+        for i in numbers {
             let fname = if fixed <= 1 { format!("{base}{i}{ext}") } else { format!("{base}{i:0width$}{ext}", width = fixed as usize) };
             if dir.join(&fname).is_file() {
                 seq.imgparam.push(ImgParam { filenum: i, incl: true, rx: 0, ry: 0 });
@@ -156,12 +157,23 @@ fn check_seq_of(dir: &Path, ext: &str) -> Result<Vec<String>> {
 /// a new sequence, written over any existing `<root>.seq`. Fewer than two matching files: no
 /// sequence (the engine logs "Need at least 2 frames to be usable in the engine"), `Ok(None)`.
 pub fn create_one_regular_seq(dir: &Path, root: &str, ext: &str) -> Result<Option<Sequence>> {
+    regular_seq_of(dir, root, ext, &|_| true)
+}
+
+/// [`create_one_regular_seq`] of the files `written` by a process: the frames an earlier run left
+/// in the folder under the same name are not part of the sequence.
+pub fn regular_seq_of_written(dir: &Path, root: &str, ext: &str, written: &[std::path::PathBuf]) -> Result<Option<Sequence>> {
+    let names: std::collections::HashSet<_> = written.iter().filter_map(|p| p.file_name()).collect();
+    regular_seq_of(dir, root, ext, &|name| names.contains(std::ffi::OsStr::new(name)))
+}
+
+fn regular_seq_of(dir: &Path, root: &str, ext: &str, takes: &dyn Fn(&str) -> bool) -> Result<Option<Sequence>> {
     const FIXED: usize = 5;
     let (mut beg, mut end, mut n) = (i32::MAX, 0i32, 0usize);
     for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
         let Some(digits) = name.strip_prefix(root).and_then(|r| r.strip_suffix(ext)) else { continue };
-        if digits.len() != FIXED || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if digits.len() != FIXED || !digits.bytes().all(|b| b.is_ascii_digit()) || !takes(&name) {
             continue;
         }
         let Ok(number) = digits.parse::<i32>() else { continue };
@@ -176,7 +188,8 @@ pub fn create_one_regular_seq(dir: &Path, root: &str, ext: &str) -> Result<Optio
     seq.fz = ext.ends_with(".fz");
     seq.imgparam.clear();
     for i in beg..=end {
-        if dir.join(format!("{root}{i:05}{ext}")).is_file() {
+        let name = format!("{root}{i:05}{ext}");
+        if takes(&name) && dir.join(&name).is_file() {
             seq.imgparam.push(ImgParam { filenum: i, incl: true, rx: 0, ry: 0 });
         }
     }
@@ -434,7 +447,7 @@ mod fitseq_tests {
         assert!(seq.image_path(2).is_none());
         // without its `.seq`, by its name or by the one of the file
         for name in ["cube", "cube.fit"] {
-            let found = load_sequence(&dir, name, ".fit").expect("the sequence is recognised");
+            let found = load_sequence(&dir, name, ".fit").expect("the sequence is recognized");
             assert_eq!((found.seq_type, found.number, found.rx, found.ry), (SeqType::FitSeq, 2, 3, 2));
             std::fs::remove_file(dir.join("cube.seq")).expect("the metadata file was written");
         }

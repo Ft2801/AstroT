@@ -53,7 +53,7 @@ cd ..
 cd lights
 convert light -out=../process
 cd ../process
-calibrate light -dark=../masters/dark_stacked -flat=../masters/pp_flat_stacked
+calibrate light -dark=../masters/dark_stacked -flat=../masters/pp_flat_stacked -cc=dark
 
 # ==========================================
 # STEP 5: Register Light Frames

@@ -223,7 +223,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "solar_objects",
         aliases: &["asteroids"],
         usage: USAGE,
-        summary: "The asteroids, comets and planets that are in a plate solved image when it was taken, drawn over it with their magnitude; `-obscode=` is the code of the observatory, 500 the centre of the Earth, and `-hours=` is added to the time of the image when its clock was wrong",
+        summary: "The asteroids, comets and planets that are in a plate solved image when it was taken, drawn over it with their magnitude; `-obscode=` is the code of the observatory, 500 the center of the Earth, and `-hours=` is added to the time of the image when its clock was wrong",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: false,

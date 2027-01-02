@@ -175,7 +175,7 @@ impl Observer {
             return missing("the kind of telescope: -design=");
         }
         if !self.aperture.trim().parse::<f64>().is_ok_and(|v| v > 0.0 && v < 50.0) {
-            return missing("the aperture of the telescope in metres: -aperture=");
+            return missing("the aperture of the telescope in meters: -aperture=");
         }
         Ok(())
     }

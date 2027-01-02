@@ -15,9 +15,10 @@ convert colors -out=process
 cd process
 
 # Register images (align R, G, B)
-register colors
+register colors -2pass
+seqapplyreg colors -framing=min
 
-rgbcomp r_colors_00003.fit r_colors_00002.fit r_colors_00001.fit -out=../rgb_result.fit
+rgbcomp r_colors_00003 r_colors_00002 r_colors_00001 -out=../rgb_result
 
 cd ..
 close

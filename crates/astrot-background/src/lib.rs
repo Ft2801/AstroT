@@ -248,7 +248,14 @@ fn get_sample_median(p: &Planes, c: usize, xx: i32, yy: i32, w: usize, h: usize)
 /// luminance, filtered by the median and MAD thresholds. Errors carry the engine's messages.
 pub fn generate_samples(p: &Planes, w: usize, h: usize, nb_per_line: usize, tolerance: f64) -> Result<Vec<Sample>, &'static str> {
     let image = luminance(p, w, h);
-    let median = histogram_median_f32(&image) as f32;
+    let mut median = histogram_median_f32(&image) as f32;
+    // More than half of the frame can be the empty border of an alignment: the median is then the
+    // one of the part that holds data.
+    let border = astrot_core::empty_border(w, h, |i| image[i] == 0.0);
+    if border.is_some_and(|b| b.iter().filter(|e| **e).count() * 2 >= b.len()) {
+        let data: Vec<f32> = image.iter().copied().filter(|v| *v != 0.0).collect();
+        median = histogram_median_f32(&data) as f32;
+    }
     if median <= 0.0 {
         return Err("removing the gradient on negative images is not supported");
     }
@@ -645,6 +652,7 @@ pub fn apply(
     messages: &mut Vec<String>,
 ) -> Result<(), String> {
     let nch = p.channels();
+    let empty = empty_pixels(p, w, h);
     let mean = background_mean(samples, nch);
     let surfaces = match model {
         Model::Rbf(s) => rbf_surfaces(samples, nch.min(3), w, h, s)?,
@@ -661,7 +669,26 @@ pub fn apply(
         }
         subtract(p, w, h, c, &bg, mean, dither.as_deref_mut());
     }
+    // the border of an alignment is not sky: it stays empty
+    if let Some(empty) = empty {
+        match p {
+            Planes::Words(d) => d.iter_mut().for_each(|c| blank(c, &empty)),
+            Planes::Floats(d) => d.iter_mut().for_each(|c| blank(c, &empty)),
+        }
+    }
     Ok(())
+}
+
+/// The empty border of the planes, in their own order.
+fn empty_pixels(p: &Planes, w: usize, h: usize) -> Option<Vec<bool>> {
+    astrot_core::empty_border(w, h, |i| match p {
+        Planes::Words(d) => d.iter().all(|c| c[i] == 0),
+        Planes::Floats(d) => d.iter().all(|c| c[i] == 0.0),
+    })
+}
+
+fn blank<T: Default>(plane: &mut [T], empty: &[bool]) {
+    plane.iter_mut().zip(empty).filter(|(_, e)| **e).for_each(|(v, _)| *v = T::default());
 }
 
 /// `rescale_sample_list_for_cfa`: the samples of a full CFA image moved to half coordinates of
@@ -686,6 +713,28 @@ mod tests {
 
     fn gradient(w: usize, h: usize) -> Vec<f32> {
         (0..w * h).map(|i| 0.1 + 0.0004 * (i % w) as f32 + 0.0002 * (i / w) as f32).collect()
+    }
+
+    /// A frame more than half empty after an alignment: the gradient of the rest goes, the border
+    /// stays empty.
+    #[test]
+    fn the_empty_border_is_not_measured() {
+        let (w, h) = (400, 300);
+        let sky = gradient(w, h);
+        let mut p = Planes::Floats(vec![sky.iter().enumerate().map(|(i, v)| if i % w < 220 { 0.0 } else { *v }).collect()]);
+        let samples = generate_samples(&p, w, h, 10, 2.0).unwrap_or_default();
+        assert_eq!(apply(&mut p, w, h, &samples, Model::Polynomial(1), None, false, &mut Vec::new()), Ok(()));
+        let d = if let Planes::Floats(d) = &p { d.clone() } else { vec![Vec::new()] };
+        assert_eq!(d[0].len(), w * h);
+        let (mut low, mut high) = (f32::MAX, 0.0f32);
+        for (i, v) in d[0].iter().enumerate() {
+            if i % w < 220 {
+                assert_eq!(*v, 0.0);
+            } else {
+                (low, high) = (low.min(*v), high.max(*v));
+            }
+        }
+        assert!(low > 0.1 && high - low < 0.004, "{low} .. {high}");
     }
 
     /// The numbers of the dithering are those of a single run over the pixels, in their order.

@@ -23,8 +23,8 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::wcs::Wcs;
-use astrot_core::{CardValue, Error, Image, Result};
-use astrot_ops::mosaic::{MosaicInput, build_anchored_mosaic, build_mosaic};
+use astrot_core::{Error, Image, Result};
+use astrot_ops::mosaic::{Match, MosaicInput, build_mosaic};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,27 +34,37 @@ use crate::{Engine, Outcome};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MosaicParams {
+    #[serde(default)]
     files: Vec<String>,
+    #[serde(default = "default_out")]
     out: String,
     /// The frame the mosaic is projected on (`WCSMosaicDialog`), an index into `files`.
     #[serde(default)]
-    reference: Option<usize>,
+    reference: usize,
     /// Feathering distance of the frame edges, in pixels.
-    #[serde(default)]
-    feather: Option<usize>,
+    #[serde(default = "default_feather")]
+    feather: usize,
+}
+
+fn default_out() -> String {
+    "mosaic.fit".into()
+}
+
+fn default_feather() -> usize {
+    100
 }
 
 fn parse(args: &[String]) -> Result<Value> {
     let mut files = Vec::new();
-    let mut out = "mosaic.fit".to_string();
-    let (mut reference, mut feather) = (None, None);
+    let mut out = default_out();
+    let (mut reference, mut feather) = (0, default_feather());
     for a in args {
         if let Some(value) = a.strip_prefix("-out=") {
             out = value.to_string();
         } else if let Some(value) = a.strip_prefix("-reference=") {
-            reference = Some(crate::words::uint(value, "reference")? as usize);
+            reference = crate::words::uint(value, "reference")? as usize;
         } else if let Some(value) = a.strip_prefix("-feather=") {
-            feather = Some(crate::words::uint(value, "feather")? as usize);
+            feather = crate::words::uint(value, "feather")? as usize;
         } else if !a.starts_with('-') {
             files.push(a.clone());
         } else {
@@ -63,6 +73,9 @@ fn parse(args: &[String]) -> Result<Value> {
     }
     if files.len() < 2 {
         return Err(Error::param("wcs_mosaic_builder", "at least two plate-solved FITS images are required"));
+    }
+    if reference >= files.len() {
+        return Err(Error::param("wcs_mosaic_builder", format!("there is no frame {reference} to be the reference, aborting.")));
     }
     ser(&MosaicParams { files, out, reference, feather })
 }
@@ -101,73 +114,65 @@ pub(super) fn is_wcs_card(key: &str) -> bool {
         || k.starts_with("BP_")
 }
 
-fn write_sip_cards(meta: &mut astrot_core::Metadata, prefix: &str, order_key: &str, terms: &[astrot_core::wcs::SipTerm]) {
-    if terms.is_empty() {
-        return;
+/// The line of a frame: the gain of its channels and what was added to them, in units of 1/65535.
+fn match_line(name: &str, m: &Match) -> String {
+    let list = |of: fn(&[f64; 4]) -> String| m.channels.iter().map(of).collect::<Vec<_>>().join(" ");
+    if m.overlaps == 0 {
+        return format!("{name}: no overlap with the other frames, its level is left as it is");
     }
-    let order = terms.iter().map(|t| t.i + t.j).max().unwrap_or(0);
-    meta.set(order_key, CardValue::Int(i64::from(order)), "");
-    for t in terms {
-        meta.set(&format!("{prefix}_{}_{}", t.i, t.j), CardValue::Real(t.c), "");
-    }
+    let (gain, offset) = (list(|c| format!("{:.3}", c[0])), list(|c| format!("{:+.1}", c[1] * 65535.0)));
+    format!("{name}: matched to the reference, gain {gain}, offset {offset}")
 }
 
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MosaicParams = de(v)?;
-    let mut inputs = Vec::with_capacity(p.files.len());
-    let mut metas = Vec::with_capacity(p.files.len());
-    let paths: Vec<_> = p.files.iter().map(|name| e.resolve(name)).collect();
-    for (path, read) in paths.iter().zip(crate::parx::tasks(&paths, |path| astrot_io::load(path))) {
-        let img = read.map_err(|err| Error::param("wcs_mosaic_builder", format!("could not load {}: {err}", path.display())))?;
-        let wcs = Wcs::from_meta(&img.meta)
-            .ok_or_else(|| Error::param("wcs_mosaic_builder", format!("{} has no valid WCS; plate-solve it first", path.display())))?;
-        let (w, h, ch) = (img.width(), img.height(), img.channels());
-        let data: Vec<f32> = img.data().to_vec();
-        metas.push(img.meta.clone());
-        inputs.push(MosaicInput { data, width: w, height: h, channels: ch, wcs });
+    let wrong = |text: String| Error::param("wcs_mosaic_builder", text);
+    let open = std::mem::take(&mut e.mosaic_frames);
+    let from_files = open.is_empty();
+    let (names, images): (Vec<String>, Vec<Image>) = if from_files {
+        let paths: Vec<_> = p.files.iter().map(|name| e.image_path(name)).collect();
+        let name = |p: &std::path::PathBuf| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let images = paths
+            .iter()
+            .zip(crate::parx::tasks(&paths, |path| astrot_io::load(path)))
+            .map(|(path, read)| read.map_err(|err| wrong(format!("could not load {}: {err}", path.display()))))
+            .collect::<Result<_>>()?;
+        (paths.iter().map(name).collect(), images)
+    } else {
+        // the names the window gave them
+        (p.files.clone(), open)
+    };
+    let inputs: Vec<MosaicInput> = names
+        .iter()
+        .zip(images)
+        .map(|(name, image)| {
+            let wcs = Wcs::from_meta(&image.meta).ok_or_else(|| wrong(format!("{name} has no valid WCS; plate-solve it first")))?;
+            Ok(MosaicInput { image, wcs })
+        })
+        .collect::<Result<_>>()?;
+    let output = build_mosaic(&inputs, p.reference, p.feather)?;
+    let mut mosaic = output.image;
+    // the header of the reference, with the solution of the mosaic
+    if let Some(reference) = inputs.get(p.reference) {
+        mosaic.meta.cards = reference.image.meta.cards.iter().filter(|c| !is_wcs_card(&c.key)).cloned().collect();
+        mosaic.meta.row_order = reference.image.meta.row_order;
     }
-    // With a reference or a feathering distance the mosaic is the reference's, on the plane of the
-    // reference frame; otherwise the frames are averaged on a plane centred on the field.
-    let anchored = p.reference.is_some() || p.feather.is_some();
-    let ref_idx = if anchored { p.reference.unwrap_or(0) } else { 0 };
-    let output = if anchored { build_anchored_mosaic(&inputs, ref_idx, p.feather.unwrap_or(100))? } else { build_mosaic(&inputs)? };
-    let mut mosaic_img = Image::new(output.width, output.height, output.channels)?;
-    mosaic_img.data_mut().copy_from_slice(&output.data);
-    // Preserve non-WCS metadata cards from the reference frame before writing the mosaic WCS.
-    if let Some(ref_meta) = metas.get(ref_idx) {
-        for card in &ref_meta.cards {
-            if !is_wcs_card(&card.key) {
-                mosaic_img.meta.cards.push(card.clone());
-            }
-        }
+    let count = inputs.len();
+    drop(inputs);
+    astrot_core::wcs::write(&mut mosaic.meta, &output.wcs);
+    let mut out = Outcome::default();
+    out.messages
+        .extend(names.iter().zip(&output.matches).enumerate().filter(|(k, _)| *k != p.reference).map(|(_, (name, m))| match_line(name, m)));
+    let (w, h, channels) = (mosaic.width(), mosaic.height(), mosaic.channels());
+    if from_files {
+        let path = super::io::as_format(e.resolve(&p.out), astrot_io::FileFormat::Fits, &e.fits_ext);
+        astrot_io::save(&path, &mosaic, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
+        out.messages.push(format!("WCS mosaic: {count} frames combined into {} ({w}x{h}, {channels} channels)", path.display()));
+    } else {
+        out.messages.push(format!("WCS mosaic: {count} frames combined ({w}x{h}, {channels} channels)"));
+        e.image = Some(mosaic);
     }
-    // Write the WCS and any SIP distortion keywords of the mosaic into the metadata.
-    mosaic_img.meta.set("CRVAL1", CardValue::Real(output.wcs.crval[0]), "");
-    mosaic_img.meta.set("CRVAL2", CardValue::Real(output.wcs.crval[1]), "");
-    mosaic_img.meta.set("CRPIX1", CardValue::Real(output.wcs.crpix[0]), "");
-    mosaic_img.meta.set("CRPIX2", CardValue::Real(output.wcs.crpix[1]), "");
-    mosaic_img.meta.set("CD1_1", CardValue::Real(output.wcs.cd[0]), "");
-    mosaic_img.meta.set("CD1_2", CardValue::Real(output.wcs.cd[1]), "");
-    mosaic_img.meta.set("CD2_1", CardValue::Real(output.wcs.cd[2]), "");
-    mosaic_img.meta.set("CD2_2", CardValue::Real(output.wcs.cd[3]), "");
-    let has_sip = output.wcs.has_distortion();
-    mosaic_img.meta.set("CTYPE1", CardValue::Str(if has_sip { "RA---TAN-SIP" } else { "RA---TAN" }.into()), "");
-    mosaic_img.meta.set("CTYPE2", CardValue::Str(if has_sip { "DEC--TAN-SIP" } else { "DEC--TAN" }.into()), "");
-    write_sip_cards(&mut mosaic_img.meta, "A", "A_ORDER", &output.wcs.sip_a);
-    write_sip_cards(&mut mosaic_img.meta, "B", "B_ORDER", &output.wcs.sip_b);
-    write_sip_cards(&mut mosaic_img.meta, "AP", "AP_ORDER", &output.wcs.sip_ap);
-    write_sip_cards(&mut mosaic_img.meta, "BP", "BP_ORDER", &output.wcs.sip_bp);
-    let out_path = e.resolve(&p.out);
-    astrot_io::save(&out_path, &mosaic_img, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
-    let covered = inputs.len();
-    Ok(Outcome::msg(format!(
-        "WCS mosaic: {} frames combined into {} ({}x{}, {} channels)",
-        covered,
-        out_path.display(),
-        output.width,
-        output.height,
-        output.channels,
-    )))
+    Ok(out)
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -190,6 +195,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[allow(clippy::needless_borrows_for_generic_args)] // the assertions read the fixtures field by field
 mod tests {
     use super::*;
+    use astrot_core::CardValue;
 
     #[test]
     fn the_builder_requires_at_least_two_files() {
@@ -240,12 +246,11 @@ mod tests {
         assert_eq!(mosaic.height(), 16);
         assert_eq!(mosaic.meta.get_str("CTYPE1"), Some("RA---TAN"));
         assert!(Wcs::from_meta(&mosaic.meta).is_some(), "the mosaic is plate solved itself");
-        // both values are in the output: one frame on one side, the other on the other, the
-        // shared part is their mean
+        // one frame on one side, the other on the other, and they fade into each other between
         let values: Vec<f32> = mosaic.data().to_vec();
         assert!(values.iter().any(|v| (*v - 0.2).abs() < 1e-4), "the first frame is in");
         assert!(values.iter().any(|v| (*v - 0.6).abs() < 1e-4), "the second frame is in");
-        assert!(values.iter().any(|v| (*v - 0.4).abs() < 1e-4), "the overlap is their mean");
+        assert!(values.iter().any(|v| (*v - 0.4).abs() < 0.1), "the overlap is between them");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -277,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn anchored_mosaic_saves_sip_keywords_and_reference_metadata() {
+    fn the_mosaic_has_the_header_of_the_reference_and_a_plane_solution() {
         let dir = std::env::temp_dir().join(format!("astrot-mosaic-sip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -297,13 +302,16 @@ mod tests {
         e.exec_line(&format!("wcs_mosaic_builder {a} {b} -reference=1 -feather=8 -out=mosaic_sip.fit")).unwrap();
         let mosaic = astrot_io::load(&dir.join("mosaic_sip.fit")).unwrap();
         assert_eq!(mosaic.meta.get_str("OBJECT"), Some("M42"));
-        assert_eq!(mosaic.meta.get_str("CTYPE1"), Some("RA---TAN-SIP"));
-        assert_eq!(mosaic.meta.get_str("CTYPE2"), Some("DEC--TAN-SIP"));
-        assert_eq!(mosaic.meta.get_i64("A_ORDER"), Some(2));
-        assert_eq!(mosaic.meta.get_f64("A_2_0"), Some(0.001));
-        assert_eq!(mosaic.meta.get_f64("B_0_2"), Some(-0.001));
+        assert_eq!(mosaic.meta.get_str("CTYPE1").map(str::trim), Some("RA---TAN"));
+        assert_eq!(mosaic.meta.get_i64("A_ORDER"), None);
+        assert!(mosaic.meta.get_f64("CD1_1").unwrap() < 0.0 && mosaic.meta.get_f64("CD2_2").unwrap() > 0.0, "not mirrored");
         let wcs = Wcs::from_meta(&mosaic.meta).unwrap();
-        assert!(wcs.has_distortion());
+        assert!(!wcs.has_distortion());
+        // the open images are joined without files, and the mosaic is the current image
+        e.mosaic_frames = [&a, &b].map(|n| astrot_io::load(dir.join(n)).unwrap()).to_vec();
+        e.exec_json("wcs_mosaic_builder", &serde_json::json!({ "files": ["a", "b"], "reference": 1, "feather": 8 })).unwrap();
+        assert!(e.mosaic_frames.is_empty());
+        assert_eq!(e.image.as_ref().unwrap().data(), mosaic.data());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

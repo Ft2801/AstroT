@@ -303,8 +303,16 @@ impl AppSettings {
                 match Self::salvage(&text) {
                     // a value another version wrote in a shape this one does not know: only that
                     // value goes back to its default, every other setting is kept
-                    Some((s, lost)) => (s, Some(format!("these settings were reset to their defaults: {}", lost.join(", "))), preserved),
-                    None => (Self::default(), Some(format!("the settings file could not be read: {err}")), preserved),
+                    Some((s, lost)) => (
+                        s,
+                        Some(format!("These settings could not be read and are back to their defaults: {}", lost.join(", "))),
+                        preserved,
+                    ),
+                    None => (
+                        Self::default(),
+                        Some(format!("The settings file could not be read, every setting is back to its default: {err}")),
+                        preserved,
+                    ),
                 }
             }
         };

@@ -602,7 +602,7 @@ mod tests {
         let out = align_reference_to_target(&target, &target_wcs, &reference, &reference_wcs, 50).unwrap();
         assert_eq!((out.width(), out.height()), (50, 20), "the longer side is capped keeping the aspect ratio");
         let centre = out.get(25, 10, 0).unwrap_or(f32::NAN);
-        assert!((centre - 0.25).abs() < 1e-6, "the centre is covered by the cutout: {centre}");
+        assert!((centre - 0.25).abs() < 1e-6, "the center is covered by the cutout: {centre}");
         assert_eq!(out.get(1, 1, 0), Some(0.0), "the corners of the target are outside the small cutout");
     }
 
@@ -619,7 +619,7 @@ mod tests {
         let quarter = reference_align(&img, false, false, 90.0, 1.0).unwrap();
         assert_eq!((quarter.width(), quarter.height()), (8, 8));
         let centre = quarter.get(4, 4, 0).unwrap_or(f32::NAN);
-        assert!((centre - 37.0).abs() <= 10.0, "the centre stays covered: {centre}");
+        assert!((centre - 37.0).abs() <= 10.0, "the center stays covered: {centre}");
         // The padding crop keeps the middle half of the canvas.
         let cropped = reference_align(&img, false, false, 0.0, 2.0).unwrap();
         assert_eq!((cropped.width(), cropped.height()), (4, 4));

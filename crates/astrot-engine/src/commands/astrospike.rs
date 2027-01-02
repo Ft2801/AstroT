@@ -505,8 +505,8 @@ mod tests {
         let found = super::spike_stars(&img);
         let at = |cx: f32, cy: f32, tol: f32| found.iter().find(|s| (s.x - cx).abs() < tol && (s.y - cy).abs() < tol).copied();
         assert!(at(60.0, 60.0, 1.0).is_some() && at(67.0, 60.0, 1.0).is_some(), "the close pair: {found:?}");
-        let big = at(160.0, 120.0, 0.5).expect("the burnt star is centred on its core");
-        assert!(at(180.0, 120.0, 1.0).is_some(), "the neighbour in the glow: {found:?}");
+        let big = at(160.0, 120.0, 0.5).expect("the burnt star is centered on its core");
+        assert!(at(180.0, 120.0, 1.0).is_some(), "the neighbor in the glow: {found:?}");
         assert!(big.radius > 10.0, "{big:?}");
         assert!(at(120.0, 30.0, 3.0).is_none(), "the hot pixel is a star: {found:?}");
         if let Some(edge) = at(1.5, 140.0, 3.0) {

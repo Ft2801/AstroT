@@ -207,7 +207,7 @@ fn bundle_files<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D
     }
     Ok(match FilesForm::deserialize(d)? {
         FilesForm::List(v) => v,
-        FilesForm::Text(t) => t.split([',', ';', '\n', ' ', '\t']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+        FilesForm::Text(t) => t.split([',', ';', '\n', '\t']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
     })
 }
 
@@ -275,7 +275,19 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
     {
         std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
-    let paths: Vec<(usize, std::path::PathBuf)> = files.iter().map(|file| e.resolve(file)).enumerate().collect();
+    let paths: Vec<(usize, std::path::PathBuf)> = files.iter().map(|file| e.image_path(file)).enumerate().collect();
+    let single_file = |title: &str| out.parent().unwrap_or(Path::new(".")).join(format!("{title}.fit"));
+    for (_, path) in &paths {
+        let single = p.separate.then(|| single_file(&astrot_core::paths::image_stem(path).unwrap_or_else(|| "IMAGE".to_string())));
+        for written in single.iter().chain([&out]) {
+            if let Some((_, source)) = paths.iter().find(|(_, source)| astrot_core::paths::same_file(source, written)) {
+                return Err(Error::param(
+                    "fits_bundle",
+                    format!("the result would replace the original {}: choose another folder", source.display()),
+                ));
+            }
+        }
+    }
     // Frames of the same name write the same single file: the last one stays.
     let titles: std::collections::BTreeSet<_> =
         paths.iter().map(|(_, path)| astrot_core::paths::image_stem(path).map(|s| s.to_lowercase())).collect();
@@ -291,9 +303,7 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
             astrot_fits::write_image_extension_bytes(&img, sample)?
         };
         if p.separate {
-            let dir = out.parent().unwrap_or(Path::new("."));
-            let single = dir.join(format!("{title}.fit"));
-            astrot_fits::write_image_checksum(&single, &img, sample, false)?;
+            astrot_fits::write_image_checksum(single_file(&title), &img, sample, false)?;
         }
         let entry = json!({ "ext": index, "name": title, "width": img.width(), "height": img.height(), "channels": img.channels() });
         Ok((hdu, entry))
@@ -496,7 +506,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "catalogue_export",
             aliases: &["acv_export"],
             usage: "catalogue_export -name=<object> [-format=png|jpg|tif|fit] -master=<dir> [-messier=] [-ngc=] [-ic=] [-caldwell=]",
-            summary: "Astro Catalogue Viewer exporter: save the image in the folder of its catalogue (M, NGC, IC, Caldwell, master)",
+            summary: "Astro Catalog Viewer exporter: save the image in the folder of its catalog (M, NGC, IC, Caldwell, master)",
             origins: &[Origin::Toolkit],
             needs_image: true,
             records_history: false,
@@ -676,9 +686,12 @@ mod tests {
             img.data_mut().iter_mut().enumerate().for_each(|(i, v)| *v = i as f32);
             astrot_io::save(dir.join(format!("{name}.fit")), &img, &astrot_io::SaveOptions::default()).unwrap();
         }
-        let out = e.exec_line("fits_bundle -out=bundle.fit first.fit second.fit -separate").unwrap();
-        assert!(dir.join("bundle.fit").exists() && dir.join("first.fit").exists());
-        let bytes = std::fs::read(dir.join("bundle.fit")).unwrap();
+        // the separate files would take the place of the originals
+        assert!(e.exec_line("fits_bundle -out=bundle.fit first.fit second.fit -separate").is_err());
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let out = e.exec_line("fits_bundle -out=out/bundle.fit first.fit second.fit -separate").unwrap();
+        assert!(dir.join("out/bundle.fit").exists() && dir.join("out/first.fit").exists());
+        let bytes = std::fs::read(dir.join("out/bundle.fit")).unwrap();
         // The primary HDU and one extension, each with its own geometry.
         let images = astrot_fits::parse_hdus(&bytes).unwrap();
         assert_eq!(images.len(), 2);

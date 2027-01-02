@@ -280,6 +280,7 @@ fn render_pattern(pattern: &str, cards: &[Card], index: usize, start: u32, file:
     let rendered = token
         .replace_all(&source, |caps: &regex::Captures| {
             let body = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let apply_filters = |text: &str, filters: &[String]| in_a_name(&apply_filters(text, filters));
             let parts = split_top_level_pipes(body);
             let key_fmt = parts.first().cloned().unwrap_or_default();
             let filters = if parts.len() > 1 { parts[1..].to_vec() } else { Vec::new() };
@@ -332,6 +333,12 @@ fn render_pattern(pattern: &str, cards: &[Card], index: usize, start: u32, file:
         Some(e) => Err(e),
         None => Ok(rendered),
     }
+}
+
+/// A value as a part of a file name: the characters a name cannot hold, such as the `:` of a date
+/// and the `/` of `NGC 7000/IC 5070`, become dashes.
+fn in_a_name(text: &str) -> String {
+    text.replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "-")
 }
 
 /// `batch_renamer.py` `_slugify`: spaces become underscores, everything that is not a letter,
@@ -429,6 +436,11 @@ fn parse_batch_rename(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
+/// A rename, or a copy and a removal when the two folders are on different disks.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| std::fs::copy(from, to).and_then(|_| std::fs::remove_file(from)))
+}
+
 fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: RenameParams = de(v)?;
     let files = fits_files(e, p.folder.as_deref(), &p.mask)?;
@@ -444,7 +456,7 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new();
     let headers = astrot_seq::parallel::map_ordered(&files, 16, |file| astrot_fits::read_header_cards(file));
     for ((i, file), cards) in files.iter().enumerate().zip(headers) {
-        let cards = cards?;
+        let cards = cards.map_err(|err| Error::param("folder", format!("{}: {err}", file.display())))?;
         let mut base = render_pattern(&p.pattern, &cards, i, p.start, file)?;
         if p.keep_ext && !p.pattern.contains("{ext}") && !extension_of(file).is_empty() {
             base.push('.');
@@ -465,15 +477,17 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut rows = Vec::with_capacity(planned.len());
     let mut collisions = 0usize;
     let mut overwrites = 0usize;
-    let mut takers: std::collections::HashMap<&Path, usize> = std::collections::HashMap::new();
+    let mut takers: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
     for (_, new) in &planned {
-        *takers.entry(new.as_path()).or_default() += 1;
+        *takers.entry(astrot_core::paths::name_key(new)).or_default() += 1;
     }
+    // A name that another file of the batch has now is free once that file has moved.
+    let sources: std::collections::HashSet<PathBuf> = planned.iter().map(|(old, _)| astrot_core::paths::name_key(old)).collect();
     for (old, new) in &planned {
-        let status = if takers.get(new.as_path()).is_some_and(|n| *n > 1) {
+        let status = if takers.get(&astrot_core::paths::name_key(new)).is_some_and(|n| *n > 1) {
             collisions += 1;
             "name collision"
-        } else if new.exists() && new != old {
+        } else if new.exists() && !sources.contains(&astrot_core::paths::name_key(new)) {
             overwrites += 1;
             "will overwrite"
         } else {
@@ -496,36 +510,48 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let mut renamed = 0usize;
     let mut failures = 0usize;
-    for (old, new) in &planned {
+    let mut failed = |old: &Path, err: &dyn std::fmt::Display| {
+        failures += 1;
+        let from = old.display().to_string();
+        if let Some(row) = rows.iter_mut().find(|row| row["from"] == from) {
+            row["status"] = json!(format!("ERROR: {err}"));
+        }
+    };
+    // The files that take the name of another one of the batch wait under a name of their own
+    // until all of them have left theirs: none is written over.
+    let mut moves: Vec<(&Path, PathBuf, &Path)> = Vec::new();
+    for (i, (old, new)) in planned.iter().enumerate() {
         if old == new {
             continue;
         }
-        if let Some(parent) = new.parent()
-            && let Err(err) = std::fs::create_dir_all(parent)
-        {
-            failures += 1;
-            crate::parx::each_mut(&mut (rows)[..], |row| {
-                if row["from"] == old.display().to_string() {
-                    row["status"] = json!(format!("ERROR: {err}"));
-                }
-            });
+        if !sources.contains(&astrot_core::paths::name_key(new)) || astrot_core::paths::name_key(new) == astrot_core::paths::name_key(old) {
+            moves.push((old, old.clone(), new));
             continue;
         }
-        match std::fs::rename(old, new) {
+        let waiting = old.with_file_name(format!(".astrot_rename_{}_{i}", std::process::id()));
+        match std::fs::rename(old, &waiting) {
+            Ok(()) => moves.push((old, waiting, new)),
+            Err(err) => failed(old, &err),
+        }
+    }
+    // the plain moves first: they free the names that the waiting files take
+    moves.sort_by_key(|(old, now, _)| *old != now.as_path());
+    for (old, now, new) in moves {
+        let moved = if sources.contains(&astrot_core::paths::name_key(new))
+            && astrot_core::paths::name_key(new) != astrot_core::paths::name_key(old)
+            && new.exists()
+        {
+            Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+        } else {
+            new.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| move_file(&now, new))
+        };
+        match moved {
             Ok(()) => renamed += 1,
-            Err(_) => {
-                // A cross-device move: copy then remove, as `shutil.move` does.
-                match std::fs::copy(old, new).and_then(|_| std::fs::remove_file(old)) {
-                    Ok(()) => renamed += 1,
-                    Err(err) => {
-                        failures += 1;
-                        crate::parx::each_mut(&mut (rows)[..], |row| {
-                            if row["from"] == old.display().to_string() {
-                                row["status"] = json!(format!("ERROR: {err}"));
-                            }
-                        });
-                    }
+            Err(err) => {
+                if now != old && !old.exists() {
+                    let _ = std::fs::rename(&now, old);
                 }
+                failed(old, &err);
             }
         }
     }
@@ -640,11 +666,16 @@ fn typed_batch_value(text: &str) -> CardValue {
 
 fn exec_header_batch(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: HeaderBatchParams = de(v)?;
+    let key = p.key.trim().to_ascii_uppercase();
+    // the cards of a long keyword are kept without the word that announces them
+    let key = match key.strip_prefix("HIERARCH ") {
+        Some(long) => long.trim().to_string(),
+        None => super::header_edit::check_key(&key)?,
+    };
     let files = fits_files(e, p.folder.as_deref(), &p.mask)?;
     if files.is_empty() {
         return Err(Error::param("folder", "no FITS file matches the mask"));
     }
-    let key = p.key.trim().to_ascii_uppercase();
     let mut updated = 0usize;
     let mut failed = 0usize;
     let mut rows = Vec::with_capacity(files.len());
@@ -669,14 +700,6 @@ fn exec_header_batch(e: &mut Engine, v: &Value) -> Result<Outcome> {
 }
 
 fn apply_header_edit(file: &Path, p: &HeaderBatchParams, key: &str) -> (Result<usize>, String) {
-    if key.is_empty() {
-        return (Err(Error::param("key", "the keyword cannot be empty")), String::new());
-    }
-    if key.len() > 8 && !key.starts_with("HIERARCH") {
-        // FITS allows longer keywords only through HIERARCH; the dialog does not check it, the
-        // writer does, so the command refuses it up front.
-        return (Err(Error::param("key", format!("the keyword {key} is longer than eight characters"))), String::new());
-    }
     let value = typed_batch_value(&p.value);
     let comment = p.comment.clone();
     let delete = p.delete;
@@ -1020,6 +1043,33 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_the_batch_can_take_the_place_of_each_other() {
+        let dir = temp_dir("chain");
+        for i in 1..=3 {
+            write_fits(&dir.join(format!("img_{i}.fit")), &[("SWAP", CardValue::Int(4 - i))], i as f32 / 10.0);
+        }
+        let bytes = |n: i64| std::fs::read(dir.join(format!("img_{n}.fit"))).expect("bytes");
+        let before = [bytes(1), bytes(2), bytes(3)];
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        let mut rename = |words: &[&str]| {
+            let out = e.exec_json("batch_rename", &parse_batch_rename(&args(words)).expect("parse")).expect("rename");
+            let data = out.data.expect("data");
+            assert!(data["rows"].as_array().expect("rows").iter().all(|r| r["status"] == "ok"), "{data}");
+            data["renamed"].as_u64()
+        };
+        // every file takes the name of the next one
+        assert_eq!(rename(&["-pattern=img_{#}", "-start=2", "-apply"]), Some(3));
+        assert_eq!([bytes(2), bytes(3), bytes(4)], before);
+        assert_eq!(rename(&["-pattern=img_{#}", "-start=1", "-apply"]), Some(3));
+        // the first and the last swap their names
+        assert_eq!(rename(&["-pattern=img_{SWAP}", "-apply"]), Some(2));
+        assert_eq!([bytes(3), bytes(2), bytes(1)], before);
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 3, "nothing is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn header_batch_adds_updates_and_deletes_on_disk() {
         let dir = temp_dir("header");
         for i in 0..2 {
@@ -1034,6 +1084,12 @@ mod tests {
         let gain = cards.iter().find(|c| c.key == "GAIN").expect("GAIN card");
         assert_eq!(gain.value.as_i64(), Some(139));
         assert_eq!(gain.comment, "e-/ADU");
+        // what describes the data of the file stays as it is, and so does the file
+        let whole = std::fs::read(dir.join("f0.fit")).expect("bytes");
+        for words in [["-key=NAXIS1", "-value=7"], ["-key=BITPIX", "-value=8"], ["-key=SIMPLE", "-delete"], ["-key=MY KEY", "-value=1"]] {
+            assert!(e.exec_json("header_batch", &parse_header_batch(&args(&words)).expect("parse")).is_err(), "{words:?}");
+        }
+        assert_eq!(std::fs::read(dir.join("f0.fit")).expect("bytes"), whole);
         // Replace keeps one card only.
         let set = parse_header_batch(&args(&["-key=GAIN", "-value=200"])).expect("parse");
         e.exec_json("header_batch", &set).expect("update");

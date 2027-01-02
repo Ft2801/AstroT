@@ -42,13 +42,16 @@ pub struct ConvertOptions {
     pub sort_by_date: bool,
     /// `convertraw`: only the RAW files of the working directory are taken.
     pub raw_only: bool,
+    /// `convert -places`: a file that cannot be read keeps its number, with an empty frame the
+    /// commands leave out, so the frames have the numbers of the files.
+    pub places: bool,
     /// `com.pref.ext`: the extension of the frames written, without the dot.
     pub ext: String,
 }
 
 impl Default for ConvertOptions {
     fn default() -> Self {
-        Self { dest_root: String::new(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, ext: "fit".into() }
+        Self { dest_root: String::new(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, places: false, ext: "fit".into() }
     }
 }
 
@@ -118,6 +121,64 @@ fn is_picture_ext(e: &str) -> bool {
     matches!(e, "jpg" | "jpeg" | "webp" | "bmp" | "jxl" | "ppm" | "pgm" | "pnm")
 }
 
+/// How many frames a FITS file is the stack of, 1 for a single frame.
+fn stacked_frames(p: &Path) -> i64 {
+    let Ok(r) = astrot_fits::FitsImageReader::open(p) else { return 1 };
+    ["STACKCNT", "NCOMBINE"].iter().find_map(|k| r.value(k).and_then(|v| v.as_f64())).map_or(1, |n| n as i64)
+}
+
+/// Takes the results of an earlier stack out of a list of single frames: one saved in the folder
+/// of its frames would be registered and stacked with them, often as the reference. A folder of
+/// stacks, to be put together, is left as it is.
+fn take_out_results(files: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    let result = crate::parx::map_collect(&files[..], |f| {
+        ext_lower(&f.file_name().unwrap_or_default().to_string_lossy()).is_some_and(|e| is_fits_ext(&e)) && stacked_frames(f) > 1
+    });
+    let results = result.iter().filter(|r| **r).count();
+    if results == 0 || 2 * results >= files.len() {
+        return Vec::new();
+    }
+    let (out, kept): (Vec<_>, Vec<_>) = files.drain(..).zip(result).partition(|(_, r)| *r);
+    *files = kept.into_iter().map(|(f, _)| f).collect();
+    out.into_iter().map(|(f, _)| f).collect()
+}
+
+/// The lines of the log that name the files [`take_out_results`] left out.
+fn name_results(out: &[PathBuf]) -> Vec<String> {
+    out.iter().map(|f| format!("Warning: {} is left out, it is the result of a stack and not a single frame", own_name(f))).collect()
+}
+
+/// The warning about lights or flats of several filters in one sequence, which would be averaged
+/// together. One frame for each filter is a composition, and darks and biases have no filter.
+fn mixed_filters(files: &[PathBuf], dest_root: &str) -> Option<String> {
+    let unfiltered = |t: &str| ["dark", "bias", "offset"].iter().any(|k| t.to_ascii_lowercase().contains(k));
+    if unfiltered(&own_name(Path::new(dest_root))) {
+        return None;
+    }
+    let read = crate::parx::map_collect(files, |f| {
+        if !ext_lower(&f.file_name()?.to_string_lossy()).is_some_and(|e| is_fits_ext(&e)) {
+            return None;
+        }
+        let header = astrot_fits::FitsImageReader::open(f).ok()?;
+        let text = |k: &str| header.value(k).and_then(|v| v.as_str().map(|t| t.trim().to_string())).filter(|t| !t.is_empty());
+        if text("IMAGETYP").is_some_and(|t| unfiltered(&t)) { None } else { text("FILTER") }
+    });
+    let mut names: Vec<String> = Vec::new();
+    let mut filtered = 0;
+    for name in read.into_iter().flatten() {
+        filtered += 1;
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    (names.len() > 1 && filtered > names.len()).then(|| {
+        format!(
+            "Warning: these frames come from different filters ({}) and would be stacked together: put each filter in its own folder",
+            names.join(", ")
+        )
+    })
+}
+
 /// The files of the working directory the conversion takes, and the message it gives when there
 /// is none: `convertraw` names the RAW files only.
 fn inputs(cwd: &Path, opts: &ConvertOptions) -> Result<Vec<PathBuf>> {
@@ -129,16 +190,28 @@ fn inputs(cwd: &Path, opts: &ConvertOptions) -> Result<Vec<PathBuf>> {
             if opts.raw_only { "No RAW files were found for conversion" } else { "no file to convert in the working directory" },
         ));
     }
+    let mut files = files;
+    let mut named = name_results(&take_out_results(&mut files));
+    named.extend(mixed_filters(&files, &opts.dest_root));
+    astrot_core::live::flush(&mut named);
     Ok(files)
 }
 
-/// the engine `remove_ext_from_filename` + `create_sequence_filename` naming rules.
+/// The name given to a sequence without the extension of a file, if it has one: `M31.2024` and
+/// `Ha 3.5nm` have a dot but none.
+fn sequence_root(name: &str) -> String {
+    let p = Path::new(name);
+    match (p.file_stem(), p.extension().and_then(|e| e.to_str())) {
+        (Some(stem), Some(ext)) if matches!(ext.to_ascii_lowercase().as_str(), "seq" | "fit" | "fits" | "fts" | "ser") => {
+            p.with_file_name(stem).to_string_lossy().into_owned()
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The root of the names of a sequence, and whether `_` goes before the numbers.
 fn naming(dest_root: &str) -> (String, bool) {
-    let p = Path::new(dest_root);
-    let noext = match (p.file_stem(), p.extension()) {
-        (Some(stem), Some(_)) => p.with_file_name(stem).to_string_lossy().into_owned(),
-        _ => dest_root.to_string(),
-    };
+    let noext = sequence_root(dest_root);
     let last = noext.chars().last().unwrap_or('_');
     let append_underscore = last != '_' && last != '-' && !last.is_ascii_digit();
     (noext, append_underscore)
@@ -183,7 +256,8 @@ pub fn folder_images(dir: &Path) -> (FolderImages, Vec<String>) {
             FolderImages::Raw => astrot_io::raw::is_raw_ext,
             _ => is_convertible_ext,
         };
-        let files = list_inputs(dir, accept).unwrap_or_default();
+        let mut files = list_inputs(dir, accept).unwrap_or_default();
+        take_out_results(&mut files);
         if !files.is_empty() {
             let names = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
             return (kind, names);
@@ -199,7 +273,8 @@ fn date_obs(p: &Path) -> Option<String> {
 
 struct Plan {
     out_dir: PathBuf,
-    root_rel: String,
+    /// What comes before the number in the names of the frames, with the folder asked for.
+    prefix: String,
     seq_name: String,
     noext_abs: String,
     ext: String,
@@ -226,7 +301,7 @@ fn plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
     let seq_name = if underscore { format!("{base}_") } else { base };
     Ok(Plan {
         out_dir,
-        root_rel: noext_rel.clone(),
+        prefix: if underscore { format!("{noext_rel}_") } else { noext_rel.clone() },
         seq_name,
         noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned(),
         ext: opts.ext.clone(),
@@ -234,8 +309,7 @@ fn plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
 }
 
 fn out_name(plan: &Plan, index: i32) -> (String, PathBuf) {
-    let (noext, underscore) = naming(&plan.root_rel);
-    let rel = format!("{}{}{:05}.{}", noext, if underscore { "_" } else { "" }, index, plan.ext);
+    let rel = format!("{}{index:05}.{}", plan.prefix, plan.ext);
     let name = Path::new(&rel).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     (rel, plan.out_dir.join(name))
 }
@@ -265,13 +339,17 @@ fn stage_colliding_inputs(files: &[PathBuf], dests: &[PathBuf]) -> Result<Option
         let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
     };
-    let named = |p: &Path| folder_of(p).join(p.file_name().unwrap_or_default());
-    let canonical_srcs: HashSet<PathBuf> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect();
+    // names that differ only in their letter case are the same file where the system says so
+    use astrot_core::paths::name_key;
+    let named = |p: &Path| name_key(&folder_of(p).join(p.file_name().unwrap_or_default()));
+    let canonical_srcs: HashSet<PathBuf> =
+        files.iter().map(|f| name_key(&std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()))).collect();
     // a frame that is a link to another folder is in the way with its own name
     let names: HashSet<PathBuf> = files.iter().map(|f| named(f)).collect();
     let collision = dests.iter().any(|d| {
         let to = named(d);
-        names.contains(&to) || canonical_srcs.contains(&to) && !matches!(std::fs::canonicalize(d), Ok(c) if !canonical_srcs.contains(&c))
+        names.contains(&to)
+            || canonical_srcs.contains(&to) && !matches!(std::fs::canonicalize(d), Ok(c) if !canonical_srcs.contains(&name_key(&c)))
     });
     if !collision {
         return Ok(None);
@@ -327,7 +405,7 @@ impl Staged {
     fn finish(mut self, unread: &[usize], dests: &[(String, PathBuf)]) {
         let mut kept = Vec::new();
         for (k, (own, tmp)) in std::mem::take(&mut self.files).into_iter().enumerate() {
-            if unread.contains(&k) || !dests.iter().any(|(_, d)| *d == own) {
+            if unread.contains(&k) || !dests.iter().any(|(_, d)| astrot_core::paths::name_key(d) == astrot_core::paths::name_key(&own)) {
                 kept.push((own, tmp));
             } else {
                 let _ = std::fs::remove_file(tmp);
@@ -375,10 +453,9 @@ fn place_frame(src: &Path, dest: &Path, staged: bool) -> Result<PathBuf> {
     Ok(src_abs)
 }
 
-/// the engine writes the `.seq` file at the end of a conversion only when the output root is not
-/// a path (`end_convert`); with `-out=` the file is created later, when the sequence is
-/// first loaded ([`crate::load_sequence`]).
-fn finish(plan: &Plan, start: i32, count: usize, first: &Path, write_seq: bool) -> Result<Sequence> {
+/// The sequence of the frames just written. Its `.seq` is written in the output folder too: the one
+/// of an earlier run, with the count and the alignment of other frames, would be used again.
+fn finish(plan: &Plan, start: i32, count: usize, first: &Path) -> Result<Sequence> {
     let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), start, count as i32, 5);
     // a first file cut short does not hide the others
     let next = |k: i32| astrot_fits::FitsImageReader::open(out_name(plan, start + k).1).ok();
@@ -388,9 +465,7 @@ fn finish(plan: &Plan, start: i32, count: usize, first: &Path, write_seq: bool) 
     seq.rx = r.width();
     seq.ry = r.height();
     seq.bitpix = crate::frames::plan_bitpix(r.sample_format());
-    if write_seq {
-        seq.write()?;
-    }
+    seq.write()?;
     Ok(seq)
 }
 
@@ -401,7 +476,8 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
         return Err(Error::param("link", "no FITS files were found for link"));
     }
     let t_start = std::time::Instant::now();
-    let mut messages = Vec::new();
+    let mut messages = name_results(&take_out_results(&mut files));
+    messages.extend(mixed_filters(&files, &opts.dest_root));
     note_symlinks(&mut messages);
     if opts.sort_by_date {
         messages.push("Sorting FITS files using DATE-OBS".to_string());
@@ -462,7 +538,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("link", "nothing linked"))?;
-    let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
+    let seq = finish(&plan, opts.start, files.len(), &first)?;
     messages.push(succeeded(files.len(), 0));
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("", 1.0);
@@ -595,17 +671,11 @@ fn fitseq_plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
         None => cwd.to_path_buf(),
     };
     std::fs::create_dir_all(&out_dir).map_err(|e| Error::io(&out_dir, e))?;
-    let p = Path::new(&root_rel);
-    let noext_rel = match (p.file_stem(), p.extension()) {
-        (Some(stem), Some(ext)) if matches!(ext.to_str(), Some("seq" | "fit" | "fits" | "fts" | "ser")) => {
-            p.with_file_name(stem).to_string_lossy().into_owned()
-        }
-        _ => root_rel.clone(),
-    };
+    let noext_rel = sequence_root(&root_rel);
     let seq_name = Path::new(&noext_rel).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Plan {
         out_dir,
-        root_rel: noext_rel.clone(),
+        prefix: noext_rel.clone(),
         seq_name,
         noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned(),
         ext: opts.ext.clone(),
@@ -738,9 +808,7 @@ pub fn convert_fitseq_with(
     seq.rx = first.width();
     seq.ry = first.height();
     seq.bitpix = crate::frames::plan_bitpix(format);
-    if opts.out_dir.is_none() {
-        seq.write()?;
-    }
+    seq.write()?;
     messages.push(format!(
         "Conversion succeeded, 1 file(s) created for {inputs} input file(s) ({converted} image(s) converted, {} failed)",
         inputs - converted
@@ -819,8 +887,8 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     }
     let frames = writer.frame_count();
     if unread == files.len() {
+        // the writer leaves nothing when it is not finished; a film of that name stays as it is
         drop(writer);
-        let _ = std::fs::remove_file(&output_path);
         astrot_core::live::flush(&mut messages);
         return Err(none_read(files.len()));
     }
@@ -831,7 +899,6 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     }
     if aborted || failed > 0 {
         drop(writer);
-        let _ = std::fs::remove_file(&output_path);
         messages.push(format!("Removing failed SER file: {report_dest}"));
         messages.push(format!("Conversion aborted, 0 file(s) created for {} input file(s)", files.len()));
         let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, frames as i32, 0);
@@ -854,17 +921,14 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     ));
     // the engine reports the successful conversion, then opens the sequence it wrote: the warning and
     // the sequence file come from that second step.
-    if opts.out_dir.is_none() {
-        if frames >= 2 {
-            if !has_timestamps {
-                messages.push("Warning: no timestamps stored in the SER sequence.".to_string());
-            }
-            seq.write()?;
-        } else {
-            messages.push(
-                "Cannot load SER sequence. Need at least 2 frames to be usable. Please convert the SER file into FITS file.".to_string(),
-            );
+    if frames >= 2 {
+        if !has_timestamps {
+            messages.push("Warning: no timestamps stored in the SER sequence.".to_string());
         }
+        seq.write()?;
+    } else {
+        messages
+            .push("Cannot load SER sequence. Need at least 2 frames to be usable. Please convert the SER file into FITS file.".to_string());
     }
     Ok(ConvertReport { seq, converted: frames as usize, messages })
 }
@@ -906,7 +970,7 @@ pub fn convert_frames(
     let report: Vec<String> = names.iter().zip(&written).map(|(name, (rel, _))| format!("'{name}' -> '{rel}'\n")).collect();
     write_report(&plan, &report)?;
     let (_, first) = written.first().ok_or_else(|| Error::param("convert", "nothing converted"))?;
-    let seq = finish(&plan, opts.start, written.len(), first, opts.out_dir.is_none())?;
+    let seq = finish(&plan, opts.start, written.len(), first)?;
     Ok(ConvertReport { seq, converted: written.len(), messages: vec![succeeded(written.len(), 0)] })
 }
 
@@ -1012,14 +1076,20 @@ fn run_raw(
             messages.append(&mut log);
             let Some(src_abs) = src_abs else {
                 // a frame of an earlier run does not take the place of this one
-                if staged.is_none() && !files.contains(&dests[k].1) && dests[k].1.symlink_metadata().is_ok() {
+                if staged.is_none()
+                    && !files.iter().any(|f| astrot_core::paths::same_file(f, &dests[k].1))
+                    && dests[k].1.symlink_metadata().is_ok()
+                {
                     std::fs::remove_file(&dests[k].1).map_err(|e| Error::io(&dests[k].1, e))?;
+                }
+                if opts.places {
+                    astrot_core::atomic::save(&dests[k].1, b"SIMPLE  =").map_err(|e| Error::io(&dests[k].1, e))?;
                 }
                 unread.push(k);
                 continue;
             };
-            // the numbers of the sequence have no holes
-            let at = k - unread.len();
+            // the numbers of the sequence have no holes, unless they are to be those of the files
+            let at = if opts.places { k } else { k - unread.len() };
             if at != k {
                 astrot_core::atomic::replace(&dests[k].1, &dests[at].1).map_err(|e| Error::io(&dests[at].1, e))?;
             }
@@ -1042,7 +1112,7 @@ fn run_raw(
     }
     write_report(&plan, &report)?;
     let first = first_out.ok_or_else(|| Error::param("convert", "nothing converted"))?;
-    let seq = finish(&plan, opts.start, converted, &first, opts.out_dir.is_none())?;
+    let seq = finish(&plan, opts.start, if opts.places { files.len() } else { converted }, &first)?;
     messages.push(succeeded(converted, unread.len()));
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("", 1.0);
@@ -1080,6 +1150,53 @@ mod tests {
         assert_eq!((read("a_2.fit"), read("original1_a_2.fit"), read("a_3.fit")), (0, 1, 2));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The result of a stack saved among its frames does not enter the sequence, in the list of a
+    /// window as in the command; a folder of stacks is taken whole.
+    #[test]
+    fn the_result_of_a_stack_is_not_one_of_its_frames() {
+        let dir = std::env::temp_dir().join(format!("astrot_result_among_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, count: i64| {
+            let mut image = Image::new(4, 4, 1).unwrap();
+            image.meta.set("STACKCNT", astrot_core::CardValue::Int(count), "");
+            astrot_io::save(dir.join(name), &image, &astrot_io::SaveOptions::default()).unwrap();
+        };
+        for (name, count) in [("a_stacked.fit", 40), ("light_1.fit", 1), ("light_2.fit", 1), ("light_3.fit", 1)] {
+            write(name, count);
+        }
+        assert_eq!(folder_images(&dir).1, ["light_1.fit", "light_2.fit", "light_3.fit"]);
+        let opts = ConvertOptions { dest_root: "s".into(), out_dir: Some("p".into()), ..ConvertOptions::default() };
+        let done = link(&dir, &opts).unwrap();
+        assert!(done.messages.iter().any(|m| m.contains("a_stacked.fit is left out")), "{:?}", done.messages);
+        assert!(dir.join("p").join("s_00003.fit").exists() && !dir.join("p").join("s_00004.fit").exists());
+        for (name, count) in [("light_1.fit", 10), ("light_2.fit", 20), ("light_3.fit", 30)] {
+            write(name, count);
+        }
+        assert_eq!(folder_images(&dir).1.len(), 4, "stacks to put together");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lights of several filters in one folder are told, one frame for each filter and the darks are not.
+    #[test]
+    fn frames_of_different_filters_are_told() {
+        let dir = std::env::temp_dir().join(format!("astrot_filters_mixed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = Vec::new();
+        for (k, filter) in ["L", "R", "G", "l", "R"].into_iter().enumerate() {
+            let mut image = Image::new(4, 4, 1).unwrap();
+            image.meta.set("FILTER", astrot_core::CardValue::Str(filter.into()), "");
+            files.push(dir.join(format!("f_{k}.fit")));
+            astrot_io::save(&files[k], &image, &astrot_io::SaveOptions::default()).unwrap();
+        }
+        assert!(mixed_filters(&files, "light").unwrap().contains("(L, R, G)"));
+        assert_eq!(mixed_filters(&files[..3], "colors"), None, "a composition");
+        assert_eq!(mixed_filters(&files, "../process/dark"), None);
+        assert_eq!(mixed_filters(&[files[0].clone(), files[3].clone()], "light"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A damaged picture among the others is left out and named, the numbers have no holes, and the
@@ -1182,11 +1299,36 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A sequence with the name of its frames in other letter case, or with dots, keeps every frame.
+    #[test]
+    fn frames_survive_a_name_in_other_case_or_with_dots() {
+        let dir = std::env::temp_dir().join(format!("astrot-link-case-{}", std::process::id()));
+        for root in ["light", "M31.2024.x"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for k in 0..4 {
+                let img = Image::from_planar(4, 4, 1, vec![(k + 1) as f32 / 10.0; 16]).unwrap();
+                // starts at 2: each frame takes the name of the one before
+                astrot_fits::write_image(dir.join(format!("LIGHT_{:05}.FIT", k + 2)), &img, SampleFormat::F32).unwrap();
+            }
+            let opts = ConvertOptions { dest_root: root.into(), ..Default::default() };
+            let seq = link(&dir, &opts).unwrap().seq;
+            assert_eq!(seq.name, format!("{root}_"));
+            let seq = crate::load_sequence(&dir, root, "fit").unwrap();
+            for k in 0..4 {
+                let v = seq.load_image(k).unwrap().data()[0];
+                assert!((v - (k + 1) as f32 / 10.0).abs() < 1e-6, "{root} frame {k}: {v}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn naming_rules_follow_plan() {
         assert_eq!(naming("light"), ("light".into(), true));
         assert_eq!(naming("light_"), ("light_".into(), false));
         assert_eq!(naming("light2"), ("light2".into(), false));
+        assert_eq!(naming("Ha 3.5nm"), ("Ha 3.5nm".into(), true));
         // `Path::with_file_name` rebuilds the name with the separator of the host.
         let out_light = Path::new("out").join("light").to_string_lossy().into_owned();
         assert_eq!(naming("out/light.fit"), (out_light, true));

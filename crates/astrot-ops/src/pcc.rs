@@ -530,7 +530,7 @@ mod tests {
             let dec = -5.0 + (sy - 128.0) * 0.001;
             let teff = 4000.0 + i as f64 * 350.0;
             stars.push(Star { ra, dec, bv: 0.6, teff });
-            let [tr, tg, tb] = temp_to_rgb(teff).expect("the star colour");
+            let [tr, tg, tb] = temp_to_rgb(teff).expect("the star color");
             for (c, plane) in planes.iter_mut().enumerate() {
                 let amp = 0.4 * [tr, tg, tb][c] as f64;
                 for y in (sy as usize - 12)..=(sy as usize + 12) {

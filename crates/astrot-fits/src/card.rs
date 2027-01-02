@@ -33,7 +33,7 @@
 
 use astrot_core::{Card, CardValue};
 
-fn commentary(key: &str) -> bool {
+pub(crate) fn commentary(key: &str) -> bool {
     matches!(key, "COMMENT" | "HISTORY" | "")
 }
 
@@ -237,7 +237,7 @@ pub fn format_card(card: &Card) -> Vec<String> {
         }
         return text.chunks(72).map(|ch| pad80(format!("{key:<8}{}", ch.iter().collect::<String>()))).collect();
     }
-    let prefix = if key.len() > 8 { format!("HIERARCH {key} = ") } else { format!("{key:<8}= ") };
+    let prefix = if key.len() > 8 || key.contains(' ') { format!("HIERARCH {key} = ") } else { format!("{key:<8}= ") };
     let value = match &card.value {
         CardValue::Logical(b) => format!("{:>20}", if *b { "T" } else { "F" }),
         CardValue::Int(i) => format!("{i:>20}"),

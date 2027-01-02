@@ -222,10 +222,7 @@ fn denoise_hf(hf: &mut [Vec<f32>], w: usize, h: usize, strength: f64) {
 
 /// A layer from a file, as the frame is held, with its number of channels (`_coerce_to_ref`).
 fn layer(e: &Engine, file: &str, img: &Image) -> Result<Vec<Vec<f32>>> {
-    let mut path = e.resolve(file);
-    if !path.is_file() {
-        path = e.resolve(&format!("{file}.{}", e.fits_ext));
-    }
+    let path = e.image_path(file);
     let mut l = astrot_io::load(&path).map_err(|err| Error::param("freqsep", format!("{file}: {err}")))?;
     if (l.width(), l.height()) != (img.width(), img.height()) {
         return Err(Error::param("freqsep", "Loaded image dimensions do not match the other component."));

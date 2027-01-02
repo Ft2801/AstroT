@@ -150,6 +150,19 @@ pub fn crop_clamped(img: &Image, left: i64, top: i64, width: i64, height: i64) -
 /// rotated corners, and the samples that fall outside the source, or on its last row and
 /// column, stay at zero. Angles below a tenth of a degree leave the image alone.
 pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
+    // A quarter turn takes pixels onto pixels.
+    if angle_degrees % 90.0 == 0.0 {
+        return match (angle_degrees / 90.0).rem_euclid(4.0) as u8 {
+            0 => Ok(img.clone()),
+            1 => rotate90_ccw(img),
+            2 => {
+                let mut out = img.clone();
+                rotate180(&mut out);
+                Ok(out)
+            }
+            _ => rotate90_cw(img),
+        };
+    }
     if angle_degrees.abs() < 0.1 {
         return Ok(img.clone());
     }
@@ -208,11 +221,25 @@ pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
     img.with_data(nw, nh, c, out)
 }
 
+/// The crop `(cx, cy, w, h, angle)` in whole pixels: the size is the one of the result, and a
+/// rectangle that is not turned, or by quarters, lies on the pixels, which are copied as they are.
+pub fn whole_crop(cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle_degrees: f64) -> (f64, f64, f64, f64, f64) {
+    let (w, h) = (crop_w.round(), crop_h.round());
+    let angle = if angle_degrees.abs() < 1e-3 { 0.0 } else { angle_degrees };
+    if angle % 90.0 != 0.0 {
+        return (cx, cy, w, h, angle);
+    }
+    let (across, down) = if angle % 180.0 == 0.0 { (w, h) } else { (h, w) };
+    ((cx - across / 2.0).round() + across / 2.0, (cy - down / 2.0).round() + down / 2.0, w, h, angle)
+}
+
 /// A crop of `width` x `height` pixels centred on `(cx, cy)` and turned by `angle_degrees`: the
 /// rectangle of the crop tool of the viewer (`ImageBuffer::cropRotated`, the same single
-/// precision steps): each output pixel `(x, y)` maps back through `x - w/2`, `y - h/2` and the
-/// rotation to `cx + dx cos - dy sin`, `cy + dx sin + dy cos`, sampled bilinearly; a sample whose
-/// position falls outside `[0, w - 1) x [0, h - 1)` of the source is zero.
+/// precision steps): the middle of each output pixel `(x, y)` maps back through `x + 1/2 - w/2`,
+/// `y + 1/2 - h/2` and the rotation to `cx + dx cos - dy sin`, `cy + dx sin + dy cos`, the middle of
+/// the pixel half a pixel before, sampled bilinearly; a sample whose
+/// position falls outside `[0, w - 1] x [0, h - 1]` of the source is zero, one that falls on a pixel
+/// is that pixel.
 pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle_degrees: f64) -> Result<Image> {
     // `cropRotated(float cx, float cy, float w, float h, float angle)`: the size is a float, the
     // output takes its integer part and the half sizes keep the fraction
@@ -225,8 +252,13 @@ pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, ang
     let (cx, cy, angle) = (cx as f32, cy as f32, angle_degrees as f32);
     // `3.14159265f` of the reference is the nearest float to pi.
     let theta = angle * std::f32::consts::PI / 180.0;
-    let (cos_t, sin_t) = (theta.cos(), theta.sin());
-    let (half_w, half_h) = (fw / 2.0, fh / 2.0);
+    let (mut cos_t, mut sin_t) = (theta.cos(), theta.sin());
+    if angle % 90.0 == 0.0 {
+        (cos_t, sin_t) = (cos_t.round(), sin_t.round());
+    }
+    // from the middle of the pixels to their indices
+    let (cx, cy) = (cx - 0.5, cy - 0.5);
+    let (half_w, half_h) = (fw / 2.0 - 0.5, fh / 2.0 - 0.5);
     let (lim_x, lim_y) = ((w as i64 - 1) as f32, (h as i64 - 1) as f32);
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = width * height;
@@ -239,14 +271,19 @@ pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, ang
                 let dx = x as f32 - half_w;
                 let src_x = cx + (dx * cos_t - dy * sin_t);
                 let src_y = cy + (dx * sin_t + dy * cos_t);
-                if !(src_x >= 0.0 && src_x < lim_x && src_y >= 0.0 && src_y < lim_y) {
+                if !(src_x >= 0.0 && src_x <= lim_x && src_y >= 0.0 && src_y <= lim_y) {
                     continue;
                 }
                 let (px, py) = (src_x as usize, src_y as usize);
                 let (fx, fy) = (src_x - px as f32, src_y - py as f32);
                 let i00 = py * w + px;
-                let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
-                let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
+                if fx == 0.0 && fy == 0.0 {
+                    drow[x] = plane[i00];
+                    continue;
+                }
+                let (right, below) = (usize::from(px + 1 < w), if py + 1 < h { w } else { 0 });
+                let top = plane[i00] * (1.0 - fx) + plane[i00 + right] * fx;
+                let bot = plane[i00 + below] * (1.0 - fx) + plane[i00 + below + right] * fx;
                 drow[x] = top * (1.0 - fy) + bot * fy;
             }
         });
@@ -743,5 +780,37 @@ mod crop_rotated_tests {
         assert!((p[0] - p[19]).abs() < 1.0, "and is flat along a row");
         let flat = crop_rotated(&img, 32.0, 32.0, 20.0, 20.0, 0.0).unwrap();
         assert_eq!((flat.width(), flat.height()), (20, 20));
+    }
+
+    /// Drawn by hand, a box lies between the pixels: without a turn the crop copies them all the
+    /// same, up to the last row and column.
+    #[test]
+    fn a_crop_without_a_turn_copies_the_pixels() {
+        let (w, h) = (30usize, 20usize);
+        let data: Vec<f32> = (0..w * h).map(|i| 0.1 + ((i * 7919) % 101) as f32 / 200.0).collect();
+        let img = Image::from_planar(w, h, 1, data).unwrap();
+        for (drawn, [x, y, cw, ch]) in [
+            ((15.37, 10.61, 10.5, 8.3), [10, 7, 11, 8]),
+            ((15.0, 10.0, 30.0, 20.0), [0, 0, 30, 20]),
+            ((24.9, 14.8, 10.2, 10.4), [20, 10, 10, 10]),
+        ] {
+            let (cx, cy, fw, fh, angle) = whole_crop(drawn.0, drawn.1, drawn.2, drawn.3, 0.0);
+            let out = crop_rotated(&img, cx, cy, fw, fh, angle).unwrap();
+            assert_eq!(out.data(), img.sub_image(Rect::new(x, y, cw, ch)).unwrap().data(), "{drawn:?}");
+        }
+        // the whole frame by quarters: turned pixel by pixel, none missing
+        for (angle, cw, ch, turned) in [
+            (90.0, 20.0, 30.0, rotate90_ccw(&img).unwrap()),
+            (-90.0, 20.0, 30.0, rotate90_cw(&img).unwrap()),
+            (180.0, 30.0, 20.0, {
+                let mut r = img.clone();
+                rotate180(&mut r);
+                r
+            }),
+        ] {
+            let (cx, cy, fw, fh, angle) = whole_crop(15.0, 10.0, cw, ch, angle);
+            assert_eq!(crop_rotated(&img, cx, cy, fw, fh, angle).unwrap().data(), turned.data(), "{angle}");
+        }
+        assert_eq!(whole_crop(5.5, 5.5, 4.4, 3.6, 10.0), (5.5, 5.5, 4.0, 4.0, 10.0));
     }
 }

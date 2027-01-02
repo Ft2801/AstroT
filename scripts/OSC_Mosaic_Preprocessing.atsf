@@ -67,6 +67,6 @@ seqapplyreg pp_light -framing=max
 # ==========================================
 # STEP 6: Stack the panels
 # ==========================================
-# The overlaps are normalised and the panel edges blended
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -overlap_norm -feather=20 -32b -out=../result
+# The frames are normalized and the panel edges blended
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -feather=20 -32b -out=../result
 cd ..

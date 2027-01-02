@@ -535,7 +535,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqccm",
             "seqccm sequencename m00 m01 m02 m10 m11 m12 m20 m21 m22 [gamma] [-prefix=]",
-            "Apply a colour conversion matrix to every selected image of an RGB sequence (prefix ccm_)",
+            "Apply a color conversion matrix to every selected image of an RGB sequence (prefix ccm_)",
             parse_seqccm,
             exec_seqccm,
         ),

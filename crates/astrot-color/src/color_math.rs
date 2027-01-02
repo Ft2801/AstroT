@@ -272,12 +272,14 @@ impl SplineData {
 
 /// `CubicSpline::fit`: points sorted by x, natural boundary conditions.
 pub fn spline_fit(points: &[(f64, f64)]) -> SplineData {
-    let n = points.len();
+    let mut pts = points.to_vec();
+    crate::parx::sort_stable(&mut pts[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0));
+    // two points on the same level have no curve between them: the first one counts
+    pts.dedup_by(|a, b| (a.0 - b.0).abs() < f64::EPSILON);
+    let n = pts.len();
     if n < 2 {
         return SplineData::default();
     }
-    let mut pts = points.to_vec();
-    crate::parx::sort_stable(&mut pts[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0));
     let x: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.0);
     let y: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.1);
     let mut b = vec![0.0; n];

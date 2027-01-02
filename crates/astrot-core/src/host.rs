@@ -84,6 +84,17 @@ fn available_of(total: u64, available: u64, used: u64) -> Option<u64> {
 /// The processors the work may use, as the user limited them; 0: all of them.
 static CORE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// An error when an image of this size does not fit in the memory that is free: asking for more
+/// than there is would end the program.
+pub fn room_for_image(width: usize, height: usize, channels: usize) -> crate::Result<()> {
+    let bytes = width as u128 * height as u128 * channels as u128 * 4;
+    if available_memory_bytes().is_some_and(|free| bytes > u128::from(free)) || bytes > usize::MAX as u128 / 2 {
+        let gb = bytes as f64 / (1u64 << 30) as f64;
+        return Err(crate::Error::param("size", format!("an image of {width}x{height} needs {gb:.1} GB of memory, more than is free")));
+    }
+    Ok(())
+}
+
 /// Limits the processors the work uses from now on (`None`: all of them).
 pub fn limit_cores(limit: Option<usize>) {
     CORE_LIMIT.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);

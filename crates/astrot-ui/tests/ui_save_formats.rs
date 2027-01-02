@@ -108,7 +108,7 @@ fn jpeg_saves_and_loads_back_as_rgb() {
     let bytes = std::fs::read(&p).unwrap();
     assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF]);
     let got = astrot_io::load(&p).unwrap();
-    assert_eq!(got.channels(), 3, "AstroT loadStandard normalises to 3 channels");
+    assert_eq!(got.channels(), 3, "AstroT loadStandard normalizes to 3 channels");
     std::fs::remove_file(&p).ok();
 }
 

@@ -105,9 +105,10 @@ fn save_spectrum(e: &Engine, name: &str, planes: &[Vec<f32>], width: usize, heig
     // (the phase file has none)
     for (k, key) in DFT_NORM.iter().enumerate() {
         let v = norm.get(k).map_or(0.0, |&n| f64::from(n));
-        img.meta.set(key, astrot_core::CardValue::Real(v), &format!("Normalisation value for channel #{}", k + 1));
+        img.meta.set(key, astrot_core::CardValue::Real(v), &format!("Normalization value for channel #{}", k + 1));
     }
-    astrot_fits::write_image(super::io::with_ext(e, name, &e.fits_ext), &img, SampleFormat::F32)
+    let path = super::io::as_format(e.resolve(name), astrot_io::FileFormat::Fits, &e.fits_ext);
+    astrot_fits::write_image(path, &img, SampleFormat::F32)
 }
 
 fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -153,10 +154,7 @@ fn order_of(img: &Image) -> Result<bool> {
 fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: FftParams = de(v)?;
     // the name given, or the one the transform added the extension to
-    let named = |name: &str| {
-        let plain = e.resolve(name);
-        if plain.is_file() { plain } else { super::io::with_ext(e, name, &e.fits_ext) }
-    };
+    let named = |name: &str| e.image_path(name);
     let (modulus_path, phase_path) = (named(&p.modulus), named(&p.phase));
     let modulus = astrot_io::load(&modulus_path)?;
     let phase = astrot_io::load(&phase_path)?;

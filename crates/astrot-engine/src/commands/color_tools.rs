@@ -55,20 +55,9 @@ fn get_s<'a>(p: &'a Value, key: &str, default: &'a str) -> &'a str {
 }
 
 fn load_aux(e: &Engine, f: &str) -> Result<Image> {
-    let mut path = e.resolve(f);
-    if !path.is_file() {
-        path = e.resolve(&format!("{f}.{}", e.fits_ext));
-    }
+    let path = e.image_path(f);
     astrot_io::load(&path)
 }
-
-// ---- sas_pedestal ----------------------------------------------------------------------
-
-// ---- sas_white_balance -----------------------------------------------------------------
-
-// ---- sas_background_neutral ------------------------------------------------------------
-
-// ---- sas_extract_luminance / sas_recombine_luminance -----------------------------------
 
 // ---- linear_fit --------------------------------------------------------------------
 
@@ -131,7 +120,11 @@ fn exec_linear_fit(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return super::misc::exec_linear_match(e, p);
     }
     let refimg = match reference.filter(|_| method == "median") {
-        Some(f) => Some(load_aux(e, f)?),
+        Some(f) => {
+            let mut image = load_aux(e, f)?;
+            super::border::fill(&mut image);
+            Some(image)
+        }
         None => None,
     };
     let img = e.image_mut()?;
@@ -139,7 +132,7 @@ fn exec_linear_fit(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if img.channels() != 1 {
             return Err(Error::unsupported(
                 "linear_fit",
-                "the median fit to a reference works on a mono image; fit a line over a range for a colour one",
+                "the median fit to a reference works on a mono image; fit a line over a range for a color one",
             ));
         }
         if r.pixel_count() != img.pixel_count() {
@@ -157,10 +150,6 @@ fn exec_linear_fit(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let r = color_ops::linear_fit_rgb(&mut planes, p.get("channel").and_then(Value::as_i64).unwrap_or(0) as i32, rescale);
     Ok(Outcome::msg(format!("Linear Fit: reference channel {r}")))
 }
-
-// ---- sas_star_stretch ------------------------------------------------------------------
-
-// ---- sas_wavescale_hdr -----------------------------------------------------------------
 
 // ---- wavescale_dark_enhance -----------------------------------------------------------------
 
@@ -193,7 +182,7 @@ fn parse_sas_dse(args: &[String]) -> Result<Value> {
 /// The mask the window of the dark enhancement picked: a mono frame of the same size as the
 /// target, read through the same loader as every other image and clamped to [0, 1].
 fn read_dse_mask(e: &Engine, path: &str, w: usize, h: usize) -> Result<Vec<f32>> {
-    let p = e.resolve(path);
+    let p = e.image_path(path);
     let mask = astrot_io::load(&p)?;
     if mask.width() != w || mask.height() != h {
         return Err(Error::param("mask", format!("the mask is {}x{} but the image is {w}x{h}", mask.width(), mask.height())));
@@ -327,9 +316,9 @@ fn parse_selective_lum(args: &[String]) -> Result<Value> {
 }
 
 /// `SelectiveLuminanceDialog._apply_fullres`: the frame clipped to [0, 1] (a mono one repeated
-/// into three channels, so the result is a colour frame), the luminance band mask blurred by
+/// into three channels; the result is a colour frame when something colours it, mono otherwise), the luminance band mask blurred by
 /// `cv2.GaussianBlur`, then the CMY and RGB shifts, the luminance lift, the band contrast and the
-/// chroma boost or the HSV saturation of eight-bit OpenCV, each clipped in turn.
+/// chroma boost or the HSV saturation, each clipped in turn.
 fn exec_selective_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let get = |k: &str, d: f64| get_f(p, k, d);
@@ -384,27 +373,34 @@ fn exec_selective_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
         o
     });
     if extra && !chroma_mode && sat.abs() > 0.0 {
-        // The saturation of eight-bit HSV: `(x * 255 + 0.5).astype(uint8)`, RGB2HSV, S scaled by
-        // `1 + sat * m` and truncated, HSV2RGB, back to float by 255.
-        let mut hsv = vec![0u8; n * 3];
-        crate::parx::chunks_mut_enum(&mut hsv[..], 3, |i, px| {
-            let to8 = |v: f32| (v * 255.0 + 0.5) as u8;
-            let o = rgb[i];
-            let mut t = astrot_cv::hsv::bgr_to_hsv_8u(to8(o[0]), to8(o[1]), to8(o[2]));
-            t[1] = (f32::from(t[1]) * (1.0 + sat as f32 * weight(i))).clamp(0.0, 255.0) as u8;
-            px.copy_from_slice(&t);
-        });
-        let back = astrot_cv::hsv::hsv_to_rgb_8u(&hsv, w, h);
+        // The S of HSV scaled by `1 + sat * m`, with the value and the hue kept.
         crate::parx::each_mut_enum(&mut rgb[..], |i, o| {
-            *o = [f32::from(back[i * 3]) / 255.0, f32::from(back[i * 3 + 1]) / 255.0, f32::from(back[i * 3 + 2]) / 255.0];
+            let m = weight(i);
+            let value = o[0].max(o[1]).max(o[2]);
+            let s = if value > 0.0 { (value - o[0].min(o[1]).min(o[2])) / value } else { 0.0 };
+            if m > 0.0 && s > 0.0 {
+                let k = (s * (1.0 + sat as f32 * m)).clamp(0.0, 1.0) / s;
+                *o = o.map(|v| (value - (value - v) * k).clamp(0.0, 1.0));
+            }
         });
+    }
+    let coloured = [cyan, mag, yel, red, gre, blu].iter().any(|x| x.abs() > 1e-6);
+    if img.channels() == 1 && !coloured {
+        let plane = crate::parx::map_collect(&rgb[..], |o| o[0].clamp(0.0, 1.0));
+        *img = img.with_data(w, h, 1, plane)?;
+        return Ok(Outcome::msg(selective_lum_done(lo, hi, &a)));
     }
     let mut data = vec![0.0f32; 3 * n];
     for c in 0..3 {
         crate::parx::each_mut_enum(&mut data[c * n..(c + 1) * n], |i, v| *v = rgb[i][c].clamp(0.0, 1.0));
     }
     *img = img.with_data(w, h, 3, data)?;
-    Ok(Outcome::msg(format!("Selective Luminance: band {lo:.3} to {hi:.3}, {} adjustment(s)", a.iter().filter(|v| v.abs() > 1e-6).count())))
+    Ok(Outcome::msg(selective_lum_done(lo, hi, &a)))
+}
+
+fn selective_lum_done(lo: f64, hi: f64, adjustments: &[f64]) -> String {
+    let made = adjustments.iter().filter(|v| v.abs() > 1e-6).count();
+    format!("Selective Luminance: band {lo:.3} to {hi:.3}, {made} adjustment(s)")
 }
 
 /// The effects of the FX dialog of the engine, with the names the dialog gives them.
@@ -784,7 +780,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 "linear_fit [-channel=highest|lowest|red|green|blue] [-rescale=clip|normalize|none] [-ref=file] | linear_fit reference low high | linear_fit reference target [-out=]",
                 "Fit the levels of the channels to one another, or of the image to a reference, by the median or with a line over a range",
                 parse_linear_fit,
-                exec_linear_fit,
+                |e, p| super::border::without(e, p, exec_linear_fit),
             )
         },
         s(

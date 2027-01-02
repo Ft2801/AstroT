@@ -68,7 +68,7 @@ fn read_evidence() -> Vec<Block> {
         let number = |i: usize| fields[i].parse::<f32>().unwrap();
         let colour = [number(1), number(2), number(3)];
         let expected = [number(4), number(5), number(6)];
-        blocks.last_mut().expect("a colour before its parameters").rows.push((colour, expected));
+        blocks.last_mut().expect("a color before its parameters").rows.push((colour, expected));
     }
     blocks
 }
@@ -116,7 +116,7 @@ fn the_saturation_mode_of_the_tstar_stretch_matches_the_reference() {
                 worst = worst.max(error);
                 assert!(
                     error <= 3e-6,
-                    "colour {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {}",
+                    "color {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {}",
                     row.0,
                     block.params,
                     block.stretch,

@@ -94,8 +94,9 @@ impl Loader {
         self.in_flight > 0 || !self.ready.is_empty()
     }
 
-    /// Reads `paths` on `cores - 1` background threads; each result is queued.
-    pub fn start(&mut self, paths: Vec<PathBuf>) {
+    /// Reads `paths` on `cores - 1` background threads; each result is queued and wakes `window`,
+    /// which otherwise draws nothing until the mouse moves over it.
+    pub fn start(&mut self, paths: Vec<PathBuf>, window: Option<&egui::Context>) {
         if paths.is_empty() {
             return;
         }
@@ -110,8 +111,11 @@ impl Loader {
         let large = paths.iter().any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() >= LARGE_FILE));
         let workers = if large { 1 } else { astrot_core::host::cores().saturating_sub(1).max(1).min(paths.len()) };
         let queue = Arc::new(Mutex::new(VecDeque::from(paths)));
+        if let Some(window) = window {
+            window.request_repaint();
+        }
         for _ in 0..workers {
-            let (queue, tx) = (queue.clone(), self.tx.clone());
+            let (queue, tx, window) = (queue.clone(), self.tx.clone(), window.cloned());
             let _ = std::thread::Builder::new().name("astrot-image-load".into()).spawn(move || {
                 loop {
                     let next = queue.lock().map(|mut q| q.pop_front()).unwrap_or(None);
@@ -123,6 +127,9 @@ impl Loader {
                     let result = astrot_core::catch_panic("load", || astrot_io::load_all_plan(&path)).map_err(|e| e.to_string());
                     if tx.send(Loaded { path, result }).is_err() {
                         break;
+                    }
+                    if let Some(window) = &window {
+                        window.request_repaint();
                     }
                 }
             });
@@ -177,7 +184,13 @@ mod tests {
         }
         paths.push(dir.join("missing.fit"));
         let mut loader = Loader::default();
-        loader.start(paths);
+        let ctx = egui::Context::default();
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = woken.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        loader.start(paths, Some(&ctx));
         assert!(loader.busy());
         let (mut shown, mut failed, mut t) = (0, 0, 0.0);
         while loader.busy() {
@@ -196,6 +209,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!((shown, failed), (3, 1));
+        assert!(woken.load(std::sync::atomic::Ordering::Relaxed) > 0, "the window is woken, with no mouse over it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -212,7 +226,7 @@ mod tests {
         astrot_io::save(&path, &img, &astrot_io::SaveOptions::default()).unwrap();
 
         let mut loader = Loader::default();
-        loader.start(vec![path]);
+        loader.start(vec![path], None);
         let (mut loaded, mut t) = (None, 0.0);
         while loader.busy() {
             if let Some((l, _, _)) = loader.next(t) {

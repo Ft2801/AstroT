@@ -336,6 +336,11 @@ impl AstroTApp {
             self.show_console_temporarily(2.0);
             return;
         }
+        // one question at a time: the next image asks when this one has its answer
+        if self.message_box.is_some() {
+            self.profile_questions.push_back(doc);
+            return;
+        }
         self.message_box = Some(MessageBox {
             title: self.tr("Color Profile Mismatch").to_string(),
             text: crate::l10n::t(
@@ -513,6 +518,10 @@ impl AstroTApp {
         if let Some(answer) = chosen {
             self.message_box = None;
             self.answered(mb.topic, answer);
+            while self.message_box.is_none() {
+                let Some(doc) = self.profile_questions.pop_front() else { break };
+                self.check_color_profile(doc);
+            }
         }
     }
 }

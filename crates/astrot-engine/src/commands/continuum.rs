@@ -21,11 +21,14 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-//! `ChannelOps::continuumSubtractFull` and `continuumSubtractWithRecipe` of the reference, the pipeline of
-//! the Continuum Subtraction dialog: the narrowband frame and the continuum frame become an RGB
-//! composite (R = narrowband, G = B = continuum), the background is neutralised by a walking
-//! dark-box pedestal, the red channel is matched to the green one, the stars balance the colours,
-//! and `R - Q (G - median G)` is the result, optionally stretched.
+//! The Continuum Subtraction: the photometry of the stars gives the scale `k` of the continuum
+//! frame and `NB - Q k (continuum - background)` is the result, optionally stretched (see
+//! [`super::continuum_photometry`]).
+//!
+//! Where the stars are too few to be measured, as in a starless pair alone, the frames become an
+//! RGB composite (R = narrowband, G = B = continuum): the background is neutralised by a walking
+//! dark-box pedestal, the red channel is matched to the green one, the stars there are balance the
+//! colours, and `R - Q (G - median G)` is the result.
 
 #![allow(clippy::needless_range_loop)] // the three channels are indexed together, as ChannelOps does
 
@@ -35,21 +38,29 @@ use astrot_stretch::auto::AutoStretchParams;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::continuum_photometry as photometry;
 use super::statistics::image_statistics;
 use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
 use crate::words;
 use crate::{Engine, Outcome};
 
-/// What the starry pass learned, reapplied to the starless pair (`ContinuumSubtractRecipe`).
+/// What the starry pass learned, reapplied to the starless pair.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Recipe {
+#[serde(rename_all = "snake_case")]
+pub enum Recipe {
+    Photometry(photometry::Calibration),
+    Balance(Balance),
+}
+
+/// The colours balanced on the composite (`ContinuumSubtractRecipe`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Balance {
     pub pedestal: [f32; 3],
     pub rnorm_gain: f32,
     pub rnorm_offset: f32,
     pub wb_a: [f32; 3],
     pub wb_b: [f32; 3],
-    pub q: f32,
     pub green_median: f32,
 }
 
@@ -59,8 +70,6 @@ struct Params {
     file: String,
     #[serde(default = "q_default")]
     q: f64,
-    #[serde(default = "threshold_default")]
-    threshold: f64,
     /// `outputLinear`: false stretches the result.
     #[serde(default = "yes")]
     linear: bool,
@@ -76,11 +85,9 @@ struct Params {
     recipe: Option<Recipe>,
 }
 
+/// At one the stars cancel and the emission stays whole.
 const fn q_default() -> f64 {
-    0.8
-}
-const fn threshold_default() -> f64 {
-    5.0
+    1.0
 }
 const fn yes() -> bool {
     true
@@ -95,9 +102,7 @@ const fn contrast_default() -> f64 {
 fn parse(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
-        return Err(words::usage_err(
-            "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]",
-        ));
+        return Err(words::usage_err("continuum_pipeline continuum_file [-q=1] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]"));
     };
     let num = |name: &str, default: f64| -> Result<f64> {
         match words::opt(args, name) {
@@ -105,7 +110,7 @@ fn parse(args: &[String]) -> Result<Value> {
             None => Ok(default),
         }
     };
-    let q = num("q", 0.8)?;
+    let q = num("q", q_default())?;
     if !(0.1..=2.0).contains(&q) {
         return Err(Error::param("q", "the Q factor is between 0.1 and 2"));
     }
@@ -116,7 +121,6 @@ fn parse(args: &[String]) -> Result<Value> {
     ser(&Params {
         file: (*file).to_string(),
         q,
-        threshold: num("threshold", 5.0)?,
         linear: !words::flag(args, "nonlinear"),
         target: num("target", target_default())?,
         contrast: num("contrast", contrast_default())?,
@@ -155,7 +159,8 @@ fn channel_mad(rgb: &[f32], c: usize) -> f32 {
 fn mono_of(img: &Image) -> Vec<f32> {
     let mut v = img.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
     let mx = crate::parx::extremes(&v).1;
-    if mx > 1.5 {
+    // a float image may go past 1 on its stars: the scale of a camera starts well above
+    if mx > 10.0 {
         let scale = if mx > 60000.0 { 65535.0 } else { 255.0 };
         crate::parx::each_mut(&mut v[..], |x| *x /= scale);
     }
@@ -163,8 +168,7 @@ fn mono_of(img: &Image) -> Vec<f32> {
 }
 
 /// R = narrowband, G = B = continuum.
-fn assemble(nb: &Image, cont: &Image) -> Vec<f32> {
-    let (a, b) = (mono_of(nb), mono_of(cont));
+fn assemble(a: &[f32], b: &[f32]) -> Vec<f32> {
     let mut rgb = vec![0.0f32; a.len().min(b.len()) * 3];
     crate::parx::chunks_exact_mut_enum(&mut rgb, 3, |i, p| p.copy_from_slice(&[a[i], b[i], b[i]]));
     rgb
@@ -287,17 +291,17 @@ fn affine(samples: impl Iterator<Item = (f64, f64)>) -> Option<(f32, f32)> {
     (det.abs() >= 1e-12).then_some((((n * sxy - sx * sy) / det) as f32, ((sxx * sy - sx * sxy) / det) as f32))
 }
 
-/// `starBasedWhiteBalance`: stars of the green plane (the engine finder at `threshold` sigma, at most
+/// `starBasedWhiteBalance`: stars of the green plane (the engine finder at 5 sigma, at most
 /// 2000) are measured in a 5 px aperture in every channel, red and blue are fitted to the green,
 /// and the correction is refitted on the pixels. Returns the stars used.
-fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, threshold: f64) -> Result<(usize, [f32; 3], [f32; 3])> {
+fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize) -> Result<(usize, [f32; 3], [f32; 3])> {
     let identity = ([1.0_f32; 3], [0.0_f32; 3]);
     let green = channel(rgb, 1);
     let img = Image::from_planar(w, h, 1, green.clone())?;
     let st = image_statistics(&img, 0, None, STATS_BASIC)?.0;
     let Some(st) = st else { return Ok((0, identity.0, identity.1)) };
     let mut sf = e.starfinder;
-    sf.sigma = threshold;
+    sf.sigma = 5.0;
     let lay = astrot_register::Layer {
         data: &green,
         width: w,
@@ -380,10 +384,34 @@ fn subtract(rgb: &[f32], q: f32, green_median: f32) -> Vec<f32> {
     crate::parx::map_collect(rgb.as_chunks::<3>().0, |p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0))
 }
 
+/// The frames matched as a whole, where the stars are too few to be measured.
+fn balance(e: &Engine, nb: &[f32], cont: &[f32], (w, h): (usize, usize), q: f64) -> Result<(Vec<f32>, Balance)> {
+    let mut rgb = assemble(nb, cont);
+    let pedestal = background_pedestal(&rgb, w, h);
+    apply_pedestal(&mut rgb, pedestal);
+    let (rnorm_gain, rnorm_offset) = normalize_red(&mut rgb);
+    let (_, wb_a, wb_b) = star_white_balance(e, &mut rgb, w, h)?;
+    let green_median = channel_median(&rgb, 1);
+    Ok((subtract(&rgb, q as f32, green_median), Balance { pedestal, rnorm_gain, rnorm_offset, wb_a, wb_b, green_median }))
+}
+
+/// [`balance`] with the numbers of another pair.
+fn balanced(r: &Balance, nb: &[f32], cont: &[f32], q: f64) -> Vec<f32> {
+    let mut rgb = assemble(nb, cont);
+    apply_pedestal(&mut rgb, r.pedestal);
+    crate::parx::chunks_exact_mut(&mut rgb[..], 3, |px| {
+        px[0] = (px[0] * r.rnorm_gain + r.rnorm_offset).clamp(0.0, 1.0);
+        for c in 0..3 {
+            px[c] = (px[c] * r.wb_a[c] + r.wb_b[c]).clamp(0.0, 1.0);
+        }
+    });
+    subtract(&rgb, q as f32, r.green_median)
+}
+
 /// The Auto Stretch of the subtracted frame, its background at `target`.
 fn finalize(w: usize, h: usize, data: Vec<f32>, target: f64, contrast: f64) -> Result<Vec<f32>> {
     let mut img = Image::from_planar(w, h, 1, data)?;
-    let params = AutoStretchParams { median: target as f32, contrast: contrast as f32, ..Default::default() };
+    let params = AutoStretchParams { median: target as f32, midtones: 0.5, contrast: contrast as f32, ..Default::default() };
     astrot_stretch::auto::apply(&mut img, &params)?;
     Ok(img.data().to_vec())
 }
@@ -402,40 +430,42 @@ fn denoise_linear(e: &mut Engine, w: usize, h: usize, data: &[f32]) -> Result<Ve
 
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: Params = de(v)?;
-    let mut path = e.resolve(&p.file);
-    if !path.is_file() {
-        path = e.resolve(&format!("{}.{}", p.file, e.fits_ext));
-    }
+    let path = e.image_path(&p.file);
     let cont = astrot_io::load(&path)?;
     let nb = e.image()?.clone();
     if nb.width() != cont.width() || nb.height() != cont.height() {
         return Err(Error::param("file", "the continuum frame must have the size of the narrowband one"));
     }
     let (w, h) = (nb.width(), nb.height());
-    let mut rgb = assemble(&nb, &cont);
+    let (narrow, broad) = (mono_of(&nb), mono_of(&cont));
     let mut messages = Vec::new();
     let (mut data, recipe) = match &p.recipe {
         Some(r) => {
-            apply_pedestal(&mut rgb, r.pedestal);
-            crate::parx::chunks_exact_mut(&mut (rgb)[..], 3, |px| {
-                px[0] = (px[0] * r.rnorm_gain + r.rnorm_offset).clamp(0.0, 1.0);
-                for c in 0..3 {
-                    px[c] = (px[c] * r.wb_a[c] + r.wb_b[c]).clamp(0.0, 1.0);
-                }
-            });
             messages.push("Continuum Subtraction: the recipe of the starry pass is applied".to_string());
-            (subtract(&rgb, r.q, r.green_median), r.clone())
+            let data = match r {
+                Recipe::Photometry(cal) => photometry::apply(cal, &narrow, &broad, w, h, p.q),
+                Recipe::Balance(b) => balanced(b, &narrow, &broad, p.q),
+            };
+            (data, r.clone())
         }
-        None => {
-            let pedestal = background_pedestal(&rgb, w, h);
-            apply_pedestal(&mut rgb, pedestal);
-            let (rnorm_gain, rnorm_offset) = normalize_red(&mut rgb);
-            let (star_count, wb_a, wb_b) = star_white_balance(e, &mut rgb, w, h, p.threshold)?;
-            let green_median = channel_median(&rgb, 1);
-            messages.push(format!("Continuum Subtraction: {star_count} stars balance the colours, Q = {:.2}", p.q));
-            let recipe = Recipe { pedestal, rnorm_gain, rnorm_offset, wb_a, wb_b, q: p.q as f32, green_median };
-            (subtract(&rgb, p.q as f32, green_median), recipe)
-        }
+        None => match photometry::subtract(&narrow, &broad, w, h, p.q) {
+            Ok((data, cal)) => {
+                messages.push(format!(
+                    "Continuum Subtraction: scale {:.5} from {} stars, which agree to {:.1} %, Q = {:.2}",
+                    cal.k,
+                    cal.stars,
+                    100.0 * cal.scatter,
+                    p.q
+                ));
+                (data, Recipe::Photometry(cal))
+            }
+            Err(why) => {
+                messages
+                    .push(format!("Continuum Subtraction: too few stars for the photometry ({why}), the frames are matched as a whole"));
+                let (data, b) = balance(e, &narrow, &broad, (w, h), p.q)?;
+                (data, Recipe::Balance(b))
+            }
+        },
     };
     let mut denoise_error = None;
     if p.denoise {
@@ -465,8 +495,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "continuum_pipeline",
         aliases: &[],
-        usage: "continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]",
-        summary: "Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)",
+        usage: "continuum_pipeline continuum_file [-q=1] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]",
+        summary: "Continuum Subtraction: the photometry of the stars scales the continuum frame, which is then subtracted",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,
@@ -516,16 +546,75 @@ mod tests {
         assert!(data.iter().all(|v| (0.0..=1.0).contains(v)));
         let recipe = out.data.as_ref().and_then(|d| d.get("recipe")).cloned().unwrap();
         let parsed: Recipe = serde_json::from_value(recipe.clone()).unwrap();
-        assert!((parsed.q - 0.8).abs() < 1e-6);
+        assert!(matches!(parsed, Recipe::Balance(_)), "four stars are too few to be measured");
         // The same pair through the recipe gives the same frame.
         e.image = Some(frame(w, h, 0.1, &stars));
-        e.exec_json("continuum_pipeline", &json!({ "file": path.to_string_lossy(), "recipe": recipe })).unwrap();
+        e.exec_json("continuum_pipeline", &json!({ "file": path.to_string_lossy(), "q": 0.8, "recipe": recipe })).unwrap();
         let again = e.image.as_ref().unwrap().plane(0).unwrap();
         assert!(data.iter().zip(again).all(|(a, b)| (a - b).abs() < 1e-5));
         // A continuum of another size is refused.
         e.image = Some(frame(32, 32, 0.1, &[]));
         assert!(e.exec_json("continuum_pipeline", &json!({ "file": path.to_string_lossy() })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stars, a nebula that only reflects their light and one that emits: with the scale of the
+    /// stars the first two go, whatever their brightness, and only the emission stays, over the sky.
+    #[test]
+    fn the_stars_give_the_scale_and_only_the_emission_stays() {
+        const K: f32 = 0.13;
+        let (w, h) = (640, 480);
+        let mut seed = 7_u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 12) % n
+        };
+        let mut cont: Vec<f32> = (0..w * h).map(|_| 0.02 + next(1000) as f32 * 2e-7).collect();
+        let grain: Vec<f32> = (0..w * h).map(|_| next(1000) as f32 * 3e-8).collect();
+        let mut add = |cx: f32, cy: f32, amp: f32, width: f32| {
+            for (i, v) in cont.iter_mut().enumerate() {
+                let r2 = ((i % w) as f32 - cx).powi(2) + ((i / w) as f32 - cy).powi(2);
+                if r2 < 30.0 * width * width {
+                    *v += amp * (-r2 / (2.0 * width * width)).exp();
+                }
+            }
+        };
+        add(160.0, 240.0, 0.004, 40.0);
+        let mut stars = Vec::new();
+        for gy in 0..8 {
+            for gx in 0..11 {
+                let (x, y) = (45.0 + 55.0 * gx as f32 + next(100) as f32 * 0.01, 45.0 + 55.0 * gy as f32 + next(100) as f32 * 0.01);
+                // a few are burnt in the continuum frame
+                let amp = if (gx + gy) % 17 == 0 { 3.0 } else { 0.02 + next(1000) as f32 * 6e-4 };
+                stars.push((x, y, amp));
+                add(x, y, amp, 1.8);
+            }
+        }
+        let emission = |i: usize| {
+            let r2 = ((i % w) as f32 - 480.0).powi(2) + ((i / w) as f32 - 240.0).powi(2);
+            0.001 * (-r2 / (2.0 * 40.0 * 40.0)).exp()
+        };
+        let nb: Vec<f32> = cont.iter().zip(&grain).enumerate().map(|(i, (v, g))| 0.001 + K * (v - 0.02) + g + emission(i)).collect();
+        cont.iter_mut().for_each(|v| *v = v.min(1.0));
+        let (out, cal) = photometry::subtract(&nb, &cont, w, h, 1.0).unwrap();
+        assert!((cal.k / f64::from(K) - 1.0).abs() < 0.01, "{cal:?}");
+        let around = |x: usize, y: usize| {
+            median(&(y - 6..y + 7).flat_map(|j| (x - 6..x + 7).map(move |i| j * w + i)).map(|i| out[i]).collect::<Vec<_>>())
+        };
+        let sky = around(18, 18);
+        assert!((around(160, 240 - 20) - sky).abs() < 5e-5, "the reflected light goes: {} against {sky}", around(160, 220));
+        assert!(around(480, 220) - sky > 7e-4, "the emission stays over the sky: {} against {sky}", around(480, 220));
+        for &(x, y, amp) in stars.iter().filter(|s| s.2 < 0.5) {
+            let at = y.round() as usize * w + x.round() as usize;
+            let left = out[at] - sky - emission(at);
+            assert!(left.abs() < 0.03 * K * amp + 1e-4, "star {x} {y} of {amp} leaves {left}");
+        }
+        let half = photometry::apply(&cal, &nb, &cont, w, h, 0.5);
+        assert!(half[around_star(&stars, w)] > out[around_star(&stars, w)], "a lower Q leaves more of the stars");
+    }
+
+    fn around_star(stars: &[(f32, f32, f32)], w: usize) -> usize {
+        stars.iter().find(|s| s.2 < 0.5).map(|s| s.1.round() as usize * w + s.0.round() as usize).unwrap()
     }
 
     #[test]

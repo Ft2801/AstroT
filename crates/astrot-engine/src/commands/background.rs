@@ -472,10 +472,10 @@ fn parse_samples_opts(words: &[String], is_seq: bool, messages: &mut Vec<String>
     Ok(o)
 }
 
-/// Seed for the dithering generator (the engine seeds from `/dev/urandom`).
+/// Seed for the dithering generator: always the same for the same use, so that an image processed
+/// twice gives the same result.
 fn dither_seed(salt: u64) -> u64 {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    t ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    (salt + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 /// The image's channels as the engine holds them.

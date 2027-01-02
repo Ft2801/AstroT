@@ -774,7 +774,7 @@ impl Sorted {
             let kind = match (g.kind, g.master) {
                 (Some(k), true) => format!("Master {}", k.word()),
                 (Some(k), false) => k.label().to_string(),
-                (None, _) => "Not recognised".to_string(),
+                (None, _) => "Not recognized".to_string(),
             };
             let mut line = format!("{}. {kind}: {}", i + 1, g.files.len());
             for part in [g.object.clone(), g.describe(), g.nights().join(" ")] {

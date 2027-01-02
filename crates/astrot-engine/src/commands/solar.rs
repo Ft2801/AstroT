@@ -388,9 +388,9 @@ mod tests {
         assert!(e.exec_line("solar_process -stage=other").is_err());
         // the window: the rows of a file, the palette kept
         let xml = std::fs::read_to_string(e.cwd.join("p.xml")).expect("file");
-        let v = preset_values(&xml, &json!({ "palette": "Lunar (natural grey)", "lr_iters": 0 })).expect("rows");
+        let v = preset_values(&xml, &json!({ "palette": "Lunar (natural gray)", "lr_iters": 0 })).expect("rows");
         assert_eq!(v["lr_iters"].as_f64(), Some(5.0));
-        assert_eq!(v["palette"], json!("Lunar (natural grey)"));
+        assert_eq!(v["palette"], json!("Lunar (natural gray)"));
         assert_eq!(preset_xml(&v).expect("xml"), xml);
     }
 

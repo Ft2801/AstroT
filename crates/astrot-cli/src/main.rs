@@ -438,7 +438,7 @@ fn cmd_data() -> Result<()> {
         }
         println!("{} {name:<28} {dest}", if present { "ok     " } else { "MISSING" });
     }
-    if missing > 0 { Err(Error::param("data", format!("{missing} artefact(s) missing"))) } else { Ok(()) }
+    if missing > 0 { Err(Error::param("data", format!("{missing} artifact(s) missing"))) } else { Ok(()) }
 }
 
 /// Render the reference's viewer display transform of an image to PNG (what the image window shows).

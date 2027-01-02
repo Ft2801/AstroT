@@ -327,6 +327,22 @@ impl SplineSurface {
     }
 }
 
+/// `v` within the values of the 4x4 samples of the plane around a fractional coordinate: a spline
+/// swings below the sky beside a star of one or two pixels, and would leave a black ring.
+fn within_samples(plane: &[f32], w: usize, h: usize, x: f64, y: f64, v: f32) -> f32 {
+    let (x0, y0) = (x.floor() as i64, y.floor() as i64);
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for j in y0 - 1..=y0 + 2 {
+        let row = mirrored(j, h) * w;
+        for i in x0 - 1..=x0 + 2 {
+            let p = plane[row + mirrored(i, w)];
+            low = low.min(p);
+            high = high.max(p);
+        }
+    }
+    if low <= high { v.clamp(low, high) } else { v }
+}
+
 /// The value of a plane at a fractional coordinate with the nearest sample.
 pub fn sample_nearest(plane: &[f32], w: usize, h: usize, x: f64, y: f64, fill: f32) -> f32 {
     if x < 0.0 || y < 0.0 || x > (w as f64) - 1.0 || y > (h as f64) - 1.0 {
@@ -384,7 +400,11 @@ pub fn unwarp_planes(
                     row[c * out_w + ox] = match order {
                         UnwarpOrder::Nearest => sample_nearest(plane, w, h, src[0], src[1], fill),
                         UnwarpOrder::Bilinear => sample_bilinear(plane, w, h, src[0], src[1], fill),
-                        UnwarpOrder::Bicubic => splines[c].sample(src[0], src[1], fill),
+                        UnwarpOrder::Bicubic => {
+                            let (x, y) = (src[0], src[1]);
+                            let inside = (0.0..=(w as f64) - 1.0).contains(&x) && (0.0..=(h as f64) - 1.0).contains(&y);
+                            if inside { within_samples(plane, w, h, x, y, splines[c].sample(x, y, fill)) } else { fill }
+                        }
                     };
                 }
             }
@@ -459,6 +479,19 @@ mod tests {
         // Outside the samples of the plane the fill is returned.
         assert_eq!(spline.sample(-0.5, 3.0, -1.0), -1.0);
         assert_eq!(spline.sample(31.5, 3.0, -1.0), -1.0);
+    }
+
+    #[test]
+    fn a_sharp_star_gets_no_black_ring() {
+        let mut plane = vec![0.01f32; 64 * 64];
+        for (x, y) in [(20, 20), (41, 33), (50, 12)] {
+            plane[y * 64 + x] = 0.9;
+        }
+        let wcs = wcs_with_sip();
+        let geometry = compute_geometry(&wcs, 64, 64, true).expect("the geometry");
+        let out = unwarp_planes(&[&plane], 64, 64, &wcs, &geometry, UnwarpOrder::Bicubic, 0.5).expect("the image");
+        assert!(out.iter().all(|v| (0.01..=0.9).contains(v)), "{:?}", out.iter().copied().fold(f32::INFINITY, f32::min));
+        assert!(out.iter().any(|v| *v > 0.3));
     }
 
     #[test]

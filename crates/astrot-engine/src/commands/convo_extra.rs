@@ -75,7 +75,7 @@ fn exec_psf_kernel(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PsfParams = de(v)?;
     let img = psf_kernel_image(p.radius, p.kurtosis, p.aspect, p.rotation)?;
     let (psf, size) = (img.data(), img.width());
-    let path = e.resolve(&p.out);
+    let path = super::io::as_format(e.resolve(&p.out), astrot_io::FileFormat::Fits, &e.fits_ext);
     astrot_io::save(&path, &img, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
     let total: f64 = psf.iter().map(|v| f64::from(*v)).sum();
     Ok(Outcome {
@@ -235,7 +235,7 @@ pub(super) fn exec_larsen(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     Ok(Outcome {
         messages: vec![format!(
-            "Larson-Sekanina gradient: centre ({:.1}, {:.1}), step {:.2} deg, radial {:.2} px, {}",
+            "Larson-Sekanina gradient: center ({:.1}, {:.1}), step {:.2} deg, radial {:.2} px, {}",
             center.0,
             center.1,
             p.angular,
@@ -264,7 +264,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "larsen",
             aliases: &["larson_sekanina"],
             usage: "larsen [-center=x,y] [-radial=0] [-angular=1] [-divide] [-blend=softlight|screen|none] [-strength=1]",
-            summary: "convo/deconvo: Larson-Sekanina rotational gradient about a centre",
+            summary: "convo/deconvo: Larson-Sekanina rotational gradient about a center",
             origins: &[Origin::Toolkit],
             needs_image: true,
             records_history: true,

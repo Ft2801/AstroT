@@ -64,7 +64,7 @@ pub enum Error {
     #[error("no image is loaded")]
     NoImage,
 
-    #[error("operation cancelled")]
+    #[error("operation canceled")]
     Cancelled,
 
     /// A panic was caught at a command or import/export boundary (bug: please report).

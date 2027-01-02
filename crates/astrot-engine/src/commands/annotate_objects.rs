@@ -320,7 +320,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "annotate_objects",
         aliases: &[],
         usage: "annotate_objects [-catalog=messier,caldwell,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]",
-        summary: "The catalogue objects of the Annotation Tool, merged and drawn over the image",
+        summary: "The catalog objects of the Annotation Tool, merged and drawn over the image",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: false,
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn no_messier_object_keeps_a_second_name() {
         let read = |file: &str, kind: &str| -> Vec<CatalogObject> {
-            let text = std::fs::read_to_string(format!("{}/{file}", data())).expect("the catalogue");
+            let text = std::fs::read_to_string(format!("{}/{file}", data())).expect("the catalog");
             text.lines()
                 .skip(1)
                 .map(|l| l.split(',').collect::<Vec<_>>())
@@ -469,7 +469,7 @@ mod tests {
         let mut e = m42_engine();
         e.exec_line(&format!("annotate_objects -catalog=messier \"-dir={}\"", data())).expect("the objects");
         assert!(!e.catalog_objects.is_empty());
-        e.exec_line(&format!("annotate_objects -catalog=none \"-dir={}\"", data())).expect("no catalogue");
+        e.exec_line(&format!("annotate_objects -catalog=none \"-dir={}\"", data())).expect("no catalog");
         assert!(e.catalog_objects.is_empty());
     }
 }

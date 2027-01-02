@@ -1177,7 +1177,7 @@ pub fn analyse(plane: &IsoPlane<'_>, params: &IsoParams) -> Result<IsoResult> {
         // The reference's "No meaningful fit was possible.": the first ellipse found no isophote.
         return Err(Error::param(
             "isophote",
-            "no meaningful fit was possible: no isophote around the centre given. Put the centre (X, Y) on a galaxy and the initial semi-major axis inside it".to_string(),
+            "no meaningful fit was possible: no isophote around the center given. Put the center (X, Y) on a galaxy and the initial semi-major axis inside it".to_string(),
         ));
     }
     let model_small = build_model64(&rows, sw, sh, params.high_harm)?;

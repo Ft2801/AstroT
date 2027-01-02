@@ -557,7 +557,7 @@ mod tests {
     fn the_centre_of_the_frame_is_the_tangent_point() {
         let w = plain();
         let (ra, dec) = {
-            let v = w.pixel_to_world([100.0, 100.0]).expect("the centre");
+            let v = w.pixel_to_world([100.0, 100.0]).expect("the center");
             (v[0], v[1])
         };
         assert!((ra - 10.0).abs() < 1e-9, "{ra}");

@@ -98,9 +98,10 @@ fn strtof_prefix(s: &str) -> Option<(f32, &str)> {
     Some((v, &s[i..]))
 }
 
-/// `parse_filter_args` on one word. `None` when the word is not a filter option; otherwise
-/// the message the engine logs, if any (the option is then ignored, as in the engine).
-pub fn parse_filter_arg(word: &str, cfg: &mut FilterConfig) -> Option<Option<String>> {
+/// One word of a command as a filter of the frames. `None` when it is not a filter option; a
+/// value that is not a number, alone or followed by `%` or `k`, is an error: a stack of all the
+/// frames would look like one of the best.
+pub fn parse_filter_arg(word: &str, cfg: &mut FilterConfig) -> Option<std::result::Result<(), String>> {
     let slot: &mut FilterArg = if word.starts_with("-filter-fwhm=") {
         &mut cfg.fwhm
     } else if word.starts_with("-filter-wfwhm=") {
@@ -113,27 +114,27 @@ pub fn parse_filter_arg(word: &str, cfg: &mut FilterConfig) -> Option<Option<Str
         &mut cfg.bkg
     } else if word.starts_with("-filter-nbstars=") {
         &mut cfg.nbstars
-    } else if word.starts_with("-filter-incl") {
+    } else if matches!(word, "-filter-incl" | "-filter-included") {
         cfg.included = true;
-        return Some(None);
+        return Some(Ok(()));
     } else {
         return None;
     };
     let value = &word[word.find('=').map_or(word.len(), |p| p + 1)..];
     if value.is_empty() {
-        return Some(Some(format!("Missing argument to {word}, aborting.")));
+        return Some(Err(format!("Missing argument to {word}, aborting.")));
     }
     match strtof_prefix(value) {
-        None => Some(Some(format!("Could not parse argument `{value}' to the filter `{word}', aborting."))),
-        Some((v, rest)) => {
-            if rest.starts_with('%') || rest.starts_with('k') {
-                slot.percent = v;
-                slot.ksigma = rest.starts_with('k');
-            } else {
+        Some((v, rest)) if v > 0.0 && matches!(rest, "" | "%" | "k") => {
+            if rest.is_empty() {
                 slot.value = v;
+            } else {
+                slot.percent = v;
+                slot.ksigma = rest == "k";
             }
-            Some(None)
+            Some(Ok(()))
         }
+        _ => Some(Err(format!("Could not parse argument `{value}' to the filter `{word}', aborting."))),
     }
 }
 
@@ -455,15 +456,15 @@ mod tests {
     #[test]
     fn parse_forms() {
         let mut c = FilterConfig::default();
-        assert_eq!(parse_filter_arg("-filter-fwhm=80%", &mut c), Some(None));
+        assert_eq!(parse_filter_arg("-filter-fwhm=80%", &mut c), Some(Ok(())));
         assert_eq!(c.fwhm, FilterArg { value: 0.0, percent: 80.0, ksigma: false });
-        assert_eq!(parse_filter_arg("-filter-round=2k", &mut c), Some(None));
+        assert_eq!(parse_filter_arg("-filter-round=2k", &mut c), Some(Ok(())));
         assert!(c.round.ksigma);
-        assert_eq!(parse_filter_arg("-filter-bkg=0.25", &mut c), Some(None));
+        assert_eq!(parse_filter_arg("-filter-bkg=0.25", &mut c), Some(Ok(())));
         assert_eq!(c.bkg.value, 0.25);
-        assert!(matches!(parse_filter_arg("-filter-wfwhm=", &mut c), Some(Some(m)) if m.starts_with("Missing argument")));
-        assert!(matches!(parse_filter_arg("-filter-wfwhm=abc", &mut c), Some(Some(m)) if m.starts_with("Could not parse")));
-        assert_eq!(parse_filter_arg("-filter-included", &mut c), Some(None));
+        assert!(matches!(parse_filter_arg("-filter-wfwhm=", &mut c), Some(Err(m)) if m.starts_with("Missing argument")));
+        assert!(matches!(parse_filter_arg("-filter-wfwhm=abc", &mut c), Some(Err(m)) if m.starts_with("Could not parse")));
+        assert_eq!(parse_filter_arg("-filter-included", &mut c), Some(Ok(())));
         assert!(c.included);
         assert_eq!(parse_filter_arg("-prefix=x", &mut c), None);
     }

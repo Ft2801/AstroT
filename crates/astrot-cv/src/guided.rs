@@ -455,7 +455,7 @@ mod tests {
             for x in 5..w - 5 {
                 let i = y * w + x;
                 for c in 0..3 {
-                    assert!((own[c][i] - rgb[c][i]).abs() < 4e-6, "colour sample {i}: {} vs {}", own[c][i], rgb[c][i]);
+                    assert!((own[c][i] - rgb[c][i]).abs() < 4e-6, "color sample {i}: {} vs {}", own[c][i], rgb[c][i]);
                 }
             }
         }

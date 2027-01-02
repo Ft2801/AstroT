@@ -43,6 +43,7 @@ pub(crate) enum Fix {
     Normalize,
     FullScale,
     OpenRegistration,
+    Debayer,
     NoDark,
     NoFlat,
 }
@@ -56,6 +57,7 @@ impl Fix {
             Fix::Normalize => "Use Additive + Scaling",
             Fix::FullScale => "Set the Scale to 1",
             Fix::OpenRegistration => "Open Registration",
+            Fix::Debayer => "Debayer the Frames",
             Fix::NoDark => "Leave Out the Dark",
             Fix::NoFlat => "Leave Out the Flat",
         }
@@ -151,7 +153,7 @@ pub(crate) fn stacking_advice(f: &StackingForm, cfa: bool) -> Vec<Advice> {
     let needed = if f.drizzle_scale >= 2.5 { 96 } else { 64 };
     if f.drizzle && cfa && f.drizzle_scale > 1.0 && n < needed {
         add(
-            t("Drizzle at %1x on colour mosaic frames needs about %2 of them, and there are %3: the result would have holes and more noise.")
+            t("Drizzle at %1x on color mosaic frames needs about %2 of them, and there are %3: the result would have holes and more noise.")
                 .replace("%1", &format!("{:.1}", f.drizzle_scale))
                 .replace("%2", &needed.to_string())
                 .replace("%3", &count),
@@ -402,7 +404,16 @@ fn space_advice(kind: &WindowKind, home: &std::path::Path, sample: u64) -> Optio
 
 fn advice_of(kind: &WindowKind, masters: Option<&Masters>, home: &std::path::Path, sample: u64) -> Vec<Advice> {
     let mut out = match kind {
-        WindowKind::Stacking(f) => stacking_advice(f, f.drizzle && f.first_is_mosaic()),
+        WindowKind::Stacking(f) => {
+            let mut out = Vec::new();
+            if f.mixes_the_mosaic() {
+                let text =
+                    t("These are raw frames of a color camera: without the debayer the result is gray and crossed by a grid of pixels.");
+                out.push(Advice { text: text.to_string(), fix: Some(Fix::Debayer) });
+            }
+            out.extend(stacking_advice(f, f.drizzle && f.first_is_mosaic()));
+            out
+        }
         WindowKind::Preprocessing(f) => masters.map(|m| masters_advice(f, m)).unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -422,6 +433,7 @@ fn apply(kind: &mut WindowKind, fix: Fix) {
             Fix::Sigma3 => (f.sig_low, f.sig_high) = (3.0, 3.0),
             Fix::Normalize => f.norm = 3,
             Fix::FullScale => f.drizzle_scale = 1.0,
+            Fix::Debayer => f.debayer_the_folder(),
             _ => {}
         },
         WindowKind::Preprocessing(f) => match fix {

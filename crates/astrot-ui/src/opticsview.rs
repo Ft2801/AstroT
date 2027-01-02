@@ -82,7 +82,7 @@ pub(crate) fn focal_plane_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 f.form_spin(ui, lw, "Stars wanted:", "stars");
             });
             let w = ui.available_width();
-            let button = egui::Button::new(egui::RichText::new(crate::l10n::t("Analyse")).color(Color32::WHITE));
+            let button = egui::Button::new(egui::RichText::new(crate::l10n::t("Analyze")).color(Color32::WHITE));
             if ui.add_enabled_ui(ctx.target.is_some(), |ui| ui.add_sized([w, qt::ROW_H], button)).inner.clicked() {
                 let line = format!(
                     "focal_plane -pixel={} -focal={} -aperture={} -thresh={} -stars={} -maps=1400",
@@ -175,7 +175,7 @@ fn focal_report(ui: &mut Ui, d: &Value) {
     }
     if let Some(f) = d.get("defocus").filter(|v| !v.is_null()) {
         let names = ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
-        qt::group(ui, crate::l10n::t("Corners against the centre"), |ui| {
+        qt::group(ui, crate::l10n::t("Corners against the center"), |ui| {
             for (name, c) in names.iter().zip(f["corners"].as_array().into_iter().flatten()) {
                 let se = c[1].as_f64().map_or(String::new(), |s| format!(" \u{b1} {s:.1}"));
                 pair(ui, name, format!("{:.1}{se} \u{b5}m", (num(&c[0]) * 10.0).round() / 10.0 + 0.0));
@@ -200,7 +200,7 @@ fn focal_report(ui: &mut Ui, d: &Value) {
         if let Some(f) = d.get("defocus").filter(|v| !v.is_null()) {
             pair(ui, "Baseline FWHM", format!("{:.2} \u{b5}m", num(&f["fwhm0_um"])));
             pair(ui, "Tilt, corner to corner", with_error(num(&f["tilt_um"]), num(&f["tilt_se"]), num(&f["tilt_sig"])));
-            pair(ui, "Curvature, centre to corner", with_error(num(&f["curvature_um"]), num(&f["curvature_se"]), num(&f["curvature_sig"])));
+            pair(ui, "Curvature, center to corner", with_error(num(&f["curvature_um"]), num(&f["curvature_se"]), num(&f["curvature_sig"])));
             pair(ui, "RMS residual", format!("{:.2} \u{b5}m", num(&f["rms_um"])));
             pair(ui, "Focal ratio", format!("f/{:.1}", num(&f["f_number"])));
         }
@@ -250,11 +250,11 @@ impl crate::app::AstroTApp {
         };
         let d = match self.optics_outcome(ui, id, target) {
             None => {
-                say("Press Analyse to measure the stars of the image.", Color32::LIGHT_GRAY);
+                say("Press Analyze to measure the stars of the image.", Color32::LIGHT_GRAY);
                 return;
             }
             Some(None) => {
-                say("Analysing\u{2026}", Color32::LIGHT_GRAY);
+                say("Analyzing\u{2026}", Color32::LIGHT_GRAY);
                 return;
             }
             Some(Some(Err(e))) => {
@@ -357,7 +357,7 @@ impl crate::app::AstroTApp {
                 ))
                 .to_string()
             }
-            _ => crate::l10n::t("The tilt plane of the sensor, against the centre of the frame.").to_string(),
+            _ => crate::l10n::t("The tilt plane of the sensor, against the center of the frame.").to_string(),
         });
     }
 

@@ -238,7 +238,7 @@ mod tests {
         let img = astrot_io::raw::decode_raw(path).expect("the RAF decodes");
         let pattern = img.meta.bayer_pattern().unwrap_or_default().trim_end().to_string();
         let (width, height) = (img.width(), img.height());
-        assert_eq!(img.channels(), 1, "a colour filter array has one plane");
+        assert_eq!(img.channels(), 1, "a color filter array has one plane");
         assert_eq!(pattern.len(), 36, "{pattern}");
         // A 6x6 X-Trans tile holds eight red, twenty green and eight blue sites.
         let census = ['R', 'G', 'B'].map(|c| pattern.bytes().filter(|b| *b == c as u8).count());

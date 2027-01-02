@@ -1215,7 +1215,7 @@ mod tests {
             assert!(plane.red.iter().chain(&plane.green).chain(&plane.blue).all(|v| v.is_finite()));
         }
         let differing = one.red.iter().zip(&two.red).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
-        assert!(differing > 0, "the second pass re-interpolates the colours");
+        assert!(differing > 0, "the second pass re-interpolates the colors");
         // the reference shifts the buffer once, at the second pass: every later pass re-derives
         // the colours of the same second half from the same first half, so three and four passes
         // repeat the run of two

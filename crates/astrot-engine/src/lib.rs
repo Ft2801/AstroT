@@ -239,6 +239,9 @@ pub struct Engine {
     /// The images a command makes beside the current one (the star mask of `starnet -mask`),
     /// each with the suffix of its title; the front ends open them as new views.
     pub extra_views: Vec<(String, Image)>,
+    /// The open images the next `wcs_mosaic_builder` joins, in place of files: the mosaic is then
+    /// the current image.
+    pub mosaic_frames: Vec<Image>,
     /// What the last `sortframes` found, for its window.
     pub frames: Option<frames::Sorted>,
     /// What the last `light_curve` of a folder measured, for its window.
@@ -586,6 +589,7 @@ impl Engine {
             selection: None,
             mask: None,
             extra_views: Vec::new(),
+            mosaic_frames: Vec::new(),
             frames: None,
             series: None,
             folded: None,
@@ -646,7 +650,8 @@ impl Engine {
 
     /// Resolve a path against the working directory.
     pub fn resolve(&self, p: &str) -> PathBuf {
-        let path = Path::new(p);
+        let p = commands::expand_home(p);
+        let path = Path::new(&p);
         astrot_core::paths::native(&if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) })
     }
 
@@ -654,6 +659,13 @@ impl Engine {
     /// spellings first, then the other formats.
     pub fn find_image(&self, name: &str) -> Option<PathBuf> {
         commands::find_input(self, name).ok()
+    }
+
+    /// The file of an image a command names, with its extension or without; the path as it was
+    /// typed when there is none, for the message of who opens it.
+    pub fn image_path(&self, name: &str) -> PathBuf {
+        let name = commands::expand_home(name);
+        self.find_image(&name).unwrap_or_else(|| self.resolve(&name))
     }
 
     /// The engine's thread budget (`com.max_thread`): the `setcpu` value, every core otherwise.
@@ -689,7 +701,7 @@ impl Engine {
                 cleaned.push(a.clone());
             }
         }
-        let mut params = (spec.parse)(&cleaned)?;
+        let mut params = (spec.parse)(&cleaned).map_err(|err| own_usage(spec, err))?;
         if let Some(word) = unused_word(spec, &cleaned, commands::alias_words(name).len(), &params) {
             return Err(Error::param("arguments", format!("unknown argument `{word}`")));
         }
@@ -849,6 +861,8 @@ impl Engine {
         let params = rebuilt.as_ref().unwrap_or(params);
         // The ported tools that depend on where a pixel is run on the frame as their reference
         // holds it, top down (`commands::top_down`).
+        // A measure gives the very same frame back, not a copy turned twice.
+        let kept = commands::top_down::ONLY_MEASURE.contains(&canon).then(|| (self.image.clone(), self.mask.clone()));
         let view = (commands::top_down::TOP_DOWN_VIEW.contains(&canon)
             && self.image.as_ref().is_some_and(|img| commands::top_down::runs_turned(canon, img)))
         .then(|| {
@@ -873,7 +887,9 @@ impl Engine {
             astrot_core::catch_panic(canon, || exec(self, params))
         };
         self.turned = false;
-        if let Some(view) = view {
+        if let Some((image, mask)) = kept {
+            (self.image, self.mask) = (image, mask);
+        } else if let Some(view) = view {
             let mask = self.mask.as_mut();
             if let Some(img) = self.image.as_mut() {
                 commands::top_down::leave(img, mask, view);
@@ -1228,10 +1244,35 @@ fn unused_word<'a>(spec: &CommandSpec, args: &'a [String], canned: usize, params
     })
 }
 
+/// Commands that share a parser show their own syntax, not the one of the command it was written for.
+fn own_usage(spec: &CommandSpec, err: Error) -> Error {
+    let Error::InvalidParameter { name, reason } = err else { return err };
+    let other = reason.find("usage: ").map(|i| i + "usage: ".len()).filter(|&i| {
+        let word = reason[i..].split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default();
+        !word.is_empty() && !word.eq_ignore_ascii_case(spec.name)
+    });
+    let reason = other.map_or_else(|| reason.clone(), |i| format!("{}{}", &reason[..i], spec.usage));
+    Error::InvalidParameter { name, reason }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_command_shows_its_own_syntax() {
+        let e = Engine::new();
+        let many: Vec<String> = "a b c d e f g h i j k".split(' ').map(String::from).collect();
+        for spec in e.commands() {
+            for words in [&many[..], &many[..0], &["-zz=1".to_string()]] {
+                let text = e.parse_words(spec.name, words).err().map(|err| err.to_string()).unwrap_or_default();
+                if let Some((_, usage)) = text.split_once("usage: ") {
+                    assert!(usage.to_ascii_lowercase().starts_with(&spec.name.to_ascii_lowercase()), "{}: {text}", spec.name);
+                }
+            }
+        }
+    }
 
     /// Every alias reaches the command of its family, and no alias is a second name of another
     /// command: the one tool per family rests on this.

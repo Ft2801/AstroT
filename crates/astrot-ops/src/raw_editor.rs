@@ -1501,7 +1501,7 @@ mod tests {
         assert_eq!(a.data(), b.data());
         let corner = a.get(0, 0, 0).unwrap();
         let centre = a.get(4, 4, 0).unwrap();
-        assert!(corner < centre, "corner {corner} centre {centre}");
+        assert!(corner < centre, "corner {corner} center {centre}");
     }
 
     #[test]

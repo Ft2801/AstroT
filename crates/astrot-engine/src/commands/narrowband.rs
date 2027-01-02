@@ -199,13 +199,13 @@ fn exec_nb_integration(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let base = e.image()?.clone();
     if !base.is_rgb() {
-        return Err(Error::param("nb_integration", "Load the colour frame first: nb_integration combines the narrowband frames into it"));
+        return Err(Error::param("nb_integration", "Load the color frame first: nb_integration combines the narrowband frames into it"));
     }
     let mut layers = Vec::new();
     let mut names = Vec::new();
     for label in labels() {
         let Some((file, layer)) = p.layer(label)? else { continue };
-        let path = e.resolve(&file);
+        let path = e.image_path(&file);
         let mono = astrot_io::load(&path)?;
         layers.push((mono, layer));
         names.push(label);
@@ -213,7 +213,7 @@ fn exec_nb_integration(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let out = integrate(&base, &layers)?;
     *e.image_mut()? = out;
     Ok(Outcome {
-        messages: vec![format!("Narrowband integration: {} layer(s) screened over the colour frame ({})", layers.len(), names.join(", "))],
+        messages: vec![format!("Narrowband integration: {} layer(s) screened over the color frame ({})", layers.len(), names.join(", "))],
         data: Some(json!({
             "layers": names,
             "ha": p.ha.as_deref().map(|f| json!({"file": f, "hue": p.ha_hue, "amount": p.ha_amount, "saturation": p.ha_sat, "levels": p.ha_levels})),
@@ -228,7 +228,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "nb_integration",
         aliases: &["narrowband_integration"],
         usage: "nb_integration -ha=<ha.fit> [-sii=<sii.fit>] [-oiii=<oiii.fit>] [-ha_hue=4] [-ha_amount=1] [-ha_sat=1] [-ha_levels=0,0.5,1]",
-        summary: "Narrowband Integration: screen the colourised Ha, SII and OIII frames into the colour frame",
+        summary: "Narrowband Integration: screen the colorised Ha, SII and OIII frames into the color frame",
         origins: &[Origin::Toolkit],
         needs_image: true,
         records_history: true,
@@ -262,7 +262,7 @@ mod tests {
         save_mono(&dir, "oiii.fit", 0.3);
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the colour frame"));
+        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the color frame"));
         let out = e.exec_line("nb_integration -ha=ha.fit -oiii=oiii.fit").expect("the integration");
         assert!(out.messages[0].contains("2 layer(s)"));
         let img = e.image().expect("the frame");
@@ -281,7 +281,7 @@ mod tests {
         save_mono(&dir, "ha.fit", 0.4);
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the colour frame"));
+        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the color frame"));
         assert!(e.exec_line("nb_integration").is_err());
         assert!(e.exec_line("nb_integration -ha=ha.fit -model=x").is_err());
         assert!(e.exec_line("nb_integration -ha=ha.fit -ha_hue=400").is_err());
@@ -301,7 +301,7 @@ mod tests {
         astrot_io::save(dir.join("ha.fit"), &layer, &astrot_io::SaveOptions::default()).expect("the file");
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the colour frame"));
+        e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the color frame"));
         e.exec_line("nb_integration -ha=ha.fit").expect("the integration");
         let out = e.image().expect("the frame");
         assert_eq!((out.width(), out.height()), (8, 6));

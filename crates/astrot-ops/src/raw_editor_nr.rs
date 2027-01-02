@@ -397,7 +397,7 @@ mod tests {
         };
         let before = spread(&d, 0);
         apply_noise_reduction(&mut d, w, h, 3, 0.0, 1.0, 1.0);
-        assert!(spread(&d, 0) < before * 0.9, "colour NR did not narrow the channel spread");
+        assert!(spread(&d, 0) < before * 0.9, "color NR did not narrow the channel spread");
     }
 
     #[test]
@@ -407,6 +407,6 @@ mod tests {
         let before = mono.clone();
         apply_noise_reduction(&mut mono, 8, 8, 1, 1.0, 1.0, 1.0);
         assert!(mono.iter().all(|v| v.is_finite()));
-        assert_ne!(mono, before, "colour-only flat channel must still respond");
+        assert_ne!(mono, before, "color-only flat channel must still respond");
     }
 }

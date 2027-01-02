@@ -555,7 +555,7 @@ pub(super) fn init_disto_setup(
         DistoRequest::Master => {
             let pattern = match e.prefs.get("gui_prepro.disto_lib").filter(|s| !s.is_empty()) {
                 Some(p) => p.clone(),
-                None => return err("Sequence file points to master distorsion file but its specification is empty in the preferences"),
+                None => return err("Sequence file points to master distortion file but its specification is empty in the preferences"),
             };
             let mut per_frame: Vec<Option<DistoData>> = Vec::new();
             let mut found = false;
@@ -637,7 +637,7 @@ fn init_disto_data_ext(
             let Some(pattern) = e.prefs.get("gui_prepro.disto_lib").filter(|s| !s.is_empty()) else {
                 return Err(Error::param(
                     "register",
-                    "Sequence file points to master distorsion file but its specification is empty in the preferences",
+                    "Sequence file points to master distortion file but its specification is empty in the preferences",
                 ));
             };
             let parsed =
@@ -1058,17 +1058,25 @@ pub(super) fn registration_memory_mb(seq: &Sequence, dst_w: usize, dst_h: usize,
 
 fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let t_start = std::time::Instant::now();
-    let p: RegisterParams = if let Some(w) = v.get("words").and_then(|w| w.as_array()) {
+    let mut p: RegisterParams = if let Some(w) = v.get("words").and_then(|w| w.as_array()) {
         RegisterParams { words: w.iter().filter_map(|x| x.as_str().map(str::to_string)).collect() }
     } else if let Some(dict) = v.as_object() {
         RegisterParams { words: register_form_words(dict)? }
     } else {
         de(v)?
     };
+    // As every image of a command, the external reference can come without its extension.
+    for word in &mut p.words {
+        if let Some(found) = word.strip_prefix("-extref=").filter(|name| !e.resolve(name).is_file()).and_then(|name| e.find_image(name)) {
+            *word = format!("-extref={}", found.display());
+        }
+    }
     let mut seq = load_sequence(e, &p.words[0])?;
     seq.check_basic_data()?;
     let (cut, mut messages) = seq.leave_out_cut();
-    let reference = seq.find_refimage();
+    // A frame the user chose stays the reference whatever it holds.
+    let chosen = (0..seq.number).contains(&seq.reference_image);
+    let mut reference = seq.find_refimage();
     let mut o = parse_options(&p.words, &seq, &mut messages)?;
     o.cut = cut;
     if o.two_pass && o.scale != 1.0 {
@@ -1148,19 +1156,42 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         messages.extend_from_slice(&det.messages);
         refstars = det.stars;
     } else {
-        let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
-        // the prepare hook reads the reference without force_float
-        ref_native = seq.load_plan_image(reference)?;
-        ref_wcs = None;
-        if let Some(file) = ref_path.file_name() {
-            astrot_core::live::reading_fits(&file.to_string_lossy(), ref_native.channels(), ref_native.width(), ref_native.height(), 32);
-        }
-        messages.push("Reference Image:".into());
-        astrot_core::live::flush(&mut messages);
-        refstars = match live.as_ref().and_then(|l| l.refstars.clone()) {
-            Some(stars) => stars,
-            None => frame_stars(e, &mut seq, reference, &ref_native, layer, o.max_stars, !o.no_starlist, None, &mut messages)?,
+        let mut open = |index: usize, messages: &mut Vec<String>| -> Result<(Image, Vec<PsfStar>)> {
+            let path = seq.image_path(index).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
+            // the prepare hook reads the reference without force_float
+            let image = seq.load_plan_image(index)?;
+            if let Some(file) = path.file_name() {
+                astrot_core::live::reading_fits(&file.to_string_lossy(), image.channels(), image.width(), image.height(), 32);
+            }
+            messages.push("Reference Image:".into());
+            astrot_core::live::flush(messages);
+            let stars = match live.as_ref().and_then(|l| l.refstars.clone()) {
+                Some(stars) => stars,
+                None => frame_stars(e, &mut seq, index, &image, layer, o.max_stars, !o.no_starlist, None, messages)?,
+            };
+            Ok((image, stars))
         };
+        let (mut image, mut stars) = open(reference, &mut messages)?;
+        // A first frame under the clouds or trailed must not stop the others: the next one with
+        // enough stars takes its place.
+        let enough = ttype.min_stars().max(o.min_pairs as usize);
+        if !chosen && live.is_none() && stars.len() < enough {
+            for &i in indices.iter().filter(|&&i| i != reference) {
+                astrot_core::stop::point();
+                let Ok((other, found)) = open(i, &mut messages) else { continue };
+                if found.len() >= enough {
+                    messages.push(format!(
+                        "The image {} has too few stars ({}): the image {} is the reference",
+                        reference + 1,
+                        stars.len(),
+                        i + 1
+                    ));
+                    (reference, image, stars) = (i, other, found);
+                    break;
+                }
+            }
+        }
+        (ref_native, refstars, ref_wcs) = (image, stars, None);
     }
     astrot_core::live::flush(&mut messages);
     let (rw, rh) = (ref_native.width(), ref_native.height());
@@ -1205,7 +1236,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
             d = None;
             let dd: Option<&DistoData> = match (&ds.map, &ds.per_frame) {
                 (Some(m), _) => Some(m),
-                (None, Some(pf)) => pf.first().and_then(|x| x.as_ref()),
+                (None, Some(pf)) => pf.get(reference).and_then(|x| x.as_ref()),
                 _ => None,
             };
             dd
@@ -3064,6 +3095,25 @@ mod tests {
         // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
         image.map_inplace(|v| v / 65535.0);
         astrot_io::save(dir.join("ext.fit"), &image, &astrot_io::SaveOptions::default()).unwrap();
+    }
+
+    /// A first frame without stars does not stop the others, unless it is the one the user chose.
+    #[test]
+    fn a_first_frame_without_stars_is_not_the_reference() {
+        let dir = std::env::temp_dir().join(format!("astrot_dull_reference_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = build_sip_sequence(&dir, 96, 96, false);
+        let first = load_sequence(&e, "s").unwrap().image_path(0).unwrap();
+        let mut dull = astrot_io::load(&first).unwrap();
+        dull.map_inplace(|_| 0.01);
+        astrot_io::save(&first, &dull, &astrot_io::SaveOptions::default()).unwrap();
+        let words = parse_register(&["s".to_string(), "-minpairs=4".to_string()]).unwrap();
+        let said = exec_register(&mut e, &words).expect("the next frame is the reference").messages.join("\n");
+        assert!(said.contains("The image 1 has too few stars (0): the image 2 is the reference"), "{said}");
+        e.exec_line("setref s 1").unwrap();
+        assert!(exec_register(&mut e, &words).is_err(), "the chosen reference stays");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `-extref`: the external image is the reference; every frame (including the internal

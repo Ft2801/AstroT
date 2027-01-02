@@ -132,7 +132,7 @@ pub struct CanvasEntry {
     handle_drag: Option<(&'static str, [f32; 2], f32)>,
     /// Background texture cache: texture + doc id + undo depth + display stretch of the image it
     /// was drawn from (the Stretch combo also repaints the canvas in the reference).
-    bg: Option<(egui::TextureHandle, u64, usize, u8)>,
+    bg: Option<(egui::TextureHandle, u64, u64, u8)>,
 }
 
 impl std::fmt::Debug for CanvasEntry {
@@ -341,11 +341,13 @@ impl crate::app::AstroTApp {
                     {
                         let cached_is_sel = self.mask_canvases.applymask_tex.get(&id).map(|(k, _)| k == &sel).unwrap_or(false);
                         if !cached_is_sel {
-                            let mut rgb = vec![0_u8; mw * mh * 3];
-                            crate::parx::chunks_exact_mut_enum(&mut rgb, 3, |i, px| {
-                                px.fill((data[i].clamp(0.0, 1.0) * 255.0).round() as u8);
-                            });
-                            let img = egui::ColorImage::from_rgb([mw, mh], &rgb);
+                            // no more pixels than the square shows: a video card refuses very large ones
+                            let step = mw.max(mh).div_ceil(PROXY_MAX as usize).max(1);
+                            let size = [mw.div_ceil(step), mh.div_ceil(step)];
+                            let gray: Vec<u8> = (0..size[0] * size[1])
+                                .map(|i| (data[i / size[0] * step * mw + i % size[0] * step].clamp(0.0, 1.0) * 255.0).round() as u8)
+                                .collect();
+                            let img = egui::ColorImage::from_gray(size, &gray);
                             let tex = ui.ctx().load_texture(format!("applymask.{id}"), img, TextureOptions::LINEAR);
                             self.mask_canvases.applymask_tex.insert(id, (sel.clone(), tex));
                         }
@@ -389,13 +391,13 @@ impl crate::app::AstroTApp {
             ui.label(RichText::new(crate::l10n::t("No image selected.")).small());
             return;
         };
-        let Some((w, h, undo_len)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.undo.len())) else { return };
+        let Some((w, h, revision)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.revision)) else { return };
         if w == 0 || h == 0 {
             return;
         }
         let (pw, ph) = Self::mask_canvas_proxy(w, h);
         let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
-        let tex = self.mask_canvas_bg(ui, id, doc_id, undo_len, pw, ph, values);
+        let tex = self.mask_canvas_bg(ui, id, doc_id, revision, pw, ph, values);
         let entry = self.mask_canvases.inner.entry(id).or_default();
 
         // Toolbar: the four mode buttons and the number of shapes.
@@ -525,6 +527,12 @@ impl crate::app::AstroTApp {
 
         // Interactions, one to one with the reference mouse handlers.
         if !panning {
+            if resp.clicked()
+                && matches!(entry.mode, Mode::Select | Mode::Move)
+                && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
+            {
+                entry.selected = entry.shapes.iter().rposition(|sh| sh.contains(pos));
+            }
             if resp.drag_started()
                 && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
             {
@@ -695,7 +703,7 @@ impl crate::app::AstroTApp {
         ui: &egui::Ui,
         window_id: u64,
         doc_id: u64,
-        undo_len: usize,
+        revision: u64,
         pw: f32,
         ph: f32,
         values: &serde_json::Value,
@@ -703,9 +711,9 @@ impl crate::app::AstroTApp {
         let stretch = values.get("stretch").and_then(serde_json::Value::as_u64).unwrap_or(0) as u8;
         let (iw, ih) = (pw as usize, ph as usize);
         let entry = self.mask_canvases.inner.entry(window_id).or_default();
-        if let Some((tex, cached_doc, cached_undo, cached_stretch)) = &entry.bg
+        if let Some((tex, cached_doc, cached_revision, cached_stretch)) = &entry.bg
             && *cached_doc == doc_id
-            && *cached_undo == undo_len
+            && *cached_revision == revision
             && *cached_stretch == stretch
         {
             return Some(tex.id());
@@ -746,7 +754,7 @@ impl crate::app::AstroTApp {
         let tex = ui.ctx().load_texture(format!("maskcanvas.{window_id}.{stretch}"), img, TextureOptions::NEAREST);
         let tex_id = tex.id();
         let entry = self.mask_canvases.inner.entry(window_id).or_default();
-        entry.bg = Some((tex, doc_id, undo_len, stretch));
+        entry.bg = Some((tex, doc_id, revision, stretch));
         Some(tex_id)
     }
 

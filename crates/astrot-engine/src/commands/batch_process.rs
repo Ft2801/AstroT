@@ -242,7 +242,7 @@ impl Batch {
             return Ok(None);
         }
         self.taken.insert(target.clone());
-        e.image = Some(astrot_io::load_plan(file)?);
+        e.image = Some(astrot_io::load_upright(file)?);
         e.image_path = Some(file.to_path_buf());
         e.mask = None;
         e.selection = None;

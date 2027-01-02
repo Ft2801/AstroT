@@ -235,7 +235,7 @@ impl AstroTApp {
             Some(Ok(true)) | Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.catalogue_ping = None,
             Some(Ok(false)) => {
                 self.catalogue_ping = None;
-                let text = self.tr("The VizieR servers cannot be reached at the moment: plate solving and the other tools that download catalogues may fail until they are back.").to_string();
+                let text = self.tr("The VizieR servers cannot be reached at the moment: plate solving and the other tools that download catalogs may fail until they are back.").to_string();
                 self.session.log(LogLevel::Error, text);
             }
             _ => {}

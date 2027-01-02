@@ -20,319 +20,678 @@
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
 // licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
 // in 2026.
+//
+// This file is derived from or incorporates code from Seti Astro Suite
+// Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
+// 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
+// by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 use astrot_core::wcs::Wcs;
-use astrot_core::{Error, Result};
+use astrot_core::{Error, Image, Result};
 
-/// Description of one input frame for the mosaic.
+/// One frame of the mosaic with its plate solution; the rows start from the bottom, as the
+/// solution counts them.
 #[derive(Debug, Clone)]
 pub struct MosaicInput {
-    pub data: Vec<f32>,
-    pub width: usize,
-    pub height: usize,
-    pub channels: usize,
+    pub image: Image,
     pub wcs: Wcs,
 }
 
-/// Result of the mosaic builder.
+/// What brings the channels of a frame to the level of the reference: a gain about the sky of the
+/// frame and a background added, flat or tilted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Match {
+    /// `(gain, offset, slope along x, slope along y)` of every channel: the offset is the one of the
+    /// sky, the slopes go from the centre of the frame to its edge.
+    pub channels: Vec<[f64; 4]>,
+    /// The number of overlaps with the other frames it was measured on.
+    pub overlaps: usize,
+}
+
+/// The mosaic, its solution and how every frame was matched.
 #[derive(Debug, Clone)]
 pub struct MosaicOutput {
-    pub data: Vec<f32>,
-    pub width: usize,
-    pub height: usize,
-    pub channels: usize,
+    pub image: Image,
     pub wcs: Wcs,
-    pub weight: Vec<f32>,
+    pub matches: Vec<Match>,
 }
 
-struct SkyBBox {
-    ra_min: f64,
-    ra_max: f64,
-    dec_min: f64,
-    dec_max: f64,
+/// The distance, in pixels of the mosaic, between two exact projections; the ones in between are
+/// interpolated.
+const NODE: usize = 16;
+
+/// Where the pixels of a part of the mosaic fall on a frame.
+struct Projection {
+    /// The part, `[x0, x1)` and `[y0, y1)`.
+    x: [usize; 2],
+    y: [usize; 2],
+    across: usize,
+    nodes: Vec<[f64; 2]>,
 }
 
-fn frame_bbox(input: &MosaicInput) -> Result<SkyBBox> {
-    let corners = [(0.0, 0.0), (input.width as f64, 0.0), (0.0, input.height as f64), (input.width as f64, input.height as f64)];
-    let (mut ra_min, mut ra_max, mut dec_min, mut dec_max) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for (px, py) in corners {
-        // Wcs coordinates are 1-based FITS pixel coordinates; image buffers are 0-based.
-        let sky =
-            input.wcs.pixel_to_world([px + 1.0, py + 1.0]).ok_or_else(|| Error::param("mosaic", "a frame corner cannot be projected"))?;
-        ra_min = ra_min.min(sky[0]);
-        ra_max = ra_max.max(sky[0]);
-        dec_min = dec_min.min(sky[1]);
-        dec_max = dec_max.max(sky[1]);
+impl Projection {
+    fn new(plane: &Wcs, frame: &Wcs, x: [usize; 2], y: [usize; 2]) -> Self {
+        let (across, down) = ((x[1] - x[0]).div_ceil(NODE) + 1, (y[1] - y[0]).div_ceil(NODE) + 1);
+        let nodes = crate::parx::collect_range(across * down, |i| {
+            let p = [(x[0] + i % across * NODE) as f64 + 1.0, (y[0] + i / across * NODE) as f64 + 1.0];
+            plane.pixel_to_world(p).and_then(|sky| frame.world_to_pixel(sky[0], sky[1])).map_or([f64::NAN; 2], |q| [q[0] - 1.0, q[1] - 1.0])
+        });
+        Projection { x, y, across, nodes }
     }
-    Ok(SkyBBox { ra_min, ra_max, dec_min, dec_max })
-}
 
-fn median_pixel_scale(inputs: &[MosaicInput]) -> f64 {
-    let mut scales: Vec<f64> = inputs
-        .iter()
-        .map(|i| {
-            let sx = (i.wcs.cd[0].powi(2) + i.wcs.cd[2].powi(2)).sqrt();
-            let sy = (i.wcs.cd[1].powi(2) + i.wcs.cd[3].powi(2)).sqrt();
-            (sx + sy) * 0.5
-        })
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .collect();
-    if scales.is_empty() {
-        return 1.0 / 3600.0;
+    /// The position on the frame, counted from 0, of pixel `(x, y)` of the mosaic.
+    fn at(&self, x: usize, y: usize) -> [f64; 2] {
+        let (dx, dy) = (x - self.x[0], y - self.y[0]);
+        let (i, fx) = (dx / NODE, (dx % NODE) as f64 / NODE as f64);
+        let (j, fy) = (dy / NODE, (dy % NODE) as f64 / NODE as f64);
+        let n = |i: usize, j: usize| self.nodes[j * self.across + i];
+        let (a, b, c, d) = (n(i, j), n(i + 1, j), n(i, j + 1), n(i + 1, j + 1));
+        [0, 1].map(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
     }
-    crate::parx::sort_stable(&mut scales[..], |a, b| a.total_cmp(b));
-    scales[scales.len() / 2]
 }
 
-fn bilinear(plane: &[f32], w: usize, h: usize, fx: f64, fy: f64) -> f32 {
-    let x0 = fx.floor() as isize;
-    let y0 = fy.floor() as isize;
-    let ax = (fx - x0 as f64) as f32;
-    let ay = (fy - y0 as f64) as f32;
-    let cx = |v: isize| -> usize { v.clamp(0, w as isize - 1) as usize };
-    let cy = |v: isize| -> usize { v.clamp(0, h as isize - 1) as usize };
-    let v00 = plane[cy(y0) * w + cx(x0)];
-    let v10 = plane[cy(y0) * w + cx(x0 + 1)];
-    let v01 = plane[cy(y0 + 1) * w + cx(x0)];
-    let v11 = plane[cy(y0 + 1) * w + cx(x0 + 1)];
-    (v00 * (1.0 - ax) + v10 * ax) * (1.0 - ay) + (v01 * (1.0 - ax) + v11 * ax) * ay
+/// The frame on the mosaic: what every pass reads of it.
+struct Panel<'a> {
+    image: &'a Image,
+    at: Projection,
+    /// The distance of every pixel from the empty border of the frame, when it has one.
+    inside: Option<Vec<f32>>,
 }
 
-/// Runs `eval` on every row of the mosaic, on every core: its number, its weights and its samples in
-/// each plane of `data`.
-fn each_row(weight: &mut [f32], data: &mut [f32], w: usize, eval: impl Fn(usize, &mut [f32], &mut [&mut [f32]]) + Sync + Send) {
-    use rayon::prelude::*;
-    let mut rows: Vec<Vec<&mut [f32]>> = (0..weight.len() / w).map(|_| Vec::new()).collect();
-    for plane in data.chunks_exact_mut(weight.len()) {
-        rows.iter_mut().zip(plane.chunks_exact_mut(w)).for_each(|(row, part)| row.push(part));
-    }
-    weight.par_chunks_exact_mut(w).zip(&mut rows).enumerate().for_each(|(y, (weights, row))| eval(y, weights, row));
-}
-
-/// Build the mosaic. Each frame is resampled into the output grid through its WCS;
-/// the weight plane counts contributions so the normalised mosaic is the mean of the overlaps.
-pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
-    if inputs.is_empty() {
-        return Err(Error::param("mosaic", "no input frames were provided"));
-    }
-    let channels = inputs[0].channels;
-    for input in inputs {
-        if input.channels != channels {
-            return Err(Error::param("mosaic", "all frames must have the same number of channels"));
+impl Panel<'_> {
+    /// The samples of the frame on pixel `(x, y)` of the mosaic, in `out`, and how far from its
+    /// border they are; `None` where the frame has no data.
+    fn read(&self, x: usize, y: usize, out: &mut [f32]) -> Option<f32> {
+        if !(self.at.x[0]..self.at.x[1]).contains(&x) || !(self.at.y[0]..self.at.y[1]).contains(&y) {
+            return None;
         }
-        if input.data.len() != input.width * input.height * input.channels {
-            return Err(Error::param("mosaic", "an input frame has inconsistent dimensions"));
+        let (w, h) = (self.image.width(), self.image.height());
+        let [px, py] = self.at.at(x, y);
+        // the interpolated position of a pixel on the edge may fall a hair outside
+        let (right, top) = ((w - 1) as f64, (h - 1) as f64);
+        if !(px > -0.01 && py > -0.01 && px < right + 0.01 && py < top + 0.01) {
+            return None;
         }
-    }
-    let mut boxes = crate::parx::tasks(inputs, frame_bbox).into_iter();
-    let mut bbox = boxes.next().ok_or_else(|| Error::param("mosaic", "no input frames were provided"))??;
-    for b in boxes {
-        let b = b?;
-        bbox.ra_min = bbox.ra_min.min(b.ra_min);
-        bbox.ra_max = bbox.ra_max.max(b.ra_max);
-        bbox.dec_min = bbox.dec_min.min(b.dec_min);
-        bbox.dec_max = bbox.dec_max.max(b.dec_max);
-    }
-    let pixel_scale = median_pixel_scale(inputs);
-    let first = &inputs[0];
-    let ra_center = (bbox.ra_min + bbox.ra_max) * 0.5;
-    let dec_center = (bbox.dec_min + bbox.dec_max) * 0.5;
-    let cos_dec = dec_center.to_radians().cos().abs().max(0.01);
-    let sky_w = (bbox.ra_max - bbox.ra_min) * cos_dec;
-    let sky_h = bbox.dec_max - bbox.dec_min;
-    let out_w = (sky_w / pixel_scale).ceil().max(1.0) as usize;
-    let out_h = (sky_h / pixel_scale).ceil().max(1.0) as usize;
-    let mosaic_wcs = Wcs {
-        crval: [ra_center, dec_center],
-        crpix: [out_w as f64 / 2.0 + 1.0, out_h as f64 / 2.0 + 1.0],
-        cd: [first.wcs.cd[0].signum() * pixel_scale, 0.0, 0.0, -first.wcs.cd[3].signum() * pixel_scale],
-        sip_a: Vec::new(),
-        sip_b: Vec::new(),
-        sip_ap: Vec::new(),
-        sip_bp: Vec::new(),
-    };
-    let npix = out_w * out_h;
-    let mut data = vec![0.0_f32; npix * channels];
-    let mut weight = vec![0.0_f32; npix];
-    let eval_row = |oy: usize, w_row: &mut [f32], ch_rows: &mut [&mut [f32]]| {
-        for input in inputs {
-            let plane_len = input.width * input.height;
-            for ox in 0..out_w {
-                let Some(sky) = mosaic_wcs.pixel_to_world([ox as f64 + 1.0, oy as f64 + 1.0]) else { continue };
-                let Some(pixel) = input.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-                let (fx, fy) = (pixel[0] - 1.0, pixel[1] - 1.0);
-                if fx < 0.0 || fy < 0.0 || fx >= input.width as f64 - 1.0 || fy >= input.height as f64 - 1.0 {
-                    continue;
-                }
-                w_row[ox] += 1.0;
-                for (ch, crow) in ch_rows.iter_mut().enumerate() {
-                    let ps = ch * plane_len;
-                    crow[ox] += bilinear(&input.data[ps..ps + plane_len], input.width, input.height, fx, fy);
-                }
+        let (px, py) = (px.clamp(0.0, right), py.clamp(0.0, top));
+        let (x0, y0) = (px as usize, py as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (ax, ay) = ((px - x0 as f64) as f32, (py - y0 as f64) as f32);
+        let corners = [y0 * w + x0, y0 * w + x1, y1 * w + x0, y1 * w + x1];
+        let mut distance = px.min(right - px).min(py).min(top - py) as f32;
+        if let Some(inside) = &self.inside {
+            let nearest = corners.iter().map(|&i| inside[i]).fold(f32::INFINITY, f32::min);
+            if nearest <= 0.0 {
+                return None;
+            }
+            distance = distance.min(nearest);
+        }
+        let plane = w * h;
+        for (c, v) in out.iter_mut().enumerate() {
+            // a frame with fewer channels repeats its last one
+            let of = &self.image.data()[c.min(self.image.channels() - 1) * plane..][..plane];
+            let [a, b, c, d] = corners.map(|i| of[i]);
+            *v = (a * (1.0 - ax) + b * ax) * (1.0 - ay) + (c * (1.0 - ax) + d * ax) * ay;
+            if !v.is_finite() {
+                return None;
             }
         }
-        for (ox, &w) in w_row.iter().enumerate() {
-            if w > 0.0 {
-                for crow in ch_rows.iter_mut() {
-                    crow[ox] /= w;
-                }
-            }
-        }
-    };
-    each_row(&mut weight, &mut data, out_w, eval_row);
-    Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs: mosaic_wcs, weight })
+        Some(distance)
+    }
 }
 
-/// `Blending::featherFunction`: full weight from `feather` pixels inside the edge, a
-/// Hermite smooth step down to zero at the edge; no feathering at 0.
+/// The distance of every pixel from the empty border of a frame, the zeros that registration,
+/// rotation or a mosaic leave around the data; `None` for a frame that is full. A dark pixel
+/// inside is data.
+fn empty_border(image: &Image) -> Option<Vec<f32>> {
+    let (w, h) = (image.width(), image.height());
+    let plane = w * h;
+    let empty = |i: usize| image.data().iter().skip(i).step_by(plane).all(|v| *v == 0.0 || !v.is_finite());
+    let edge = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
+    let mut heap: Vec<usize> = edge.filter(|&i| empty(i)).collect();
+    if heap.is_empty() {
+        return None;
+    }
+    let mut far = vec![f32::INFINITY; plane];
+    heap.iter().for_each(|&i| far[i] = 0.0);
+    while let Some(i) = heap.pop() {
+        let (x, y) = (i % w, i / w);
+        let around = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+        for n in around.into_iter().flatten() {
+            if far[n] != 0.0 && empty(n) {
+                far[n] = 0.0;
+                heap.push(n);
+            }
+        }
+    }
+    // the distance in two passes, along the rows, the columns and the diagonals
+    let diagonal = std::f32::consts::SQRT_2;
+    for i in 0..plane {
+        let (x, y) = (i % w, i / w);
+        let mut v = far[i];
+        if x > 0 {
+            v = v.min(far[i - 1] + 1.0);
+        }
+        if y > 0 {
+            v = v.min(far[i - w] + 1.0);
+            if x > 0 {
+                v = v.min(far[i - w - 1] + diagonal);
+            }
+            if x + 1 < w {
+                v = v.min(far[i - w + 1] + diagonal);
+            }
+        }
+        far[i] = v;
+    }
+    for i in (0..plane).rev() {
+        let (x, y) = (i % w, i / w);
+        let mut v = far[i];
+        if x + 1 < w {
+            v = v.min(far[i + 1] + 1.0);
+        }
+        if y + 1 < h {
+            v = v.min(far[i + w] + 1.0);
+            if x > 0 {
+                v = v.min(far[i + w - 1] + diagonal);
+            }
+            if x + 1 < w {
+                v = v.min(far[i + w + 1] + diagonal);
+            }
+        }
+        far[i] = v;
+    }
+    Some(far)
+}
+
+/// Full weight from `feather` pixels inside the edge, a Hermite smooth step down towards the edge.
+/// It never gets to nothing: where no other frame is, the edge of a frame is still data.
 fn feather_weight(distance: f32, feather: usize) -> f32 {
     if feather == 0 || distance >= feather as f32 {
         return 1.0;
     }
-    if distance <= 0.0 {
-        return 0.0;
-    }
     let t = (distance / feather as f32).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    (t * t * (3.0 - 2.0 * t)).max(1e-6)
 }
 
-/// `WCSMosaicDialog::buildMosaic`: the frames projected onto the plane and pixel scale of the
-/// `anchor` frame, the output grown to the bounding box of their corners plus 10 px, each frame
-/// weighted by its edge feathering (`Blending::generateBlendMask`) and bilinearly resampled, the
-/// sums normalised by the weights. A frame with fewer channels repeats its last one.
-pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usize) -> Result<MosaicOutput> {
-    if inputs.len() < 2 {
-        return Err(Error::param("mosaic", "Insufficient valid images or missing anchor."));
+/// The level of the sky of a frame, channel by channel: the median of its darkest tiles.
+fn sky_level(image: &Image, inside: Option<&[f32]>) -> Vec<f64> {
+    let (w, h) = (image.width(), image.height());
+    const TILES: usize = 16;
+    let step = (w.min(h) / (TILES * 32)).max(1);
+    crate::parx::task_range(image.channels(), |c| {
+        let plane = &image.data()[c * w * h..][..w * h];
+        let mut tiles: Vec<f32> = (0..TILES * TILES)
+            .filter_map(|t| {
+                let (tx, ty) = (t % TILES, t / TILES);
+                let rows = (ty * h / TILES..(ty + 1) * h / TILES).step_by(step);
+                let mut v: Vec<f32> = rows
+                    .flat_map(|y| (tx * w / TILES..(tx + 1) * w / TILES).step_by(step).map(move |x| y * w + x))
+                    .filter(|&i| inside.is_none_or(|d| d[i] > 0.0))
+                    .map(|i| plane[i])
+                    .filter(|v| v.is_finite())
+                    .collect();
+                v.sort_by(f32::total_cmp);
+                v.get(v.len() / 2).copied()
+            })
+            .collect();
+        tiles.sort_by(f32::total_cmp);
+        tiles.get(tiles.len() * 15 / 200).copied().map_or(0.0, f64::from)
+    })
+}
+
+/// Two frames where they overlap, as the means of square blocks.
+struct Overlap {
+    frames: [usize; 2],
+    /// The means of each frame, one list per channel, about the level of its own sky.
+    means: [Vec<Vec<f64>>; 2],
+    /// The position of the blocks on each frame, from -1 to 1.
+    place: [Vec<[f64; 2]>; 2],
+}
+
+const BLOCK: usize = 16;
+const MAX_BLOCKS: f64 = 20000.0;
+
+fn overlap(panels: &[Panel], i: usize, j: usize, sky: &[Vec<f64>], full: &[Vec<f32>]) -> Option<Overlap> {
+    let (a, b) = (&panels[i], &panels[j]);
+    let cut = |p: [usize; 2], q: [usize; 2]| [p[0].max(q[0]), p[1].min(q[1])];
+    let (x, y) = (cut(a.at.x, b.at.x), cut(a.at.y, b.at.y));
+    if x[1] < x[0] + 2 * BLOCK || y[1] < y[0] + 2 * BLOCK {
+        return None;
     }
-    let a = inputs.get(anchor).ok_or_else(|| Error::param("mosaic", "Insufficient valid images or missing anchor."))?;
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (1e9_f64, -1e9_f64, 1e9_f64, -1e9_f64);
-    let mut boxes = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let (w, h) = (input.width as f64, input.height as f64);
-        let mut b = (1e9_f64, -1e9_f64, 1e9_f64, -1e9_f64);
-        for (cx, cy) in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)] {
-            let Some(sky) = input.wcs.pixel_to_world([cx + 1.0, cy + 1.0]) else { continue };
-            let Some(p) = a.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-            let (px, py) = (p[0] - 1.0, p[1] - 1.0);
-            min_x = min_x.min(px);
-            max_x = max_x.max(px);
-            min_y = min_y.min(py);
-            max_y = max_y.max(py);
-            b = (b.0.min(px), b.1.max(px), b.2.min(py), b.3.max(py));
-        }
-        boxes.push(b);
+    let channels = sky[i].len();
+    // how much they share, on one pixel out of a few
+    let step = ((x[1] - x[0]).min(y[1] - y[0]) / 200).max(1);
+    let shared: usize = crate::parx::task_range((y[1] - y[0]).div_ceil(step), |r| {
+        let (mut p, mut q) = (vec![0.0; channels], vec![0.0; channels]);
+        let y = y[0] + r * step;
+        (x[0]..x[1]).step_by(step).filter(|&x| a.read(x, y, &mut p).is_some() && b.read(x, y, &mut q).is_some()).count()
+    })
+    .into_iter()
+    .sum();
+    let pixels = (shared * step * step) as f64;
+    if pixels < (8 * BLOCK * BLOCK) as f64 {
+        return None;
     }
-    min_x -= 10.0;
-    max_x += 10.0;
-    min_y -= 10.0;
-    max_y += 10.0;
-    let out_w = (max_x - min_x).ceil();
-    let out_h = (max_y - min_y).ceil();
-    if !(out_w > 0.0 && out_h > 0.0 && out_w <= 30000.0 && out_h <= 30000.0) {
-        return Err(Error::param(
-            "mosaic",
-            format!("Resulting mosaic dimensions ({out_w}x{out_h}) are invalid or excessively large. Check WCS data."),
-        ));
+    let side = BLOCK.max((pixels / MAX_BLOCKS).sqrt().ceil() as usize);
+    let (across, down) = ((x[1] - x[0]) / side, (y[1] - y[0]) / side);
+    struct Block {
+        means: [Vec<f64>; 2],
+        centre: [f64; 2],
     }
-    let (out_w, out_h) = (out_w as usize, out_h as usize);
-    let channels = a.channels;
-    let mut wcs = a.wcs.clone();
-    wcs.crpix[0] -= min_x;
-    wcs.crpix[1] -= min_y;
-    let npix = out_w * out_h;
-    let mut data = vec![0.0_f32; npix * channels];
-    let mut weight = vec![0.0_f32; npix];
-    let masks: Vec<Vec<f32>> = inputs
-        .iter()
-        .map(|input| {
-            let (sw, sh) = (input.width, input.height);
-            let plane = sw * sh;
-            let mut mask = vec![0.0_f32; plane];
-            crate::parx::chunks_mut_enum(&mut mask[..], sw.max(1), |yi, row| {
-                let y = yi as f32;
-                let dy = y.min((sh - 1) as f32 - y);
-                for (xi, m) in row.iter_mut().enumerate() {
-                    let x = xi as f32;
-                    let d = x.min((sw - 1) as f32 - x).min(dy);
-                    *m = feather_weight(d, feather);
+    let blocks: Vec<Block> = crate::parx::task_range(down, |by| {
+        let (mut p, mut q) = (vec![0.0f32; channels], vec![0.0f32; channels]);
+        let mut row = Vec::new();
+        for bx in 0..across {
+            let (x0, y0) = (x[0] + bx * side, y[0] + by * side);
+            let mut sums = [vec![0.0f64; channels], vec![0.0f64; channels]];
+            let (mut count, mut missing, mut burnt) = (0usize, 0usize, false);
+            'block: for y in y0..y0 + side {
+                for x in x0..x0 + side {
+                    if a.read(x, y, &mut p).is_none() || b.read(x, y, &mut q).is_none() {
+                        missing += 1;
+                        if missing * 10 > side * side {
+                            break 'block;
+                        }
+                        continue;
+                    }
+                    count += 1;
+                    for c in 0..channels {
+                        // a star cut at the top in a frame is no measure of its gain
+                        burnt |= p[c] >= full[i][c] || q[c] >= full[j][c];
+                        sums[0][c] += f64::from(p[c]);
+                        sums[1][c] += f64::from(q[c]);
+                    }
+                    if burnt {
+                        break 'block;
+                    }
                 }
-            });
-            mask
+            }
+            if !burnt && missing * 10 <= side * side {
+                let half = side as f64 / 2.0;
+                row.push(Block {
+                    means: sums.map(|s| s.iter().map(|v| v / count as f64).collect()),
+                    centre: [x0 as f64 + half, y0 as f64 + half],
+                });
+            }
+        }
+        row
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    if blocks.len() < 32 {
+        return None;
+    }
+    let means = [(0, i), (1, j)].map(|(k, f)| (0..channels).map(|c| blocks.iter().map(|b| b.means[k][c] - sky[f][c]).collect()).collect());
+    let place = [a, b].map(|p| {
+        let half = |r: [usize; 2]| ((r[0] + r[1]) as f64 / 2.0, ((r[1] - r[0]) as f64 / 2.0).max(1.0));
+        let ((cx, hx), (cy, hy)) = (half(p.at.x), half(p.at.y));
+        blocks.iter().map(|b| [(b.centre[0] - cx) / hx, (b.centre[1] - cy) / hy]).collect()
+    });
+    Some(Overlap { frames: [i, j], means, place })
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    let n = v.len();
+    if n == 0 {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+fn spread(v: &[f64]) -> f64 {
+    let mid = median(v.to_vec());
+    1.4826 * median(v.iter().map(|x| (x - mid).abs()).collect())
+}
+
+/// The solution of `a x = b` by elimination with the largest pivot; `None` for a singular matrix.
+fn linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for k in 0..n {
+        let pivot = (k..n).max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))?;
+        if a[pivot][k].abs() < 1e-300 || !a[pivot][k].is_finite() {
+            return None;
+        }
+        a.swap(k, pivot);
+        b.swap(k, pivot);
+        let (top, below) = a.split_at_mut(k + 1);
+        let lead = &top[k];
+        for (row, i) in below.iter_mut().zip(k + 1..) {
+            let f = row[k] / lead[k];
+            if f != 0.0 {
+                row[k..].iter_mut().zip(&lead[k..]).for_each(|(v, l)| *v -= f * l);
+                b[i] -= f * b[k];
+            }
+        }
+    }
+    for k in (0..n).rev() {
+        let sum: f64 = (k + 1..n).map(|j| a[k][j] * b[j]).sum();
+        b[k] = (b[k] - sum) / a[k][k];
+    }
+    b.iter().all(|v| v.is_finite()).then_some(b)
+}
+
+const NOTHING: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
+/// The gain is held towards one with the weight of this many blocks, the slopes towards zero.
+const GAIN_PRIOR: f64 = 20.0;
+const SLOPE_PRIOR: f64 = 3.0;
+/// A block scatters by this share of its own signal besides the noise of the sky.
+const OWN_SCATTER: f64 = 0.02 * 0.02;
+/// An overlap says something of a gain only when it fixes it this well.
+const GAIN_ERROR: f64 = 0.02;
+
+/// Channel `c` of every frame brought to the one of frame `reference`, all the overlaps solved
+/// together: a gain about the sky and an added plane per frame. An overlap with only sky in it
+/// gives no gain, a slope is fitted only where the overlaps are on both sides of the frame, and a
+/// gain out of a half to two is not believed.
+fn solve(overlaps: &[Overlap], c: usize, n: usize, reference: usize) -> Vec<[f64; 4]> {
+    struct Row<'a> {
+        of: &'a Overlap,
+        keep: Vec<bool>,
+        /// The mean square signal of each block.
+        power: Vec<f64>,
+        sigma: f64,
+        informative: bool,
+    }
+    let column = |k: usize| if k < reference { 4 * k } else { 4 * (k - 1) };
+    let size = 4 * (n - 1);
+    // the noise of the sky, on the fainter half of the blocks
+    let noise = |d: &[f64], power: &[f64], keep: &[bool]| {
+        let middle = median(power.iter().zip(keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect());
+        let faint: Vec<f64> = (0..d.len()).filter(|&i| keep[i] && power[i] <= middle).map(|i| d[i]).collect();
+        let all = || (0..d.len()).filter(|&i| keep[i]).map(|i| d[i]).collect::<Vec<_>>();
+        spread(&if faint.len() >= 16 { faint } else { all() }).max(1e-12)
+    };
+    let mut rows: Vec<Row> = overlaps
+        .iter()
+        .map(|of| {
+            let (a, b) = (&of.means[0][c], &of.means[1][c]);
+            let power: Vec<f64> = a.iter().zip(b).map(|(a, b)| (a * a + b * b) / 2.0).collect();
+            let d: Vec<f64> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+            let keep = vec![true; d.len()];
+            let sigma = noise(&d, &power, &keep);
+            let known: f64 = a.iter().zip(&power).map(|(a, p)| a * a / (sigma * sigma + OWN_SCATTER * p)).sum();
+            Row { of, keep, power, sigma, informative: known > 0.0 && 1.0 / known.sqrt() < GAIN_ERROR }
         })
         .collect();
-    let eval_row = |y: usize, w_row: &mut [f32], ch_rows: &mut [&mut [f32]]| {
-        let dy = y as f64 + min_y;
-        for ((input, b), mask) in inputs.iter().zip(&boxes).zip(&masks) {
-            if dy < b.2 - 50.0 || dy > b.3 + 50.0 {
+    let both_sides = |k: usize, axis: usize| {
+        let at = |side: fn(f64) -> bool| -> usize {
+            overlaps
+                .iter()
+                .flat_map(|o| (0..2).filter(|&s| o.frames[s] == k).map(move |s| &o.place[s]))
+                .map(|p| p.iter().filter(|q| side(q[axis])).count())
+                .sum()
+        };
+        at(|v| v < -0.33).min(at(|v| v > 0.33)) >= 32
+    };
+    let tilts: Vec<[bool; 2]> = (0..n).map(|k| [both_sides(k, 0), both_sides(k, 1)]).collect();
+    let mut held = vec![false; n];
+    let mut found = vec![NOTHING; n];
+    for _ in 0..4 {
+        for _ in 0..4 {
+            let mut a = vec![vec![0.0f64; size]; size];
+            let mut b = vec![0.0f64; size];
+            // the weight, the weighted power and the number of the blocks of every frame
+            let mut info = vec![[0.0f64; 3]; n];
+            for row in &rows {
+                let kept = row.keep.iter().filter(|k| **k).count();
+                if kept < 16 {
+                    continue;
+                }
+                let share = (2000.0 / kept as f64).min(1.0);
+                for i in (0..row.keep.len()).filter(|&i| row.keep[i]) {
+                    let w = share / (row.sigma * row.sigma + OWN_SCATTER * row.power[i]);
+                    let (mut terms, mut used, mut y) = ([(0usize, 0.0f64); 8], 0, 0.0);
+                    for (s, sign) in [(0, 1.0), (1, -1.0)] {
+                        let (k, x) = (row.of.frames[s], row.of.means[s][c][i]);
+                        if k == reference {
+                            y -= sign * x;
+                            continue;
+                        }
+                        let at = column(k);
+                        if row.informative && !held[k] {
+                            terms[used] = (at, sign * x);
+                            used += 1;
+                        } else {
+                            y -= sign * x;
+                        }
+                        let [u, v] = row.of.place[s][i];
+                        for (t, f) in [1.0, u, v].into_iter().enumerate() {
+                            terms[used] = (at + 1 + t, sign * f);
+                            used += 1;
+                        }
+                        info[k][0] += w;
+                        info[k][1] += w * x * x;
+                        info[k][2] += 1.0;
+                    }
+                    for &(p, f) in &terms[..used] {
+                        b[p] += w * f * y;
+                        for &(q, g) in &terms[..used] {
+                            a[p][q] += w * f * g;
+                        }
+                    }
+                }
+            }
+            for k in (0..n).filter(|&k| k != reference) {
+                let (at, [weight, power, blocks]) = (column(k), info[k]);
+                if blocks == 0.0 {
+                    // nothing links this frame to the others
+                    (0..4).for_each(|t| a[at + t][at + t] += 1.0);
+                    b[at] += 1.0;
+                    continue;
+                }
+                let mean = weight / blocks;
+                let mut hold = (GAIN_PRIOR * power / blocks).max(1e-6 * mean);
+                if held[k] {
+                    hold = 1e9 * (hold + mean);
+                }
+                a[at][at] += hold;
+                b[at] += hold;
+                a[at + 1][at + 1] += 1e-3 * mean;
+                for axis in 0..2 {
+                    a[at + 2 + axis][at + 2 + axis] += if tilts[k][axis] { SLOPE_PRIOR } else { 1e9 } * mean;
+                }
+            }
+            let Some(x) = linear(a, b) else { return vec![NOTHING; n] };
+            for k in (0..n).filter(|&k| k != reference) {
+                found[k] = [0, 1, 2, 3].map(|t| x[column(k) + t]);
+            }
+            for row in &mut rows {
+                let value = |s: usize, i: usize| {
+                    let (k, x) = (row.of.frames[s], row.of.means[s][c][i]);
+                    let [g, o, su, sv] = found[k];
+                    let g = if row.informative && !held[k] { g } else { 1.0 };
+                    let [u, v] = row.of.place[s][i];
+                    g * x + o + su * u + sv * v
+                };
+                let mut d: Vec<f64> = (0..row.keep.len()).map(|i| value(0, i) - value(1, i)).collect();
+                if row.keep.iter().filter(|k| **k).count() < 16 {
+                    continue;
+                }
+                let middle = median((0..d.len()).filter(|&i| row.keep[i]).map(|i| d[i]).collect());
+                d.iter_mut().for_each(|v| *v -= middle);
+                let sigma = noise(&d, &row.power, &row.keep);
+                let next: Vec<bool> =
+                    d.iter().zip(&row.power).map(|(d, p)| d.abs() < 3.0 * (sigma * sigma + OWN_SCATTER * p).sqrt()).collect();
+                row.sigma = sigma;
+                if next.iter().filter(|k| **k).count() >= 16 {
+                    row.keep = next;
+                }
+            }
+        }
+        let wrong: Vec<usize> = (0..n).filter(|&k| !held[k] && !(0.5..=2.0).contains(&found[k][0])).collect();
+        if wrong.is_empty() {
+            break;
+        }
+        wrong.into_iter().for_each(|k| held[k] = true);
+    }
+    for (f, held) in found.iter_mut().zip(held) {
+        if held {
+            f[0] = 1.0;
+        }
+    }
+    found
+}
+
+/// The frames on the tangent plane of frame `reference`, at its scale, large enough for all of
+/// them: every frame is brought to the level of the reference on the overlaps, and where frames
+/// meet they fade into each other over `feather` pixels from their edges. The plane is without the
+/// distortion of the reference, which means nothing outside of that frame.
+pub fn build_mosaic(inputs: &[MosaicInput], reference: usize, feather: usize) -> Result<MosaicOutput> {
+    let wrong = |text: String| Error::param("mosaic", text);
+    if inputs.len() < 2 {
+        return Err(wrong("Insufficient valid images or missing anchor.".into()));
+    }
+    let anchor = inputs.get(reference).ok_or_else(|| wrong("Insufficient valid images or missing anchor.".into()))?;
+    let mut plane = Wcs { sip_a: Vec::new(), sip_b: Vec::new(), sip_ap: Vec::new(), sip_bp: Vec::new(), ..anchor.wcs.clone() };
+    // the rectangle of every frame on the plane, from points along its edges
+    let boxes: Vec<[f64; 4]> = inputs
+        .iter()
+        .map(|input| {
+            let (w, h) = ((input.image.width() - 1) as f64, (input.image.height() - 1) as f64);
+            let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                for p in [[t * w, 0.0], [t * w, h], [0.0, t * h], [w, t * h]] {
+                    let on_plane = input
+                        .wcs
+                        .pixel_to_world([p[0] + 1.0, p[1] + 1.0])
+                        .and_then(|sky| plane.world_to_pixel(sky[0], sky[1]))
+                        .ok_or_else(|| wrong("a frame is too far from the reference to be on the same plane".into()))?;
+                    let [x, y] = on_plane.map(|v| v - 1.0);
+                    b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
+                }
+            }
+            Ok(b)
+        })
+        .collect::<Result<_>>()?;
+    let bound = |k: usize, of: fn(f64, f64) -> f64| boxes.iter().map(|b| b[k]).fold(boxes[0][k], of);
+    let (left, bottom) = ((bound(0, f64::min) + 1e-3).floor(), (bound(2, f64::min) + 1e-3).floor());
+    let (w, h) = ((bound(1, f64::max) - 1e-3).ceil() - left + 1.0, (bound(3, f64::max) - 1e-3).ceil() - bottom + 1.0);
+    if !(w > 0.0 && h > 0.0 && w <= 30000.0 && h <= 30000.0) {
+        return Err(wrong(format!("Resulting mosaic dimensions ({w}x{h}) are invalid or excessively large. Check WCS data.")));
+    }
+    let (w, h) = (w as usize, h as usize);
+    plane.crpix[0] -= left;
+    plane.crpix[1] -= bottom;
+    let channels = inputs.iter().map(|i| i.image.channels()).max().unwrap_or(1);
+    let need = (4 * w * h * channels) as u64;
+    if let Some(free) = astrot_core::host::available_memory_bytes()
+        && need > free / 10 * 9
+    {
+        let gb = |b: u64| b as f64 / 1e9;
+        return Err(wrong(format!(
+            "a mosaic of {w} x {h} pixels needs {:.1} GB of memory and {:.1} GB are free: close other images or reduce the panels",
+            gb(need),
+            gb(free)
+        )));
+    }
+    let borders = crate::parx::tasks(inputs, |input| empty_border(&input.image));
+    let panels: Vec<Panel> = inputs
+        .iter()
+        .zip(&boxes)
+        .zip(borders)
+        .map(|((input, b), inside)| {
+            let part = |from: f64, to: f64, start: f64, size: usize| {
+                let first = (from - start).floor().max(0.0) as usize;
+                [first.min(size - 1), ((to - start).ceil() as usize + 1).min(size)]
+            };
+            let at = Projection::new(&plane, &input.wcs, part(b[0], b[1], left, w), part(b[2], b[3], bottom, h));
+            Panel { image: &input.image, at, inside }
+        })
+        .collect();
+
+    // the levels of the frames, from what they share
+    let sky: Vec<Vec<f64>> = panels
+        .iter()
+        .map(|p| {
+            let level = sky_level(p.image, p.inside.as_deref());
+            (0..channels).map(|c| level[c.min(level.len() - 1)]).collect()
+        })
+        .collect();
+    // a sample this high is a star cut at the top, as far as a gain goes
+    let full: Vec<Vec<f32>> = inputs
+        .iter()
+        .zip(&sky)
+        .map(|(input, sky)| {
+            let (size, last) = (input.image.pixel_count(), input.image.channels() - 1);
+            let top = |c: usize| crate::parx::extremes(&input.image.data()[c.min(last) * size..][..size]).1;
+            sky.iter().enumerate().map(|(c, sky)| (sky + 0.95 * (f64::from(top(c)) - sky)) as f32).collect()
+        })
+        .collect();
+    let mut overlaps = Vec::new();
+    for i in 0..panels.len() {
+        for j in i + 1..panels.len() {
+            overlaps.extend(overlap(&panels, i, j, &sky, &full));
+        }
+    }
+    let solved = crate::parx::task_range(channels, |c| solve(&overlaps, c, panels.len(), reference));
+    let matches: Vec<Match> = (0..panels.len())
+        .map(|k| Match {
+            overlaps: overlaps.iter().filter(|o| o.frames.contains(&k)).count(),
+            channels: solved.iter().map(|s| s[k]).collect(),
+        })
+        // without an overlap nothing tells the level of a frame from the one of the reference
+        .enumerate()
+        .map(|(k, mut m)| {
+            for (c, v) in m.channels.iter_mut().enumerate() {
+                v[1] = if m.overlaps == 0 { 0.0 } else { v[1] + sky[reference][c] - sky[k][c] };
+            }
+            m
+        })
+        .collect();
+
+    let size = w * h;
+    let mut data = vec![0.0f32; size * channels];
+    let mut rows: Vec<Vec<&mut [f32]>> = (0..h).map(|_| Vec::with_capacity(channels)).collect();
+    for plane in data.chunks_exact_mut(size) {
+        rows.iter_mut().zip(plane.chunks_exact_mut(w)).for_each(|(row, part)| row.push(part));
+    }
+    crate::parx::chunks_mut_enum(&mut rows, 1, |y, row| {
+        let row = &mut row[0];
+        let (mut weights, mut v) = (vec![0.0f32; w], vec![0.0f32; channels]);
+        for ((panel, matched), sky) in panels.iter().zip(&matches).zip(&sky) {
+            let ([x0, x1], [y0, y1]) = (panel.at.x, panel.at.y);
+            if !(y0..y1).contains(&y) {
                 continue;
             }
-            let (sw, sh) = (input.width, input.height);
-            let plane = sw * sh;
-            for x in 0..out_w {
-                let dx = x as f64 + min_x;
-                if dx < b.0 - 50.0 || dx > b.1 + 50.0 {
-                    continue;
+            let along = |p: usize, a: usize, b: usize| (p as f64 + 0.5 - (a + b) as f64 / 2.0) / ((b - a) as f64 / 2.0).max(1.0);
+            let up = along(y, y0, y1);
+            for x in x0..x1 {
+                let Some(distance) = panel.read(x, y, &mut v) else { continue };
+                let weight = feather_weight(distance, feather);
+                let across = along(x, x0, x1);
+                for (c, line) in row.iter_mut().enumerate() {
+                    let [g, o, su, sv] = matched.channels[c];
+                    let level = (f64::from(v[c]) - sky[c]) * g + sky[c] + o + su * across + sv * up;
+                    line[x] += level as f32 * weight;
                 }
-                let Some(sky) = a.wcs.pixel_to_world([dx + 1.0, dy + 1.0]) else { continue };
-                let Some(p) = input.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-                let (px, py) = (p[0] - 1.0, p[1] - 1.0);
-                if px < 0.0 || px >= (sw - 1) as f64 || py < 0.0 || py >= (sh - 1) as f64 {
-                    continue;
-                }
-                let w = bilinear(mask, sw, sh, px, py);
-                if w <= 0.0 {
-                    continue;
-                }
-                for (c, crow) in ch_rows.iter_mut().enumerate() {
-                    let sc = c.min(input.channels - 1);
-                    let v = bilinear(&input.data[sc * plane..(sc + 1) * plane], sw, sh, px, py);
-                    crow[x] += v * w;
-                }
-                w_row[x] += w;
+                weights[x] += weight;
             }
         }
-        for (x, &w) in w_row.iter().enumerate() {
-            for crow in ch_rows.iter_mut() {
-                crow[x] = if w > 0.0 { crow[x] / w } else { 0.0 };
-            }
+        for line in row.iter_mut() {
+            line.iter_mut().zip(&weights).filter(|(_, w)| **w > 0.0).for_each(|(v, w)| *v = (*v / w).clamp(0.0, 1.0));
         }
-    };
-    each_row(&mut weight, &mut data, out_w, eval_row);
-    Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs, weight })
+    });
+    drop(rows);
+    Ok(MosaicOutput { image: Image::from_planar(w, h, channels, data)?, wcs: plane, matches })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use astrot_core::wcs::SipTerm;
 
-    /// Two frames of the same sky side by side, the second offset by 50 px: the anchored mosaic
-    /// spans both, keeps the level where they overlap, and feathers to it.
-    #[test]
-    fn the_anchored_mosaic_spans_the_frames_and_keeps_the_level() {
-        let wcs = |crpix: f64| Wcs {
-            crval: [10.0, 20.0],
-            crpix: [crpix, 50.0],
-            cd: [-0.001, 0.0, 0.0, 0.001],
-            sip_a: Vec::new(),
-            sip_b: Vec::new(),
-            sip_ap: Vec::new(),
-            sip_bp: Vec::new(),
-        };
-        let frame = |crpix: f64| MosaicInput { data: vec![0.5; 100 * 100], width: 100, height: 100, channels: 1, wcs: wcs(crpix) };
-        let out = build_anchored_mosaic(&[frame(50.0), frame(0.0)], 0, 20).unwrap();
-        assert!(out.width >= 150 + 20 && out.width < 175, "{}", out.width);
-        let mid = (out.height / 2) * out.width + out.width / 2;
-        assert!((out.data[mid] - 0.5).abs() < 1e-4, "{}", out.data[mid]);
-        assert!(build_anchored_mosaic(&[frame(50.0)], 0, 20).is_err(), "one frame is not a mosaic");
-    }
+    const SCALE: f64 = 1.0 / 3600.0;
 
-    fn test_wcs(w: usize, h: usize) -> Wcs {
+    /// The solution of a frame whose centre is `dx` pixels to the right of the tangent point.
+    fn wcs(w: usize, h: usize, dx: f64) -> Wcs {
         Wcs {
             crval: [10.0, 20.0],
-            crpix: [w as f64 / 2.0, h as f64 / 2.0],
-            cd: [-1.0 / 3600.0, 0.0, 0.0, 1.0 / 3600.0],
+            crpix: [(w as f64 + 1.0) / 2.0 - dx, (h as f64 + 1.0) / 2.0],
+            cd: [-SCALE, 0.0, 0.0, SCALE],
             sip_a: Vec::new(),
             sip_b: Vec::new(),
             sip_ap: Vec::new(),
@@ -340,148 +699,104 @@ mod tests {
         }
     }
 
-    fn flat(w: usize, h: usize, channels: usize, value: f32) -> Vec<f32> {
-        vec![value; w * h * channels]
+    /// A frame of the sky `of(x, y)`, its first column `dx` to the right.
+    fn frame(w: usize, h: usize, dx: usize, channels: usize, of: impl Fn(usize, usize, usize) -> f32) -> MosaicInput {
+        let data = (0..w * h * channels).map(|i| of(i / (w * h), i % w + dx, i / w % h)).collect();
+        MosaicInput { image: Image::from_planar(w, h, channels, data).unwrap(), wcs: wcs(w, h, dx as f64) }
     }
 
-    fn shifted_wcs(w: usize, h: usize, shift_px: f64) -> Wcs {
-        let mut wcs = test_wcs(w, h);
-        // the same scale as `test_wcs`, its centre moved along the axis of the first column
-        wcs.crval[0] -= shift_px * (1.0 / 3600.0);
-        wcs.crval[1] = 0.0;
-        wcs
-    }
-
-    #[test]
-    fn single_frame_mosaic_preserves_values() {
-        let (w, h) = (16_usize, 16_usize);
-        let data: Vec<f32> = (0..w * h).map(|i| (i % 7) as f32 / 10.0).collect();
-        let input = MosaicInput { data: data.clone(), width: w, height: h, channels: 1, wcs: test_wcs(w, h) };
-        let output = build_mosaic(&[input]).unwrap();
-        assert_eq!(output.channels, 1);
-        let non_zero: Vec<f32> = output.data.iter().copied().filter(|&v| v > 0.0).collect();
-        assert!(!non_zero.is_empty());
+    /// Uneven light with a few bright spots on a sky at 0.1.
+    fn sky(c: usize, x: usize, y: usize) -> f32 {
+        let (x, y) = (x as f32, y as f32);
+        let spot = |cx: f32, cy: f32, s: f32| (-((x - cx).powi(2) + (y - cy).powi(2)) / (2.0 * s * s)).exp();
+        0.1 + 0.01 * c as f32 + 0.2 * spot(600.0, 270.0, 75.0) + 0.15 * spot(510.0, 120.0, 27.0) + 0.1 * spot(990.0, 180.0, 60.0)
     }
 
     #[test]
-    fn no_inputs_is_an_error() {
-        assert!(build_mosaic(&[]).unwrap_err().to_string().contains("no input"));
-    }
-
-    #[test]
-    fn two_frames_eight_pixels_apart_cover_the_union_of_their_footprints() {
-        let (w, h) = (16_usize, 16_usize);
-        let a = MosaicInput { data: flat(w, h, 1, 0.2), width: w, height: h, channels: 1, wcs: shifted_wcs(w, h, 0.0) };
-        let b = MosaicInput { data: flat(w, h, 1, 0.6), width: w, height: h, channels: 1, wcs: shifted_wcs(w, h, -8.0) };
-        let output = build_mosaic(&[a, b]).unwrap();
-        // 16 + 8 pixels wide, the same height, at a scale of one arc second per pixel
-        assert_eq!((output.width, output.height), (24, 16), "the mosaic spans both frames");
-        // the resampling needs both neighbours of a sample, so the last column and row of every
-        // frame fall outside: the union loses a thin border, nothing more
-        let covered = output.weight.iter().filter(|w| **w > 0.0).count();
-        assert!((355..=384).contains(&covered), "the union is covered but for its border: {covered}");
-        let overlap = output.weight.iter().filter(|w| **w > 1.5).count();
-        assert!((60..=128).contains(&overlap), "the shared columns are covered twice: {overlap}");
-        // the pixels only one frame covers keep its value, the shared ones are the mean
-        for (index, &value) in output.data.iter().enumerate() {
-            match output.weight[index] {
-                w if w > 1.5 => assert!((value - 0.4).abs() < 1e-6, "overlap at {index}: {value}"),
-                w if w > 0.0 => assert!((value - 0.2).abs() < 1e-6 || (value - 0.6).abs() < 1e-6, "single at {index}: {value}"),
-                _ => {}
-            }
+    fn the_frames_are_brought_to_the_level_of_the_reference() {
+        let (w, h) = (768, 480);
+        let a = frame(w, h, 0, 3, sky);
+        let b = frame(w, h, 384, 3, |c, x, y| 0.8 * sky(c, x, y) + 0.05);
+        for (inputs, reference) in [([a.clone(), b.clone()], 0), ([b, a], 1)] {
+            let out = build_mosaic(&inputs, reference, 20).unwrap();
+            assert_eq!((out.image.width(), out.image.height(), out.image.channels()), (1152, 480, 3));
+            let worst = (0..3 * 1152 * 480)
+                .map(|i| (out.image.data()[i] - sky(i / (1152 * 480), i % 1152, i / 1152 % 480)).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 4e-3, "{worst} with the reference {reference}: {:?}", out.matches);
+            let gain = out.matches[1 - reference].channels[0][0];
+            assert!((gain - 1.25).abs() < 0.02, "{gain}");
+            assert_eq!(out.matches[reference].channels[0], NOTHING);
         }
     }
 
     #[test]
-    fn the_mosaic_wcs_projects_the_centre_of_every_input_inside_the_frame() {
-        let (w, h) = (16_usize, 16_usize);
-        let a_wcs = shifted_wcs(w, h, 0.0);
-        let b_wcs = shifted_wcs(w, h, -8.0);
-        let a = MosaicInput { data: flat(w, h, 1, 0.2), width: w, height: h, channels: 1, wcs: a_wcs.clone() };
-        let b = MosaicInput { data: flat(w, h, 1, 0.6), width: w, height: h, channels: 1, wcs: b_wcs.clone() };
-        let output = build_mosaic(&[a, b]).unwrap();
-        for wcs in [&a_wcs, &b_wcs] {
-            let sky = wcs.pixel_to_world([w as f64 / 2.0, h as f64 / 2.0]).unwrap();
-            let pixel = output.wcs.world_to_pixel(sky[0], sky[1]).unwrap();
-            assert!(
-                pixel[0] >= 0.0 && pixel[0] < output.width as f64 && pixel[1] >= 0.0 && pixel[1] < output.height as f64,
-                "the centre of an input lands at {pixel:?} inside {}x{}",
-                output.width,
-                output.height
-            );
+    fn a_shared_sky_without_signal_gives_no_gain() {
+        let (w, h) = (256, 128);
+        // noise alone, different on the two frames
+        let noise = |seed: usize, i: usize| ((i * 7919 + seed * 104_729) % 1013) as f32 / 1013.0 * 1e-3;
+        let a = frame(w, h, 0, 1, |_, x, y| if (x, y) == (20, 20) { 0.9 } else { 0.1 + noise(1, x * 3 + y * 517) });
+        let b = frame(w, h, 128, 1, |_, x, y| if (x, y) == (370, 20) { 0.9 } else { 0.14 + noise(2, x * 11 + y * 733) });
+        let out = build_mosaic(&[a, b], 0, 20).unwrap();
+        let [gain, offset, ..] = out.matches[1].channels[0];
+        assert!(gain == 1.0 || (gain - 1.0).abs() < 0.05, "{gain}");
+        assert!((offset + 0.04).abs() < 5e-4, "{offset}");
+        assert!((out.image.data()[60 * 384 + 350] - 0.1005).abs() < 1.5e-3);
+    }
+
+    #[test]
+    fn the_mosaic_is_not_mirrored_and_its_solution_is_the_one_of_the_sky() {
+        // the second frame is turned by half a turn, as after a meridian flip
+        let (w, h) = (768, 480);
+        let a = frame(w, h, 0, 1, sky);
+        let mut b = frame(w, h, 384, 1, sky);
+        let turned: Vec<f32> = b.image.data().iter().rev().copied().collect();
+        b.image = Image::from_planar(w, h, 1, turned).unwrap();
+        b.wcs.cd = b.wcs.cd.map(|v| -v);
+        b.wcs.crpix = [w as f64 + 1.0 - b.wcs.crpix[0], h as f64 + 1.0 - b.wcs.crpix[1]];
+        let out = build_mosaic(&[a.clone(), b], 0, 20).unwrap();
+        assert_eq!((out.image.width(), out.image.height()), (1152, 480));
+        assert!(out.wcs.cd[0] * out.wcs.cd[3] < 0.0, "{:?}", out.wcs.cd);
+        for (x, y) in [(600usize, 270usize), (990, 180), (20, 450)] {
+            assert!((out.image.data()[y * 1152 + x] - sky(0, x, y)).abs() < 2e-3, "{x} {y}");
+            let p = out.wcs.pixel_to_world([x as f64 + 1.0, y as f64 + 1.0]).unwrap();
+            let q = a.wcs.pixel_to_world([x as f64 + 1.0, y as f64 + 1.0]).unwrap();
+            assert!((p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9);
         }
     }
 
     #[test]
-    fn a_three_channel_mosaic_keeps_the_channels_apart() {
-        let (w, h) = (12_usize, 12_usize);
-        let mut a_data = flat(w, h, 3, 0.0);
-        for i in 0..w * h {
-            a_data[i] = 0.1;
-            a_data[w * h + i] = 0.2;
-            a_data[2 * w * h + i] = 0.3;
-        }
-        let mut b_data = flat(w, h, 3, 0.0);
-        for i in 0..w * h {
-            b_data[i] = 0.5;
-            b_data[w * h + i] = 0.6;
-            b_data[2 * w * h + i] = 0.7;
-        }
-        let a = MosaicInput { data: a_data, width: w, height: h, channels: 3, wcs: shifted_wcs(w, h, 0.0) };
-        let b = MosaicInput { data: b_data, width: w, height: h, channels: 3, wcs: shifted_wcs(w, h, 0.0) };
-        let output = build_mosaic(&[a, b]).unwrap();
-        assert_eq!(output.channels, 3);
-        let n = output.width * output.height;
-        for i in 0..n {
-            if output.weight[i] > 0.0 {
-                assert!((output.data[i] - 0.3).abs() < 1e-6, "red at {i}");
-                assert!((output.data[n + i] - 0.4).abs() < 1e-6, "green at {i}");
-                assert!((output.data[2 * n + i] - 0.5).abs() < 1e-6, "blue at {i}");
-            }
-        }
+    fn the_distortion_of_the_reference_stays_in_its_frame() {
+        let (w, h) = (768, 480);
+        let mut a = frame(w, h, 0, 1, sky);
+        a.wcs.sip_a = vec![SipTerm { i: 2, j: 0, c: 1e-6 }];
+        let out = build_mosaic(&[a, frame(w, h, 384, 1, sky)], 0, 20).unwrap();
+        assert!(!out.wcs.has_distortion());
+        // the frame without distortion is where it was
+        assert!((out.image.data()[180 * out.image.width() + 990] - sky(0, 990, 180)).abs() < 4e-3);
     }
 
     #[test]
-    fn frames_with_different_channels_or_dimensions_are_refused() {
-        let (w, h) = (8_usize, 8_usize);
-        let mono = MosaicInput { data: flat(w, h, 1, 0.2), width: w, height: h, channels: 1, wcs: test_wcs(w, h) };
-        let rgb = MosaicInput { data: flat(w, h, 3, 0.2), width: w, height: h, channels: 3, wcs: test_wcs(w, h) };
-        let err = build_mosaic(&[mono.clone(), rgb]).unwrap_err().to_string();
-        assert!(err.contains("same number of channels"), "{err}");
-        let broken = MosaicInput { data: vec![0.0; 10], width: w, height: h, channels: 1, wcs: test_wcs(w, h) };
-        let err = build_mosaic(&[mono, broken]).unwrap_err().to_string();
-        assert!(err.contains("inconsistent dimensions"), "{err}");
+    fn the_empty_border_of_a_frame_is_no_data() {
+        let (w, h) = (768, 480);
+        let a = frame(w, h, 0, 1, |c, x, y| if x >= 600 { 0.0 } else { sky(c, x, y) });
+        let b = frame(w, h, 384, 1, |c, x, y| if y < 30 { 0.0 } else { sky(c, x, y) });
+        let out = build_mosaic(&[a, b], 0, 30).unwrap();
+        let at = |x: usize, y: usize| out.image.data()[y * 1152 + x];
+        for (x, y) in [(450, 15), (598, 270), (602, 270), (900, 36), (1151, 479), (0, 0)] {
+            assert!((at(x, y) - sky(0, x, y)).abs() < 2e-3, "{x} {y}: {} {}", at(x, y), sky(0, x, y));
+        }
+        assert_eq!(at(900, 12), 0.0);
     }
 
     #[test]
-    fn anchored_mosaic_with_sip_and_nonzero_anchor_preserves_distortion() {
-        use astrot_core::wcs::SipTerm;
-        let (w, h) = (64_usize, 64_usize);
-        let sip = vec![SipTerm { i: 2, j: 0, c: 0.002 }];
-        let wcs_a = Wcs {
-            crval: [10.0, 20.0],
-            crpix: [32.0, 32.0],
-            cd: [-1.0 / 3600.0, 0.0, 0.0, 1.0 / 3600.0],
-            sip_a: Vec::new(),
-            sip_b: Vec::new(),
-            sip_ap: Vec::new(),
-            sip_bp: Vec::new(),
-        };
-        let mut wcs_b = wcs_a.clone();
-        wcs_b.crval[0] -= 20.0 / 3600.0;
-        wcs_b.sip_a = sip.clone();
-        let a = MosaicInput { data: flat(w, h, 1, 0.25), width: w, height: h, channels: 1, wcs: wcs_a };
-        let b = MosaicInput { data: flat(w, h, 1, 0.75), width: w, height: h, channels: 1, wcs: wcs_b };
-        let out = build_anchored_mosaic(&[a, b], 1, 8).unwrap();
-        assert!(out.wcs.has_distortion());
-        assert_eq!(out.wcs.sip_a, sip);
-        // Self-consistency on anchor frame: a 0-based anchor pixel projects through out.wcs and
-        // lands right back on its 1-based FITS coordinate offset by the shifted CRPIX.
-        let p_out = out.wcs.pixel_to_world([out.wcs.crpix[0] + 12.0, out.wcs.crpix[1] + 5.0]).unwrap();
-        let p_anc = out.wcs.world_to_pixel(p_out[0], p_out[1]).unwrap();
-        assert!((p_anc[0] - (out.wcs.crpix[0] + 12.0)).abs() < 1e-4, "{p_anc:?}");
-        assert!((p_anc[1] - (out.wcs.crpix[1] + 5.0)).abs() < 1e-4, "{p_anc:?}");
-        assert!(out.data.iter().any(|&v| (v - 0.75).abs() < 1e-3), "anchor value present");
-        assert!(out.data.iter().any(|&v| (v - 0.25).abs() < 1e-3), "secondary value present");
+    fn a_mono_frame_goes_on_every_channel_and_one_frame_is_refused() {
+        let (w, h) = (64, 64);
+        let (rgb, mono) = (frame(w, h, 0, 3, |_, _, _| 0.2), frame(w, h, 32, 1, |_, _, _| 0.2));
+        let out = build_mosaic(&[rgb.clone(), mono], 0, 8).unwrap();
+        assert_eq!((out.image.width(), out.image.channels()), (96, 3));
+        assert!(out.image.data().iter().all(|v| (v - 0.2).abs() < 1e-6));
+        assert!(build_mosaic(std::slice::from_ref(&rgb), 0, 8).is_err());
+        assert!(build_mosaic(&[rgb.clone(), rgb], 2, 8).is_err());
     }
 }

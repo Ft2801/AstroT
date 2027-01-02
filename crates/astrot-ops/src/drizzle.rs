@@ -1543,7 +1543,7 @@ mod tests {
         let sum: f32 = r.data.iter().sum();
         assert!(sum > 0.0);
         let centre = r.data[((dh / 2) * dw + dw / 2) as usize];
-        assert!(centre > 400.0, "centre {centre}");
+        assert!(centre > 400.0, "center {centre}");
     }
 
     #[test]

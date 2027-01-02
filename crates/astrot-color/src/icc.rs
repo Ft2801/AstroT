@@ -264,7 +264,7 @@ fn transform_formats<T: Copy + Send + lcms2::Pod>(
 ) -> Result<(), String> {
     fast_float();
     let transform: Transform<T, T> = Transform::new(source, format, target, out_format, rendering)
-        .map_err(|e| format!("the colour transform could not be created: {e}"))?;
+        .map_err(|e| format!("the color transform could not be created: {e}"))?;
     let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
     let threads = rayon::current_num_threads();
     let (Some(src_bytes), Some(dst_bytes)) = (src_bytes, dst_bytes) else {
@@ -288,7 +288,7 @@ fn transform_formats<T: Copy + Send + lcms2::Pod>(
         }
     });
     if failed.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("the colour transform could not be created".to_string());
+        return Err("the color transform could not be created".to_string());
     }
     Ok(())
 }
@@ -320,7 +320,7 @@ fn transform_exact<T: Copy + Send + lcms2::Pod>(
     rendering: Intent,
 ) -> Result<(), String> {
     let ctx = lcms2::ThreadContext::new();
-    let failed = |e: lcms2::Error| format!("the colour transform could not be created: {e}");
+    let failed = |e: lcms2::Error| format!("the color transform could not be created: {e}");
     let open = |p: &Profile| lcms2::Profile::new_icc_context(&ctx, &p.icc().map_err(failed)?).map_err(failed);
     let (from, to) = (open(source)?, open(target)?);
     let flags = Flags::NO_CACHE | Flags::NO_OPTIMIZE;
@@ -593,8 +593,8 @@ mod tests {
         assert!(builtin_gray("grayrec2020").is_some());
         assert!(builtin_gray("gray").is_none());
         // A monochrome image converts through the grey transform.
-        let lin = builtin_gray("graylinear").expect("linear grey");
-        let srgb = builtin_gray("graysrgb").expect("grey sRGB");
+        let lin = builtin_gray("graylinear").expect("linear gray");
+        let srgb = builtin_gray("graysrgb").expect("gray sRGB");
         let mut data = [0.5f32];
         convert(&mut data, 1, &srgb, &lin, Intent::RelativeColorimetric).expect("the transform");
         assert!(data[0] < 0.5 && data[0] > 0.0, "{data:?}");

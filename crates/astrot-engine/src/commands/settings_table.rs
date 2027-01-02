@@ -158,7 +158,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/kstars/namedstars.dat"),
         range: None,
-        desc: "Path of the namedstars.dat catalogue",
+        desc: "Path of the namedstars.dat catalog",
     },
     S {
         group: "core",
@@ -166,7 +166,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/kstars/unnamedstars.dat"),
         range: None,
-        desc: "Path of the unnamedstars.dat catalogue",
+        desc: "Path of the unnamedstars.dat catalog",
     },
     S {
         group: "core",
@@ -174,7 +174,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/kstars/deepstars.dat"),
         range: None,
-        desc: "Path of the deepstars.dat catalogue",
+        desc: "Path of the deepstars.dat catalog",
     },
     S {
         group: "core",
@@ -182,7 +182,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/kstars/USNO-NOMAD-1e8.dat"),
         range: None,
-        desc: "Path of the USNO-NOMAD-1e8.dat catalogue",
+        desc: "Path of the USNO-NOMAD-1e8.dat catalog",
     },
     S {
         group: "core",
@@ -190,7 +190,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/astrot/gaia_astrometric.dat"),
         range: None,
-        desc: "Path of the local Gaia astrometric catalogue",
+        desc: "Path of the local Gaia astrometric catalog",
     },
     S {
         group: "core",
@@ -198,7 +198,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Str,
         default: Some("{home}/.local/share/astrot/gaia_photometric.dat"),
         range: None,
-        desc: "Path of the local Gaia photometric catalogue",
+        desc: "Path of the local Gaia photometric catalog",
     },
     S {
         group: "core",
@@ -488,7 +488,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Int,
         default: Some("4"),
         range: Some(("0", "7")),
-        desc: "catalogues to be used to discard the variable stars from the comparison stars list",
+        desc: "catalogs to be used to discard the variable stars from the comparison stars list",
     },
     S { group: "photometry", key: "redpref", kind: Kind::Str, default: None, range: None, desc: "preferred SPCC red filter" },
     S { group: "photometry", key: "greenpref", kind: Kind::Str, default: None, range: None, desc: "preferred SPCC green filter" },
@@ -1319,7 +1319,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Bool,
         default: Some("true"),
         range: None,
-        desc: "Smart Backspace behaviour in the script editor",
+        desc: "Smart Backspace behavior in the script editor",
     },
     S {
         group: "script_editor",
@@ -1327,7 +1327,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Bool,
         default: Some("true"),
         range: None,
-        desc: "Smart Home / End behaviour in the script editor",
+        desc: "Smart Home / End behavior in the script editor",
     },
     S {
         group: "script_editor",

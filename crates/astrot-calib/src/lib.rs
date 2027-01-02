@@ -155,7 +155,7 @@ pub fn resolve_master(dir: &Path, name: &str) -> Result<PathBuf> {
         return Ok(p);
     }
     // the compressed names come last: a master saved with the compression on is `name.fit.fz`
-    for ext in ["fit", "fits", "fts", "FIT", "FITS", "fit.fz", "fits.fz", "fts.fz"] {
+    for ext in ["fit", "fits", "fts", "FIT", "FITS", "fit.fz", "fits.fz", "fts.fz", "fz"] {
         let c = PathBuf::from(format!("{}.{ext}", p.display()));
         if c.is_file() {
             return Ok(c);
@@ -825,7 +825,7 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
         None => None,
     };
     if cfg.opt != DarkOpt::None && dark.is_none() {
-        return Err(Error::param("-opt", "dark optimisation needs a master dark (-dark=)"));
+        return Err(Error::param("-opt", "dark optimization needs a master dark (-dark=)"));
     }
     if cfg.opt != DarkOpt::None && seq_bitpix == 8 {
         return Err(Error::param("-opt", "Dark optimization: This process cannot be applied to 8b images"));
@@ -866,7 +866,7 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
             value *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
         }
         normalisation = vec![value; f.channels];
-        log.push(format!("Normalisation value auto evaluated: {value:.3}"));
+        log.push(format!("Normalization value auto evaluated: {value:.3}"));
         history.push(format!("Calibrated with a master flat, normalization of {value:.3}"));
     }
     if cfg.fix_xtrans {
@@ -1564,7 +1564,7 @@ mod tests {
         let config = CalibConfig { flat: Some(dir.join("flat.fit")), ..CalibConfig::default() };
         let (path, log) = calibrate_single(&dir, "light.fit", &config).expect("the calibrated light");
         let joined = log.join("\n");
-        assert!(joined.contains("Normalisation value auto evaluated: 0.300"), "one normalisation is logged: {joined}");
+        assert!(joined.contains("Normalization value auto evaluated: 0.300"), "one normalization is logged: {joined}");
         let out = crate::read_float(&path).expect("the calibrated output reads back");
         assert_eq!(out.channels, 3);
         for ch in 0..3 {
@@ -1671,5 +1671,18 @@ mod dark_temperature {
         let text = warn(Some(5.0)).unwrap();
         assert!(text.contains("5 °C") && text.contains("-10 °C"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A master saved with the compression on is found by the name it was given.
+    #[test]
+    fn a_compressed_master_is_found_by_its_plain_name() {
+        let dir = std::env::temp_dir().join(format!("astrot_master_fz_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("mb.fit.fz"), b"x").unwrap();
+        for name in ["mb", "mb.fit", "mb.fit.fz"] {
+            assert_eq!(resolve_master(&dir, name).unwrap(), dir.join("mb.fit.fz"), "{name}");
+        }
+        assert!(resolve_master(&dir, "other.fit").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -725,7 +725,7 @@ pub fn compute_weights(
                         .copied()
                         .flatten()
                         .map(|s| s.bgnoise)
-                        .ok_or_else(|| Error::param("weight", "noise weighting needs the frame statistics (enable normalisation)"))?;
+                        .ok_or_else(|| Error::param("weight", "noise weighting needs the frame statistics (enable normalization)"))?;
                     let ps = coeffs.scale[layer][i];
                     wl[i] = 1.0 / (ps * ps * bg * bg);
                     norm += wl[i];

@@ -92,14 +92,12 @@ pub(crate) fn psf_viewer_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.mark("out");
         let mut text = f.s("out");
         let edit = egui::TextEdit::singleline(&mut text).hint_text(crate::l10n::t("psf.fit")).margin(egui::Margin::symmetric(4, 3));
-        if ui.add_sized([(ui.available_width() - 150.0 - qt::SPACING).max(60.0), qt::ROW_H], edit).changed() {
+        let save = qt::button_room(ui, "Save as Kernel").max(140.0);
+        if ui.add_sized([(ui.available_width() - save - 10.0 - qt::SPACING).max(60.0), qt::ROW_H], edit).changed() {
             f.set("out", json!(text));
         }
         let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Save as Kernel")).color(Color32::WHITE));
-        if ui
-            .add_enabled_ui(ctx.target.is_some() && !f.s("out").trim().is_empty(), |ui| ui.add_sized([140.0, qt::ROW_H], b))
-            .inner
-            .clicked()
+        if ui.add_enabled_ui(ctx.target.is_some() && !f.s("out").trim().is_empty(), |ui| ui.add_sized([save, qt::ROW_H], b)).inner.clicked()
         {
             f.action = Some("psf_save");
         }
@@ -149,7 +147,7 @@ impl crate::app::AstroTApp {
                 let text = match other {
                     None => "No image selected.".to_string(),
                     Some(Some(Err(e))) => e.rsplit("`: ").next().unwrap_or(&e).to_string(),
-                    _ => "Analysing\u{2026}".to_string(),
+                    _ => "Analyzing\u{2026}".to_string(),
                 };
                 p.text(
                     rect.center(),

@@ -789,5 +789,5 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     });
     let fresh = img.with_data(ow, oh, 3, data)?;
     e.image = Some(fresh);
-    Ok(Outcome::msg(format!("planetproj: {what} {ow}x{oh} (disc centre {cx:.1},{cy:.1}, radius {r:.1})")))
+    Ok(Outcome::msg(format!("planetproj: {what} {ow}x{oh} (disc center {cx:.1},{cy:.1}, radius {r:.1})")))
 }

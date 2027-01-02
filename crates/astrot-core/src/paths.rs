@@ -154,6 +154,18 @@ pub fn without_extension(path: PathBuf) -> PathBuf {
     if has_extension(&path) { path.with_extension("") } else { path }
 }
 
+/// The path as the file system compares it: upper and lower case are the same name on Windows and
+/// on macOS.
+pub fn name_key(path: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
+}
+
+/// Whether two paths lead to the same file, however they are written.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    a == b || full(a) == full(b)
+}
+
 /// The name of an image file without its extension, both parts of it for a compressed FITS
 /// (`M42.fit.fz`): what the files made from it are named after.
 pub fn image_stem(path: &Path) -> Option<String> {

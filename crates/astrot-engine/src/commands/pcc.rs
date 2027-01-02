@@ -189,7 +189,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (w, h, planes, wcs) = {
         let img = e.image.as_ref().ok_or(Error::NoImage)?;
         if img.planes().count() < 3 {
-            return Err(Error::param("pcc", "photometric colour calibration needs a colour image"));
+            return Err(Error::param("pcc", "photometric color calibration needs a color image"));
         }
         let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
             .ok_or_else(|| Error::param("pcc", "the image has no WCS: plate solve it before the photometric calibration"))?;
@@ -198,12 +198,12 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let centre = wcs
         .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
-        .ok_or_else(|| Error::param("pcc", "the centre of the image does not project through its WCS"))?;
+        .ok_or_else(|| Error::param("pcc", "the center of the image does not project through its WCS"))?;
     let stars = if p.catalog == "local" {
         let path = e.resolve(p.catfile.as_deref().unwrap_or(""));
         read_local(&path)?
     } else {
-        let table = astrot_net::table(&p.catalog).ok_or_else(|| Error::param("pcc", "the catalogue is not known"))?;
+        let table = astrot_net::table(&p.catalog).ok_or_else(|| Error::param("pcc", "the catalog is not known"))?;
         // Without a limit the magnitude follows the density of the sky there, with a margin: a cone
         // down to G = 20 in the Milky Way holds hundreds of thousands of stars.
         let auto = super::catalogue::compute_mag_limit_from_position_and_fov(centre[0], centre[1], p.radius * 2.0, p.max * 3);
@@ -216,11 +216,11 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         // The query stops at G = 20 and keeps the `-max` brightest rows.
         let limit = limit.min(20.0);
         say(&format!(
-            "Getting stars from online catalogue {} for PCC, with a radius of {:.2} degrees and limit magnitude {limit:.2}",
+            "Getting stars from online catalog {} for PCC, with a radius of {:.2} degrees and limit magnitude {limit:.2}",
             p.catalog, p.radius
         ));
         let rows = super::catalogue::stars_of_cone(e.online, table, centre, p.radius, limit, p.max)
-            .map_err(|err| Error::param("pcc", format!("the catalogue query failed: {err}")))?;
+            .map_err(|err| Error::param("pcc", format!("the catalog query failed: {err}")))?;
         // `photometric_cc`: the stars are projected at the date of the image (proper motions).
         let years = super::catalogue::proper_motion_years(&e.image()?.meta, table.epoch_jd());
         let is_bv_catalogue = matches!(p.catalog.as_str(), "apass" | "apass_r" | "nomad" | "tycho2" | "bsc" | "simbad");
@@ -237,9 +237,9 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             })
             .collect()
     };
-    say(&format!("Fetched {} stars from {} catalogue", stars.len(), p.catalog));
+    say(&format!("Fetched {} stars from {} catalog", stars.len(), p.catalog));
     if stars.len() < 5 {
-        return Err(Error::param("pcc", format!("only {} catalogue stars in the field, the calibration needs at least five", stars.len())));
+        return Err(Error::param("pcc", format!("only {} catalog stars in the field, the calibration needs at least five", stars.len())));
     }
     if !p.nocheck {
         let places: Vec<(f64, f64)> = stars.iter().map(|s| (s.ra, s.dec)).collect();
@@ -247,10 +247,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let cfg = ApertureConfig { aperture: p.aperture, inner: p.inner, outer: p.outer, ..ApertureConfig::default() };
     let calibration = calibrate_with_aperture([&planes[0], &planes[1], &planes[2]], w, h, &wcs, &stars, cfg).ok_or_else(|| {
-        Error::param(
-            "pcc",
-            "the calibration found fewer than five usable stars: check the plate solve, the catalogue and the image quality",
-        )
+        Error::param("pcc", "the calibration found fewer than five usable stars: check the plate solve, the catalog and the image quality")
     })?;
     let bg = [
         robust_background(&planes[0], p.bgtol_low, p.bgtol_high) as f32,
@@ -272,8 +269,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         set(img, "PCC_R", k[0] as f64, "Photometric calibration factor, red");
         set(img, "PCC_G", k[1] as f64, "Photometric calibration factor, green");
         set(img, "PCC_B", k[2] as f64, "Photometric calibration factor, blue");
-        set(img, "PCC_NST", stars.len() as f64, "Catalogue stars used by the photometric calibration");
-        img.meta.set("PCC_CAT", CardValue::Str(p.catalog.clone()), "Catalogue of the photometric calibration");
+        set(img, "PCC_NST", stars.len() as f64, "Catalog stars used by the photometric calibration");
+        img.meta.set("PCC_CAT", CardValue::Str(p.catalog.clone()), "Catalog of the photometric calibration");
     }
     let mut csv = String::from("panel,cat,img,slope,intercept\n");
     for (c, m) in calibration.cat_rg.iter().zip(calibration.img_rg.iter()) {
@@ -312,7 +309,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         name: "pcc",
         aliases: &["photometric_color_calibration"],
         usage: USAGE,
-        summary: "Photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit",
+        summary: "Photometric color calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit",
         origins: &[Origin::Application, Origin::Engine],
         needs_image: true,
         records_history: true,
@@ -364,7 +361,7 @@ mod tests {
         }
         let mut e = Engine::new();
         e.image = Some(img);
-        std::fs::write(dir.join("stars.csv"), csv).expect("the catalogue");
+        std::fs::write(dir.join("stars.csv"), csv).expect("the catalog");
         (e, dir)
     }
 

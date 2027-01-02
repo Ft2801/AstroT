@@ -289,67 +289,35 @@ impl FrameMask {
     }
 }
 
-/// `stack_read_block_data`: per block of the stack, the part of the stored mask that covers the
-/// block is enlarged to the size of the frame, flipped to follow the rows of the stack, and
-/// ramped over `feather` pixels. The enlargement works block by block, so the block layout is part
-/// of the result. `shifty` is the vertical shift of the frame, from the top.
-#[allow(clippy::too_many_arguments)]
+/// The stored mask of a frame enlarged to its size, flipped to follow the rows of the stack and
+/// ramped over `feather` pixels. The whole frame is enlarged at once: by blocks the weights would
+/// depend on the memory and on the processors of the computer. `shifty` is the vertical shift of
+/// the frame, from the top.
 pub fn frame_mask(
     stored: &[f32],
     (scaled_rx, scaled_ry): (usize, usize),
     (rx, ry): (usize, usize),
     canvas_h: usize,
-    blocks: &[(usize, usize)],
     shifty: i64,
     feather: u32,
 ) -> FrameMask {
-    let (irx, iry) = (rx as i64, ry as i64);
     let first = (-shifty).max(0);
-    let last = (iry - shifty).min(canvas_h as i64);
+    let last = (ry as i64 - shifty).min(canvas_h as i64);
     let rows = (last - first).max(0) as usize;
     let mut out = FrameMask { first_row: first as usize, rows, width: rx, data: vec![0.0; rows * rx] };
-    if rows == 0 || scaled_rx == 0 || scaled_ry == 0 || irx == 0 {
+    if rows == 0 || scaled_rx == 0 || scaled_ry == 0 || rx == 0 {
         return out;
     }
-    let fy = scaled_ry as f64 / ry as f64;
     let distf = feather as f32;
     let invdistf = 1.0f32 / distf;
-    for &(start, height) in blocks {
-        let (mut y, mut h, mut offset) = (start as i64, height as i64, 0i64);
-        if y + h + shifty <= 0 || y + shifty >= iry {
-            continue;
-        } else if y + shifty < 0 {
-            h += y + shifty;
-            h = h.min(iry);
-            offset = -(y + shifty);
-            y = 0;
-        } else if y + h + shifty >= iry {
-            y += shifty;
-            h += iry - (y + h);
-        } else {
-            y += shifty;
+    let large = resize_linear_f32(stored, scaled_rx, scaled_ry, rx, ry);
+    crate::parx::chunks_mut_enum(&mut out.data, rx, |r, dst| {
+        let from_top = (first + shifty) as usize + r;
+        let row = &large[(ry - 1 - from_top) * rx..][..rx];
+        for (d, &v) in dst.iter_mut().zip(row) {
+            *d = if v != 0.0 { if v > distf { 1.0 } else { get_ramped_value(v * invdistf) } } else { 0.0 };
         }
-        if h <= 0 {
-            continue;
-        }
-        let (my, mh) = ((fy * y as f64) as usize, (fy * h as f64) as usize);
-        if mh == 0 {
-            continue;
-        }
-        let first_file_row = scaled_ry - my - mh;
-        let part = &stored[first_file_row * scaled_rx..(first_file_row + mh) * scaled_rx];
-        let large = resize_linear_f32(part, scaled_rx, mh, rx, h as usize);
-        for (r, row) in large.chunks_exact(rx).rev().enumerate() {
-            let target = start as i64 + offset + r as i64 - first;
-            if target < 0 || target >= rows as i64 {
-                continue;
-            }
-            let dst = &mut out.data[target as usize * rx..(target as usize + 1) * rx];
-            crate::parx::each_mut_zip(&mut (dst)[..], row, |d, &v| {
-                *d = if v != 0.0 { if v > distf { 1.0 } else { get_ramped_value(v * invdistf) } } else { 0.0 };
-            });
-        }
-    }
+    });
     out
 }
 
@@ -413,7 +381,7 @@ mod tests {
     #[test]
     fn a_frame_shifted_down_leaves_its_rows_empty() {
         let stored = vec![100.0f32; 16];
-        let m = frame_mask(&stored, (4, 4), (40, 40), 60, &[(0, 30), (30, 30)], -20, 10);
+        let m = frame_mask(&stored, (4, 4), (40, 40), 60, -20, 10);
         assert_eq!(m.get(19, 5), 0.0);
         assert_eq!(m.get(20, 5), 1.0);
         assert_eq!(m.get(59, 39), 1.0);

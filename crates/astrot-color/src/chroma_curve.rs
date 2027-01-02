@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(lut.len(), 64);
         assert!((lut[0] - Y_MIN).abs() < 1e-6);
         assert!((lut[63] - Y_MAX).abs() < 1e-6, "the top is clamped to three: {}", lut[63]);
-        assert!(lut[32] > 1.4 && lut[32] < 1.6, "the middle point is honoured: {}", lut[32]);
+        assert!(lut[32] > 1.4 && lut[32] < 1.6, "the middle point is honored: {}", lut[32]);
         // Monotone data give a monotone spline: no overshoot at the ends.
         assert!(lut.windows(2).all(|w| w[1] >= w[0]), "{lut:?}");
         // A flat point interrupts the increase without overshooting below it.

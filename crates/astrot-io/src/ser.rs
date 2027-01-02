@@ -833,7 +833,7 @@ impl SerReader {
             11 => SerColor::BayerBggr,
             100 => SerColor::Rgb,
             101 => SerColor::Bgr,
-            other => return Err(Error::unsupported("SER", format!("colour id {other}"))),
+            other => return Err(Error::unsupported("SER", format!("color id {other}"))),
         };
         let depth = match bits {
             1..=8 => SerDepth::U8,

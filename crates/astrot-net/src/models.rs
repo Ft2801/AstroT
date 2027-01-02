@@ -452,6 +452,19 @@ pub fn download_file(
         let bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
         return Ok(Outcome { path: final_path, bytes, resumed_from: bytes, url: download.url, attempts: 0 });
     }
+    // Every byte had arrived when the program was closed: the server has nothing more to send.
+    if download.bytes.is_some() && std::fs::metadata(&part).map(|m| m.len()).ok() == download.bytes {
+        match verify_file(&part, download) {
+            Ok(()) => {
+                astrot_core::atomic::replace(&part, &final_path).map_err(|err| format!("{}: {err}", final_path.display()))?;
+                let bytes = download.bytes.unwrap_or(0);
+                return Ok(Outcome { path: final_path, bytes, resumed_from: bytes, url: download.url, attempts: 0 });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&part);
+            }
+        }
+    }
     let mut attempts = 0u32;
     let mut resumed_from = 0u64;
     let mut last_error = String::from("no URL was tried");
@@ -507,7 +520,7 @@ pub fn download_file(
                     }
                     match verify_file(&part, download) {
                         Ok(()) => {
-                            std::fs::rename(&part, &final_path).map_err(|err| format!("{}: {err}", final_path.display()))?;
+                            astrot_core::atomic::replace(&part, &final_path).map_err(|err| format!("{}: {err}", final_path.display()))?;
                             let bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
                             return Ok(Outcome { path: final_path, bytes, resumed_from: resumed_from.min(start), url, attempts });
                         }
@@ -725,6 +738,26 @@ mod tests {
         .expect("the resumed download");
         assert_eq!(outcome.resumed_from, 5000);
         assert_eq!(std::fs::read(&outcome.path).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(store.root());
+    }
+
+    /// The program was closed when every byte had arrived: no server is asked again. Bytes that do
+    /// not match are thrown away and taken from the start.
+    #[test]
+    fn a_complete_part_is_checked_and_not_asked_again() {
+        let payload: Vec<u8> = (0..4000u32).map(|i| (i % 241) as u8).collect();
+        let (bundle, download) = fixture(&payload);
+        let store = temp_store("complete");
+        let policy = Policy { attempts: 1, backoff: Duration::ZERO, timeout: Duration::from_secs(1) };
+        for (part, asked) in [(payload.clone(), 0), (vec![1; payload.len()], 1)] {
+            let _ = std::fs::remove_dir_all(store.root());
+            std::fs::create_dir_all(store.dir_of(bundle)).unwrap();
+            std::fs::write(store.part_of(bundle, &download), &part).unwrap();
+            let fake = Fake::new(&[("https://example.invalid/model.bin", payload.clone())]);
+            let outcome = download_file(&store, bundle, &download, &fake, &policy, &mut |_| {}).expect("the download");
+            assert_eq!(outcome.attempts, asked);
+            assert_eq!(std::fs::read(&outcome.path).unwrap(), payload);
+        }
         let _ = std::fs::remove_dir_all(store.root());
     }
 

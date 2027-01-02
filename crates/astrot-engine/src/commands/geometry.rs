@@ -236,12 +236,15 @@ fn free_aspect() -> String {
 /// rectangle, `CD = CD R(theta)`.
 fn crop_rotated_wcs(img: &mut Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle: f64) {
     let theta = angle as f32 * std::f32::consts::PI / 180.0;
-    let (ct, st) = (f64::from(theta.cos()), f64::from(theta.sin()));
+    let (mut ct, mut st) = (f64::from(theta.cos()), f64::from(theta.sin()));
+    if angle % 90.0 == 0.0 {
+        (ct, st) = (ct.round(), st.round());
+    }
     let (half_w, half_h) = (f64::from(crop_w as f32 / 2.0), f64::from(crop_h as f32 / 2.0));
     let (cx, cy) = (f64::from(cx as f32), f64::from(cy as f32));
-    // A pixel `p` (one based) lands at `R (p - 1 - c) + half + 1`, `R` the turn of the frame.
+    // A pixel `p` (one based) lands at `R (p - 1/2 - c) + half + 1/2`, `R` the turn of the frame.
     let m = [ct, st, -st, ct];
-    let t = [half_w + 1.0 - (ct * (cx + 1.0) + st * (cy + 1.0)), half_h + 1.0 - (-st * (cx + 1.0) + ct * (cy + 1.0))];
+    let t = [half_w + 0.5 - (ct * (cx + 0.5) + st * (cy + 0.5)), half_h + 0.5 - (-st * (cx + 0.5) + ct * (cy + 0.5))];
     astrot_core::wcs::remap_pixels(&mut img.meta, m, t);
 }
 
@@ -259,11 +262,15 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
     };
     let rotated = args.iter().any(|a| a == "-rotated") || words::opt(args, "rotated").is_some_and(|v| v == "1" || v == "true");
     let aspect = words::opt(args, "aspect").map_or_else(free_aspect, str::to_string);
+    let (width, height) = (int("width")?, int("height")?);
+    if (width > 0) != (height > 0) {
+        return Err(Error::param("crop_rotate", "-width and -height go together"));
+    }
     ser(&CropRotateCmd {
         left: int("left")?,
         top: int("top")?,
-        width: int("width")?,
-        height: int("height")?,
+        width,
+        height,
         angle,
         rotated,
         aspect,
@@ -297,19 +304,20 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // the crop and back after, so the box drawn is the box cut whatever the rows.
     if let (Some(cx), Some(cy), Some(cw), Some(ch)) = (c.cx, c.cy, c.crop_w, c.crop_h) {
         if cw <= 1.0 || ch <= 1.0 {
-            return Err(Error::param("crop_rotate", "Please draw a crop rectangle first."));
+            return Err(Error::param("crop_rotate", "Draw the crop on the image or type its size first."));
         }
+        let (cx, cy, cw, ch, angle) = astrot_ops::whole_crop(cx, cy, cw, ch, c.angle);
         let top_down = img.meta.display_top_down;
         let (sw, sh) = (img.width(), img.height());
         let mut src = img.clone();
         let mut mask = e.mask.clone().filter(|m| m.len() == sw * sh);
         // the frame and its world coordinates as the viewer shows them, row 0 at the top
         let view = (!top_down).then(|| super::top_down::enter(&mut src, mask.as_mut()));
-        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw, ch, c.angle)?;
-        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw, ch, angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, angle);
         // `ImageBuffer::cropRotated` gives the mask the same transform
         let mask = match mask {
-            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?),
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, angle)?),
             None => None,
         };
         let mut mask = mask.map(Image::into_samples);
@@ -326,12 +334,12 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if c.rotated && c.width > 0 && c.height > 0 {
         // the rectangle is centred on the middle of the box the dialog gives.
         let (cx, cy) = (c.left as f64 + c.width as f64 / 2.0, c.top as f64 + c.height as f64 / 2.0);
-        let (cw, ch) = (c.width as f64, c.height as f64);
+        let (cx, cy, cw, ch, angle) = astrot_ops::whole_crop(cx, cy, c.width as f64, c.height as f64, c.angle);
         let (sw, sh) = (img.width(), img.height());
-        let mut out = astrot_ops::crop_rotated(img, cx, cy, cw, ch, c.angle)?;
-        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        let mut out = astrot_ops::crop_rotated(img, cx, cy, cw, ch, angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, angle);
         let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
-            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?.into_samples()),
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_samples(sw, sh, 1, m)?, cx, cy, cw, ch, angle)?.into_samples()),
             None => None,
         };
         let (w, h) = (out.width(), out.height());
@@ -366,9 +374,14 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     if c.angle.abs() > 0.001 && (c.angle as f32).abs() >= 0.1 {
         let theta = -(c.angle as f32) * std::f32::consts::PI / 180.0_f32;
-        let (cos_i, sin_i) = (f64::from((-theta).cos()), f64::from((-theta).sin()));
-        let (cx, cy) = (f64::from(cw as f32 / 2.0), f64::from(ch as f32 / 2.0));
-        let (nx, ny) = (f64::from(out.width() as f32 / 2.0), f64::from(out.height() as f32 / 2.0));
+        let (mut cos_i, mut sin_i) = (f64::from((-theta).cos()), f64::from((-theta).sin()));
+        let (mut cx, mut cy) = (f64::from(cw as f32 / 2.0), f64::from(ch as f32 / 2.0));
+        let (mut nx, mut ny) = (f64::from(out.width() as f32 / 2.0), f64::from(out.height() as f32 / 2.0));
+        if c.angle % 90.0 == 0.0 {
+            // pixels onto pixels, about the middle of the frame
+            (cos_i, sin_i) = (cos_i.round(), sin_i.round());
+            (cx, cy, nx, ny) = (cx - 0.5, cy - 0.5, nx - 0.5, ny - 0.5);
+        }
         // source = Ri (dest - n) + c, so dest = R (source - c) + n with R the inverse of Ri.
         let m = [cos_i, sin_i, -sin_i, cos_i];
         let t = [1.0 + nx - (m[0] * (1.0 + cx) + m[1] * (1.0 + cy)), 1.0 + ny - (m[2] * (1.0 + cx) + m[3] * (1.0 + cy))];
@@ -747,6 +760,9 @@ fn bin_bayer(img: &astrot_core::Image, factor: usize, sum: bool) -> Result<Optio
 fn exec_binning(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let img = e.image_mut()?;
+    if factor > img.width().min(img.height()) {
+        return Err(Error::param("factor", "the blocks are larger than the image"));
+    }
     if let Some(out) = bin_bayer(img, factor, false)? {
         *img = out;
         return Ok(Outcome::msg(format!(
@@ -771,6 +787,9 @@ fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
     let sum = p.get("sum").and_then(Value::as_bool).unwrap_or(false);
     let img = e.image_mut()?;
+    if factor > img.width().min(img.height()) {
+        return Err(Error::param("factor", "the blocks are larger than the image"));
+    }
     let how = if sum { "sum" } else { "average" };
     if let Some(out) = bin_bayer(img, factor, sum)? {
         *img = out;
@@ -817,7 +836,7 @@ fn parse_resample(args: &[String]) -> Result<Value> {
             return Err(Error::param("arguments", format!("Unknown parameter {first}, aborting.")));
         }
     } else {
-        let f = super::misc::strtod_prefix(first).filter(|f| *f > 0.2 && *f <= 5.0);
+        let f = super::misc::strtod_prefix(first).filter(|f| (0.2..=5.0).contains(f));
         let f = f.ok_or_else(|| Error::param("factor", format!("Scale {first} not allowed. Should be between 0.2 and 5.0.")))?;
         if f == 1.0 {
             return Err(Error::param("factor", "Scale is 1.0. Not doing anything."));
@@ -860,6 +879,7 @@ fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if nw == 0 || nh == 0 {
         return Err(Error::param("resample", "the resulting image would be empty"));
     }
+    astrot_core::host::room_for_image(nw, nh, img.channels())?;
     let mixed = is_mosaic(img) && (nw, nh) != (img.width(), img.height());
     *img = if super::plan_ushort(img) {
         astrot_ops::resample_u16(img, nw, nh, c.interp, c.clamp)?
@@ -885,10 +905,13 @@ struct ResizeCanvasParams {
     /// The padding form (`-left= -right= -top= -bottom=`): the frame placed at this offset.
     #[serde(default)]
     at: Option<(i64, i64)>,
+    /// How much wider and taller that form makes the frame; less than nothing cuts it.
+    #[serde(default)]
+    grow: (i64, i64),
 }
 
 fn parse_resize_canvas(args: &[String]) -> Result<Value> {
-    let mut p = ResizeCanvasParams { width: 0, height: 0, anchor: "center".into(), fill: 0.0, at: None };
+    let mut p = ResizeCanvasParams { width: 0, height: 0, anchor: "center".into(), fill: 0.0, at: None, grow: (0, 0) };
     for a in args {
         if a.starts_with('-') {
             let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
@@ -908,8 +931,7 @@ fn parse_resize_canvas(args: &[String]) -> Result<Value> {
         }
         p.at = Some((l, t));
         // The size is the one of the frame plus the borders, known when the frame is.
-        p.width = (l + r).max(0) as usize;
-        p.height = (t + b).max(0) as usize;
+        p.grow = (l + r, t + b);
         p.anchor = "pad".into();
         return ser(&p);
     }
@@ -954,13 +976,18 @@ fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // other edge.
     let shown = |nh: usize, dy: i64| if img.meta.display_top_down { dy } else { (nh as i64 - h as i64) - dy };
     if let Some((dx, dy)) = p.at {
-        let (nw, nh) = (w + p.width, h + p.height);
+        let side = |old: usize, more: i64| usize::try_from(old as i64 + more).ok().filter(|n| *n > 0);
+        let (Some(nw), Some(nh)) = (side(w, p.grow.0), side(h, p.grow.1)) else {
+            return Err(Error::param("resize_canvas", "The canvas size must be positive, aborting."));
+        };
+        astrot_core::host::room_for_image(nw, nh, img.channels())?;
         let out = on_canvas(img, nw, nh, (dx, shown(nh, dy)), p.fill)?;
         *e.image_mut()? = out;
         return Ok(Outcome::msg(format!("Resize Canvas: {w}x{h} -> {nw}x{nh}, frame at ({dx}, {dy}), fill {:.6}", p.fill)));
     }
     let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
         .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
+    astrot_core::host::room_for_image(p.width, p.height, img.channels())?;
     let (dx, dy) = astrot_ops::anchor_offsets(w, h, p.width, p.height, anchor);
     let out =
         if w == p.width && h == p.height { img.clone() } else { on_canvas(img, p.width, p.height, (dx, shown(p.height, dy)), p.fill)? };
@@ -1002,7 +1029,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "crop",
             &[],
             "crop x y width height [-frame=bottomup|topdown]",
-            "Crop (y counted from the bottom of the image)",
+            "Crop: x and y are the top left corner of the area, counted from the top left of the image as shown",
             &[Engine, Application, Toolkit],
             parse_crop,
             exec_crop,
@@ -1052,8 +1079,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "crop_rotate",
             &[],
-            "crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=]",
-            "Crop and rotate",
+            "crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=] [-rotated]",
+            "Crop to -width x -height pixels from the corner at -left, -top, counted from the top left of the image, then rotate by -angle degrees counterclockwise; with -rotated the rectangle itself is turned clockwise about its center and the result keeps the size given",
             &[Application],
             parse_crop_rotate,
             exec_crop_rotate,
@@ -1421,6 +1448,75 @@ mod tests {
         if img.meta.display_top_down { (x, y) } else { (x, h - 1 - y) }
     }
 
+    /// A quarter turn of `crop_rotate`, before or after the cut, is the one of `rotate` and carries
+    /// the solution with it.
+    #[test]
+    fn a_quarter_turn_of_the_crop_keeps_every_pixel() {
+        let (w, h) = (31usize, 20usize);
+        let mut img = Image::from_planar(w, h, 1, (1..=w * h).map(|v| v as f32 / 1000.0).collect()).unwrap();
+        for (k, v) in [
+            ("CRPIX1", 7.0),
+            ("CRPIX2", 5.0),
+            ("CRVAL1", 10.0),
+            ("CRVAL2", 20.0),
+            ("CD1_1", -1e-4),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 1e-4),
+        ] {
+            img.meta.set(k, astrot_core::CardValue::Real(v), "");
+        }
+        img.meta.set("CTYPE1", astrot_core::CardValue::Str("RA---TAN".into()), "");
+        img.meta.set("CTYPE2", astrot_core::CardValue::Str("DEC--TAN".into()), "");
+        let run = |line: &str| {
+            let mut e = Engine::new();
+            e.image = Some(img.clone());
+            e.exec_line(line).unwrap();
+            e.image.unwrap()
+        };
+        let pixel = |i: &Image| ["CRPIX1", "CRPIX2", "CD1_1", "CD1_2", "CD2_1", "CD2_2"].map(|k| i.meta.get_f64(k).unwrap());
+        let same = |a: &Image, b: &Image, what: &str| {
+            assert_eq!((a.width(), a.height()), (b.width(), b.height()), "{what}");
+            assert_eq!(a.data(), b.data(), "{what}");
+            for (p, q) in pixel(a).iter().zip(pixel(b)) {
+                assert!((p - q).abs() < 1e-9, "{what}: {:?} {:?}", pixel(a), pixel(b));
+            }
+        };
+        for (angle, turn) in [(90, "ccw"), (-90, "cw"), (180, "180")] {
+            let exact = run(&format!("rotate -turn={turn}"));
+            same(&run(&format!("crop_rotate -angle={angle}")), &exact, "after");
+        }
+        // the rectangle turned clockwise shows the picture turned the other way
+        for (angle, turn) in [(90, "ccw"), (-90, "cw")] {
+            let mut e = Engine::new();
+            e.image = Some(img.clone());
+            let whole = json!({ "cx": 15.5, "cy": 10.0, "crop_w": 20.0, "crop_h": 31.0, "angle": angle });
+            e.exec_json("crop_rotate", &whole).unwrap();
+            same(&e.image.unwrap(), &run(&format!("rotate -turn={turn}")), "rectangle");
+        }
+    }
+
+    #[test]
+    fn a_crop_has_the_size_asked_for_and_its_own_pixels() {
+        let run = |line: &str| {
+            let mut e = Engine::new();
+            e.image = Some(marked(false, 55, 49));
+            e.exec_line(line).map(|_| e.image.unwrap())
+        };
+        // the mark is shown at (55, 30) from the top
+        for angle in ["", " -angle=12.5"] {
+            let out = run(&format!("crop_rotate -left=45 -top=20 -width=21 -height=21 -rotated{angle}")).unwrap();
+            assert_eq!((out.width(), out.height()), (21, 21), "{angle}");
+        }
+        let out = run("crop_rotate -left=45 -top=20 -width=21 -height=21 -rotated").unwrap();
+        assert_eq!((shown_peak(&out), out.data()[10 * 21 + 10]), ((10, 10), 1.0));
+        assert!(run("crop_rotate -width=21").is_err());
+        // a box between the pixels, as a hand draws it
+        let out = crop(marked(true, 55, 30), 55.3, 30.4, 0.0);
+        assert_eq!(out.data().iter().filter(|v| **v == 1.0).count(), 1);
+        assert_eq!(out.data().iter().filter(|v| **v > 0.0).count(), 1);
+    }
+
     #[test]
     fn the_box_drawn_on_the_view_is_the_box_cut_whatever_the_rows() {
         // the mark is shown at (55, 30) from the top in both frames
@@ -1432,11 +1528,11 @@ mod tests {
             assert_eq!((out.width(), out.height()), (20, 10));
             assert_eq!(shown_peak(&out), (10, 5), "top_down {top_down}");
             // a box whose centre is 4 px to the left of the mark, turned by 90 degrees clockwise:
-            // the mark then lies 4 px above the middle of the cut (`cropRotated`)
+            // the middle of the mark then lies 4.5 px above the middle of the cut, in its first row
             let out = crop(marked(top_down, mx, my), 51.0, 30.0, 90.0);
             let (px, py) = shown_peak(&out);
             assert_eq!(px, 10, "top_down {top_down}");
-            assert_eq!(py, 1, "top_down {top_down}");
+            assert_eq!(py, 0, "top_down {top_down}");
         }
     }
     use astrot_core::{CardValue, Image};

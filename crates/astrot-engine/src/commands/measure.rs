@@ -304,7 +304,7 @@ fn read_catalog(path: &std::path::Path, wcs: Option<&astrot_core::wcs::Wcs>) -> 
         };
         if let (Some(ra), Some(dec)) = (get(&["ra", "ra_deg", "raj2000"]), get(&["dec", "dec_deg", "dej2000"])) {
             let Some(wcs) = wcs else {
-                return Err(Error::param("magnitude_measure", "The catalogue holds sky coordinates and the image has no WCS, aborting."));
+                return Err(Error::param("magnitude_measure", "The catalog holds sky coordinates and the image has no WCS, aborting."));
             };
             let Some([x, y]) = wcs.world_to_pixel(ra, dec) else { continue };
             // FITS pixels count from one
@@ -328,7 +328,7 @@ fn fetch_online(e: &Engine, img: &Image, wcs: &astrot_core::wcs::Wcs, (bv, red, 
     // the centre and the corners of the reference, pixels from 0 on the frame held top down, as
     // pixels from 1 of the frame as it is held
     let at = |x: f64, y: f64| if img.meta.display_top_down { [x + 1.0, y + 1.0] } else { [x + 1.0, h - y] };
-    let [ra, dec] = wcs.pixel_to_world(at(w / 2.0, h / 2.0)).ok_or_else(|| fail("the centre of the image has no sky position".into()))?;
+    let [ra, dec] = wcs.pixel_to_world(at(w / 2.0, h / 2.0)).ok_or_else(|| fail("the center of the image has no sky position".into()))?;
     let mut radius: f64 = 0.0;
     for p in [at(0.0, 0.0), at(w, 0.0), at(0.0, h), at(w, h)] {
         if let Some([a, d]) = wcs.pixel_to_world(p) {
@@ -336,7 +336,7 @@ fn fetch_online(e: &Engine, img: &Image, wcs: &astrot_core::wcs::Wcs, (bv, red, 
         }
     }
     let ask = |name: &str| -> Result<Vec<astrot_net::Row>> {
-        let table = astrot_net::table(name).ok_or_else(|| fail(format!("the catalogue {name} is not available")))?;
+        let table = astrot_net::table(name).ok_or_else(|| fail(format!("the catalog {name} is not available")))?;
         // the row limits of the reference: 10000 rows of SIMBAD, 20000 of VizieR
         let limit = if who == "SIMBAD" { 10_000 } else { 20_000 };
         astrot_net::cone_search_exact(table, ra, dec, radius * 1.05, limit).map_err(|err| fail(format!("the {who} query failed: {err}")))
@@ -718,17 +718,17 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let source = if name.eq_ignore_ascii_case("apass") { APASS } else { SIMBAD };
             let wcs = wcs
                 .as_ref()
-                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
+                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalog need a plate solved image, aborting."))?;
             let stars = fetch_online(e, img, wcs, source)?;
-            messages.push(format!("Catalogue: {} {} stars in the field", stars.len(), source.2));
+            messages.push(format!("Catalog: {} {} stars in the field", stars.len(), source.2));
             stars
         }
         Some(name) if name.eq_ignore_ascii_case("gaia") || name.eq_ignore_ascii_case("auto") => {
             let wcs = wcs
                 .as_ref()
-                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
+                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalog need a plate solved image, aborting."))?;
             let mut stars = gaia_stars(img, wcs);
-            messages.push(format!("Catalogue: {} Gaia XP stars in the field", stars.len()));
+            messages.push(format!("Catalog: {} Gaia XP stars in the field", stars.len()));
             if name.eq_ignore_ascii_case("auto") {
                 // SIMBAD completes the spectra, APASS is asked when the list stays short
                 let mut failed = None;
@@ -738,7 +738,7 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
                     }
                     match fetch_online(e, img, wcs, source) {
                         Ok(more) => {
-                            messages.push(format!("Catalogue: {} {} stars in the field", more.len(), source.2));
+                            messages.push(format!("Catalog: {} {} stars in the field", more.len(), source.2));
                             merge_stars(&mut stars, more, wcs);
                         }
                         Err(err) => {
@@ -762,7 +762,7 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
         Some(file) => {
             let path = e.resolve(file);
             let stars = read_catalog(&path, wcs.as_ref())?;
-            messages.push(format!("Catalogue: {} stars from {}", stars.len(), path.display()));
+            messages.push(format!("Catalog: {} stars from {}", stars.len(), path.display()));
             stars
         }
     };
@@ -782,9 +782,9 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if matches.is_empty() {
             return Err(Error::param("magnitude_measure", "No catalog stars matched the detected ones, aborting."));
         }
-        messages.push(format!("{} of {} catalogue stars matched", matches.len(), catalog.len()));
+        messages.push(format!("{} of {} catalog stars matched", matches.len(), catalog.len()));
         if matches.len() < 12 || (catalog.len() >= 20 && (matches.len() as f64) < 0.15 * catalog.len() as f64) {
-            messages.push("Low match rate between the catalogue and the stars: check the solution of the image.".to_string());
+            messages.push("Low match rate between the catalog and the stars: check the solution of the image.".to_string());
         }
     }
     // the stars measured: the matched ones, every detection without a catalogue
@@ -1193,7 +1193,7 @@ mod tests {
             let mag = -2.5 * flux.log10() + 20.0;
             cat.push_str(&format!("{x:.3},{y:.3},{mag:.6},0.5,0.5\n"));
         }
-        std::fs::write(dir.join("cat.csv"), cat).expect("the catalogue");
+        std::fs::write(dir.join("cat.csv"), cat).expect("the catalog");
         let out = e
             .exec_line("magnitude_measure -cat=cat.csv -region=46,46,5,5 -bg=4,4,12,12 -pixscale=1.5 -out=table.csv")
             .expect("the measurement runs");
@@ -1227,7 +1227,7 @@ mod tests {
         assert!(e.exec_line("magnitude_measure -cat=missing.csv").is_err());
         assert!(e.exec_line("magnitude_measure -at=1").is_err());
         // A sky catalogue without a WCS is refused instead of being read as pixels.
-        std::fs::write(dir.join("sky.csv"), "ra,dec,mag\n10.0,20.0,12.0\n").expect("the catalogue");
+        std::fs::write(dir.join("sky.csv"), "ra,dec,mag\n10.0,20.0,12.0\n").expect("the catalog");
         let err = e.exec_line("magnitude_measure -cat=sky.csv").expect_err("no WCS");
         assert!(err.to_string().contains("no WCS"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);

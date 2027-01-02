@@ -104,9 +104,13 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // and the writer hold take some forty.
     let largest = jobs.iter().filter_map(|(input, ..)| std::fs::metadata(input).ok()).map(|m| m.len()).max().unwrap_or(0);
     let workers = if outputs.len() < jobs.len() { 1 } else { astrot_seq::parallel::parallel_images((largest * 40) >> 20, jobs.len()) };
-    let results = astrot_seq::parallel::map_ordered(&jobs, workers, |(input, target_dir, output)| -> Result<()> {
+    let progress = astrot_seq::parallel::Progress::new("Conversion", jobs.len());
+    let convert = |(input, target_dir, output): &(PathBuf, PathBuf, PathBuf)| -> Result<()> {
         // A mosaic goes to the calibration, which needs the samples of the sensor with their
         // offset: without it the noise of a dark or bias frame would be cut at zero.
+        if astrot_core::paths::same_file(input, output) {
+            return Err(Error::param("outdir", "the result would replace the original: choose another folder"));
+        }
         let raw = if debayer { astrot_io::raw::RawOptions::default() } else { astrot_io::raw::RawOptions::CONVERSION };
         let mut img = astrot_io::load_with(input, raw)?;
         if debayer && img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some() {
@@ -119,7 +123,14 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // a TIFF starts from the top row of the picture
         let flip_rows = opts.format == Some(astrot_io::FileFormat::Tiff) && !img.meta.display_top_down;
         astrot_io::save(output, &img, &astrot_io::SaveOptions { flip_rows, ..opts.clone() })
+    };
+    let numbered: Vec<_> = jobs.iter().enumerate().collect();
+    let results = astrot_seq::parallel::map_ordered(&numbered, workers, |(k, job)| {
+        let result = convert(job);
+        progress.image_done(*k, &job.0.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        result
     });
+    let ok: Vec<bool> = results.iter().map(Result::is_ok).collect();
     for ((input, _, output), result) in jobs.iter().zip(results) {
         match result {
             Ok(()) => {
@@ -136,7 +147,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("convert_raw_fits", format!("none of the {} file(s) could be converted: {why}", files.len())));
     }
     messages.push(format!("Converted {done} of {} file(s)", files.len()));
-    Ok(Outcome { messages, data: Some(json!({ "converted": done, "total": files.len(), "files": written })) })
+    Ok(Outcome { messages, data: Some(json!({ "converted": done, "total": files.len(), "files": written, "ok": ok })) })
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
@@ -171,6 +182,12 @@ mod tests {
         assert!(out.messages.iter().any(|m| m.starts_with("Converted 1 of 1")));
         let back = astrot_io::load(dir.join("out").join("a.tif")).unwrap();
         assert_eq!((back.width(), back.height()), (8, 8));
+        // next to the original a file of the same format would take its name
+        let before = std::fs::read(dir.join("a.fit")).unwrap();
+        for line in ["convert_raw_fits a.fit -bits=16", "convert_raw_fits a.fit -outdir=out/.."] {
+            assert!(e.exec_line(line).unwrap_err().to_string().contains("would replace the original"), "{line}");
+        }
+        assert_eq!(std::fs::read(dir.join("a.fit")).unwrap(), before);
         assert!(e.exec_line("convert_raw_fits").is_err());
         assert!(e.exec_line("convert_raw_fits a.fit -bits=8").is_err());
         std::fs::write(dir.join("cut.cr3"), b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom").unwrap();

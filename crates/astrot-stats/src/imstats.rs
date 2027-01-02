@@ -495,7 +495,7 @@ fn minmax_mean_sigma_f32(data: &[f32]) -> ((f32, f32), (usize, f64, f64)) {
         1 => (1, sum, 0.0),
         _ => {
             let m = sum / n as f64;
-            (n, m, (sum2 / n as f64 - m * m).sqrt())
+            (n, m, (sum2 / n as f64 - m * m).max(0.0).sqrt())
         }
     };
     ((mn, mx), ms)

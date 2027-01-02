@@ -47,18 +47,35 @@ const DIMS: [(i32, i32); 8] = [(-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2,
 
 /// The descent stays inside `bounds` so that every sample keeps the cell it was generated in: a
 /// sample that walked away would leave its cell uncovered, and a background that is only sampled
-/// in one corner of the frame cannot follow a gradient.
-fn find_dimmest_in(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, patch: i32, bounds: (i32, i32, i32, i32)) -> (f32, f32) {
+/// in one corner of the frame cannot follow a gradient. It never enters the cells of `bare`, where
+/// the frame holds no data; `None` when nothing else is left.
+#[allow(clippy::too_many_arguments)]
+fn find_dimmest_in(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    patch: i32,
+    bounds: (i32, i32, i32, i32),
+    bare: &[bool],
+) -> Option<(f32, f32)> {
     let (min_x, min_y, max_x, max_y) = bounds;
     // A frame smaller than the patch leaves empty bounds: the start point is kept inside the frame.
     let (mut cur_x, mut cur_y) = (cx.max(min_x).min(max_x.max(min_x)), cy.max(min_y).min(max_y.max(min_y)));
+    let is_bare = |x: i32, y: i32| bare.get(y as usize * w + x as usize).is_some_and(|b| *b);
+    if is_bare(cur_x, cur_y) {
+        let cells = (min_y..=max_y).flat_map(|y| (min_x..=max_x).map(move |x| (x, y)));
+        let start = cells.filter(|&(x, y)| !is_bare(x, y)).min_by_key(|&(x, y)| (x - cx).pow(2) + (y - cy).pow(2))?;
+        (cur_x, cur_y) = start;
+    }
     let mut cur_val = median_box(data, w, h, cur_x, cur_y, patch);
     for _ in 0..20 {
         let (mut best_x, mut best_y, mut best_val, mut found) = (cur_x, cur_y, cur_val, false);
         for (dx, dy) in DIMS {
             let (nx, ny) = (cur_x + dx, cur_y + dy);
             let inside = nx >= min_x && nx <= max_x && ny >= min_y && ny <= max_y;
-            if inside && nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h {
+            if inside && nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h && !is_bare(nx, ny) {
                 let v = median_box(data, w, h, nx, ny, patch);
                 if v < best_val {
                     best_val = v;
@@ -73,14 +90,29 @@ fn find_dimmest_in(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, patch: i3
         }
         (cur_x, cur_y, cur_val) = (best_x, best_y, best_val);
     }
-    (cur_x as f32, cur_y as f32)
+    Some((cur_x as f32, cur_y as f32))
 }
 
 /// One sample per cell of a `sqrt(samples)` x `sqrt(samples)` grid, walked to the dimmest patch
 /// of its cell: `AbeMath::generateSamples`. A sample that ends inside an exclusion
-/// (`allowed` false at its pixel; empty allows everything) is dropped.
-fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, degree: i32, allowed: &[bool]) -> Vec<(f32, f32)> {
+/// (`allowed` false at its pixel; empty allows everything) is dropped. The cells of `bare` hold no
+/// data (empty: all do), and the grid is made finer so that as many samples fall on the rest.
+#[allow(clippy::too_many_arguments)]
+fn generate_samples(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    samples: i32,
+    patch: i32,
+    degree: i32,
+    allowed: &[bool],
+    bare: &[bool],
+) -> Vec<(f32, f32)> {
     let mut grid = (samples.max(1) as f64).sqrt() as i32;
+    if !bare.is_empty() {
+        let full = bare.iter().filter(|b| !**b).count().max(1) as f64 / bare.len() as f64;
+        grid = ((f64::from(grid.max(degree + 1)) / full.sqrt()).ceil() as i32).min(40);
+    }
     if grid < 1 {
         return Vec::new();
     }
@@ -99,7 +131,7 @@ fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, 
             ((step_x * (gx + 1) as f32) as i32 - 1).clamp(0, w as i32 - 1),
             ((step_y * (gy + 1) as f32) as i32 - 1).clamp(0, h as i32 - 1),
         );
-        let p = find_dimmest_in(data, w, h, cx, cy, patch, cell);
+        let p = find_dimmest_in(data, w, h, cx, cy, patch, cell, bare)?;
         let (px, py) = (p.0 as usize, p.1 as usize);
         (allowed.is_empty() || px >= w || py >= h || allowed[py * w + px]).then_some(p)
     });
@@ -348,7 +380,8 @@ pub fn abe(
 /// `exclude` polygons (full resolution pixels); each channel gets the polynomial, then the radial
 /// model of what the polynomial leaves, upscaled bilinearly. The model is subtracted and the
 /// result raised to the floor of the dimmest channel (`normalize`) or to its own floor, or it
-/// replaces the image (`show_background`). `false` when no sample can be placed.
+/// replaces the image (`show_background`). `false` when no sample can be placed. The border an
+/// alignment leaves without data gives no sample and stays as it is.
 pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &AbeOptions, exclude: &[Vec<(f32, f32)>]) -> bool {
     let AbeOptions { degree, samples, down, patch, rbf, smooth, normalize, show_background } = opts.clone();
     let ds = down.max(1);
@@ -364,8 +397,22 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
     } else {
         Vec::new()
     };
-    let mut small = vec![0.0_f32; dw * dh * channels];
+    let empty = astrot_core::empty_border(w, h, |i| data[i * channels..(i + 1) * channels].iter().all(|v| *v == 0.0));
     let ds_u = ds as usize;
+    // The small cells whose patch touches a pixel without data.
+    let bare: Vec<bool> = empty.as_ref().map_or_else(Vec::new, |empty| {
+        let reach = (patch.max(1) / 2) as usize + 1;
+        let holed: Vec<bool> = crate::parx::collect_range(dw * dh, |i| {
+            let (x, y) = (i % dw * ds_u, i / dw * ds_u);
+            (y..h.min(y + ds_u)).any(|sy| empty[sy * w + x..sy * w + w.min(x + ds_u)].iter().any(|e| *e))
+        });
+        crate::parx::collect_range(dw * dh, |i| {
+            let (x, y) = (i % dw, i / dw);
+            (y.saturating_sub(reach)..dh.min(y + reach + 1))
+                .any(|r| holed[r * dw + x.saturating_sub(reach)..r * dw + dw.min(x + reach + 1)].iter().any(|e| *e))
+        })
+    });
+    let mut small = vec![0.0_f32; dw * dh * channels];
     crate::parx::chunks_exact_mut_enum(&mut small, dw * channels, |y, row| {
         for x in 0..dw {
             let (mut sum, mut count) = ([0.0_f32; 3], [0_i64; 3]);
@@ -393,9 +440,10 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         }
         (*grey_at) = s / channels as f32;
     });
-    let mut points = generate_samples(&grey, dw, dh, samples, patch, degree, &allowed);
+    let mut points = generate_samples(&grey, dw, dh, samples, patch, degree, &allowed, &bare);
     if points.is_empty() {
         points = uniform_grid(dw, dh, samples);
+        points.retain(|p| !bare.get(p.1 as usize * dw + p.0 as usize).is_some_and(|b| *b));
     }
     if points.is_empty() {
         return false;
@@ -475,12 +523,12 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
                 for (c, min) in mins.iter_mut().enumerate() {
                     let of = |y: usize| &small_bg[(y * channels + c) * dw..][..dw];
                     let (above, below) = (of(y0), of(y1));
-                    for (out, &(x0, x1, fx)) in row.iter_mut().skip(c).step_by(channels).zip(&columns) {
+                    for (x, (out, &(x0, x1, fx))) in row.iter_mut().skip(c).step_by(channels).zip(&columns).enumerate() {
                         let t = above[x0] * (1.0 - fx) + above[x1] * fx;
                         let b = below[x0] * (1.0 - fx) + below[x1] * fx;
                         let val = t * (1.0 - fy) + b * fy;
                         *out = val;
-                        if val < *min {
+                        if val < *min && !empty.as_ref().is_some_and(|e| e[y * w + x]) {
                             *min = val;
                         }
                     }
@@ -499,6 +547,9 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
     let target_floor = bg_mins.iter().copied().fold(f32::MAX, f32::min);
     crate::parx::each_mut_enum(&mut (data)[..], |i, v| {
         let c = i % channels;
+        if empty.as_ref().is_some_and(|e| e[i / channels]) {
+            return;
+        }
         let shift = if normalize { target_floor } else { bg_mins[c] };
         *v = (*v - total_bg[i] + shift).clamp(0.0, 1.0);
     });
@@ -518,6 +569,29 @@ mod tests {
         assert!(abe(&mut data, w, h, 1, 2, 9, 2, 5, true));
         for v in &data {
             assert!((v - 0.3).abs() < 1e-6, "v = {v}");
+        }
+    }
+
+    /// A frame half covered by the border of an alignment: the sky keeps its level and loses its
+    /// gradient, the border stays empty.
+    #[test]
+    fn a_border_without_data_is_not_sky() {
+        let (w, h) = (160_usize, 120_usize);
+        let sky = |x: usize, y: usize| 0.02 + 0.01 * x as f32 / w as f32 + 0.004 * y as f32 / h as f32;
+        let inside = |x: usize, y: usize| x + y / 4 > 85;
+        for (degree, rbf) in [(2, false), (2, true), (4, true)] {
+            let mut data: Vec<f32> = (0..w * h).map(|i| if inside(i % w, i / w) { sky(i % w, i / w) } else { 0.0 }).collect();
+            let opts = AbeOptions { degree, samples: 20, down: 2, patch: 5, rbf, smooth: 1.0, normalize: true, show_background: false };
+            assert!(abe_with(&mut data, w, h, 1, &opts, &[]));
+            let (mut low, mut high) = (f32::MAX, 0.0_f32);
+            for (i, v) in data.iter().enumerate() {
+                if inside(i % w, i / w) {
+                    (low, high) = (low.min(*v), high.max(*v));
+                } else {
+                    assert_eq!(*v, 0.0);
+                }
+            }
+            assert!(low > 0.022 && high < 0.032 && high - low < 0.001, "degree {degree}: {low} .. {high}");
         }
     }
 

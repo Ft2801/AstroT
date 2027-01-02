@@ -305,7 +305,7 @@ pub fn spec() -> CommandSpec {
         name: "veralux_vectra",
         aliases: &["vectra"],
         usage: "veralux_vectra [-shadow_auth=0] [-no_stars] [-h_red=0] [-s_red=0] [-h_yellow=0] [-s_yellow=0] [-h_green=0] [-s_green=0] [-h_cyan=0] [-s_cyan=0] [-h_blue=0] [-s_blue=0] [-h_magenta=0] [-s_magenta=0]",
-        summary: "VeraLux Vectra: LCH vector colour grading with luminance lock, shadow authority and star protection",
+        summary: "VeraLux Vectra: LCH vector color grading with luminance lock, shadow authority and star protection",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

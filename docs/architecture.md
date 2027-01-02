@@ -68,17 +68,17 @@ The tool windows share their parts: `qt::value_slider` and `Form::value_field` d
 slider and a box with arrows, `tstar_dialogs::arranged` puts the buttons in their order (Reset,
 Preview and the extras on the left, Close and Apply on the right), and `viewzoom` holds the zoom of
 the previews. `viewzoom::canvas_view` reads the wheel and the drags, `viewzoom::canvas_bar` draws the
-bar centred under the picture; a preview worked out on a reduced copy calls `set_canvas_unit`, so
+bar centered under the picture; a preview worked out on a reduced copy calls `set_canvas_unit`, so
 that the bar counts the pixels of the image. Buttons drawn by hand take a name with `qt::named` for
 the screen readers.
 
 Hosts: `astrot-app` (eframe/glow window, TCP control server, screenshots by
 `ViewportCommand::Screenshot`) and `astrot_ui::Headless` (egui context without a window plus a CPU
-rasteriser of the tessellated meshes, used by `astrot-cli snapshot` and the tests).
+rasterizer of the tessellated meshes, used by `astrot-cli snapshot` and the tests).
 
 ## Data
 
-`data.lock` pins every runtime catalogue and the spectral database with its source and its
+`data.lock` pins every runtime catalog and the spectral database with its source and its
 SHA-256. Release packages carry them in `data/` and work offline. `cargo xtask data` fetches them
 into the runtime lookup path. That command verifies every digest and is the only data-preparation
 step that needs the network.
@@ -92,7 +92,7 @@ directory and reports a missing tool instead of degrading silently. ASTAP solves
 GraXpert and StarNet++ executables process images, the RCAstro CLI runs the three RCAstro
 products, and a local astrometry.net `solve-field` can solve blind or locally. None of them is
 bundled or contacted without an explicit request. Their commands, settings and setup are listed
-in the README; the downloadable networks, their store and their licences are in `docs/models.md`.
+in the README; the downloadable networks, their store and their licenses are in `docs/models.md`.
 
 ## Distribution (the `packaging/` directory)
 

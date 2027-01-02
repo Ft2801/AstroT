@@ -385,8 +385,9 @@ impl AstroTApp {
         let tex = |slot: u64| self.aux_textures.get(&slot).map(|t| t.tex.id());
         let (ra, _) = placed(left, size, f.zoom, f.pan);
         let (rb, _) = placed(right, size, f.zoom, f.pan);
-        let label = |p: &egui::Painter, at: Pos2, align: egui::Align2, text: &str| {
-            let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(crate::theme::TEXT), Color32::WHITE);
+        let label = |p: &egui::Painter, at: Pos2, align: egui::Align2, text: &str, width: f32| {
+            let font = egui::FontId::proportional(crate::theme::TEXT);
+            let galley = p.layout_no_wrap(qt::elide_in(p, text, font.clone(), width - 24.0), font, Color32::WHITE);
             let r = align.anchor_size(at, galley.size()).expand(4.0);
             p.rect_filled(r, 3.0, Color32::from_black_alpha(170));
             p.galley(r.min + Vec2::splat(4.0), galley, Color32::WHITE);
@@ -404,8 +405,14 @@ impl AstroTApp {
                 }
                 painter.vline(line, rect.y_range(), egui::Stroke::new(2.0, qt::HIGHLIGHT));
                 painter.circle_filled(Pos2::new(line, rect.center().y), 7.0, qt::HIGHLIGHT);
-                label(&painter, rect.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("A: {name_a}"));
-                label(&painter, rect.right_top() + Vec2::new(-8.0, 8.0), egui::Align2::RIGHT_TOP, &format!("B: {name_b}"));
+                label(&painter, rect.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("A: {name_a}"), rect.width() / 2.0);
+                label(
+                    &painter,
+                    rect.right_top() + Vec2::new(-8.0, 8.0),
+                    egui::Align2::RIGHT_TOP,
+                    &format!("B: {name_b}"),
+                    rect.width() / 2.0,
+                );
             }
             1 => {
                 if let Some(t) = tex(slot_a) {
@@ -415,14 +422,20 @@ impl AstroTApp {
                     painter.with_clip_rect(right).image(t, rb, uv_b, Color32::WHITE);
                 }
                 painter.vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, Color32::from_gray(80)));
-                label(&painter, left.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("A: {name_a}"));
-                label(&painter, right.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("B: {name_b}"));
+                label(&painter, left.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("A: {name_a}"), rect.width() / 2.0);
+                label(&painter, right.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("B: {name_b}"), rect.width() / 2.0);
             }
             _ => {
                 if let Some(t) = tex(slot_d) {
                     painter.image(t, ra, uv_a, Color32::WHITE);
                 }
-                label(&painter, rect.left_top() + Vec2::splat(8.0), egui::Align2::LEFT_TOP, &format!("|A - B|: {name_a} - {name_b}"));
+                label(
+                    &painter,
+                    rect.left_top() + Vec2::splat(8.0),
+                    egui::Align2::LEFT_TOP,
+                    &format!("|A - B|: {name_a} - {name_b}"),
+                    rect.width(),
+                );
             }
         }
     }

@@ -376,7 +376,7 @@ impl AstroTApp {
             });
             // told by nothing: the user has to say what they are
             if f.read.get(i) == Some(&None) && g.kind.is_none() {
-                ui.label(RichText::new(t("Not recognised: choose what these images are")).color(qt::HIGHLIGHT));
+                ui.label(RichText::new(t("Not recognized: choose what these images are")).color(qt::HIGHLIGHT));
             } else if let nights = g.nights()
                 && !nights.is_empty()
             {

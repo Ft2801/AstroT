@@ -326,7 +326,7 @@ fn read_operand(e: &Engine, name: &str) -> Result<Vec<f32>> {
     };
     let img = e.image()?;
     if w != img.width() || h != img.height() || c != img.channels() {
-        return Err(Error::param("image", "Images must have same dimensions."));
+        return Err(Error::param("image", super::unlike((img.width(), img.height(), img.channels()), (w, h, c))));
     }
     Ok(data)
 }
@@ -586,7 +586,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_fill,
             exec_fill,
         ),
-        s("grey_flat", "grey_flat", "Equalise the CFA channels of a monochrome flat", true, true, no_args, exec_grey_flat),
+        s("grey_flat", "grey_flat", "Equalize the CFA channels of a monochrome flat", true, true, no_args, exec_grey_flat),
         s("log", "log", "Logarithmic scaling of the loaded image", true, true, no_args, exec_log),
     ]
 }

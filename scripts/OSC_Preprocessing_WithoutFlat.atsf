@@ -27,7 +27,7 @@ convert light -out=../process
 cd ../process
 
 # Pre-process Light Frames
-calibrate light -dark=dark_stacked -cfa -equalize_cfa -debayer
+calibrate light -dark=dark_stacked -cc=dark -cfa -equalize_cfa -debayer
 
 # Align lights
 register pp_light

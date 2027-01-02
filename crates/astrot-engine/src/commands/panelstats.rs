@@ -485,7 +485,7 @@ mod tests {
         // with one bright, tight star both the fast count and the fit succeed.
         let img = synthetic_frame();
         let (stats, _status) = tstar_panel_stats(&img);
-        assert!(stats.mean_fwhm > 1.0, "fitted FWHM should exceed the colour floor");
+        assert!(stats.mean_fwhm > 1.0, "fitted FWHM should exceed the color floor");
         assert!(stats.median_fwhm > 0.0);
         let _ = &img;
     }

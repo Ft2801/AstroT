@@ -269,7 +269,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Astrometry & Photometry/Unwarp (Remove SIP Distortion)...", Tool("unwarp")),
     m("Process/Astrometry & Photometry/Crop to Equatorial Rectangle...", Tool("eqcrop")),
     m("Process/Astrometry & Photometry/Field Rotation (Alt-Az)...", Tool("field_rotation")),
-    sep("Process/Astrometry & Photometry/Catalogue Export...", Tool("catalogue_export")),
+    sep("Process/Astrometry & Photometry/Catalog Export...", Tool("catalogue_export")),
     m("Process/Astrometry & Photometry/Gaia Local Library...", Tool("gaia_library")),
     m("Process/Astrometry & Photometry/Asteroids and Comets...", Ui(UiAction::SolarObjects)),
     m("Process/Astrometry & Photometry/Asteroid Measurement...", Ui(UiAction::MovingObjects)),

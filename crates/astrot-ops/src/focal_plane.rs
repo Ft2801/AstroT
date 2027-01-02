@@ -1093,13 +1093,13 @@ pub fn diagnose(s: &Stars, w: usize, h: usize, pixel_um: f64, focal_mm: f64, ape
             sev,
             "Field curvature / backfocus: not significant".into(),
             vec![
-                format!("Centre-to-corner defocus {:.1} um ({:.1} sigma).", d.curvature_um, d.curvature_sig),
+                format!("Center-to-corner defocus {:.1} um ({:.1} sigma).", d.curvature_um, d.curvature_sig),
                 "Spacing looks right.".into(),
             ],
         ));
     } else {
         let mut detail = vec![format!(
-            "Corners sit {:.1} +/- {:.1} um from the focus of the centre ({:.1} sigma), about {:.0} per cent on FWHM in the corners.",
+            "Corners sit {:.1} +/- {:.1} um from the focus of the center ({:.1} sigma), about {:.0} per cent on FWHM in the corners.",
             d.curvature_um,
             d.curvature_se,
             d.curvature_sig,
@@ -1116,7 +1116,7 @@ pub fn diagnose(s: &Stars, w: usize, h: usize, pixel_um: f64, focal_mm: f64, ape
                 .into(),
         });
         detail.push(
-            "How much spacer that is depends on your corrector, so change it a millimetre either way and measure again: the number above is what should come down."
+            "How much spacer that is depends on your corrector, so change it a millimeter either way and measure again: the number above is what should come down."
                 .into(),
         );
         out.findings.push(finding(sev, format!("Backfocus / field curvature: {:.1} um", d.curvature_um), detail));
@@ -1140,13 +1140,13 @@ pub fn diagnose(s: &Stars, w: usize, h: usize, pixel_um: f64, focal_mm: f64, ape
         if p.cross_sig >= MIN_SIG && p.cross_sig > 1.5 * rsig.max(1e-9) {
             out.findings.push(finding(
                 Severity::Minor,
-                "Aberration pattern is not centred on the frame".into(),
+                "Aberration pattern is not centered on the frame".into(),
                 vec![
                     format!(
                         "The 45 degree (cross) component is stronger than the radial one ({:.1} sigma against {:.1} sigma).",
                         p.cross_sig, rsig
                     ),
-                    "The optical axis is probably not at the frame centre (a decentred corrector, a cropped or offset sensor), so the curvature number above is measured about the wrong point and is an underestimate."
+                    "The optical axis is probably not at the frame center (a decentered corrector, a cropped or offset sensor), so the curvature number above is measured about the wrong point and is an underestimate."
                         .into(),
                 ],
             ));

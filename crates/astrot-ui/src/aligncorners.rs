@@ -101,7 +101,7 @@ pub(crate) fn sliders(ui: &mut egui::Ui, values: &Value) -> Option<Value> {
     qt::group(ui, t("Adjust by Hand"), |ui| {
         for c in (0..3).filter(|c| *c != reference) {
             let rows = [
-                ("%1, corners:", "Moves the channel outwards at the corners, and not at all in the centre"),
+                ("%1, corners:", "Moves the channel outwards at the corners, and not at all in the center"),
                 ("%1, horizontal:", "Moves the whole channel to the right, or to the left with a negative value"),
                 ("%1, vertical:", "Moves the whole channel up, or down with a negative value"),
             ];
@@ -259,7 +259,7 @@ impl AstroTApp {
         if self.corners.window != id || self.corners.key != key {
             self.corners = CornerRun { window: id, key, ..Default::default() };
             match doc.map(|d| d.image.clone()) {
-                None => self.corners.error = "Select a colour image.".into(),
+                None => self.corners.error = "Select a color image.".into(),
                 Some(img) => {
                     let (method, finder) = (method.to_string(), self.session.engine.starfinder);
                     let (tx, rx) = channel();

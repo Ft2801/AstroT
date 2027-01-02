@@ -527,7 +527,7 @@ fn exec_mask_from_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
         false,
         bitpix,
     )
-    .ok_or_else(|| Error::param("mask_from_color", "Failed to create mask from colour"))?;
+    .ok_or_else(|| Error::param("mask_from_color", "Failed to create mask from color"))?;
     if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
         m.invert();
     }
@@ -925,7 +925,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         s(
             "mask_from_color",
             "mask_from_color -cr= -cg= -cb= -tol= {-lum_min=} {-lum_max=} {-fr=} {-invert} {-bitdepth=}",
-            "Select the pixels of a colour range (chromaticity plus luminance) into the mask",
+            "Select the pixels of a color range (chromaticity plus luminance) into the mask",
             true,
             parse_mask_from_color,
             exec_mask_from_color,
@@ -1131,7 +1131,7 @@ mod tests {
         assert!(err.contains("Color mask requires RGB image"), "{err}");
         let mut e = engine_with_image(4, 4, 3);
         let err = run(&mut e, "mask_from_color -cr=0 -cg=0 -cb=0 -tol=0.1");
-        assert!(err.contains("Failed to create mask from colour"), "{err}");
+        assert!(err.contains("Failed to create mask from color"), "{err}");
         assert_eq!(run(&mut e, "mask_from_color -cr=0.6 -cg=0.2 -cb=0.2 -tol=0.5"), "");
         assert!(e.mask.is_some());
     }

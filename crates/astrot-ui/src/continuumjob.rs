@@ -49,6 +49,9 @@ struct Made {
     error: Option<String>,
 }
 
+/// In place of the window, the script console: it has no window that can be closed.
+pub(crate) const SCRIPT: u64 = 0;
+
 /// What the interface does with the result of the work, once it has the engine back.
 pub(crate) type Done = Box<dyn FnOnce(&mut AstroTApp, &egui::Context) + Send>;
 
@@ -135,7 +138,9 @@ impl AstroTApp {
         work: impl FnOnce(&mut Engine) -> Done + Send + 'static,
         stopped: Done,
     ) {
-        self.show_console_temporarily(2.0);
+        if window != SCRIPT {
+            self.show_console_temporarily(2.0);
+        }
         if !self.background_jobs {
             let done = work(&mut self.session.engine);
             done(self, ctx);
@@ -165,7 +170,7 @@ impl AstroTApp {
                 self.session.restore_engine(engine);
                 self.live_progress = None;
                 // nothing is shown of a tool whose window was closed
-                if self.state.window(window).is_some() {
+                if window == SCRIPT || self.state.window(window).is_some() {
                     done(self, ctx);
                 }
             }

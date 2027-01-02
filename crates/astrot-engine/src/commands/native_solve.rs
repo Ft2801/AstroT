@@ -93,7 +93,7 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if ra == 0.0 && dec == 0.0 && !(extras.asnet && extras.blind_pos) {
         return Err(Error::param(
             "platesolve",
-            "The native solver needs the centre of the field: enter RA and Dec, or search the object with Simbad.",
+            "The native solver needs the center of the field: enter RA and Dec, or search the object with Simbad.",
         ));
     }
     if scale <= 0.0 && !(extras.asnet && extras.blind_res) {
@@ -103,7 +103,7 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         ));
     }
     let mut messages = notes;
-    messages.push(format!("Starting the native solver. Centre: {ra:.4}, {dec:.4} Scale: {scale:.3} arcsec/px"));
+    messages.push(format!("Starting the native solver. Center: {ra:.4}, {dec:.4} Scale: {scale:.3} arcsec/px"));
     // The engine's solver (`seq_platesolve::solve_single`): the catalogue and the limit magnitude of
     // the field, the cone kept in the cache, the brightest stars of the frame matched on it.
     let limitmag = p.get("limitmag").and_then(Value::as_f64).filter(|m| *m > 0.0);
@@ -137,7 +137,7 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let Some((cards, sol_ra, sol_dec)) = solution else {
         return Err(Error::param(
             "platesolve",
-            format!("{}\nPlate solving failed: the image could not be matched with the catalogue.", messages.join("\n")),
+            format!("Plate solving failed: the image could not be matched with the catalog.\n{}", messages.join("\n")),
         ));
     };
     let _ = (w, h);

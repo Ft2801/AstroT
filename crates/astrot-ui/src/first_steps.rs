@@ -43,9 +43,10 @@ const WIDTH: f32 = 380.0;
 pub(crate) enum Step {
     Open,
     Crop,
+    Gradient,
     Solve,
     Colour,
-    Gradient,
+    Green,
     Aberration,
     Sharpen,
     Denoise,
@@ -57,7 +58,6 @@ pub(crate) enum Step {
     Temperature,
     Stars,
     Contrast,
-    Green,
     Save,
     Done,
 }
@@ -66,9 +66,10 @@ pub(crate) enum Step {
 const STEPS: [Step; 16] = [
     Step::Open,
     Step::Crop,
+    Step::Gradient,
     Step::Solve,
     Step::Colour,
-    Step::Gradient,
+    Step::Green,
     Step::Aberration,
     Step::Sharpen,
     Step::Denoise,
@@ -78,7 +79,6 @@ const STEPS: [Step; 16] = [
     Step::Temperature,
     Step::Stars,
     Step::Contrast,
-    Step::Green,
     Step::Save,
 ];
 
@@ -113,12 +113,12 @@ impl Step {
             ),
             Step::Solve => (
                 "Find the place in the sky",
-                "Plate solving recognises the stars and gives every pixel its coordinates. The colour calibration that comes next needs them.",
+                "Plate solving recognizes the stars and gives every pixel its coordinates. The color calibration that comes next needs them.",
                 "Open the tool",
             ),
             Step::Colour => (
-                "Calibrate the colour",
-                "The photometric calibration compares the stars with a catalogue and gives the image its true colours. It needs an internet connection.",
+                "Calibrate the color",
+                "The photometric calibration compares the stars with a catalog and gives the image its true colors. It needs an internet connection.",
                 "Open the tool",
             ),
             Step::Gradient => (
@@ -157,13 +157,13 @@ impl Step {
                 "Open Curves",
             ),
             Step::Saturation => (
-                "Bring out the colours",
-                "The stretch makes the colours pale: raise the saturation a little at a time, and stop before the background takes a colour.",
+                "Bring out the colors",
+                "The stretch makes the colors pale: raise the saturation a little at a time, and stop before the background takes a color.",
                 "Open the tool",
             ),
             Step::Temperature => (
                 "Adjust temperature and tint",
-                "Small moves make the image warmer or colder, greener or more magenta. The background should stay a neutral grey.",
+                "Small moves make the image warmer or colder, greener or more magenta. The background should stay a neutral gray.",
                 "Open the tool",
             ),
             Step::Stars => (
@@ -460,15 +460,18 @@ mod tests {
     fn the_card_follows_what_is_done_on_the_image() {
         let mut app = start(3, 0.01);
         // a step done early is not asked again
-        push(&mut app, "abe {}", 0.01);
+        push(&mut app, "rar {}", 0.01);
         assert_eq!(step(&app), Step::Crop);
         push(&mut app, "crop_rotate {}", 0.01);
+        // the gradient would spoil the background the colours are measured on
+        assert_eq!(step(&app), Step::Gradient);
+        push(&mut app, "abe {}", 0.01);
         assert_eq!(step(&app), Step::Solve);
         push(&mut app, "platesolve {}", 0.01);
         assert_eq!(step(&app), Step::Colour);
         push(&mut app, "pcc {}", 0.01);
-        assert_eq!(step(&app), Step::Aberration);
-        push(&mut app, "rar {}", 0.01);
+        assert_eq!(step(&app), Step::Green);
+        push(&mut app, "scnr {}", 0.01);
         assert_eq!(step(&app), Step::Sharpen);
         push(&mut app, "cosmic_clarity {\"mode\":1}", 0.01);
         assert_eq!(step(&app), Step::Sharpen, "that was a denoise");
@@ -481,7 +484,6 @@ mod tests {
             (Step::Temperature, "temperature_tint {}"),
             (Step::Stars, "pm {}"),
             (Step::Contrast, "clahe {}"),
-            (Step::Green, "scnr {}"),
         ] {
             assert_eq!(step(&app), at);
             push(&mut app, line, 0.25);

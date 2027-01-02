@@ -322,7 +322,7 @@ mod tests {
         let sum: f64 = psf.iter().map(|v| f64::from(*v)).sum();
         assert!((sum - 1.0).abs() < 1e-5, "{sum}");
         let centre = psf[(size / 2) * size + size / 2];
-        assert!(psf.iter().all(|v| *v <= centre), "the centre is the peak");
+        assert!(psf.iter().all(|v| *v <= centre), "the center is the peak");
         // An aspect ratio below one stretches the kernel along y.
         let (wide, wsize) = elliptical_gaussian_psf(3.0, 1.0, 0.5, 0.0);
         let row: f32 = (0..wsize).map(|i| wide[(wsize / 2) * wsize + i]).sum();

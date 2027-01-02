@@ -148,7 +148,7 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut out = Outcome::default();
     let (obj_name, ra, dec, mag, kind, source_label) = if let Some((prefix, target)) = sso_prefix(query) {
         if let Some(existing) = e.annotations.iter().find(|a| a.name.eq_ignore_ascii_case(target) || a.name.eq_ignore_ascii_case(query)) {
-            (existing.name.clone(), existing.ra, existing.dec, existing.mag, existing.kind.clone(), "user sso catalogue".to_string())
+            (existing.name.clone(), existing.ra, existing.dec, existing.mag, existing.kind.clone(), "user sso catalog".to_string())
         } else {
             let date_obs = img
                 .meta
@@ -185,7 +185,7 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 entry.dec,
                 entry.mag,
                 Some(entry.kind.as_str().to_string()),
-                format!("{cat_name} catalogue"),
+                format!("{cat_name} catalog"),
             )
         } else if let Some(entry) = CATALOG.iter().find(|c| astrot_core::names::same(c.name, query)) {
             (
@@ -194,7 +194,7 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 entry.dec,
                 Some(f64::from(entry.mag)),
                 Some(entry.kind.to_string()),
-                "bundled catalogue".to_string(),
+                "bundled catalog".to_string(),
             )
         } else {
             e.require_online("catsearch")?;
@@ -306,7 +306,7 @@ fn parse_conesearch(args: &[String]) -> Result<Value> {
         if let Some(v) = a.strip_prefix("-cat=") {
             let name = v.trim().to_ascii_lowercase();
             if name.is_empty() || !cone_cat_supported(&name) {
-                return Err(Error::param("conesearch", format!("Unknown catalogue {v}, aborting.")));
+                return Err(Error::param("conesearch", format!("Unknown catalog {v}, aborting.")));
             }
             p.cat = Some(name);
         } else if *a == "-phot" {
@@ -374,7 +374,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .ok_or_else(|| Error::unsupported("conesearch", "an astrometric WCS is required; no default coordinates are substituted."))?;
     let [ra_c, dec_c] = wcs
         .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
-        .ok_or_else(|| Error::unsupported("conesearch", "the image centre cannot be transformed through its WCS."))?;
+        .ok_or_else(|| Error::unsupported("conesearch", "the image center cannot be transformed through its WCS."))?;
     let fov = wcs.field_of_view(w, h);
     let radius = (fov[0].hypot(fov[1]) * 0.5).max(0.05);
 
@@ -524,7 +524,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         "solsys" => {
             let date_obs = img.meta.get_str("DATE-OBS").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-                Error::param("conesearch", "The solsys catalogue requires observation date information from a loaded image, aborting.")
+                Error::param("conesearch", "The solsys catalog requires observation date information from a loaded image, aborting.")
             })?;
             e.require_online("conesearch")?;
             let obscode = params.obscode.as_deref().unwrap_or_else(|| {
@@ -552,7 +552,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         other => {
             e.require_online("conesearch")?;
-            let table = astrot_net::table(other).ok_or_else(|| Error::param("conesearch", format!("Unknown catalogue {other}")))?;
+            let table = astrot_net::table(other).ok_or_else(|| Error::param("conesearch", format!("Unknown catalog {other}")))?;
             cat_epoch = table.epoch_jd();
             has_names = table.name_col.is_some();
             let rows = astrot_net::cone_search(table, ra_c, dec_c, radius, limit_mag, 5000)
@@ -753,7 +753,7 @@ fn exec_trixel(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .ok_or_else(|| Error::unsupported("trixel", "an astrometric WCS is required; no approximate coordinates are substituted."))?;
     let [ra, dec] = wcs
         .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
-        .ok_or_else(|| Error::unsupported("trixel", "the image centre cannot be transformed through its WCS."))?;
+        .ok_or_else(|| Error::unsupported("trixel", "the image center cannot be transformed through its WCS."))?;
     let centre = trixel_at(ra, dec);
     let visible = visible_trixels(&wcs, w, h);
     let mut out = Outcome::default();
@@ -929,9 +929,9 @@ fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     out.messages.push(format!("NL-Bayes denoise (mod={:.3})", dp.modulation));
     if dp.vst {
-        out.messages.push("Will apply generalised Anscombe variance stabilising transform. Applying Anscombe VST. Applying exact unbiased inverse Anscombe VST".to_string());
+        out.messages.push("Will apply generalised Anscombe variance stabilizing transform. Applying Anscombe VST. Applying exact unbiased inverse Anscombe VST".to_string());
     }
-    out.messages.push(format!("NL-Bayes auto parametrisation: measured background noise level is {sigma_in:.3e}"));
+    out.messages.push(format!("NL-Bayes auto parametrization: measured background noise level is {sigma_in:.3e}"));
     if !converged {
         out.messages.push("Error: SOS is not converging. Try a smaller value of rho.".to_string());
     }
@@ -948,7 +948,7 @@ fn exec_denoise(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     out.messages.push(format!("NL-Bayes output: measured background noise level is {sigma_out:.3e}"));
     if dp.indep && colours >= 3 {
-        out.messages.push("Colour artefact suppression active.".to_string());
+        out.messages.push("Color artifact suppression active.".to_string());
     }
     if let Some((cold, hot)) = cosmetic_report {
         out.messages.push(format!("Cosmetic correction applied before denoising ({cold} cold, {hot} hot pixels)"));
@@ -2479,7 +2479,7 @@ fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
         messages.push("The frames are not aligned on the stars".into());
     }
     if st.by_filter {
-        messages.push("One stack per filter, composed in colour".into());
+        messages.push("One stack per filter, composed in color".into());
     }
     if let (Some(d), Some(f)) = (&st.dark, &st.flat) {
         if (d.1, d.2, d.3) != (f.1, f.2, f.3) {
@@ -2559,7 +2559,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
-        s("catsearch", "catsearch name", "Search the catalogues for an object by name", parse_catsearch, exec_catsearch, true),
+        s("catsearch", "catsearch name", "Search the catalogs for an object by name", parse_catsearch, exec_catsearch, true),
         s(
             "conesearch",
             "conesearch [limit_magnitude] [-cat=] [-phot] [-obscode=] [-tag={on|off}] [-log={on|off}] [-trix=] [-out=]",
@@ -3567,7 +3567,7 @@ mod tests {
         assert_eq!(st.stacks.iter().map(|s| (s.filter.as_str(), s.count)).collect::<Vec<_>>(), [("Ha", 2), ("OIII", 2)]);
         assert_eq!((st.count, st.rejected), (4, 0));
         let img = e.image.as_ref().expect("the composition");
-        assert_eq!(img.channels(), 3, "HOO in colour");
+        assert_eq!(img.channels(), 3, "HOO in color");
         // the OIII stack sits on the stars of the first Ha frame
         let oiii = astrot_io::load(dir.join("live_OIII_stack_00001.fit")).expect("the OIII stack");
         let peak = first.data().iter().cloned().fold(0.0f32, f32::max);
@@ -4170,7 +4170,7 @@ mod tests {
             assert_eq!(kernel.size, 15, "{cmd}: the default kernel size of the reference");
             assert_eq!(kernel.data.len(), 15 * 15);
             let sum: f32 = kernel.data.iter().sum();
-            assert!((sum - 1.0).abs() < 1e-3, "{cmd}: the kernel is normalised, sum {sum}");
+            assert!((sum - 1.0).abs() < 1e-3, "{cmd}: the kernel is normalized, sum {sum}");
             assert!(kernel.data.iter().all(|&v| v >= 0.0), "{cmd}: the kernel is positive");
             let after = engine.image().expect("the frame").plane(0).expect("the plane");
             assert!(after.iter().all(|v| v.is_finite()), "{cmd}: nothing blows up");

@@ -139,10 +139,7 @@ fn parse_palette(args: &[String]) -> Result<Value> {
 
 /// A frame of the window or the line, top down as the reference reads it.
 fn read_top_down(e: &Engine, path: &str) -> Result<Image> {
-    let mut p = e.resolve(path);
-    if !p.is_file() {
-        p = e.resolve(&format!("{path}.{}", e.fits_ext));
-    }
+    let p = e.image_path(path);
     let mut img = astrot_io::load(&p).map_err(|err| Error::param("perfectpalette", format!("{path}: {err}")))?;
     if !img.meta.display_top_down {
         astrot_ops::mirror_x(&mut img);
@@ -158,7 +155,7 @@ fn plane(img: &Image, c: usize) -> Vec<f32> {
 /// The Auto Stretch of a frame: every channel of a colour one is a frame of its own, with its
 /// background at `target`.
 fn stretch_input(img: &Image, target: f64) -> Result<Vec<Vec<f32>>> {
-    let params = AutoStretchParams { median: target as f32, ..Default::default() };
+    let params = AutoStretchParams { median: target as f32, midtones: 0.5, ..Default::default() };
     let count = if img.channels() >= 3 { 3 } else { 1 };
     (0..count)
         .map(|c| {
@@ -195,7 +192,7 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     for (i, f) in frames.iter().enumerate().skip(3) {
         if f.as_ref().is_some_and(|img| img.channels() < 3) {
-            return Err(Error::param("perfectpalette", format!("the OSC frame {} has no colour", files[i].as_deref().unwrap_or_default())));
+            return Err(Error::param("perfectpalette", format!("the OSC frame {} has no color", files[i].as_deref().unwrap_or_default())));
         }
     }
     // `_picked_inputs`: the stretched copies when "Linear input" is on
@@ -238,8 +235,8 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let planes = if balanced { render_palette_balanced(name, &ch) } else { render_palette(name, &ch) }
         .ok_or_else(|| Error::param("perfectpalette", format!("Could not build palette {name}.")))?;
     let mut out = Image::from_planar(w, h, 3, crate::parx::concat(&planes))?;
-    // the header of the current image, or of the first frame; rows stored as it stores them
-    let template = e.image().ok().map(|img| img.meta.clone()).or_else(|| frames.iter().flatten().next().map(|img| img.meta.clone()));
+    // the header of the first frame, and not of whatever image is open; rows stored as it stores them
+    let template = frames.iter().flatten().next().or(e.image().ok()).map(|img| img.meta.clone());
     out.meta.display_top_down = true;
     if let Some(mut meta) = template {
         let bottom_up = !meta.display_top_down;
@@ -247,6 +244,10 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
             astrot_ops::mirror_x(&mut out);
         }
         meta.display_top_down = !bottom_up;
+        // The palette is not the image of one filter any more.
+        if narrow + colour > 1 {
+            meta.remove("FILTER");
+        }
         out.meta = meta;
     }
     let stretch_note = if p.stretch { format!(", inputs stretched to {:.2}", p.target) } else { String::new() };
@@ -357,7 +358,7 @@ mod tests {
         let mut e = Engine::new();
         e.cwd = d.clone();
         let osc = write_ramp(&d, "osc.fit", 0.3, 3);
-        e.exec_line(&format!("palette_pick -name=HOO -osc1={osc}")).expect("one colour frame is enough");
+        e.exec_line(&format!("palette_pick -name=HOO -osc1={osc}")).expect("one color frame is enough");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

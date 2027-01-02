@@ -66,7 +66,7 @@ fn read_evidence() -> Vec<Block> {
         let colour = [number(1), number(2), number(3)];
         let float = [number(4), number(5), number(6)];
         let word = [7, 8, 9].map(|i| fields[i].parse::<u16>().unwrap());
-        blocks.last_mut().expect("a colour before its parameters").rows.push((colour, float, word));
+        blocks.last_mut().expect("a color before its parameters").rows.push((colour, float, word));
     }
     blocks
 }
@@ -115,7 +115,7 @@ fn the_floating_path_of_the_saturation_model_matches_the_reference() {
                 worst = worst.max(error);
                 assert!(
                     error <= 2e-6,
-                    "colour {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {}",
+                    "color {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {}",
                     row.0,
                     block.params,
                     block.stretch,
@@ -141,7 +141,7 @@ fn the_sixteen_bit_path_of_the_saturation_model_matches_the_reference() {
                 let expected = i32::from(row.2[channel]);
                 assert_eq!(
                     got, expected,
-                    "colour {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {expected}",
+                    "color {:?} with {:?} {:?}: channel {channel} is {got}, the reference gives {expected}",
                     row.0, block.params, block.stretch
                 );
             }
@@ -169,7 +169,7 @@ fn a_grey_pixel_keeps_its_value_and_its_saturation_of_zero() {
     let pixels = img.pixel_count();
     for (index, colour) in colors.iter().enumerate() {
         for channel in 0..3 {
-            assert_eq!(img.data()[channel * pixels + index], colour[channel], "grey {colour:?} at channel {channel}");
+            assert_eq!(img.data()[channel * pixels + index], colour[channel], "gray {colour:?} at channel {channel}");
         }
     }
 }

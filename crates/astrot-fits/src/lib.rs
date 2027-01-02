@@ -67,6 +67,19 @@ fn is_structural(key: &str) -> bool {
     STRUCTURAL.contains(&key)
 }
 
+/// The keyword tells a reader how the data of the file are laid out, plain or compressed: another
+/// value would make the file unreadable, or read its pixels wrong.
+pub fn describes_the_data(key: &str) -> bool {
+    const TABLE: &[&str] = &["NAXIS", "TTYPE", "TFORM", "TFIELDS", "THEAP", "ZNAXIS", "ZTILE", "ZNAME", "ZVAL"];
+    const COMPRESSED: &[&str] = &[
+        "BLANK", "ZIMAGE", "ZCMPTYPE", "ZBITPIX", "ZSCALE", "ZZERO", "ZBLANK", "ZQUANTIZ", "ZDITHER0", "ZMASKCMP", "ZSIMPLE", "ZEXTEND",
+        "ZTENSION", "ZPCOUNT", "ZGCOUNT",
+    ];
+    is_structural(key)
+        || COMPRESSED.contains(&key)
+        || TABLE.iter().any(|t| key.strip_prefix(t).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+}
+
 /// One parsed header + data location.
 #[derive(Debug, Clone)]
 pub struct Hdu {
@@ -84,6 +97,13 @@ impl Hdu {
     /// `true` when this HDU holds a ≥2-D image.
     pub fn is_image(&self) -> bool {
         self.naxes.len() >= 2 && self.naxes.iter().all(|&n| n > 0)
+    }
+
+    /// `true` for a table that does not hold a compressed image.
+    fn is_table(&self) -> bool {
+        let kind = self.value("XTENSION").and_then(CardValue::as_str).map(str::trim);
+        kind.is_some_and(|k| k.eq_ignore_ascii_case("BINTABLE") || k.eq_ignore_ascii_case("TABLE") || k.eq_ignore_ascii_case("A3DTABLE"))
+            && self.value("ZIMAGE").and_then(CardValue::as_bool) != Some(true)
     }
 
     /// `true` when the engine treats this image HDU as a FITSEQ frame rather than auxiliary data.
@@ -222,6 +242,11 @@ pub fn read_header_keyvals(path: impl AsRef<Path>) -> Result<Vec<(String, String
     Ok(header_keyvals(&first_header(&mut file).map_err(|e| Error::io(path, e))?))
 }
 
+/// [`header_keyvals`] of cards that do not come from a plain FITS header.
+pub fn cards_keyvals(cards: &[Card]) -> Vec<(String, String)> {
+    header_keyvals(&finish_header(cards, 0))
+}
+
 /// The blocks of the first header of a file, up to the one that ends it.
 fn first_header(file: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
@@ -243,8 +268,9 @@ fn first_header(file: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The header of a tile-compressed image: the file starts with an empty HDU, and the cards of the
-/// image are in the extension that follows it. `file` stands after the first header, whose cards
+/// The header of the image of a file that starts with an empty HDU: a tile-compressed image, whose
+/// cards are in the extension that follows, or an image in its own extension, whose cards come
+/// before the ones of the empty HDU. `file` stands after the first header, whose cards
 /// are `first`; `None` when the file is not such an image.
 fn compressed_header(file: &mut std::fs::File, first: &[Card]) -> Option<Vec<Card>> {
     let axes = first.iter().find(|c| c.key == "NAXIS")?.value.as_i64()?;
@@ -258,7 +284,20 @@ fn compressed_header(file: &mut std::fs::File, first: &[Card]) -> Option<Vec<Car
             let line = std::str::from_utf8(raw).unwrap_or("").trim_end();
             if line == "END" {
                 let compressed = cards.iter().any(|c: &Card| c.key == "ZIMAGE" && c.value.as_bool() == Some(true));
-                return compressed.then(|| original_cards(&cards));
+                if compressed {
+                    return Some(original_cards(&cards));
+                }
+                let image = cards.first().and_then(|c| c.value.as_str()).is_some_and(|k| k.trim() == "IMAGE")
+                    && cards.iter().any(|c| c.key == "NAXIS" && c.value.as_i64() >= Some(2));
+                return image.then(|| {
+                    let general: Vec<Card> = first
+                        .iter()
+                        .filter(|c| !is_structural(&c.key) && (card::commentary(&c.key) || cards.iter().all(|own| own.key != c.key)))
+                        .cloned()
+                        .collect();
+                    cards.extend(general);
+                    cards
+                });
             }
             cards.extend(parse_card(line));
         }
@@ -315,6 +354,14 @@ pub fn rewrite_header_file(path: impl AsRef<Path>, mut edit: impl FnMut(usize, &
         if !(skip && index == 0) && edit(index - usize::from(skip), &mut cards)? {
             changed += 1;
         }
+        // the checksum of an HDU covers its header: it is computed again on the cards written
+        let datasum = cards.iter().find(|c| c.key == "DATASUM").and_then(|c| value_number(&c.value));
+        if let Some(card) = cards.iter_mut().find(|c| c.key == "CHECKSUM") {
+            card.value = CardValue::Str("0".repeat(16));
+        }
+        if datasum.is_none() {
+            cards.retain(|c| c.key != "CHECKSUM");
+        }
         let mut out: Vec<u8> = Vec::new();
         for card in &cards {
             for line in format_card(card) {
@@ -329,6 +376,12 @@ pub fn rewrite_header_file(path: impl AsRef<Path>, mut edit: impl FnMut(usize, &
         out.extend_from_slice(format!("{:<80}", "END").as_bytes());
         while !out.len().is_multiple_of(BLOCK) {
             out.push(b' ');
+        }
+        if let Some(datasum) = datasum
+            && let Some(at) = out.as_chunks::<CARD>().0.iter().position(|r| r.starts_with(b"CHECKSUM= '"))
+        {
+            let code = checksum::encode_sum(checksum::ones_complement_sum(&out, datasum), true);
+            out[at * CARD + 11..at * CARD + 27].copy_from_slice(code.as_bytes());
         }
         let end = hdu.data_offset.checked_add(hdu.data_len).ok_or_else(|| Error::format("FITS", "offset overflow"))?;
         to.write_all(&out).map_err(|e| Error::io(path, e))?;
@@ -347,6 +400,14 @@ pub fn rewrite_header_file(path: impl AsRef<Path>, mut edit: impl FnMut(usize, &
     drop(file);
     staged.publish()?;
     Ok(changed)
+}
+
+/// The value of `DATASUM`, a number written as a string.
+fn value_number(value: &CardValue) -> Option<u32> {
+    match value {
+        CardValue::Str(s) => s.trim().parse().ok(),
+        other => other.as_i64().and_then(|v| u32::try_from(v).ok()),
+    }
 }
 
 /// Split the part of a card that follows the keyword into its value and its comment, the way
@@ -487,7 +548,12 @@ fn read_image_of(src: &mut dyn Source, opts: ReadOptions) -> Result<Image> {
     let hdus = hdus_of(src)?;
     let hdu = match opts.hdu {
         Some(i) => hdus.get(i).ok_or_else(|| Error::param("hdu", format!("file has {} HDUs", hdus.len())))?,
-        None => hdus.iter().find(|h| h.is_image()).ok_or_else(|| Error::format("FITS", "no image HDU found"))?,
+        // a table, or a thumbnail, before the image is not the image
+        None => hdus
+            .iter()
+            .find(|h| h.is_sequence_image())
+            .or_else(|| hdus.iter().find(|h| h.is_image() && !h.is_table()))
+            .ok_or_else(|| Error::format("FITS", "no image HDU found"))?,
     };
     let is_zimage = hdu.value("ZIMAGE").and_then(CardValue::as_bool) == Some(true);
     let (w, h, channels, mut data, effective_bitpix, cards_src) = if is_zimage {
@@ -875,17 +941,17 @@ fn hdu_header_bytes(img: &Image, format: SampleFormat, primary: bool, capacity: 
         cards.extend(siril_header::primary_cards(&img.meta, format, &program, &astrot_core::time::iso_utc_now()));
         return Ok(finish_header(&cards, capacity));
     }
-    let existing_history: std::collections::HashSet<&str> =
-        img.meta.cards.iter().filter(|c| c.key == "HISTORY").map(|c| c.comment.as_str()).collect();
-    for c in img.meta.cards.iter().filter(|c| !is_structural(&c.key)) {
-        cards.push(c.clone());
-    }
-    for h in &img.meta.history {
-        if !existing_history.contains(h.as_str()) {
-            cards.push(Card::new("HISTORY", CardValue::None, h.clone()));
-        }
-    }
+    cards.extend(image_cards(&img.meta));
     Ok(finish_header(&cards, capacity))
+}
+
+/// The cards of an image that do not describe its data, then the steps of its history.
+pub(crate) fn image_cards(meta: &Metadata) -> Vec<Card> {
+    let mut cards: Vec<Card> = meta.cards.iter().filter(|c| !is_structural(&c.key)).cloned().collect();
+    let written: std::collections::HashSet<&str> = meta.cards.iter().filter(|c| c.key == "HISTORY").map(|c| c.comment.as_str()).collect();
+    let steps = meta.history.iter().filter(|h| !written.contains(h.as_str()));
+    cards.extend(steps.map(|h| Card::new("HISTORY", CardValue::None, h.clone())));
+    cards
 }
 
 /// The header records of `cards`, `END` and the blank padding to the end of the block.
@@ -1082,7 +1148,7 @@ impl FitsSequenceWriter {
                 });
             }
         }
-        let meta: Vec<Card> = image.meta.cards.iter().filter(|c| !is_structural(&c.key)).cloned().collect();
+        let meta = image_cards(&image.meta);
         // The FITSEQ HDU index (primary = 1, then +1 per frame) feeds the
         // per-HDU dither seed like cfitsio `curhdu` does.
         let bytes = tilecomp::write_zimage_extension(
@@ -1468,6 +1534,7 @@ mod tests {
         assert!(!hdus[1].is_sequence_image());
         assert!(hdus[2].is_sequence_image());
         assert_eq!(read_image_index_bytes(&file, 0, false).unwrap().data(), img.data());
+        assert_eq!(read_image_bytes(&file, ReadOptions::default()).unwrap().data(), img.data(), "the table is not the image");
         let mut frame = FitsImageReader::open_image_index(&path, 0).unwrap();
         assert_eq!(frame.read_rows(0, 0, img.height()).unwrap(), img.data());
         let records = image_header_records(&path).unwrap();

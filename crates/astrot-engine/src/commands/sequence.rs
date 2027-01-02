@@ -46,6 +46,9 @@ pub(crate) struct ConvParams {
     /// `convert -raw` (`convertraw`): the RAW files only.
     #[serde(default)]
     pub(crate) raw_only: bool,
+    /// `convert -places`: the frames have the numbers of the files, also after a damaged one.
+    #[serde(default)]
+    pub(crate) places: bool,
     pub(crate) name: String,
     #[serde(default = "one")]
     pub(crate) start: i32,
@@ -105,6 +108,7 @@ pub(crate) fn parse_conv(args: &[String], flags: ConvFlags) -> Result<Value> {
     }
     let mut p = ConvParams {
         raw_only: false,
+        places: false,
         name: name.clone(),
         start: 1,
         out: String::new(),
@@ -169,13 +173,16 @@ fn parse_link(args: &[String]) -> Result<Value> {
 /// `-raw` takes the RAW files only, which is what the name `convertraw` stands for.
 fn parse_convert(args: &[String]) -> Result<Value> {
     let raw_only = args.iter().any(|a| a.eq_ignore_ascii_case("-raw"));
-    let rest: Vec<String> = args.iter().filter(|a| !a.eq_ignore_ascii_case("-raw")).cloned().collect();
-    if rest.is_empty() && raw_only {
+    let places = args.iter().any(|a| a.eq_ignore_ascii_case("-places"));
+    let apart = |a: &str| a.eq_ignore_ascii_case("-raw") || a.eq_ignore_ascii_case("-places");
+    let rest: Vec<String> = args.iter().filter(|a| !apart(a)).cloned().collect();
+    if rest.is_empty() && raw_only && !places {
         // the settings of the alias alone, for the callers that give the parameters by name
         return Ok(json!({ "raw_only": true }));
     }
     let mut v = parse_conv(&rest, ConvFlags { date: false, debayer: true, container: true, raw_options: true })?;
     v["raw_only"] = json!(raw_only);
+    v["places"] = json!(places);
     Ok(v)
 }
 
@@ -187,6 +194,7 @@ fn conv_opts(p: &ConvParams, e: &Engine) -> ConvertOptions {
         out_dir,
         sort_by_date: p.date,
         raw_only: p.raw_only,
+        places: p.places,
         ext: e.fits_ext.clone(),
     }
 }
@@ -258,6 +266,9 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 "FujiFilm XTRANS sensors are not supported by SER v2 (CFA-style) standard. You may use FITS sequences instead.",
             ));
         }
+    }
+    if p.places && (p.ser || p.fitseq) {
+        return Err(Error::param("-places", "-places works on frames in files of their own, not in a single file"));
     }
     let prefs = super::debayer::DebayerPrefs::from_engine(e);
     let fix_xtrans = p.fix_xtrans;
@@ -422,8 +433,15 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         seqs.push(seq);
     }
-    let opts =
-        ConvertOptions { dest_root: p.out.clone(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, ext: e.fits_ext.clone() };
+    let opts = ConvertOptions {
+        dest_root: p.out.clone(),
+        start: 1,
+        out_dir: None,
+        sort_by_date: false,
+        raw_only: false,
+        places: false,
+        ext: e.fits_ext.clone(),
+    };
     let r = if seqs.iter().all(|s| s.seq_type == astrot_seq::SeqType::Regular) {
         convert_files(&e.cwd, &opts, &files, Some(&names))?
     } else {
@@ -666,7 +684,11 @@ fn parse_stack_words(seq: Option<String>, rest: &[String], out_allowed: bool) ->
         } else if l == "-filter-incl" || l == "-filter-included" {
             p.filter_included = true;
         } else if l.starts_with("-filter-") {
-            p.filters.push(cur.to_string());
+            match astrot_seq::filter::parse_filter_arg(cur, &mut Default::default()) {
+                Some(Ok(())) => p.filters.push(cur.to_string()),
+                Some(Err(why)) => return Err(Error::param("filter", why)),
+                None => return Err(Error::param("filter", format!("Unknown filter `{cur}', aborting."))),
+            }
         } else if let Some(v) = cur.strip_prefix("-out=") {
             if out_allowed {
                 if v.is_empty() {
@@ -804,8 +826,8 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
         described = true;
         let mut fc = astrot_seq::filter::FilterConfig { included: p.filter_included, ..Default::default() };
         for w in &p.filters {
-            if let Some(Some(m)) = astrot_seq::filter::parse_filter_arg(w, &mut fc) {
-                messages.push(m);
+            if let Some(Err(why)) = astrot_seq::filter::parse_filter_arg(w, &mut fc) {
+                return Err(Error::param("filter", why));
             }
         }
         let crit = astrot_seq::filter::convert(&fc, &seq, messages).map_err(|m| Error::param("filter", m))?;
@@ -1210,7 +1232,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "convert",
             &["convertraw"],
-            "convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]",
+            "convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-places] [-start=index] [-out=]",
             "Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG, JPEG, JPEG XL, WebP, BMP, NetPBM), or its RAW files only, to a sequence",
             &[Engine, Application],
             parse_convert,
@@ -1502,7 +1524,7 @@ fn calib_config(p: &CalibParams, reffile: &std::path::Path, e: &Engine, referenc
         "none" => astrot_calib::DarkOpt::None,
         "noise" => astrot_calib::DarkOpt::Noise,
         "exp" => astrot_calib::DarkOpt::Exposure,
-        o => return Err(Error::param("opt", format!("unknown dark optimisation {o}"))),
+        o => return Err(Error::param("opt", format!("unknown dark optimization {o}"))),
     };
     Ok(astrot_calib::CalibConfig {
         force_16bit: e.save_format == SampleFormat::U16,
@@ -2271,9 +2293,8 @@ mod tests {
         assert!(out.is_dir(), "the output directory and its parents are created");
         assert!(out.join("deep.fit").is_file(), "the sequence name is joined to the output directory");
         assert!(out.join("deep_conversion.txt").is_file(), "the conversion report follows the frames");
-        // The reference removes the `.seq` of the destination when `-out=` writes outside the
-        // working directory: nothing is left behind, here or in the working directory.
-        assert!(!out.join("deep.seq").exists() && !dir.join("src").join("deep.fit").exists());
+        // The `.seq` is the one of these frames: one of an earlier run would be used again.
+        assert!(out.join("deep.seq").exists() && !dir.join("src").join("deep.fit").exists());
         let bytes = std::fs::read(out.join("deep.fit")).expect("the FITSEQ file is written");
         assert_eq!(astrot_fits::parse_hdus(&bytes).expect("the HDUs parse").len(), 2);
         // The plain FITS output writes one frame per input into the same directory.

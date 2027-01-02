@@ -1830,7 +1830,7 @@ pub(super) fn run_seqpsf(
     }
     match framing {
         PsfFraming::FollowStar => messages.push(
-            "The sequence analysis of the PSF will use a sliding selection area centred on the previous found star; this disables parallel processing."
+            "The sequence analysis of the PSF will use a sliding selection area centered on the previous found star; this disables parallel processing."
                 .into(),
         ),
         PsfFraming::Registered => messages.push(
@@ -1992,7 +1992,7 @@ fn exec_setmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 (Some(mag), messages)
             }
             _ => {
-                messages.push(format!("PSF minimisation failed with error {}", astrot_register::psf::psf_error_to_string(error)));
+                messages.push(format!("PSF minimization failed with error {}", astrot_register::psf::psf_error_to_string(error)));
                 (None, messages)
             }
         }
@@ -2111,7 +2111,7 @@ fn parse_ssr(args: &[String]) -> Result<Value> {
 
 /// The engine `process_ssr`: the stars are detected on the green layer of a colour image (the only
 /// layer of a mono one) and a disc of the radius the PSF asks for (`psf_get_star_radius`) is
-/// painted with `median + knoise * bgnoise`, in the units of the frame. The stars have display
+/// painted on every layer with its `median + knoise * bgnoise`, in the units of the frame. The stars have display
 /// coordinates, so the row `y` of a disc is the row `h - 1 - y` of the engine.
 fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let knoise = v.get("knoise").and_then(Value::as_f64).unwrap_or(-0.1);
@@ -2119,13 +2119,17 @@ fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (width, height, channels) = (img.width(), img.height(), img.channels());
     let layer = if channels == 3 { 1 } else { 0 };
     let depth = cfa::plan_depth(img);
-    let (mut plane, _) = layer_samples(img, layer);
-    let st = image_statistics(img, layer as i32, None, STATS_BASIC)?.0;
-    let Some(st) = st else { return Err(Error::param("ssr", "statistics computation failed")) };
+    let mut planes: Vec<Vec<f32>> = (0..channels).map(|c| layer_samples(img, c).0).collect();
+    let mut of_layers = Vec::with_capacity(channels);
+    for c in 0..channels {
+        let st = image_statistics(img, c as i32, None, STATS_BASIC)?.0;
+        of_layers.push(st.ok_or_else(|| Error::param("ssr", "statistics computation failed"))?);
+    }
+    let st = &of_layers[layer];
     e.stars.clear();
     let finder = e.starfinder;
     let lay = Layer {
-        data: &plane,
+        data: &planes[layer],
         width,
         height,
         mono: channels == 1,
@@ -2140,8 +2144,13 @@ fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if stars.is_empty() {
         return Ok(Outcome::msg("No star found"));
     }
-    let value = st.median + knoise * st.bgnoise;
-    let value = if depth == Depth::Float { value as f32 } else { value.round().clamp(0.0, 65535.0) as f32 };
+    let values: Vec<f32> = of_layers
+        .iter()
+        .map(|s| {
+            let value = s.median + knoise * s.bgnoise;
+            if depth == Depth::Float { value as f32 } else { value.round().clamp(0.0, 65535.0) as f32 }
+        })
+        .collect();
     let mut written = 0usize;
     for star in &stars {
         let radius = astrot_register::star_radius(star, st.bgnoise, st.median + st.bgnoise);
@@ -2155,18 +2164,22 @@ fn exec_ssr(e: &mut Engine, v: &Value) -> Result<Outcome> {
             for x in xmin..=xmax {
                 let dx = star.xpos - f64::from(x) - 0.5;
                 if (dx * dx + dy * dy).sqrt() <= radius {
-                    plane[row * width + x as usize] = value;
+                    for (plane, value) in planes.iter_mut().zip(&values) {
+                        plane[row * width + x as usize] = *value;
+                    }
                     written += 1;
                 }
             }
         }
     }
-    let samples = if depth == Depth::Float {
-        Samples::Floats(plane)
-    } else {
-        Samples::Words(crate::parx::map_collect(&plane[..], |&x| x.round().clamp(0.0, 65535.0) as u16))
-    };
-    cfa::set_plan_plane(e.image_mut()?, layer, &samples);
+    for (c, plane) in planes.into_iter().enumerate() {
+        let samples = if depth == Depth::Float {
+            Samples::Floats(plane)
+        } else {
+            Samples::Words(crate::parx::map_collect(&plane[..], |&x| x.round().clamp(0.0, 65535.0) as u16))
+        };
+        cfa::set_plan_plane(e.image_mut()?, c, &samples);
+    }
     Ok(Outcome::msg(format!("Erased {} stars ({} pixels written).", stars.len(), written)))
 }
 
@@ -2225,7 +2238,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "aberration_inspector",
             aliases: &[],
             usage: "aberration_inspector [-grid=3] [-crop=256]",
-            summary: "Aberration Inspector: the stars and the mean FWHM of every region of the grid, corners, edges and centre",
+            summary: "Aberration Inspector: the stars and the mean FWHM of every region of the grid, corners, edges and center",
             origins: &[Application],
             needs_image: true,
             records_history: false,
@@ -3138,10 +3151,10 @@ mod findstar_hq_tests {
         let stars = super::findstar_hq(&img, None, &astrot_register::FinderParams::default());
         assert_eq!(stars.len(), 1, "{stars:?}");
         let s = stars[0];
-        assert!((s.x - cx).abs() < 0.3 && (s.y - cy).abs() < 0.3, "centre {} {}", s.x, s.y);
+        assert!((s.x - cx).abs() < 0.3 && (s.y - cy).abs() < 0.3, "center {} {}", s.x, s.y);
         // The half width at half maximum of the Gaussian drawn: 1.1774 sigma.
         assert!((s.radius - 1.1774 * sigma).abs() < 0.4, "radius {}", s.radius);
-        assert!(s.r > s.g && s.g > s.b, "colour {} {} {}", s.r, s.g, s.b);
+        assert!(s.r > s.g && s.g > s.b, "color {} {} {}", s.r, s.g, s.b);
     }
 }
 

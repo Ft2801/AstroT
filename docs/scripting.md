@@ -125,7 +125,7 @@ view.refresh();
 
 ## Tools
 
-`Tools` is the machine-readable catalogue of the whole command registry: every command with its
+`Tools` is the machine-readable catalog of the whole command registry: every command with its
 summary, usage, whether it needs an image, typed parameters and defaults. It is the same
 metadata the control protocol serves, so a script (or an agent writing one) can discover what
 exists before running it.

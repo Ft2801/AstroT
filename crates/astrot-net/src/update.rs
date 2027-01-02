@@ -592,7 +592,7 @@ pub fn download_verified(
     dir: &Path,
     timeout: Duration,
     max_bytes: u64,
-    progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>) + Send + 'static,
 ) -> Result<VerifiedPackage, String> {
     let name = package_file_name(&asset.name)?;
     let sums = release.checksums().ok_or_else(|| {

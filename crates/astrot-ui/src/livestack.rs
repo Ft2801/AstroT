@@ -125,8 +125,8 @@ const TIP_ROUND: &str =
     "A frame whose stars are less round than this (1 is a perfect circle) is not stacked: trailed stars from a tracking or guiding error.";
 const TIP_STARS: &str = "A frame where fewer stars than this are found is not stacked: clouds, dew on the optics, a closed dome.";
 const TIP_WEIGHT: &str = "Each frame counts in the stack by the sharpness of its stars against the first frame: a frame with stars twice as wide counts a quarter.";
-const TIP_FILTERS: &str = "For a mono camera with a filter wheel: the FILTER keyword of each frame chooses its stack, every stack is aligned on the first frame and the stacks are shown together in colour.";
-const TIP_PALETTE: &str = "How the stacks of the filters become one colour image: Natural uses the filters there are (L, R, G, B, Ha, OIII, SII), SHO puts SII in red, Ha in green and OIII in blue, HOO puts Ha in red and OIII in green and blue.";
+const TIP_FILTERS: &str = "For a mono camera with a filter wheel: the FILTER keyword of each frame chooses its stack, every stack is aligned on the first frame and the stacks are shown together in color.";
+const TIP_PALETTE: &str = "How the stacks of the filters become one color image: Natural uses the filters there are (L, R, G, B, Ha, OIII, SII), SHO puts SII in red, Ha in green and OIII in blue, HOO puts Ha in red and OIII in green and blue.";
 
 /// The measures of the frame plot.
 pub const METRICS: [&str; 5] = ["FWHM", "Roundness", "Star Count", "Background", "Weight"];
@@ -330,7 +330,7 @@ impl AstroTApp {
                     });
                     ui.add_enabled_ui(align, |ui| {
                         qt::group(ui, crate::l10n::t("Filters"), |ui| {
-                            qt::check(ui, &mut f.by_filter, "One stack per filter (mono camera), shown in colour")
+                            qt::check(ui, &mut f.by_filter, "One stack per filter (mono camera), shown in color")
                                 .on_hover_text(crate::l10n::t(TIP_FILTERS));
                             ui.add_enabled_ui(f.by_filter, |ui| {
                                 qt::row(ui, |ui| {

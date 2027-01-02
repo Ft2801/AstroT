@@ -189,11 +189,6 @@ fn run(dir: &Path, task: Task, now: Option<Frame>) -> Reply {
 
 // ---------------------------------------------------------------------- the data folder
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    a == b || full(a) == full(b)
-}
-
 pub(crate) fn owner_of(dir: &Path) -> Option<PathBuf> {
     std::fs::read_to_string(dir.join(OWNER)).ok().map(|s| PathBuf::from(s.trim())).filter(|p| !p.as_os_str().is_empty())
 }
@@ -208,7 +203,7 @@ pub(crate) fn data_dir_for(root: &Path, file: &Path, stem: &str) -> PathBuf {
     let named = std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let named = named.and_then(|v| v.get("snapshotDir").and_then(Value::as_str).map(PathBuf::from)).filter(|d| d.is_dir());
     if let Some(dir) = named {
-        let mine = owner_of(&dir).is_none_or(|o| same_file(&o, file) || !o.is_file());
+        let mine = owner_of(&dir).is_none_or(|o| astrot_core::paths::same_file(&o, file) || !o.is_file());
         if mine {
             return dir;
         }
@@ -216,7 +211,7 @@ pub(crate) fn data_dir_for(root: &Path, file: &Path, stem: &str) -> PathBuf {
     let empty = |d: &Path| std::fs::read_dir(d).map_or(true, |mut it| it.next().is_none());
     (1..)
         .map(|n| root.join(if n == 1 { format!("{stem}_data") } else { format!("{stem}_{n}_data") }))
-        .find(|d| empty(d) || owner_of(d).is_some_and(|o| same_file(&o, file)))
+        .find(|d| empty(d) || owner_of(d).is_some_and(|o| astrot_core::paths::same_file(&o, file)))
         .unwrap_or_else(|| root.join(format!("{stem}_data")))
 }
 

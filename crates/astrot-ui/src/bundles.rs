@@ -108,6 +108,10 @@ fn save_bundles(bundles: &[FunctionBundle]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    // a list that cannot be read is kept aside, not written over
+    if std::fs::read(&path).is_ok_and(|old| !old.is_empty() && serde_json::from_slice::<Vec<FunctionBundle>>(&old).is_err()) {
+        std::fs::rename(&path, path.with_extension("unreadable.json")).map_err(|e| e.to_string())?;
+    }
     let text = serde_json::to_string_pretty(bundles).map_err(|e| e.to_string())?;
     astrot_core::atomic::save(&path, text).map_err(|e| e.to_string())
 }
@@ -362,7 +366,7 @@ impl AstroTApp {
                         });
                     }
                     qt::row(ui, |ui| {
-                        let w = ui.available_width() - 70.0;
+                        let w = (ui.available_width() - qt::button_room(ui, "Add Step")).max(80.0);
                         ui.add_sized(
                             [w, qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.line).hint_text(crate::l10n::t("Command line, e.g. asinh -beta=10")),

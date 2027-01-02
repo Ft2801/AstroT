@@ -386,7 +386,7 @@ pub(crate) fn required_channels(command: &str) -> Option<usize> {
 }
 
 pub fn new_view_command(command: &str) -> bool {
-    matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
+    matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend" | "wcs_mosaic_builder")
 }
 
 /// The types of Create Mask: label and key.
@@ -411,6 +411,17 @@ const MASK_TYPES: [(&str, &str); 13] = [
 fn crop_drawn(values: &Value) -> bool {
     let n = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     (n("crop_w") > 0.0 && n("crop_h") > 0.0) || (n("width") > 0.0 && n("height") > 0.0)
+}
+
+/// The middle of the crop rectangle is not on an image of this size: nothing of it would be left.
+fn crop_outside(values: &Value, [w, h]: [usize; 2]) -> bool {
+    let n = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let (x, y) = if n("crop_w") > 0.0 && n("crop_h") > 0.0 {
+        (n("cx"), n("cy"))
+    } else {
+        (n("left") + n("width") / 2.0, n("top") + n("height") / 2.0)
+    };
+    !(0.0..w as f64).contains(&x) || !(0.0..h as f64).contains(&y)
 }
 
 /// The Rotate & Crop dialog after a crop: the angle back to 0 and no box on the image, ready for
@@ -842,7 +853,7 @@ pub(crate) const PARAM_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("setfindstar", &[("reset", ""), ("radius", "Detection"), ("relax", "Checks")]),
     ("seqprofile", &[("sequence", "Sequence"), ("from", "Cut"), ("savedat", "Output")]),
     ("profile", &[("from", "Cut"), ("savedat", "Output")]),
-    ("seqccm", &[("m00", "Colour Matrix"), ("prefix", "Output")]),
+    ("seqccm", &[("m00", "Color Matrix"), ("prefix", "Output")]),
     ("astrobin_export", &[("frames_dir", "Light Frames"), ("fnumber", "Acquisition Details"), ("filters", "Filters"), ("out", "Output")]),
 ];
 
@@ -1113,8 +1124,10 @@ pub(crate) fn param_row(
                     let r = tip(r);
                     changed |= r.changed();
                     if sliding {
-                        let mut moved = v;
-                        let r = qt::slider(ui, &mut moved, min, max);
+                        // The useful values of the edge preserving filter are all near the start of its range.
+                        let top = if (command, p.key) == ("epf", "sigma_col") { 100.0 } else { max };
+                        let mut moved = v.min(top);
+                        let r = qt::slider(ui, &mut moved, min, top);
                         if r.changed() {
                             v = if step > 0.0 { ((moved / step).round() * step).clamp(min, max) } else { moved };
                             changed = true;
@@ -1263,24 +1276,28 @@ impl AstroTApp {
 
     /// Widens the tool window `id` by the `lack` its sliders reported (`qt::slider_deficit`),
     /// within 90 % of the workspace. When the sliders did not get at least half of the last
-    /// widening (they sit in a column of fixed width), that column grows too
-    /// (`qt::add_column_extra`). True when it changed.
+    /// widening (they sit in a column of fixed width), or the window has no more room, that column
+    /// grows too (`qt::add_column_extra`). True when something changed.
     fn fit_tool_width(&mut self, ctx: &egui::Context, id: u64, lack: f32) -> bool {
         let key = egui::Id::unique(("tool.widen", id));
         let last: Option<f32> = ctx.data(|d| d.get_temp(key));
         if lack <= 2.0 {
             return false;
         }
-        if last.is_some_and(|l| lack >= l * 0.5) && !crate::qt::add_column_extra(ctx, id, lack) {
-            return false;
-        }
         let [mdi_w, _] = self.state.mdi_size;
         let Some(w) = self.state.window_mut(id) else { return false };
-        if w.maximized {
+        let before = w.rect;
+        let widest = (mdi_w * 0.9).floor().max(before[2]);
+        // No room beside the window: the column takes it from the rest of the content.
+        let full = w.maximized || before[2] >= widest;
+        let grown = (full || last.is_some_and(|l| lack >= l * 0.5)) && crate::qt::add_column_extra(ctx, id, lack);
+        if full {
+            return grown;
+        }
+        if !grown && last.is_some_and(|l| lack >= l * 0.5) {
             return false;
         }
-        let before = w.rect;
-        w.rect[2] = (w.rect[2] + lack.ceil()).min((mdi_w * 0.9).floor().max(before[2]));
+        w.rect[2] = (w.rect[2] + lack.ceil()).min(widest);
         if w.rect[0] + w.rect[2] > mdi_w - 10.0 {
             w.rect[0] = (mdi_w - 10.0 - w.rect[2]).max(0.0).floor();
         }
@@ -1717,6 +1734,12 @@ impl AstroTApp {
         };
         let result = self.tool_results.get(&id).cloned();
         let running = self.job.as_ref().is_some_and(|j| j.window == id) || self.continuum_job.as_ref().is_some_and(|j| j.window == id);
+        if running
+            && command == "convert_raw_fits"
+            && let Some((_, fraction)) = &self.live_progress
+        {
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.convert.progress", id)), *fraction));
+        }
         let ctx = crate::tstar_dialogs::DialogCtx {
             ghs,
             reserve,
@@ -1888,6 +1911,14 @@ impl AstroTApp {
                     Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
                         self.aavso_action(ui, id, target, a, &mut form);
                         changed = true;
+                    }
+                    Some("take_view") => {
+                        if let Some((key, doc)) = form.arg.as_deref().and_then(|a| a.split_once('|'))
+                            && let Ok(doc) = doc.parse()
+                        {
+                            self.take_view(form.values, key, doc);
+                            changed = true;
+                        }
                     }
                     Some("region_forget") => {
                         if let Some(name) = form.arg.clone() {
@@ -2092,13 +2123,14 @@ impl AstroTApp {
             self.convert_raw_run(ui, id, &mut values);
             changed = true;
         } else if clicked.apply && command == "crop_rotate" && !crop_drawn(&values) {
-            self.session.log(LogLevel::Warning, "Please draw a crop rectangle first.");
+            self.session.log(LogLevel::Warning, "Draw the crop on the image or type its size first.");
         } else if clicked.apply {
             self.pending.push(Pending::ApplyTool(id));
         }
         if let Some(a @ ("hdr_set" | "hdr_delete" | "hdr_import" | "hdr_save")) = clicked.action {
             self.header_action(id, target, a, &values);
         }
+        changed |= self.refresh_view_files(&command, &mut values);
         if clicked.action == Some("batch_crop") {
             changed |= self.batch_crop(&mut values);
         }
@@ -2120,7 +2152,7 @@ impl AstroTApp {
         }
         // Frequency Separation: "Push LF", "Push HF" and "Combine to New View".
         if let Some(a @ ("push_lf" | "push_hf" | "push_combined")) = clicked.action {
-            self.push_layer(id, target, &command, &values, a);
+            self.push_layer(ui.ctx(), id, target, &command, &values, a);
         }
         if let Some(a) = clicked.action.filter(|a| a.starts_with("brush_")) {
             self.brush_action(id, target, a);
@@ -2175,14 +2207,69 @@ impl AstroTApp {
         }
     }
 
+    fn open_views(&self) -> Vec<(u64, String)> {
+        self.session.docs.iter().map(|d| (d.id, d.title.clone())).collect()
+    }
+
+    /// The open image `doc` as a file a command reads.
+    pub(crate) fn view_file(&self, doc: u64) -> Result<std::path::PathBuf, String> {
+        let doc = self.session.doc(doc).ok_or("the selected image is closed")?;
+        let dir = astrot_core::scratch::views();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("view{}-r{}.fit", doc.id, doc.revision));
+        // the applications of the tests share the folder and give their images the same numbers
+        if path.is_file() && !cfg!(test) {
+            return Ok(path);
+        }
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        astrot_io::save(&path, &doc.image, &opts).map_err(|e| e.to_string())?;
+        // the copies of the earlier states go, but the last, which a preview may still be reading
+        let mut old: Vec<(u64, std::path::PathBuf)> = astrot_core::disk::entries(&dir)
+            .into_iter()
+            .filter_map(|p| view_of(p.to_str()?).filter(|(d, r)| *d == doc.id && *r < doc.revision).map(|(_, r)| (r, p)))
+            .collect();
+        old.sort();
+        old.pop();
+        for (_, path) in old.into_iter().filter(|_| !cfg!(test)) {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(path)
+    }
+
+    /// The open images chosen in the file rows of a tool follow the changes made to them.
+    fn refresh_view_files(&mut self, command: &str, values: &mut Value) -> bool {
+        let mut changed = false;
+        for key in image_rows(command) {
+            let Some((doc, revision)) = values.get(*key).and_then(Value::as_str).and_then(view_of) else { continue };
+            if self.session.doc(doc).is_some_and(|d| d.revision != revision)
+                && let Ok(path) = self.view_file(doc)
+            {
+                values[*key] = json!(path.to_string_lossy());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Puts the open image `doc` in the row `key`.
+    fn take_view(&mut self, values: &mut Value, key: &str, doc: u64) {
+        match self.view_file(doc) {
+            Ok(path) => values[key] = json!(path.to_string_lossy()),
+            Err(e) => self.session.log(LogLevel::Error, e),
+        }
+    }
+
     /// A file row of a tool window: the path as typed, and Browse which opens the file browser in
-    /// pick mode (the chosen file lands in this row of this window).
+    /// pick mode (the chosen file lands in this row of this window). Where the file is an image,
+    /// Browse lists the open ones too.
     pub(crate) fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
         let mut changed = false;
         let tooltip = crate::tooltips::for_param(command, p);
         crate::qt::row(ui, |ui| {
             crate::qt::label(ui, &form_label(p.label));
-            let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
+            let path = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
+            let views = if image_rows(command).contains(&p.key) { self.open_views() } else { Vec::new() };
+            let mut text = view_title(&path, &views).unwrap_or(&path).to_string();
             let width = (ui.available_width() - crate::qt::button_room(ui, "Browse...") - 4.0).max(80.0);
             let r = ui.add_sized(
                 [width, crate::qt::ROW_H],
@@ -2200,8 +2287,13 @@ impl AstroTApp {
             }
             let browse = crate::qt::button(ui, self.tr("Browse..."), false);
             self.note_rect(&format!("window.{id}.{}.browse", p.key), browse.rect);
-            if browse.clicked() {
-                self.pending.push(Pending::PickToolFile { window: id, key: p.key.to_string() });
+            match image_menu(&browse, &views) {
+                Some(ImageChoice::File) => self.pending.push(Pending::PickToolFile { window: id, key: p.key.to_string() }),
+                Some(ImageChoice::View(doc)) => {
+                    self.take_view(values, p.key, doc);
+                    changed = true;
+                }
+                None => {}
             }
             if let Some(text) = tooltip.as_deref() {
                 crate::tooltips::attach(browse, text);
@@ -2651,7 +2743,10 @@ impl AstroTApp {
     }
 
     /// Opens a layer of Frequency Separation, or the combined image, as a new view.
-    fn push_layer(&mut self, id: u64, target: Option<u64>, command: &str, values: &Value, action: &str) {
+    fn push_layer(&mut self, ctx: &egui::Context, id: u64, target: Option<u64>, command: &str, values: &Value, action: &str) {
+        if self.must_wait() {
+            return;
+        }
         let (output, title) = match action {
             "push_lf" => ("lf", "LF"),
             "push_hf" => ("hf", "HF"),
@@ -2665,28 +2760,13 @@ impl AstroTApp {
             }
         };
         values["output"] = json!(output);
-        match self.session.apply_new_view(target, command, &values, title) {
-            Ok((doc, out)) => {
-                for m in out.messages {
-                    self.session.log(LogLevel::Info, m);
-                }
-                self.show_doc(doc);
-                // the tool goes on working on its own image
-                let source = self.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Image { doc } if Some(doc) == target));
-                if let Some(w) = source.map(|w| w.id) {
-                    self.state.activate(w);
-                }
-                self.state.activate(id);
-            }
-            Err(e) => self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&e.to_string()))),
-        }
+        self.start_new_view(ctx, id, target, command, values, title);
     }
 
     /// `ConversionDialog::onConvert`: every listed file is written in the output folder; the list
     /// shows the ones that worked in green and the ones that failed in red.
     fn convert_raw_run(&mut self, ui: &egui::Ui, id: u64, values: &mut Value) {
         let status = egui::Id::unique(("tstar.slot.status", id));
-        let progress = egui::Id::unique(("tstar.convert.progress", id));
         let files: Vec<String> = values
             .get("raw_files")
             .and_then(Value::as_array)
@@ -2696,32 +2776,20 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(status, "Please add files to convert.".to_string()));
             return;
         }
-        let started = std::time::Instant::now();
-        let mut ok = Vec::new();
-        let format = ["fits", "xisf", "tiff"][values.get("format_idx").and_then(Value::as_u64).unwrap_or(0).min(2) as usize];
-        for file in &files {
-            let params = json!({
-                "files": file,
-                "outdir": values.get("outdir").cloned().unwrap_or(json!("")),
-                "format": format,
-                "bits": if values.get("bits").and_then(Value::as_str) == Some("16") { 16 } else { 32 },
-                "debayer": values.get("debayer").and_then(Value::as_bool).unwrap_or(true),
-            });
-            let done = self.session.engine.exec_json("convert_raw_fits", &params);
-            if let Err(e) = &done {
-                self.session.log(LogLevel::Error, format!("{file}: {e}"));
-            }
-            ok.push(done.is_ok());
+        if self.must_wait() {
+            return;
         }
-        let converted = ok.iter().filter(|o| **o).count();
-        values["raw_done"] = json!(ok);
-        let secs = started.elapsed().as_secs_f64();
-        ui.data_mut(|d| {
-            d.insert_temp(progress, 1.0f32);
-            d.insert_temp(status, format!("Converted {converted} files in {} ms", (secs * 1000.0).round() as i64));
+        let format = ["fits", "xisf", "tiff"][values.get("format_idx").and_then(Value::as_u64).unwrap_or(0).min(2) as usize];
+        let params = json!({
+            "files": files.join("\n"),
+            "outdir": values.get("outdir").cloned().unwrap_or(json!("")),
+            "format": format,
+            "bits": if values.get("bits").and_then(Value::as_str) == Some("16") { 16 } else { 32 },
+            "debayer": values.get("debayer").and_then(Value::as_bool).unwrap_or(true),
         });
-        let level = if converted == files.len() { LogLevel::Success } else { LogLevel::Warning };
-        self.session.log(level, format!("Convert RAW Files to FITS: {converted} of {} files", files.len()));
+        values["raw_done"] = json!([]);
+        ui.data_mut(|d| d.remove::<f32>(egui::Id::unique(("tstar.convert.progress", id))));
+        self.start_raw_conversion(ui.ctx(), id, files, params);
     }
 
     /// `AlignChannelsDialog::onApply`: every checked row is registered against the reference view
@@ -2729,6 +2797,9 @@ impl AstroTApp {
     /// The buttons of the Header Editor: Set and Delete Selected change the card on the image,
     /// Import takes the cards of another view, Save Changes saves the file.
     fn header_action(&mut self, id: u64, target: Option<u64>, action: &str, values: &Value) {
+        if self.must_wait() {
+            return;
+        }
         let Some(doc) = target else {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return;
@@ -2786,14 +2857,22 @@ impl AstroTApp {
 
     /// `CropRotateDialog::onBatchApply`: the rectangle and the angle of the dialog on every open
     /// image. True when the rectangle and the angle were cleared, as after Apply.
-    fn batch_crop(&mut self, values: &mut Value) -> bool {
-        if !crop_drawn(values) {
-            self.session.log(LogLevel::Warning, "Please draw a crop rectangle first.");
+    pub(crate) fn batch_crop(&mut self, values: &mut Value) -> bool {
+        if self.must_wait() {
             return false;
         }
-        let docs: Vec<u64> = crate::parx::map_collect(&self.session.docs[..], |d| d.id);
+        if !crop_drawn(values) {
+            self.session.log(LogLevel::Warning, "Draw the crop on the image or type its size first.");
+            return false;
+        }
+        let docs: Vec<(u64, [usize; 2], String)> =
+            self.session.docs.iter().map(|d| (d.id, [d.image.width(), d.image.height()], d.title.clone())).collect();
         let mut done = 0usize;
-        for doc in docs {
+        for (doc, size, title) in docs {
+            if crop_outside(values, size) {
+                self.session.log(LogLevel::Warning, format!("Batch Crop: the rectangle is outside {title}, which is left as it is"));
+                continue;
+            }
             match self.session.apply(doc, "crop_rotate", values) {
                 Ok(_) => {
                     self.after_geometry_change(doc);
@@ -2881,7 +2960,7 @@ impl AstroTApp {
         // The channels of one colour image: `rgbalign` on the chosen reference channel.
         if values.get("align_mode").and_then(Value::as_str) == Some("channels") {
             let Some(target) = doc("rgb_view").filter(|d| self.session.doc(*d).is_some()) else {
-                say(ui, "Select a colour image.".into());
+                say(ui, "Select a color image.".into());
                 return;
             };
             let (method, reference) = (crate::aligncorners::method_of(values), crate::aligncorners::reference_of(values));
@@ -2930,6 +3009,9 @@ impl AstroTApp {
             say(ui, "Select at least one image to align, different from the reference.".into());
             return;
         }
+        if self.must_wait() {
+            return;
+        }
         let dir = astrot_core::scratch::views();
         let path = dir.join(format!("align{id}-ref.fit"));
         let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
@@ -2946,38 +3028,18 @@ impl AstroTApp {
             "scale": values.get("scale").and_then(Value::as_bool).unwrap_or(false),
             "sigma": values.get("sigma").and_then(Value::as_f64).unwrap_or(4.0),
         });
-        let total = targets.len();
-        let mut done = 0usize;
-        for (n, target) in targets.into_iter().enumerate() {
-            say(ui, format!("Aligning image {} / {total}...", n + 1));
-            let Some(image) = self.session.doc(target).map(|d| d.image.clone()) else { continue };
-            match self.session.run_on_with(image, "align_views", &params) {
-                Ok((img, out)) => {
-                    if self.session.replace_image(target, img, "Align Channels").is_ok() {
-                        done += 1;
-                    }
-                    let text = out.messages.last().cloned().unwrap_or_default();
-                    self.session.log(LogLevel::Info, format!("Image {}: {text}", n + 1));
-                }
-                Err(e) => {
-                    self.session.log(LogLevel::Error, format!("Image {}: registration failed - {e}", n + 1));
-                    say(ui, format!("Image {}: registration failed - {e}", n + 1));
-                }
-            }
-        }
-        let summary = if done == total {
-            format!("Completed: {done}/{total} images aligned successfully.")
-        } else {
-            format!("Completed with errors: {done}/{total} images aligned.")
-        };
-        say(ui, summary);
+        let images = targets.into_iter().filter_map(|t| self.session.doc(t).map(|d| (t, d.image.clone()))).collect();
+        self.start_alignment(ui.ctx(), id, images, params);
     }
 
     /// The image a slot of a channel dialog holds: an open view or a file.
-    fn slot_image(&self, v: Option<&Value>) -> Option<astrot_core::Image> {
+    fn slot_image(&mut self, v: Option<&Value>) -> Option<astrot_core::Image> {
         match v? {
             Value::Number(n) => n.as_u64().and_then(|d| self.session.doc(d)).map(|d| d.image.clone()),
-            Value::String(path) if !path.is_empty() => astrot_io::load(path).ok(),
+            Value::String(path) if !path.is_empty() => {
+                let read = astrot_io::load(path);
+                read.map_err(|e| self.session.log(LogLevel::Error, format!("{path}: {}", plain_error(&e.to_string())))).ok()
+            }
             _ => None,
         }
     }
@@ -3025,7 +3087,10 @@ impl AstroTApp {
         for (key, composite, starless) in
             [("hao3", "HaO3", false), ("hao3_sl", "HaO3", true), ("s2o3", "S2O3", false), ("s2o3_sl", "S2O3", true)]
         {
-            let sig = form.values.get(key).map(Value::to_string).unwrap_or_default();
+            let revision = form.values.get(key).and_then(Value::as_u64).and_then(|d| self.session.doc(d)).map(|d| d.revision);
+            let chosen = form.values.get(key).filter(|v| !v.is_null()).map(Value::to_string).unwrap_or_default();
+            // a view is split again when its image changes
+            let sig = revision.map_or(chosen.clone(), |r| format!("{chosen} r{r}"));
             let seen = egui::Id::unique(("tstar.cont.sig", id, key.to_string()));
             let last: String = ui.data(|d| d.get_temp(seen)).unwrap_or_default();
             if sig != last {
@@ -3041,7 +3106,7 @@ impl AstroTApp {
 
     /// `ContinuumSubtractionDialog::getContinuumForFilter`: Ha and SII use the red source, OIII the
     /// green one; the OSC frame stands in when the dedicated slot is empty.
-    fn continuum_for(&self, form: &Value, filter: &str, starless: bool) -> Option<astrot_core::Image> {
+    fn continuum_for(&mut self, form: &Value, filter: &str, starless: bool) -> Option<astrot_core::Image> {
         let sl = if starless { "_sl" } else { "" };
         let direct = if filter == "OIII" { "green" } else { "red" };
         if let Some(img) = self.slot_image(form.get(format!("{direct}{sl}"))) {
@@ -3069,15 +3134,13 @@ impl AstroTApp {
         let num = |k: &str, d: f64| values.get(k).and_then(Value::as_f64).unwrap_or(d);
         let on = |k: &str, d: bool| values.get(k).and_then(Value::as_bool).unwrap_or(d);
         let params = json!({
-            "q": num("q", 0.8),
-            "threshold": num("threshold", 5.0),
+            "q": num("q", 1.0),
             "linear": on("linear", true),
             "contrast": num("contrast", 0.5),
             "denoise": on("denoise", false),
         });
         let mut passes = Vec::new();
         for (name, key) in [("Ha", "ha"), ("SII", "sii"), ("OIII", "oiii")] {
-            let has_starry = self.slot_image(values.get(key)).is_some();
             for (label, suffix, starless) in [("starry", "", false), ("starless", "_sl", true)] {
                 let Some(nb) = self.slot_image(values.get(format!("{key}{suffix}"))) else { continue };
                 let Some(cont) = self.continuum_for(values, name, starless) else { continue };
@@ -3094,12 +3157,7 @@ impl AstroTApp {
                     );
                     return;
                 }
-                let mut params = params.clone();
-                // The starless-only path of the Python original uses Q = 0.9.
-                if starless && !has_starry {
-                    params["q"] = json!(0.9);
-                }
-                passes.push(crate::continuumjob::Pass { name, starless, nb, cont, params });
+                passes.push(crate::continuumjob::Pass { name, starless, nb, cont, params: params.clone() });
             }
         }
         if passes.is_empty() {
@@ -3235,16 +3293,13 @@ impl AstroTApp {
                 changed = true;
             }
             "push_new_view" => {
-                let values = form.values.clone();
-                let result = self
-                    .resolve_views(command, values)
-                    .map(|v| self.normalize_lists(command, v))
-                    .and_then(|v| self.session.apply_new_view(target, command, &v, &arg).map_err(|e| e.to_string()));
-                match result {
-                    Ok((doc, _)) => {
-                        self.show_doc(doc);
-                        set_status(ui, "Done.".into());
-                        self.session.log(LogLevel::Success, format!("{arg} result created."));
+                if self.must_wait() {
+                    return changed;
+                }
+                match self.resolve_views(command, form.values.clone()) {
+                    Ok(v) => {
+                        let values = self.normalize_lists(command, v);
+                        self.start_new_view(ui.ctx(), id, target, command, values, &arg);
                     }
                     Err(e) => {
                         set_status(ui, e);
@@ -3509,7 +3564,7 @@ impl AstroTApp {
                 p.text(
                     scene_rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    crate::l10n::t("Analysing\u{2026}"),
+                    crate::l10n::t("Analyzing\u{2026}"),
                     egui::FontId::proportional(14.0),
                     Color32::LIGHT_GRAY,
                 );
@@ -4278,46 +4333,45 @@ impl AstroTApp {
         }
     }
 
-    fn wcs_mosaic_apply(&mut self, id: u64, values: &Value) -> Result<(), String> {
+    /// Apply of the mosaic window: the selected images as they are in memory, on the worker thread;
+    /// the mosaic opens as a new image.
+    fn wcs_mosaic_apply(&mut self, id: u64, values: &Value, background: bool) -> Result<(), String> {
         let selected: Vec<u64> =
             values.get("selected").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-        let reference = values.get("reference_doc").and_then(Value::as_u64);
         if selected.len() < 2 {
             return Err("Insufficient valid images or missing anchor.".into());
         }
-        let dir = astrot_core::scratch::views();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
-        let mut files = Vec::new();
+        let (mut frames, mut names) = (Vec::new(), Vec::new());
         for doc in &selected {
             let d = self.session.doc(*doc).ok_or("a selected image is closed")?;
-            let path = dir.join(format!("view{}-r{}.fit", d.id, d.revision));
-            astrot_io::save(&path, &d.image, &opts).map_err(|e| e.to_string())?;
-            files.push(path.to_string_lossy().into_owned());
+            frames.push(d.image.clone());
+            names.push(d.title.clone());
         }
-        let out = dir.join(format!("mosaic-{id}.fit"));
-        let anchor = reference.and_then(|r| selected.iter().position(|d| *d == r)).unwrap_or(0);
+        let reference =
+            values.get("reference_doc").and_then(Value::as_u64).and_then(|r| selected.iter().position(|d| *d == r)).unwrap_or(0);
         let feather = values.get("feather").and_then(Value::as_u64).unwrap_or(100);
-        let params = json!({ "files": files, "out": out.to_string_lossy(), "reference": anchor, "feather": feather });
-        self.session.log(LogLevel::Info, "Starting WCS Mosaic generation...");
-        let result = self.session.engine.exec_json("wcs_mosaic_builder", &params).and_then(|_| astrot_io::load(&out));
-        let _ = std::fs::remove_file(&out);
-        match result {
-            Ok(image) => {
-                let doc = self.session.add_image("Mosaic", image, None);
-                self.show_doc(doc);
-                self.session.log(LogLevel::Success, "WCS Mosaic successfully computed.");
-                self.show_console_temporarily(2.0);
-                self.tool_results.entry(id).or_default().status = "Ready".into();
-                Ok(())
+        let params = json!({ "files": names, "reference": reference, "feather": feather });
+        let (command, title) = ("wcs_mosaic_builder".to_string(), "WCS Mosaic Builder".to_string());
+        let doc = selected[reference];
+        self.session.engine.mosaic_frames = frames;
+        if background {
+            let started = self.spawn_tool_job(id, doc, command, title, params, false, None, Some("Mosaic".into()));
+            if started.is_err() {
+                self.session.engine.mosaic_frames.clear();
             }
-            Err(e) => {
-                let msg = e.to_string();
-                self.session.log(LogLevel::Error, format!("Mosaic Error: {msg}"));
-                self.tool_results.entry(id).or_default().status = msg.clone();
-                Err(msg)
-            }
+            return started;
         }
+        let mut job = match self.session.prepare_apply(doc, &command, &params) {
+            Ok(job) => job,
+            Err(e) => {
+                self.session.engine.mosaic_frames.clear();
+                return Err(e.to_string());
+            }
+        };
+        job.new_view = Some("Mosaic".into());
+        let result = crate::session::ApplyJob::run(&mut self.session.engine, &job);
+        let result = self.session.finish_apply(job, result);
+        self.tool_applied(id, doc, command, title, params, false, None, result)
     }
 
     /// The key of what the objects of an Annotation Tool are placed from: the solution of the
@@ -4336,6 +4390,10 @@ impl AstroTApp {
     /// when they open and again whenever the solution moves (a turn, a flip, a crop) or the
     /// catalogues change, folded or not.
     pub(crate) fn annotations_follow(&mut self) {
+        // the objects are the engine's, which comes back with its own at the end of the work
+        if self.engine_busy() {
+            return;
+        }
         let tools: Vec<(u64, Option<u64>, Value)> = self
             .state
             .windows
@@ -4378,6 +4436,7 @@ impl AstroTApp {
                     self.annotation_doc = None;
                 }
             }
+            "annot_run" if self.must_wait() => {}
             "annot_run" => {
                 // `refreshAutomaticAnnotations`: the ticked catalogues, merged in the order of the
                 // dialog, drawn by the overlay of the reference (see `catalog_overlay`).
@@ -4414,16 +4473,20 @@ impl AstroTApp {
     fn text_prompt_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut prompt) = self.text_prompt.take() else { return };
         let mut done: Option<bool> = None;
-        egui::Window::new("Text Label").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
-            ui.ctx(),
-            |ui| {
+        egui::Window::new(crate::l10n::t("Text Label"))
+            .id(egui::Id::unique("text.label"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
                 crate::qt::style(ui);
                 ui.label(crate::l10n::t("Enter text:"));
                 let r = ui.add(egui::TextEdit::singleline(&mut prompt.text).hint_text(crate::examples::shown("M42")).desired_width(260.0));
-                r.request_focus();
+                // read before the focus is asked again, which would hide that Enter took it
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     done = Some(true);
                 }
+                r.request_focus();
                 ui.horizontal(|ui| {
                     if ui.add(egui::Button::new(crate::l10n::t("OK")).min_size(Vec2::new(75.0, crate::qt::ROW_H))).clicked() {
                         done = Some(true);
@@ -4432,8 +4495,7 @@ impl AstroTApp {
                         done = Some(false);
                     }
                 });
-            },
-        );
+            });
         match done {
             Some(true) if !prompt.text.trim().is_empty() => {
                 let layer = self.annot.entry(prompt.doc).or_default();
@@ -4467,6 +4529,9 @@ impl AstroTApp {
             // `onApply`: the working copy becomes the document, as one undo step, and the dialog
             // closes.
             "brush_apply" => {
+                if self.must_wait() {
+                    return;
+                }
                 if let (Some(doc), Some(w)) = (target, self.brush.get(&id)) {
                     let image = w.image.clone();
                     match self.session.replace_image(doc, image, "Correction Brush") {
@@ -4534,13 +4599,21 @@ impl AstroTApp {
         {
             let applied = self.tool_results.remove(&id).map_or(0, |r| r.applied);
             if let Some(doc) = target {
-                for _ in 0..applied {
-                    if self.session.undo(doc).is_err() {
+                // only the steps of this window: the ones other tools made after them stay
+                let own = self.session.engine.find(&command).map_or(command.clone(), |s| s.name.to_string());
+                let mut undone = 0;
+                while undone < applied {
+                    let last = self.session.doc(doc).and_then(|d| d.history.last()).and_then(|h| h.split(' ').next());
+                    if last != Some(own.as_str()) || self.session.undo(doc).is_err() {
                         break;
                     }
+                    undone += 1;
                 }
-                if applied > 0 {
+                if undone > 0 {
                     self.after_geometry_change(doc);
+                }
+                if undone < applied {
+                    self.session.log(LogLevel::Warning, "Other tools changed the image after this one: use the history to go back.");
                 }
             }
             return;
@@ -4688,9 +4761,14 @@ impl AstroTApp {
         let mut params = pack.params;
         params["shapes"] = shapes;
         params["blur"] = json!(pack.blur);
+        // the undone steps come back when no mask is made
+        let redo = self.session.doc(doc).map(|d| d.redo.clone()).unwrap_or_default();
         let out = match self.session.apply(doc, "mask_shapes", &params) {
             Ok(out) => out,
             Err(e) => {
+                if let Ok(d) = self.session.doc_mut(doc) {
+                    d.redo = redo;
+                }
                 let msg = e.to_string();
                 self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
                 return Err(msg);
@@ -4699,7 +4777,7 @@ impl AstroTApp {
         if self.session.doc(doc).and_then(|d| d.mask.as_ref()).is_none_or(|m| m.iter().all(|v| *v <= 0.0)) {
             let _ = self.session.undo(doc);
             if let Ok(d) = self.session.doc_mut(doc) {
-                d.redo.pop();
+                d.redo = redo;
             }
             let msg = "No mask data generated. Please draw shapes or select a mask type.";
             self.session.log(LogLevel::Warning, msg);
@@ -4794,7 +4872,7 @@ impl AstroTApp {
         // `WCSMosaicDialog::onApply`: the selected views, the reference among them and the
         // feathering go to the engine; the mosaic opens as the new view "Mosaic".
         if command == "wcs_mosaic_builder" {
-            return self.wcs_mosaic_apply(id, &values);
+            return self.wcs_mosaic_apply(id, &values, background);
         }
         // `StarRecompositionDialog::onApply`: the starless view of the combo is the image the
         // command works on, and the result is the new view "<starless>_recomposed".
@@ -4833,6 +4911,9 @@ impl AstroTApp {
             if background && let Some(doc) = target {
                 return self.spawn_tool_job(id, doc, command, title, values, preview, None, Some(new_title));
             }
+            if target.is_none() {
+                return self.run_without_image(id, command, title, values, new_title, background);
+            }
             return match self.session.apply_new_view(target, &command, &values, &new_title) {
                 Ok((doc_id, out)) => {
                     for m in out.messages {
@@ -4856,27 +4937,8 @@ impl AstroTApp {
         // Without an image, or a download even with one: running it is no change of that image.
         // (The other commands that need no image still work on it when there is one.)
         if !needs_image && (target.is_none() || command.starts_with("download_")) {
-            return match self.session.engine.exec_json(&command, &values) {
-                Ok(out) => {
-                    for m in out.messages {
-                        self.session.log(LogLevel::Info, m);
-                    }
-                    self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.show_console_temporarily(2.0);
-                    if command == "open_project" {
-                        // The reference MainWindow::openExistingProject opens the Stacking dialog once the
-                        // project has loaded.
-                        let _ = self.ui_action(crate::menus::UiAction::Stacking);
-                    }
-                    self.close_window(id);
-                    Ok(())
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {}", plain_error(&msg)));
-                    Err(msg)
-                }
-            };
+            let new_title = title.clone();
+            return self.run_without_image(id, command, title, values, new_title, background);
         }
         let doc = target.ok_or("No Image: please select an image first")?;
         // The reference ApplyMaskDialog OK: attach the picked mask (it does not multiply the pixels).
@@ -5104,7 +5166,7 @@ impl AstroTApp {
         self.message_box = Some(MessageBox {
             title: self.tr("Wrong Plate Solution").to_string(),
             text: self
-                .tr("The stars of the image are not where the plate solution puts them. The calibration would take its colours from the wrong stars, with no other sign of it. Plate solve the image again, then repeat the calibration.")
+                .tr("The stars of the image are not where the plate solution puts them. The calibration would take its colors from the wrong stars, with no other sign of it. Plate solve the image again, then repeat the calibration.")
                 .to_string(),
             buttons: vec![Answer::PlateSolve, Answer::ContinueAnyway, Answer::Cancel],
             topic: Topic::WrongSolution { window, doc },
@@ -5151,15 +5213,11 @@ impl AstroTApp {
         if expr.contains('$') {
             return Ok(values);
         }
-        let dir = astrot_core::scratch::views();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
         let mut refs = Vec::new();
         for (doc, _) in self.pixel_math_refs() {
-            let Some(d) = self.session.doc(doc) else { continue };
-            let path = dir.join(format!("view{}-r{}.fit", d.id, d.revision));
-            astrot_io::save(&path, &d.image, &opts).map_err(|e| e.to_string())?;
-            refs.push(json!(path.to_string_lossy()));
+            if self.session.doc(doc).is_some() {
+                refs.push(json!(self.view_file(doc)?.to_string_lossy()));
+            }
         }
         values["tstar"] = json!(true);
         values["refs"] = Value::Array(refs);
@@ -5169,18 +5227,19 @@ impl AstroTApp {
     pub(crate) fn resolve_views(&mut self, command: &str, mut values: Value) -> Result<Value, String> {
         let Some(spec) = self.session.engine.find(command) else { return Ok(values) };
         for p in spec.params {
-            let ParamKind::View { optional } = p.kind else { continue };
+            let ParamKind::View { optional } = p.kind else {
+                // an open image given to a row that reads a file
+                if let Some(doc) = values.get(p.key).and_then(Value::as_u64).filter(|_| image_rows(command).contains(&p.key)) {
+                    values[p.key] = json!(self.view_file(doc).map_err(|e| format!("{}: {e}", p.label))?.to_string_lossy());
+                }
+                continue;
+            };
             if values.get(p.key).and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
                 continue;
             }
             match values.get(p.key).and_then(Value::as_u64) {
                 Some(id) => {
-                    let doc = self.session.doc(id).ok_or_else(|| format!("{}: the selected image is closed", p.label))?;
-                    let dir = astrot_core::scratch::views();
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    let path = dir.join(format!("view{}-r{}.fit", doc.id, doc.revision));
-                    let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
-                    astrot_io::save(&path, &doc.image, &opts).map_err(|e| e.to_string())?;
+                    let path = self.view_file(id).map_err(|e| format!("{}: {e}", p.label))?;
                     values[p.key] = json!(path.to_string_lossy());
                 }
                 None if optional => values[p.key] = Value::Null,
@@ -5749,7 +5808,7 @@ impl AstroTApp {
                 });
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
-                    const NAMES: [&[&str]; 2] = [&["Rejection:", "Drizzle scale:"], &["Normalisation:", "Best frames:"]];
+                    const NAMES: [&[&str]; 2] = [&["Rejection:", "Drizzle scale:"], &["Normalization:", "Best frames:"]];
                     ui.columns(columns_for(ui, &NAMES, 150.0), |cols| {
                         let last = cols.len() - 1;
                         let width = [labels_width(&cols[0], NAMES[0]), labels_width(&cols[0], NAMES[1])];
@@ -5884,6 +5943,71 @@ impl AstroTApp {
 const FILL_SLACK: f32 = 60.0;
 
 /// What the Browse button of a text row chooses: a file to read, where to write, or a folder.
+/// The rows of a command that read an image from a file: an open image does as well.
+pub(crate) fn image_rows(command: &str) -> &'static [&'static str] {
+    match command {
+        "nb_integration" => &["ha", "sii", "oiii"],
+        "rgbcomp" => &["red", "green", "blue"],
+        "header_import" | "copy_astrometry" => &["from"],
+        "cbe" => &["reference"],
+        "register" => &["flat", "extref"],
+        "seqapplyreg" => &["flat"],
+        "wavescale_dark_enhance" => &["mask"],
+        "supernova_scan" => &["ref_image"],
+        "seqrl" | "seqsb" | "seqwiener" => &["loadpsf"],
+        "start_ls" => &["dark", "flat"],
+        "calibrate" => &["bias", "dark", "flat"],
+        "calibrate_single" => &["bias", "dark", "flat", "target"],
+        "mask_from_channel" | "mask_from_lum" => &["filename"],
+        "addmax" | "addwcs" | "fdiv" | "iadd" | "idiv" | "imul" | "isub" => &["file"],
+        _ => &[],
+    }
+}
+
+/// The open image and its revision behind a file of [`AstroTApp::view_file`].
+fn view_of(path: &str) -> Option<(u64, u64)> {
+    let path = std::path::Path::new(path);
+    let (doc, revision) = path.file_name()?.to_str()?.strip_prefix("view")?.strip_suffix(".fit")?.split_once("-r")?;
+    let found = (doc.parse().ok()?, revision.parse().ok()?);
+    (path.parent()? == astrot_core::scratch::views()).then_some(found)
+}
+
+/// The title of the open image behind `path`, when it is one.
+pub(crate) fn view_title<'a>(path: &str, views: &'a [(u64, String)]) -> Option<&'a str> {
+    let (doc, _) = view_of(path)?;
+    views.iter().find(|v| v.0 == doc).map(|v| v.1.trim_end_matches('*'))
+}
+
+pub(crate) enum ImageChoice {
+    File,
+    View(u64),
+}
+
+/// The list a button opens to choose an image: the open ones, then a file. With no image open the
+/// button goes straight to the files.
+pub(crate) fn image_menu(button: &egui::Response, views: &[(u64, String)]) -> Option<ImageChoice> {
+    if views.is_empty() {
+        return button.clicked().then_some(ImageChoice::File);
+    }
+    let mut chosen = None;
+    egui::Popup::menu(button).show(|ui| {
+        let file = crate::l10n::t("From File...");
+        let mut texts: Vec<&str> = views.iter().map(|v| v.1.trim_end_matches('*')).collect();
+        texts.push(file);
+        crate::qt::menu_fit(ui, &texts);
+        for (doc, title) in views {
+            if crate::qt::menu_item(ui, false, title.trim_end_matches('*')).clicked() {
+                chosen = Some(ImageChoice::View(*doc));
+            }
+        }
+        ui.separator();
+        if crate::qt::menu_item(ui, false, file).clicked() {
+            chosen = Some(ImageChoice::File);
+        }
+    });
+    chosen
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileRole {
     Open,
@@ -6176,6 +6300,33 @@ mod tests {
         );
         assert_eq!(plain_error("script error at line 3: no such file"), "script error at line 3: no such file");
         assert_eq!(plain_error("invalid parameter `x"), "invalid parameter `x", "an unclosed name stays as written");
+    }
+
+    /// The rows that read an image name a parameter of their command, take the title of an open
+    /// image, give the command its file, and follow the changes made to it.
+    #[test]
+    fn an_open_image_does_where_a_file_is_asked() {
+        let mut app = AstroTApp::new();
+        for spec in app.session.engine.commands() {
+            for key in image_rows(spec.name) {
+                assert!(spec.params.iter().any(|p| p.key == *key), "{} has no `{key}`", spec.name);
+            }
+        }
+        let sky = crate::session::synthetic_sky(40, 30, 1, 1).unwrap();
+        let doc = app.session.add_image("Ha.fit", sky, None);
+        let mut values = json!({});
+        app.take_view(&mut values, "ha", doc);
+        let path = values["ha"].as_str().unwrap().to_string();
+        assert!(std::path::Path::new(&path).is_file());
+        assert_eq!(view_title(&path, &app.open_views()), Some("Ha.fit"));
+        assert_eq!(view_title("C:/x/view1-r1.fit", &app.open_views()), None, "a file of the user keeps its name");
+        assert!(!app.refresh_view_files("nb_integration", &mut values));
+        app.session.apply(doc, "neg", &json!({})).unwrap();
+        assert!(app.refresh_view_files("nb_integration", &mut values));
+        assert_ne!(values["ha"].as_str().unwrap(), path);
+        // the Import of the Header Editor gives the number of the image
+        let read = app.resolve_views("header_import", json!({ "from": doc })).unwrap();
+        assert!(read["from"].as_str().is_some_and(|p| std::path::Path::new(p).is_file()), "{read}");
     }
 
     /// The file rows of the tool windows and what their Browse chooses.

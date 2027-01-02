@@ -1053,7 +1053,7 @@ pub fn gf_kernel(image: &Img, opts: &BlindSiOptions, messages: &mut Vec<String>)
         }
         grey.data[i] = sum / image.depth as f32;
     }
-    messages.push("Grey image created".to_string());
+    messages.push("Gray image created".to_string());
     let mut rng = Rng::new(opts.seed);
     let patch = search_blurred_patch(&grey, 150, 100, &mut rng);
     messages.push("Blurred patch search complete".to_string());
@@ -1189,7 +1189,7 @@ mod tests {
         line[32] = 1.0;
         let ac = compute_autocorrelation(&line, 8);
         assert_eq!(ac.len(), 17);
-        assert!(ac[8] > 0.0, "the centre holds the energy");
+        assert!(ac[8] > 0.0, "the center holds the energy");
         assert_eq!(ac[0], 0.0);
         assert_eq!(ac[16], 0.0);
         // symmetric by construction
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!((kernel.width, kernel.height), (7, 7));
         assert!(kernel.data.iter().all(|v| v.is_finite() && *v >= 0.0));
         let sum: f32 = kernel.data.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalised, sum {sum}");
+        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalized, sum {sum}");
         // the support constraint puts everything outside the seven taps at zero and the
         // threshold of 1/255 keeps a compact blob
         assert!(kernel.data.iter().filter(|v| **v > 0.0).count() >= 3, "{:?}", kernel.data);
@@ -1343,10 +1343,10 @@ mod tests {
         assert!(report.angles > 8, "{}", report.angles);
         assert!(kernel.iter().all(|v| v.is_finite() && *v >= 0.0));
         let sum: f32 = kernel.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalised, sum {sum}");
+        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalized, sum {sum}");
         for expected in [
             "Spectral irregularity kernel estimation",
-            "Grey image created",
+            "Gray image created",
             "Blurred patch search complete",
             "Projection angle set computed",
             "Projection autocorrelations computed",

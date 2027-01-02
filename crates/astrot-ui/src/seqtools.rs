@@ -100,8 +100,9 @@ pub fn clear_links_of(dir: &std::path::Path, seq: &str) {
 pub(crate) fn import_line(folder: &str, seq: &str, out: &str) -> String {
     use astrot_seq::convert::{FolderImages, folder_images};
     match folder_images(std::path::Path::new(folder)).0 {
-        FolderImages::Raw => format!("convert {seq} -raw {out}"),
-        FolderImages::Other => format!("convert {seq} {out}"),
+        // the rows of the window keep their numbers also after a file that cannot be read
+        FolderImages::Raw => format!("convert {seq} -raw -places {out}"),
+        FolderImages::Other => format!("convert {seq} -places {out}"),
         FolderImages::Fits | FolderImages::None => format!("link {seq} {out}"),
     }
 }
@@ -112,7 +113,9 @@ pub(crate) fn seq_frames(dir: &std::path::Path, seq: &str) -> Vec<String> {
         std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     names.retain(|n| {
         n.strip_prefix(seq).and_then(|r| r.split_once('.')).is_some_and(|(number, ext)| {
-            !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()) && ext.to_ascii_lowercase().starts_with("fit")
+            !number.is_empty()
+                && number.bytes().all(|c| c.is_ascii_digit())
+                && ["fit", "fts"].iter().any(|e| ext.to_ascii_lowercase().starts_with(e))
         })
     });
     names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
@@ -571,7 +574,13 @@ impl StackingForm {
             self.work = work;
         }
         self.steps = steps_in(std::path::Path::new(&self.work_dir()));
-        let registered = self.steps.iter().filter(|s| s.starts_with(REGISTER_PREFIX)).max_by_key(|s| s.len());
+        // the registered frames written last, and not the ones of an earlier attempt
+        let work = self.work_dir();
+        let written = |s: &str| {
+            let dir = std::path::Path::new(&work);
+            seq_frames(dir, s).first().and_then(|f| dir.join(f).metadata().ok()?.modified().ok())
+        };
+        let registered = self.steps.iter().filter(|s| s.starts_with(REGISTER_PREFIX)).max_by_key(|s| (written(s), s.len()));
         self.seq = registered.or(self.steps.first()).cloned().unwrap_or_default();
         self.list_frames();
     }
@@ -584,6 +593,7 @@ impl StackingForm {
             seq_frames(std::path::Path::new(&self.work_dir()), &self.seq)
         };
         self.files = names.into_iter().map(|n| (n, true)).collect();
+        self.debayer = self.needs_debayer();
         self.reference = None;
         self.table_sel = None;
         self.plot = None;
@@ -593,12 +603,13 @@ impl StackingForm {
     /// ticks, the reference and the picks of the comet stay with their frames.
     fn refresh(&mut self) {
         let old = self.files.clone();
+        let debayer = self.debayer;
         let of = |i: usize| old.get(i).map(|f| f.0.clone());
         let (reference, picks) = (self.reference.and_then(of), [&self.comet_a, &self.comet_b].map(|p| of(p.frame.wrapping_sub(1))));
         let (row, plot) = (self.table_sel, self.plot.take());
         self.list_frames();
         if self.files.iter().map(|f| &f.0).eq(old.iter().map(|f| &f.0)) {
-            (self.table_sel, self.plot) = (row, plot);
+            (self.table_sel, self.plot, self.debayer) = (row, plot, debayer);
         }
         let ticked: std::collections::HashMap<&str, bool> = old.iter().map(|o| (o.0.as_str(), o.1)).collect();
         for f in &mut self.files {
@@ -653,6 +664,27 @@ impl StackingForm {
     pub(crate) fn first_is_mosaic(&self) -> bool {
         // drizzle takes the frames before their registration
         self.files.first().is_some_and(|f| frame_mosaic(std::path::Path::new(&self.frame_path(&f.0))).0)
+    }
+
+    /// The frames of the folder are undebayered colour ones, which a stack without drizzle would
+    /// turn into a grey image crossed by the grid of the sensor.
+    fn needs_debayer(&self) -> bool {
+        self.seq.is_empty() && !self.drizzle && self.first_is_mosaic()
+    }
+
+    /// The stack would mix the colours of the sensor: undebayered frames, and nothing set to
+    /// debayer them.
+    pub(crate) fn mixes_the_mosaic(&self) -> bool {
+        !self.drizzle && !(self.seq.is_empty() && self.debayer) && self.first_is_mosaic()
+    }
+
+    /// Goes back to the frames of the folder, debayered.
+    pub(crate) fn debayer_the_folder(&mut self) {
+        if !self.seq.is_empty() {
+            self.seq.clear();
+            self.list_frames();
+        }
+        self.debayer = true;
     }
 
     /// The files whose headers tell how the frames to stack were taken. Files of a format
@@ -1135,7 +1167,7 @@ impl PlanetForm {
 
     /// The map of the alignment points "Show Alignment Points" writes.
     pub fn ap_map_path(&self) -> String {
-        abs_from(&self.folder, "planet_aps.fit")
+        abs_from(&self.folder, &format!("{RESULT_DIR}/planet_aps.fit"))
     }
 
     /// The lines of "Show Alignment Points": the sequence as Start builds it, then the points of
@@ -1156,29 +1188,20 @@ impl PlanetForm {
 
     /// Files the window lists: the frames `link` accepts (FITS) and the captures `import` reads.
     pub fn scan(&mut self) {
-        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|e| e.path().is_file())
-                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                    .filter(|n| {
-                        let l = n.to_ascii_lowercase();
-                        // the files the window writes itself (the imported capture, the map of
-                        // the points) are not frames: a second run would read them as frames
-                        !n.starts_with('.')
-                            && !l.starts_with(PLANET_SEQ)
-                            && !l.starts_with(&format!("pp_{PLANET_SEQ}"))
-                            && l != "planet_aps.fit"
-                            && (l.ends_with(".fit")
-                                || l.ends_with(".fits")
-                                || l.ends_with(".fts")
-                                || [".fit.fz", ".fits.fz", ".fts.fz"].iter().any(|e| l.ends_with(e))
-                                || l.ends_with(".ser")
-                                || l.ends_with(".avi"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        use astrot_seq::convert::{FolderImages, folder_images};
+        let folder = std::path::Path::new(&self.folder);
+        // the capture the window imports is not one of the folder
+        let mut names: Vec<String> = astrot_core::disk::entries(folder)
+            .iter()
+            .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+            .filter(|n| is_capture(n) && !n.to_ascii_lowercase().starts_with(PLANET_SEQ))
+            .collect();
+        // the frames are the ones `link` numbers: without the results of earlier stacks
+        if let (FolderImages::Fits, frames) = folder_images(folder) {
+            // the files the window calibrates for itself are not frames: they go before every run
+            let own = [PLANET_SEQ.to_string(), format!("pp_{PLANET_SEQ}")];
+            names.extend(frames.into_iter().filter(|n| !own.iter().any(|o| n.to_ascii_lowercase().starts_with(o.as_str()))));
+        }
         names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
         // One capture is stacked at a time: with several in the folder the first one has the tick.
         let first = names.iter().position(|n| is_capture(n));
@@ -1378,7 +1401,7 @@ impl PlanetForm {
                     let film = format!("{PLANET_SEQ}_{kind}");
                     lines.push(format!("import {film} {} -16b", q(&format!("-from={master}"))));
                     lines.push(format!("stack {film} rej 3 3 {norm} -out={film}_master"));
-                    master = format!("{film}_master.fit");
+                    master = format!("{film}_master");
                 }
                 words += &format!(" {}", q(&format!("-{kind}={master}")));
             }
@@ -1423,6 +1446,7 @@ impl PlanetForm {
     fn clear_run(&self) {
         let dir = std::path::Path::new(&self.folder);
         clear_links_of(dir, PLANET_SEQ);
+        clear_links_of(std::path::Path::new(&self.work_dir()), PLANET_SEQ);
         self.clear_calibration();
     }
 
@@ -1642,10 +1666,10 @@ impl PrepForm {
         None
     }
 
-    /// The engine `calibrate_single` output name of the flat pre-step (`<prefix><stem>.fit`).
+    /// The name of the flat of the pre-step, without the extension, which is the one of the settings.
     pub fn darkflat_flat_name(&self) -> String {
         let stem = std::path::Path::new(self.flat.trim()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        format!("df_{stem}.fit")
+        format!("df_{stem}")
     }
 
     pub fn script(&self) -> Vec<String> {
@@ -1693,7 +1717,7 @@ impl PrepForm {
                 let bias = if self.bias_value != 0 { format!("={}", self.bias_value) } else { abs_from(base, &self.bias) };
                 pre.push(format!("calibrate_single {} {} -prefix=nb_", q(&dark), q(&format!("-bias={bias}"))));
                 let stem = std::path::Path::new(self.dark.trim()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                dark = format!("nb_{stem}.fit");
+                dark = format!("nb_{stem}");
             }
             cal.push_str(&format!(" {}", q(&format!("-dark={dark}"))));
             if self.cosmetic {
@@ -1762,6 +1786,10 @@ pub struct RegisterForm {
     /// An image outside the sequence to align the frames on; empty: a frame of the sequence.
     #[serde(default)]
     pub external: String,
+    /// The frames of the folder are undebayered colour ones: they are debayered first, because a
+    /// registration would mix the colours of their pixels.
+    #[serde(default)]
+    pub debayer: bool,
     pub log: Vec<String>,
     pub summary: String,
     /// Per file after a run: `(shift x, shift y, stars)`; `None` for a frame that did not register.
@@ -1788,6 +1816,7 @@ impl RegisterForm {
             high_precision: true,
             output_dir: String::new(),
             external: String::new(),
+            debayer: false,
             log: Vec::new(),
             summary: String::new(),
             results: Vec::new(),
@@ -1811,7 +1840,11 @@ impl RegisterForm {
 
     /// The name of the sequence the run registers.
     pub(crate) fn seq_name(&self) -> String {
-        if self.seq.is_empty() { format!("{STACK_SEQ}_") } else { self.seq.clone() }
+        match (self.seq.is_empty(), self.debayer) {
+            (true, true) => format!("pp_{STACK_SEQ}_"),
+            (true, false) => format!("{STACK_SEQ}_"),
+            _ => self.seq.clone(),
+        }
     }
 
     /// `RegistrationDialog::onLoadSequence`: the calibrated frames when there are some, else the
@@ -1836,6 +1869,7 @@ impl RegisterForm {
         } else {
             seq_frames(&self.work_path(), &self.seq)
         };
+        self.debayer = self.seq.is_empty() && self.files.first().is_some_and(|f| frame_mosaic(std::path::Path::new(&self.frame_path(f))).0);
         self.reference = None;
         self.selected_row = None;
         self.results.clear();
@@ -1882,6 +1916,9 @@ impl RegisterForm {
             lines.push(import_line(&self.folder, STACK_SEQ, &q(&format!("-out={wd}"))));
         }
         lines.push(format!("cd {}", q(&wd)));
+        if self.seq.is_empty() && self.debayer {
+            lines.push(format!("calibrate {STACK_SEQ}_ -debayer"));
+        }
         if let Some(r) = self.reference {
             lines.push(format!("setref {seq} {}", r + 1));
         }
@@ -2112,7 +2149,7 @@ impl AstroTApp {
         let t = PALETTE;
         group(ui, crate::l10n::t("Comet Alignment"), |ui| {
             ui.label(
-                crate::l10n::t("1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet."),
+                crate::l10n::t("1. Choose the first frame, click 'Pick First', then click the comet center.\n2. Choose the last frame, click 'Pick Last', then click the comet center.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet."),
             );
             let frames = f.files.len().max(1);
             f.comet_view = f.comet_view.clamp(1, frames);
@@ -2311,8 +2348,11 @@ const TIPS: &[(&str, &str)] = &[
     ("Maximize framing", "Keeps the whole area covered by any frame, instead of the area of the reference: needed for mosaics"),
     ("Create rejection maps", "Also saves images that show how many values were left out at each point"),
     ("Fast normalization", "Measures the frames with a quicker method, a little less precise"),
-    ("Normalize on overlaps", "Compares the frames only where they overlap: for mosaics"),
-    ("Debayer (CFA Images)", "Turns the frames of a colour camera into colour images before stacking"),
+    (
+        "Normalize on overlaps",
+        "Compares the frames only where they overlap: for mosaics of a few panels. With many frames it takes minutes",
+    ),
+    ("Debayer (CFA Images)", "Turns the frames of a color camera into color images before stacking"),
     ("Fix banding", "Reduces the horizontal bands some cameras leave in the frames"),
     ("Fix bad lines", "Repairs the rows and the columns of the sensor that do not work"),
     ("Drop frames outside the bounds", "Leaves out the frames that do not reach the quality below, measured by the registration"),
@@ -2320,8 +2360,8 @@ const TIPS: &[(&str, &str)] = &[
     ("Background max:", "Brightness of the sky from 0 to 1: brighter frames, with clouds or the Moon, are left out"),
     ("Roundness min:", "How round the stars are, 1 is a perfect circle: frames with longer stars are left out"),
     ("Stars min:", "Frames with fewer stars than this are left out"),
-    ("Pick First", "Then click the centre of the comet in the first frame"),
-    ("Pick Last", "Then click the centre of the comet in the last frame"),
+    ("Pick First", "Then click the center of the comet in the first frame"),
+    ("Pick Last", "Then click the center of the comet in the last frame"),
     ("Align on the comet", "Follows the comet in the stack: the comet stays sharp and the stars become trails"),
     ("Use Bias calibration", "Subtracts the master bias, the signal the camera adds to every frame"),
     ("Use Dark calibration", "Subtracts the master dark: removes the heat signal and the hot pixels"),
@@ -2331,10 +2371,10 @@ const TIPS: &[(&str, &str)] = &[
         "Scales the dark to the noise of each frame, when its exposure or temperature is different; it needs the bias",
     ),
     ("Prefix:", "Letters added to the start of the name of each calibrated file"),
-    ("pattern", "Order of the colours on the sensor of the camera"),
-    ("algorithm", "Method that rebuilds the colours: RCD gives the finest detail"),
-    ("Equalize CFA", "Balances the colours of the master flat, so that it does not tint the calibrated frames"),
-    ("Cosmetic correction:", "Replaces the hot and cold pixels found in the master dark with the value of their neighbours"),
+    ("pattern", "Order of the colors on the sensor of the camera"),
+    ("algorithm", "Method that rebuilds the colors: RCD gives the finest detail"),
+    ("Equalize CFA", "Balances the colors of the master flat, so that it does not tint the calibrated frames"),
+    ("Cosmetic correction:", "Replaces the hot and cold pixels found in the master dark with the value of their neighbors"),
     (
         "Hot sigma:",
         "How much brighter than the others a pixel must be to count as hot: a lower number corrects more pixels, 0 turns it off",
@@ -2354,7 +2394,7 @@ const TIPS: &[(&str, &str)] = &[
         "Where the alignment points may go: everywhere, on the disc, on the disc and the prominences, or in an area you choose",
     ),
     ("Show Alignment Points", "Measures the film and opens its image with the points drawn on it, without stacking"),
-    ("Planet debayer", "Method that rebuilds the colours of a colour camera; none keeps the frames as they are"),
+    ("Planet debayer", "Method that rebuilds the colors of a color camera; none keeps the frames as they are"),
     (
         "Half box:",
         "Half the side of the square compared at each alignment point, in pixels: larger for poor seeing, smaller for fine detail",
@@ -2657,9 +2697,13 @@ impl AstroTApp {
                         });
                         let ui = &mut cols[1 % across];
                         let label_w = labels_width(ui, &["Scale:", "Kernel:"]);
-                        ui.checkbox(&mut f.drizzle, crate::l10n::t("Enable Drizzle")).on_hover_text(crate::l10n::t(
+                        let r = ui.checkbox(&mut f.drizzle, crate::l10n::t("Enable Drizzle")).on_hover_text(crate::l10n::t(
                             "registers the sequence with -drizzle at the scale below and integrates the weight maps",
                         ));
+                        // drizzle rebuilds the colours from the frames as the camera wrote them
+                        if r.changed() && f.seq.is_empty() {
+                            f.debayer = f.needs_debayer();
+                        }
                         ui.add_enabled_ui(f.drizzle, |ui| {
                             field(ui, label_w, "Scale:", |ui| {
                                 ui.add(egui::DragValue::new(&mut f.drizzle_scale).range(0.1..=3.0).speed(0.1).fixed_decimals(2))
@@ -3026,7 +3070,7 @@ impl AstroTApp {
                     "repairs the horizontal CMOS readout banding before/after dark subtraction (calibrate -fixbanding)",
                 ));
                 ui.checkbox(&mut f.bad_lines, crate::l10n::t("Fix bad lines")).on_hover_text(crate::l10n::t(
-                    "interpolates defective rows and columns from the good neighbours (calibrate -bad_lines)",
+                    "interpolates defective rows and columns from the good neighbors (calibrate -bad_lines)",
                 ));
                 ui.checkbox(&mut f.fix_xtrans, crate::l10n::t("Fix X-Trans"))
                     .on_hover_text(crate::l10n::t("Repairs the focus pixels of Fujifilm cameras that show as a faint pattern"));
@@ -3113,7 +3157,7 @@ impl AstroTApp {
                     }
                     for (i, path) in f.lights.clone().iter().enumerate() {
                         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        if crate::qt::list_row(ui, selected == Some(i), name).on_hover_text(path).clicked() {
+                        if crate::qt::name_row(ui, selected == Some(i), &name, None, ui.available_width()).on_hover_text(path).clicked() {
                             selected = Some(i);
                         }
                     }
@@ -3530,7 +3574,7 @@ let ui = &mut cols[last];
 
                     field(ui, w[1 % across], "global:", |ui| { ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0)).on_hover_text(crate::l10n::t("How far the whole image may move between frames, in pixels")); });
 
-                    field(ui, w[1 % across], "Shift smooth:", |ui| { ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1)).on_hover_text(crate::l10n::t("How much the movements of neighbouring alignment points are smoothed together")); });
+                    field(ui, w[1 % across], "Shift smooth:", |ui| { ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1)).on_hover_text(crate::l10n::t("How much the movements of neighboring alignment points are smoothed together")); });
 
                     let ui = &mut cols[2 % across];
                     field(ui, w[2 % across], "Min structure:", |ui| { tip(ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3)), "Min structure:"); });
@@ -3566,18 +3610,20 @@ let ui = &mut cols[last];
                         ui.add_enabled(f.engine == 0, egui::Checkbox::new(&mut f.derot, crate::l10n::t("Derotate the disc")))
                             .on_hover_text(crate::l10n::t("turns every frame back by the rotation of the planet before stacking"));
                         ui.add_enabled_ui(f.derot, |ui| {
-                            const ROWS: [&[&str]; 2] = [&["Centre:", "Step:"], &["Radius:", "or period:"]];
-                            ui.columns(columns_for(ui, &ROWS, 125.0), |cols| {
+                            const ROWS: [&[&str]; 2] = [&["Center:", "Step:"], &["Radius:", "or period:"]];
+                            // the widest row holds two numbers and the word between them
+                            let values = 150.0 + labels_width(ui, &["every"]);
+                            ui.columns(columns_for(ui, &ROWS, values), |cols| {
                                 let ui = &mut cols[0];
                                 let w = labels_width(ui, ROWS[0]);
-                                field(ui, w, "Centre:", |ui| {
+                                field(ui, w, "Center:", |ui| {
                                     ui.add(egui::DragValue::new(&mut f.derot_cx).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
                                         .on_hover_text(crate::l10n::t(
-                                            "Horizontal position of the centre on the stacked image (0: found on its own)",
+                                            "Horizontal position of the center on the stacked image (0: found on its own)",
                                         ));
                                     ui.add(egui::DragValue::new(&mut f.derot_cy).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
                                         .on_hover_text(crate::l10n::t(
-                                            "Vertical position of the centre on the stacked image (0: found on its own)",
+                                            "Vertical position of the center on the stacked image (0: found on its own)",
                                         ));
                                 });
                                 field(ui, w, "Step:", |ui| {
@@ -3964,6 +4010,7 @@ impl AstroTApp {
         if start {
             let name = f.seq_name();
             if f.seq.is_empty() {
+                clear_seq(&f.work_path(), &format!("{STACK_SEQ}_"));
                 clear_seq(&f.work_path(), &name);
             }
             clear_seq(&f.work_path(), &format!("{REGISTER_PREFIX}{name}"));
@@ -4205,6 +4252,39 @@ mod tests {
             assert!(words.contains(opt), "`{opt}` is written: {words}");
         }
         assert!(!words.contains("-32b"), "the bit depth follows the box: {words}");
+    }
+
+    /// Raw colour frames are debayered before they are registered or stacked, without asking; the
+    /// box is the user's afterwards, and drizzle takes the frames as they are.
+    #[test]
+    fn raw_colour_frames_are_debayered() {
+        let dir = std::env::temp_dir().join(format!("astrot_raw_colour_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=3 {
+            let mut image = astrot_core::Image::new(8, 8, 1).unwrap();
+            image.meta.set("BAYERPAT", astrot_core::CardValue::Str("GRBG".into()), "");
+            astrot_io::save(dir.join(format!("light_{i}.fit")), &image, &astrot_io::SaveOptions::default()).unwrap();
+        }
+        let folder = dir.display().to_string();
+        let mut reg = RegisterForm::new(folder.clone());
+        reg.scan();
+        reg.reference = Some(1);
+        let lines = reg.script();
+        let at = |start: &str| lines.iter().position(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}: {lines:?}"));
+        assert!(at("calibrate astrot_stack_ -debayer") < at("setref pp_astrot_stack_ 2"));
+        assert!(at("setref") < at("register pp_astrot_stack_ "));
+
+        let mut f = StackingForm::new(folder);
+        assert!(f.debayer && !f.mixes_the_mosaic());
+        f.debayer = false;
+        f.refresh();
+        assert!(!f.debayer && f.mixes_the_mosaic(), "the choice of the user stays, and is warned about");
+        f.debayer_the_folder();
+        assert!(!f.mixes_the_mosaic());
+        f.drizzle = true;
+        assert!(!f.needs_debayer() && !f.mixes_the_mosaic());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4522,8 +4602,8 @@ mod tests {
         p.darkflat = "master_flat_dark".into();
         let s = p.script();
         assert_eq!(s[3], format!("calibrate_single \"{}\" \"-dark={}\" -prefix=df_", j("/x", "master_flat"), j("/x", "master_flat_dark")));
-        assert!(s[4].contains("\"-flat=df_master_flat.fit\""), "{}", s[4]);
-        assert_eq!(p.darkflat_flat_name(), "df_master_flat.fit");
+        assert!(s[4].contains("\"-flat=df_master_flat\""), "{}", s[4]);
+        assert_eq!(p.darkflat_flat_name(), "df_master_flat");
 
         // The reference "Pedestal": The engine's negative bias level, before the flat division.
         let mut p = PrepForm::new("/x".into());
@@ -4662,7 +4742,7 @@ mod tests {
         let lights = dir.join("light").display().to_string();
         let mut prep = PrepForm::new(lights.clone());
         prep.detect();
-        assert!(prep.cfa && prep.debayer && prep.cfa_equalize, "the camera pattern turns the colour options on");
+        assert!(prep.cfa && prep.debayer && prep.cfa_equalize, "the camera pattern turns the color options on");
         for kind in ["bias", "dark", "flat"] {
             let out = app.build_master(&mut prep, &frames(kind));
             assert!(!out.iter().any(|l| l.starts_with("error")), "{kind}: {out:?}");
@@ -4735,9 +4815,9 @@ mod tests {
         let folder = dir.display().to_string();
         let line = || import_line(&folder, "s", "-out=o");
         std::fs::write(dir.join("a.png"), b"x").unwrap();
-        assert_eq!(line(), "convert s -out=o");
+        assert_eq!(line(), "convert s -places -out=o");
         std::fs::write(dir.join("a.cr2"), b"x").unwrap();
-        assert_eq!(line(), "convert s -raw -out=o");
+        assert_eq!(line(), "convert s -raw -places -out=o");
         assert_eq!(astrot_seq::convert::folder_images(&dir).1, ["a.cr2"], "the preview stays out");
         std::fs::write(dir.join("a.fit"), b"x").unwrap();
         assert_eq!(line(), "link s -out=o");

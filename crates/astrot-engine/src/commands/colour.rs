@@ -147,13 +147,7 @@ fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let name = e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "image".to_string());
     let img = e.image_mut()?;
     if img.channels() != 3 {
-        // NumPy prints a mono image with two dimensions.
-        let shape = if img.channels() == 1 {
-            format!("({}, {})", img.height(), img.width())
-        } else {
-            format!("({}, {}, {})", img.height(), img.width(), img.channels())
-        };
-        return Err(Error::param("image", format!("Swap R/B: '{name}' is not RGB (shape={shape}).")));
+        return Err(Error::param("image", format!("Swap R/B: '{name}' is not RGB.")));
     }
     let np = img.pixel_count();
     let (r, rest) = img.data_mut().split_at_mut(np);
@@ -167,16 +161,15 @@ fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
 fn exec_mono_to_rgb(e: &mut Engine, _: &Value) -> Result<Outcome> {
     let name = e.image_path.as_deref().and_then(astrot_core::paths::image_stem).unwrap_or_else(|| "image".to_string());
     let img = e.image_mut()?;
-    let shape = format!("({}, {}, {})", img.height(), img.width(), img.channels());
     if img.channels() == 3 {
-        return Err(Error::param("image", format!("Mono to RGB: '{name}' is already RGB (shape={shape}).")));
+        return Err(Error::param("image", format!("Mono to RGB: '{name}' is already RGB.")));
     }
     if img.channels() != 1 {
-        return Err(Error::param("image", format!("Mono to RGB: '{name}' not convertible (shape={shape}).")));
+        return Err(Error::param("image", format!("Mono to RGB: '{name}' not convertible.")));
     }
     let (width, height) = (img.width(), img.height());
     let Some(plane) = img.planes().next().map(<[f32]>::to_vec) else {
-        return Err(Error::param("image", format!("Mono to RGB: '{name}' not convertible (shape={shape}).")));
+        return Err(Error::param("image", format!("Mono to RGB: '{name}' not convertible.")));
     };
     let mut data = Vec::with_capacity(plane.len() * 3);
     for _ in 0..3 {
@@ -325,7 +318,7 @@ fn parse_rgbcomp(args: &[String]) -> Result<Value> {
         if let Some(v) = words::opt(std::slice::from_ref(a), "tint") {
             let parts: Vec<&str> = v.split([',', ';', '/']).collect();
             let [r, g, b] = parts.as_slice() else {
-                return Err(Error::param("tint", format!("`{v}` is not a r,g,b colour")));
+                return Err(Error::param("tint", format!("`{v}` is not a r,g,b color")));
             };
             let (r, g, b) = (words::num(r, "tint")?, words::num(g, "tint")?, words::num(b, "tint")?);
             if [r, g, b].iter().any(|c| !(0.0..=1.0).contains(c)) {
@@ -411,7 +404,7 @@ fn exec_split(e: &mut Engine, p: &Value) -> Result<Outcome> {
 /// colour image, L* scaled to 0..1 in float.
 fn colour_space(img: &astrot_core::Image, space: &str) -> Result<astrot_core::Image> {
     if img.channels() != 3 {
-        return Err(Error::param("split", "the colour spaces need an image of three channels"));
+        return Err(Error::param("split", "the color spaces need an image of three channels"));
     }
     let (w, h) = (img.width(), img.height());
     let n = w * h;
@@ -530,10 +523,7 @@ impl RgbLayer {
 
 /// The file of a frame of the composition, with or without the FITS extension.
 fn load_frame(e: &Engine, name: &str) -> Result<Image> {
-    let mut path = e.resolve(name);
-    if !path.is_file() {
-        path = e.resolve(&format!("{name}.{}", e.fits_ext));
-    }
+    let path = e.image_path(name);
     astrot_io::load(&path)
 }
 
@@ -559,9 +549,12 @@ pub fn compose_rgb_layers(layers: &[RgbLayer], imgs: &[Image]) -> Result<Image> 
             return Err(Error::param("rgbcomp", "the weight of a layer must be a number"));
         }
         let plane = img.plane(0).ok_or_else(|| Error::param("rgbcomp", "a layer has no plane"))?;
-        let (dx, dy) = (l.dx, l.dy);
+        // down on the screen is towards the first row of a frame stored from the bottom
+        let top_down = imgs[0].meta.display_top_down;
+        let (dx, dy) = (l.dx, if top_down { l.dy } else { -l.dy });
+        let turned = img.meta.display_top_down != top_down;
         if dx.unsigned_abs() as usize >= w || dy.unsigned_abs() as usize >= h {
-            return Err(Error::param("rgbcomp", format!("the shift {dx},{dy} of the layer {} leaves the frame", l.file)));
+            return Err(Error::param("rgbcomp", format!("the shift {},{} of the layer {} leaves the frame", l.dx, l.dy, l.file)));
         }
         let npix = w * h;
         let weight = l.weight;
@@ -571,6 +564,7 @@ pub fn compose_rgb_layers(layers: &[RgbLayer], imgs: &[Image]) -> Result<Image> 
                 if sy < 0 || sy >= h as i64 {
                     return;
                 }
+                let sy = if turned { h as i64 - 1 - sy } else { sy };
                 let src_row = &plane[sy as usize * w..(sy as usize + 1) * w];
                 for (x, slot) in out_row.iter_mut().enumerate() {
                     let sx = x as i64 - dx;
@@ -586,6 +580,11 @@ pub fn compose_rgb_layers(layers: &[RgbLayer], imgs: &[Image]) -> Result<Image> 
     let mut img = astrot_core::Image::from_planar(w, h, 3, out)?;
     if let Some(src) = imgs.first() {
         img.meta = src.meta.clone();
+        let (dx, dy) = (layers[0].dx as f64, layers[0].dy as f64);
+        astrot_core::wcs::remap_pixels(&mut img.meta, [1.0, 0.0, 0.0, 1.0], [dx, if src.meta.display_top_down { dy } else { -dy }]);
+    }
+    if imgs.len() > 1 {
+        super::pixelmath::merge_headers(&mut img, &imgs.iter().collect::<Vec<_>>(), true);
     }
     Ok(img)
 }
@@ -610,7 +609,7 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
 /// lightness of the luminance frame (HSL and HSV in double, stored as float). `sum`: the header
 /// of the result adds the exposures of the frames.
 pub fn compose_lrgb(lum: &Image, colours: &[Image], space: &str, sum: bool) -> Result<Image> {
-    let refuse = || Error::param("rgbcomp", "Image must all have the same dimensions and be monochrome");
+    let refuse = || Error::param("rgbcomp", "All the images must have the same size, and the channels must be mono");
     let (w, h) = (lum.width(), lum.height());
     let same = |i: &Image| i.width() == w && i.height() == h;
     let planes: Vec<&[f32]> = match colours {

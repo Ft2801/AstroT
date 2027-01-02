@@ -481,7 +481,16 @@ impl AstroTApp {
         };
         let slot = id ^ (7u64 << 59);
         if self.aux_textures.get(&slot).is_none_or(|t| t.key != m.key) {
-            let color = crate::mdi::color_image(m.size, &m.rgba);
+            // a video card refuses pictures larger than its limit: they are shown reduced
+            let step = m.size[0].max(m.size[1]).div_ceil(ui.input(|i| i.max_texture_side).max(1)).max(1);
+            let color = if step == 1 {
+                crate::mdi::color_image(m.size, &m.rgba)
+            } else {
+                let size = m.size.map(|s| s.div_ceil(step));
+                let at = |i: usize| (i / size[0] * step * m.size[0] + i % size[0] * step) * 4;
+                let small: Vec<u8> = (0..size[0] * size[1]).flat_map(|i| m.rgba[at(i)..at(i) + 4].iter().copied()).collect();
+                crate::mdi::color_image(size, &small)
+            };
             let tex = ui.ctx().load_texture(format!("web-{id}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(slot, ViewTex { key: m.key.clone(), tex, image_size: m.size, layers: None });
         }

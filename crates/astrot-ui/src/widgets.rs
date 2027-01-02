@@ -36,23 +36,6 @@ pub fn vertical_text(p: &egui::Painter, rect: Rect, text: &str, font: FontId, co
     p.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
-/// Qt `QFontMetrics::elidedText(text, Qt::ElideRight, width)`: the text cut with an ellipsis so
-/// it fits in `width` points.
-pub fn elide(p: &egui::Painter, text: &str, font: FontId, width: f32) -> String {
-    let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x <= width;
-    if fits(text) {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let candidate: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
-        if fits(&candidate) { lo = mid } else { hi = mid - 1 }
-    }
-    chars[..lo].iter().collect::<String>() + "\u{2026}"
-}
-
 /// Vector stand-ins drawn when an icon has no PNG (the toolbar shows Open and Save as text
 /// buttons and 1:1 from `zoom_100.png`; these stay for any other caller).
 pub fn fallback_icon(p: &egui::Painter, name: &str, r: Rect, tint: Color32) {

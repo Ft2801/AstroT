@@ -406,10 +406,7 @@ pub fn compose(mask: &Image, starless: Option<&Image>, p: &StarComposerParams) -
 }
 
 fn load_aux(e: &Engine, f: &str) -> Result<Image> {
-    let mut path = e.resolve(f);
-    if !path.is_file() {
-        path = e.resolve(&format!("{f}.{}", e.fits_ext));
-    }
+    let path = e.image_path(f);
     astrot_io::load(&path)
 }
 

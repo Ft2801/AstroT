@@ -375,26 +375,38 @@ fn parse_catalogue(text: &str) -> Vec<CatStar> {
     stars
 }
 
-/// The table of the cone from the server of the reference, else from a mirror of `VizieR`, whose name
-/// comes along: the mirrors carry the same tables.
-fn download_cone(cone: &Cone, log: &mut Vec<String>) -> std::result::Result<(String, Option<&'static str>), String> {
-    let url = cone.url();
-    // A server that failed a few minutes ago is left aside: the mirrors answer at once
-    // instead of every frame of a sequence waiting for it again.
-    let answer = if astrot_net::primary_unreachable() {
-        Err("the server did not answer a few minutes ago".to_string())
-    } else {
-        let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(120));
-        astrot_net::primary_answered(answer.is_ok());
-        answer
-    };
-    let err = match answer {
-        Ok(body) => return Ok((body, None)),
-        Err(err) => err,
-    };
-    log.push(format!("URL retrieval failed. {err}"));
-    log.push("Trying the mirrors of VizieR".to_string());
+/// Where the stars of a cone came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Reference,
+    Mirror(&'static str),
+    /// The stars of Gaia solve the field as well, and come from other servers.
+    Gaia,
+}
+
+/// How long a server has before the next one is asked together with it, and how long it has in all.
+const TOGETHER_AFTER: std::time::Duration = std::time::Duration::from_secs(4);
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The table of the cone from the server of the reference, from a mirror of `VizieR`, which
+/// carries the same tables, or from Gaia: they are asked together, a few seconds apart, and the
+/// first answer is taken.
+fn download_cone(cone: &Cone, log: &mut Vec<String>) -> std::result::Result<(String, Origin), String> {
     astrot_core::live::flush(log);
+    let mut sources = Vec::new();
+    // A server that failed a few minutes ago is left aside.
+    if astrot_net::primary_unreachable() {
+        log.push("URL retrieval failed. the server did not answer a few minutes ago".to_string());
+        log.push("Trying the mirrors of VizieR".to_string());
+        astrot_core::live::flush(log);
+    } else {
+        let url = cone.url();
+        sources.push(astrot_net::Source::new(&url.clone(), move || {
+            let answer = astrot_net::fetch(&url, ANSWER_WITHIN);
+            astrot_net::primary_answered(answer.is_ok());
+            answer.map(|body| (body, Origin::Reference))
+        }));
+    }
     let mirror_cone = astrot_net::MirrorCone {
         source: cone.catalogue.code.trim_start_matches("%22").trim_end_matches("%22"),
         columns: cone.catalogue.columns,
@@ -404,16 +416,20 @@ fn download_cone(cone: &Cone, log: &mut Vec<String>) -> std::result::Result<(Str
         dec: cone.dec,
         radius_arcmin: cone.radius,
     };
-    match astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(120)) {
-        Ok((body, mirror)) => Ok((body, Some(mirror))),
-        Err(second) => {
-            log.push(format!(
-                "Error: unable to retrieve the remote catalogue from the server at {url}. This is not a bug: it means the server is not available."
-            ));
-            astrot_core::live::flush(log);
-            Err(format!("{err}; {second}"))
-        }
-    }
+    sources.push(astrot_net::Source::new("VizieR", move || {
+        astrot_net::fetch_from_mirrors(&mirror_cone, ANSWER_WITHIN).map(|(body, mirror)| (body, Origin::Mirror(mirror)))
+    }));
+    let (ra, dec, radius, limit) = (cone.ra, cone.dec, cone.radius / 60.0, cone.limit);
+    sources
+        .push(astrot_net::Source::new("Gaia DR3", move || astrot_net::gaia_stars(ra, dec, radius, limit).map(|body| (body, Origin::Gaia))));
+    astrot_net::first_answer(sources, TOGETHER_AFTER).inspect_err(|err| {
+        log.push(format!(
+            "Error: unable to retrieve the remote catalog from the server at {}. This is not a bug: it means the server is not available.",
+            cone.url()
+        ));
+        log.push(err.clone());
+        astrot_core::live::flush(log);
+    })
 }
 
 /// `download_catalog`, `catalog_conesearch` and `sort_cat_items_by_mag`: the stars of the cone,
@@ -421,9 +437,19 @@ fn download_cone(cone: &Cone, log: &mut Vec<String>) -> std::result::Result<(Str
 fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<CatStar>> {
     let dir = cache_folder();
     let path = dir.as_ref().map(|d| d.join(cone.file_name()));
-    let cached = path.as_ref().filter(|p| p.is_file()).and_then(|p| std::fs::read_to_string(p).ok());
-    let text = if let Some(text) = cached {
-        log.push(format!("Using already downloaded catalogue {}", cone.catalogue.name));
+    // The stars of Gaia have a file of their own, so the catalogue asked is looked for again when
+    // its server is back.
+    let spare = dir.as_ref().map(|d| d.join(format!("gaia_{}", cone.file_name())));
+    // an answer without stars, as a server in trouble gives, is asked for again
+    let read =
+        |p: &Option<PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|text| !parse_catalogue(text).is_empty());
+    let mut from = cone.catalogue.name;
+    let text = if let Some(text) = read(&path) {
+        log.push(format!("Using already downloaded catalog {}", cone.catalogue.name));
+        text
+    } else if let Some(text) = read(&spare).filter(|_| !online || astrot_net::primary_unreachable()) {
+        from = GAIADR3.name;
+        log.push("Using already downloaded catalog GAIA".to_string());
         text
     } else {
         if !online {
@@ -432,14 +458,28 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         }
         log.push("Contacting server".to_string());
         astrot_core::live::flush(log);
-        // The server and its mirrors are asked again after a pause when none of them answers.
-        let (body, mirror) = astrot_net::patiently(|| download_cone(cone, log)).ok()?;
-        if let (Some(d), Some(p)) = (&dir, &path) {
+        let answer = match download_cone(cone, log) {
+            Ok(answer) => answer,
+            // Every server is asked again after a pause when none of them answers.
+            Err(_) => astrot_net::patiently(|| download_cone(cone, log)).ok()?,
+        };
+        let (body, file) = match answer {
+            (body, Origin::Gaia) => {
+                from = GAIADR3.name;
+                (body, &spare)
+            }
+            (body, source) => {
+                if let Origin::Mirror(mirror) = source {
+                    log.push(format!("Catalog {} downloaded from {mirror}", cone.catalogue.name));
+                }
+                (body, &path)
+            }
+        };
+        if let (Some(d), Some(p)) = (&dir, file)
+            && !parse_catalogue(&body).is_empty()
+        {
             let _ = std::fs::create_dir_all(d);
             let _ = astrot_core::atomic::save(p, &body);
-        }
-        if let Some(mirror) = mirror {
-            log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
         }
         body
     };
@@ -448,8 +488,46 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         return None;
     }
     astrot_core::qsort::qsort(&mut stars, |a, b| crate::parx::cmp_nan_last(a.mag, b.mag));
-    log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
+    log.push(format!("Fetched {} stars from {} catalog", stars.len(), from));
     Some(stars)
+}
+
+/// How far the centre of a frame may be from that of its group, as a share of its radius.
+const GROUP_REACH: f64 = 1.0;
+
+/// The cones that hold those of the frames, for the frames that look at about the same field: the
+/// catalogue is then asked once for all of them, and not once for each. A cone no other frame
+/// shares is left out.
+fn group_cones(cones: &[Cone]) -> Vec<Cone> {
+    let mut groups: Vec<(Cone, usize, usize)> = Vec::new();
+    for (i, c) in cones.iter().enumerate() {
+        let near = |first: &Cone| {
+            first.catalogue == c.catalogue
+                && (first.radius - c.radius).abs() <= 0.01 * first.radius
+                && separation((first.ra, first.dec), (c.ra, c.dec)) * 60.0 <= GROUP_REACH * first.radius
+        };
+        match groups.iter_mut().find(|g| near(&cones[g.1])) {
+            Some((g, _, n)) => {
+                let reach = separation((g.ra, g.dec), (c.ra, c.dec)) * 60.0 + c.radius;
+                // A little wider than needed: the numbers of the query are rounded.
+                g.radius = g.radius.max(reach + 1.0);
+                g.limit = g.limit.max(c.limit + 0.1);
+                *n += 1;
+            }
+            None => groups.push((c.clone(), i, 1)),
+        }
+    }
+    groups.into_iter().filter(|g| g.2 > 1).map(|g| g.0).collect()
+}
+
+/// The stars of `cone` among those of a wider one that holds it, in the same order.
+fn stars_within(cone: &Cone, wide: &Cone, stars: &[CatStar]) -> Option<Vec<CatStar>> {
+    let away = separation((cone.ra, cone.dec), (wide.ra, wide.dec)) * 60.0;
+    if wide.catalogue != cone.catalogue || away + cone.radius > wide.radius || cone.limit > wide.limit {
+        return None;
+    }
+    let inside = |s: &&CatStar| s.mag <= cone.limit && separation((s.ra, s.dec), (cone.ra, cone.dec)) * 60.0 <= cone.radius;
+    Some(stars.iter().filter(inside).copied().collect())
 }
 
 /// `compute_mag_limit_from_position_and_fov`.
@@ -818,9 +896,9 @@ pub(super) fn solve_single(e: &Engine, img: &Image, request: &SingleSolve<'_>, l
         fov / 60.0
     ));
     let Some(cat) = cone_stars(e.online, &cone, log) else {
-        return Err(Error::param("platesolve", format!("the catalogue {} could not be downloaded", cone.catalogue.name)));
+        return Err(Error::param("platesolve", format!("the catalog {} could not be downloaded", cone.catalogue.name)));
     };
-    log.push(format!("{} catalogue stars around the centre", cat.len()));
+    log.push(format!("{} catalog stars around the center", cat.len()));
     // plate_solver: the stars around the centre of the frame, y upwards
     let (x0, y0) = (rx as f64 * 0.5, ry as f64 * 0.5);
     for s in &mut stars {
@@ -881,7 +959,7 @@ fn search_around(
     let field = cone.radius / 60.0;
     // Past ten fields the region holds more stars than a server gives in one answer.
     let search = search.min(field * 10.0);
-    log.push(format!("No match at the given centre: searching up to {search:.1} degrees around it"));
+    log.push(format!("No match at the given center: searching up to {search:.1} degrees around it"));
     astrot_core::live::flush(log);
     let limit = limit_magnitude(cone.ra, cone.dec, 2.0 * field, SEARCH_STARS).min(cone.limit);
     let bright = Cone { catalogue: catalogue_for(limit, 120.0 * field), radius: (search + field) * 60.0, limit, ..cone.clone() };
@@ -896,7 +974,7 @@ fn search_around(
             if cat.len() < AT_MATCH_STARTN_LINEAR { None } else { match_catalog(stars, &cat, centre, scale, 1) }
         });
         if let Some((trans, ra, dec)) = tried.into_iter().flatten().next() {
-            log.push(format!("Field found {:.2} degrees from the given centre", separation((cone.ra, cone.dec), (ra, dec))));
+            log.push(format!("Field found {:.2} degrees from the given center", separation((cone.ra, cone.dec), (ra, dec))));
             let whole = cone_stars(online, &Cone { ra, dec, ..cone.clone() }, log);
             return whole.and_then(|cat| match_catalog(stars, &cat, (ra, dec), scale, order)).or(Some((trans, ra, dec)));
         }
@@ -1006,7 +1084,40 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
     if o.extras.asnet {
         messages.push("Running sequence plate solving using astrometry.net".to_string());
     } else {
-        messages.push(format!("Running sequence plate solving using the {} catalogue", ref_cone.catalogue.name));
+        messages.push(format!("Running sequence plate solving using the {} catalog", ref_cone.catalogue.name));
+    }
+    // astrometry_image_hook: with -nocache the frame gives its own centre, pixel and focal.
+    let own_field = |meta: &astrot_core::Metadata| {
+        let or_else = |v: f64, other: f64| if v > 0.0 { v } else { other };
+        (
+            forced_centre.or_else(|| centre_from_header(meta)).unwrap_or(centre),
+            o.pixelsize.unwrap_or_else(|| or_else(pixel_of(meta), ref_pixel)),
+            o.focal.unwrap_or_else(|| or_else(meta.get_f64("FOCALLEN").unwrap_or(0.0), ref_focal)),
+        )
+    };
+    let mut fields: Vec<(Cone, Vec<CatStar>)> = Vec::new();
+    if o.nocache && !o.extras.asnet {
+        let cones: Vec<Cone> = indices
+            .iter()
+            .filter_map(|&i| {
+                let (meta, rx, ry) = astrot_fits::read_metadata(&seq.image_path(i)?).ok()?;
+                if !o.force && TanWcs::from_meta(&meta).is_some() {
+                    return None;
+                }
+                let (c, pixel, focal) = own_field(&meta);
+                Some(cone_of(c, pixel, focal, rx, ry).0)
+            })
+            .collect();
+        let asked = crate::parx::tasks(&group_cones(&cones), |wide| {
+            let mut log = Vec::new();
+            let stars = cone_stars(online, wide, &mut log);
+            astrot_core::live::flush(&mut log);
+            (wide.clone(), stars, log)
+        });
+        for (wide, stars, mut log) in asked {
+            messages.append(&mut log);
+            fields.extend(stars.map(|stars| (wide, stars)));
+        }
     }
     messages.push("plate solving: processing...".to_string());
     astrot_core::live::flush(&mut messages);
@@ -1036,21 +1147,7 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
                 done(&mut log);
                 return Ok((out, log));
             }
-            // astrometry_image_hook: with -nocache the frame gives its own centre, pixel and focal.
-            let (cat_centre, pixel, focal) = if o.nocache {
-                let c = forced_centre.or_else(|| centre_from_header(&img.meta)).unwrap_or(centre);
-                let p = o.pixelsize.unwrap_or_else(|| {
-                    let p = pixel_of(&img.meta);
-                    if p > 0.0 { p } else { ref_pixel }
-                });
-                let f = o.focal.unwrap_or_else(|| {
-                    let f = img.meta.get_f64("FOCALLEN").unwrap_or(0.0);
-                    if f > 0.0 { f } else { ref_focal }
-                });
-                (c, p, f)
-            } else {
-                (centre, ref_pixel, ref_focal)
-            };
+            let (cat_centre, pixel, focal) = if o.nocache { own_field(&img.meta) } else { (centre, ref_pixel, ref_focal) };
             let (cone, scale) = cone_of(cat_centre, pixel, focal, rx, ry);
             let (mut stars, stats) =
                 super::registration::frame_stars_pure(e_shared, seq_shared, i, &img, layer, BRIGHTEST_STARS, true, None, &mut log)?;
@@ -1102,7 +1199,10 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
                 let cat: Option<&[CatStar]> = match shared {
                     Some(c) => Some(c),
                     None => {
-                        own_cat = cone_stars(online, &cone, &mut log);
+                        own_cat = fields
+                            .iter()
+                            .find_map(|(wide, stars)| stars_within(&cone, wide, stars))
+                            .or_else(|| cone_stars(online, &cone, &mut log));
                         astrot_core::live::flush(&mut log);
                         own_cat.as_deref()
                     }
@@ -1202,6 +1302,8 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
     messages.push(format!("{solved} images successfully platesolved out of {} included", indices.len()));
     // generic_sequence_worker: when no frame made it the command fails, and the script with it.
     if solved == 0 && !indices.is_empty() {
+        // the outcome first, then how it went
+        messages.rotate_right(1);
         return Err(Error::param(
             "seqplatesolve",
             messages.join(
@@ -1248,6 +1350,35 @@ mod tests {
         let cone = Cone { catalogue: NOMAD, ra: 271.5292, dec: -24.3044, radius: 73.21, limit: 12.9 };
         assert_eq!(cone.file_name(), "cat_01_271.5292_-24.3044_73.21_12.9.csv");
         assert!(cone.url().ends_with("SELECT+RAJ2000+as+ra,DEJ2000+as+dec,pmRA+as+pmra,pmDE+as+pmdec,Vmag+as+mag,Bmag+as+bmag+FROM+%22I/297/out%22+WHERE+CONTAINS(POINT('ICRS',RAJ2000,DEJ2000),CIRCLE('ICRS',271.5292,-24.3044,1.22))=1+AND+(Vmag<=12.9)"));
+    }
+
+    /// The frames of a mosaic ask the catalogue once for each part of the sky, and each finds there
+    /// the stars its own request would have given.
+    #[test]
+    fn the_frames_of_one_field_share_the_catalogue() {
+        let cone = |ra: f64, dec: f64, limit: f64| Cone { catalogue: NOMAD, ra, dec, radius: 60.0, limit };
+        let cones = [cone(290.0, 23.0, 12.0), cone(290.3, 23.2, 12.1), cone(289.8, 22.9, 11.9), cone(300.0, 23.0, 12.0)];
+        let groups = group_cones(&cones);
+        assert_eq!(groups.len(), 1, "the frame alone in its field asks for itself");
+        let stars: Vec<CatStar> = (0..40_000)
+            .map(|i| CatStar {
+                ra: 287.0 + f64::from(i % 200) * 0.03,
+                dec: 20.0 + f64::from(i / 200) * 0.03,
+                mag: 10.0 + f64::from(i % 31) * 0.1,
+            })
+            .collect();
+        let inside = |c: &Cone, from: &[CatStar]| -> Vec<CatStar> {
+            let near = |s: &&CatStar| s.mag <= c.limit && separation((s.ra, s.dec), (c.ra, c.dec)) * 60.0 <= c.radius;
+            from.iter().filter(near).copied().collect()
+        };
+        let wide = inside(&groups[0], &stars);
+        assert!(wide.len() < stars.len());
+        for c in &cones[..3] {
+            let own = inside(c, &stars);
+            assert!(!own.is_empty());
+            assert_eq!(stars_within(c, &groups[0], &wide), Some(own));
+        }
+        assert_eq!(stars_within(&cones[3], &groups[0], &wide), None);
     }
 
     #[test]

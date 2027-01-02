@@ -449,7 +449,7 @@ impl AstroTApp {
         self.note_rect(&format!("window.{id}.canvas"), area);
         let (Some(s), Some(reel)) = (f.found.clone(), reel.as_deref_mut()) else {
             ui.painter().rect_filled(area, 4.0, qt::BASE);
-            let text = "Choose the folder with the images of a night, or drag it here: at least four, calibrated and of the same field, registered or not. What moves among the stars is found by itself, recognized when it is known, and measured on every image. The stars come from the Gaia catalogue and the names from the archive of the known objects: the internet connection is needed.";
+            let text = "Choose the folder with the images of a night, or drag it here: at least four, calibrated and of the same field, registered or not. What moves among the stars is found by itself, recognized when it is known, and measured on every image. The stars come from the Gaia catalog and the names from the archive of the known objects: the internet connection is needed.";
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area.shrink(12.0)));
             inside.add(egui::Label::new(t(text)).wrap());
             return false;

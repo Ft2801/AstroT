@@ -32,7 +32,7 @@ Needs a loaded image.
 aberration_inspector [-grid=3] [-crop=256]
 ```
 
-Aberration Inspector: the stars and the mean FWHM of every region of the grid, corners, edges and centre
+Aberration Inspector: the stars and the mean FWHM of every region of the grid, corners, edges and center
 
 Needs a loaded image.
 
@@ -80,7 +80,7 @@ Also: `alignpsf`, `aligndft`, `alinglobal`.
 annotate [-grid=on|off] [-grid_step=deg] [-compass=on|off] [-scalebar=off|auto|arcsec] [-reticle=on|off] [-font=f] [-out=file]
 ```
 
-Image Annotator: burn the catalogue labels, the grid, the compass and the scale bar into the frame at its own resolution
+Image Annotator: burn the catalog labels, the grid, the compass and the scale bar into the frame at its own resolution
 
 Also: `annotator`, `draw_annotations`. Needs a loaded image.
 
@@ -90,7 +90,7 @@ Also: `annotator`, `draw_annotations`. Needs a loaded image.
 annotate_objects [-catalog=messier,caldwell,ngc,ic,ldn,sh2,pgc,stars,constellations|all] [-dir=data folder]
 ```
 
-The catalogue objects of the Annotation Tool, merged and drawn over the image
+The catalog objects of the Annotation Tool, merged and drawn over the image
 
 Needs a loaded image.
 
@@ -117,7 +117,7 @@ Also: `arcsinh`, `asinhstretch`, `arcsinhstretch`. Needs a loaded image.
 ## astro_stretch
 
 ```text
-astro_stretch [-median=0.2] [-shadows=0.5] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]
+astro_stretch [-median=0.2] [-shadows=0.5] [-midtones=0.35] [-highlights=0.5] [-contrast=0.5] [-stars=0.5] [-color=0.5]
 ```
 
 Auto Stretch: the finished image in one step, with the bright cores recovered and the stars on their own curve
@@ -190,7 +190,7 @@ Also: `auto_stretch`, `stf`. Needs a loaded image.
 background_neutralization [-left=0] [-top=0] [-width=0] [-height=0] [-find] [-box=50] [-margin=100] [-sample=mean|median] [-mode=offset|pivot] [-pedestal]
 ```
 
-Background Neutralization: the means of the rectangle become the grey of the image
+Background Neutralization: the means of the rectangle become the gray of the image
 
 Needs a loaded image.
 
@@ -330,7 +330,7 @@ Print what this build can do: version, threads, memory and file formats
 catalogue_export -name=<object> [-format=png|jpg|tif|fit] -master=<dir> [-messier=] [-ngc=] [-ic=] [-caldwell=]
 ```
 
-Astro Catalogue Viewer exporter: save the image in the folder of its catalogue (M, NGC, IC, Caldwell, master)
+Astro Catalog Viewer exporter: save the image in the folder of its catalog (M, NGC, IC, Caldwell, master)
 
 Also: `acv_export`. Needs a loaded image.
 
@@ -340,7 +340,7 @@ Also: `acv_export`. Needs a loaded image.
 catquery [limit_magnitude] [-cat=] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-obscode=] [-out=filename]
 ```
 
-Query a catalogue around a position and save the result to a CSV file
+Query a catalog around a position and save the result to a CSV file
 
 ## catsearch
 
@@ -348,7 +348,7 @@ Query a catalogue around a position and save the result to a CSV file
 catsearch name
 ```
 
-Search the catalogues for an object by name
+Search the catalogs for an object by name
 
 Needs a loaded image.
 
@@ -368,7 +368,7 @@ Also: `catalog_background_extraction`, `catalogbg`. Needs a loaded image.
 ccm m00 m01 m02 m10 m11 m12 m20 m21 m22 [gamma]
 ```
 
-Apply a 3x3 colour conversion matrix to an RGB image, then the power 1/gamma
+Apply a 3x3 color conversion matrix to an RGB image, then the power 1/gamma
 
 Needs a loaded image.
 
@@ -386,7 +386,7 @@ Set the working directory
 cdg
 ```
 
-Print the centre of gravity of the bright pixels of the image
+Print the center of gravity of the bright pixels of the image
 
 Needs a loaded image.
 
@@ -416,7 +416,7 @@ Needs a loaded image.
 clahe [-js] [-opacity=0..100] clip_limit tileSize
 ```
 
-Adaptive histogram equalisation: on the lightness of the Lab planes of a colour image
+Adaptive histogram equalization: on the lightness of the Lab planes of a color image
 
 Needs a loaded image.
 
@@ -475,10 +475,10 @@ Needs a loaded image.
 ## continuum_pipeline
 
 ```text
-continuum_pipeline continuum_file [-q=0.8] [-threshold=5] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]
+continuum_pipeline continuum_file [-q=1] [-nonlinear] [-target=0.1] [-contrast=0.5] [-denoise]
 ```
 
-Continuum Subtraction: neutralise, match red to green, balance by the stars, R - Q (G - median)
+Continuum Subtraction: the photometry of the stars scales the continuum frame, which is then subtracted
 
 Needs a loaded image.
 
@@ -495,7 +495,7 @@ Needs a loaded image.
 ## convert
 
 ```text
-convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-start=index] [-out=]
+convert basename [-raw] [-debayer] [-wb=none|camera] [-black=camera|none] [-fix_xtrans] [-fitseq] [-ser] [-places] [-start=index] [-out=]
 ```
 
 Convert the images of the working directory (RAW, FITS, XISF, TIFF, PNG, JPEG, JPEG XL, WebP, BMP, NetPBM), or its RAW files only, to a sequence
@@ -556,7 +556,7 @@ Also: `cosmeticcorr`, `cosmetic`. Needs a loaded image.
 cosme_cfa [filename.lst]
 ```
 
-Cosmetic correction of an undebayered CFA image from a defect list (same-colour neighbours)
+Cosmetic correction of an undebayered CFA image from a defect list (same-color neighbors)
 
 Needs a loaded image.
 
@@ -596,17 +596,17 @@ Needs a loaded image.
 crop x y width height [-frame=bottomup|topdown]
 ```
 
-Crop (y counted from the bottom of the image)
+Crop: x and y are the top left corner of the area, counted from the top left of the image as shown
 
 Needs a loaded image.
 
 ## crop_rotate
 
 ```text
-crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=]
+crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=] [-rotated]
 ```
 
-Crop and rotate
+Crop to -width x -height pixels from the corner at -left, -top, counted from the top left of the image, then rotate by -angle degrees counterclockwise; with -rotated the rectangle itself is turned clockwise about its center and the result keeps the size given
 
 Needs a loaded image.
 
@@ -684,7 +684,7 @@ Needs a loaded image.
 dither_analysis <sequence.seq|file.sasd> [-out=report.txt] [-frames]
 ```
 
-Dither analysis of a registered sequence: where the centre of every frame went, the size of the steps, meridian flips, walking noise and clusters
+Dither analysis of a registered sequence: where the center of every frame went, the size of the steps, meridian flips, walking noise and clusters
 
 Also: `dithering_analysis`.
 
@@ -838,7 +838,7 @@ Needs a loaded image.
 ffill value [x y width height]
 ```
 
-Fill a rectangle and its point reflection through the centre with a value (ADU)
+Fill a rectangle and its point reflection through the center with a value (ADU)
 
 Needs a loaded image.
 
@@ -896,7 +896,7 @@ Needs a loaded image.
 find_cosme_cfa cold_sigma hot_sigma
 ```
 
-find_cosme on an undebayered CFA image (same-colour neighbours)
+find_cosme on an undebayered CFA image (same-color neighbors)
 
 Needs a loaded image.
 
@@ -1014,7 +1014,7 @@ Needs a loaded image.
 gaia_library {download|status|clear} [-ra=] [-dec=] [-radius=1] [-mag=15.5] [-noxp] [-nostars] [-max=20000]
 ```
 
-Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalogue and the spectral calibrations
+Gaia Local Library: the Gaia DR3 stars of a region, and their XP spectra, kept on disk for the local catalog and the spectral calibrations
 
 Also: `gaia_local_library`.
 
@@ -1080,7 +1080,7 @@ Needs a loaded image.
 grey_flat
 ```
 
-Equalise the CFA channels of a monochrome flat
+Equalize the CFA channels of a monochrome flat
 
 Needs a loaded image.
 
@@ -1192,7 +1192,7 @@ Needs a loaded image.
 icc_assign profile
 ```
 
-Say what the colours of the image mean
+Say what the colors of the image mean
 
 Needs a loaded image.
 
@@ -1202,7 +1202,7 @@ Needs a loaded image.
 icc_convert_to profile [intent]
 ```
 
-Convert the colours of the image to another profile
+Convert the colors of the image to another profile
 
 Needs a loaded image.
 
@@ -1212,7 +1212,7 @@ Needs a loaded image.
 icc_remove
 ```
 
-Forget the colour profile of the image
+Forget the color profile of the image
 
 Needs a loaded image.
 
@@ -1348,7 +1348,7 @@ Write the header, and the statistics of the channels, as a JSON file
 larsen [-center=x,y] [-radial=0] [-angular=1] [-divide] [-blend=softlight|screen|none] [-strength=1]
 ```
 
-convo/deconvo: Larson-Sekanina rotational gradient about a centre
+convo/deconvo: Larson-Sekanina rotational gradient about a center
 
 Also: `larson_sekanina`. Needs a loaded image.
 
@@ -1558,7 +1558,7 @@ Needs a loaded image.
 mask_from_color -cr= -cg= -cb= -tol= {-lum_min=} {-lum_max=} {-fr=} {-invert} {-bitdepth=}
 ```
 
-Select the pixels of a colour range (chromaticity plus luminance) into the mask
+Select the pixels of a color range (chromaticity plus luminance) into the mask
 
 Needs a loaded image.
 
@@ -1727,7 +1727,7 @@ Also: `asteroid_search`.
 ## moving_report
 
 ```text
-moving_report file -observer=name -design=Reflector -aperture=metres [-detector=CMOS] [-obscode=XXX] [-only=1,2] [-name=number:designation] ...
+moving_report file -observer=name -design=Reflector -aperture=meters [-detector=CMOS] [-obscode=XXX] [-only=1,2] [-name=number:designation] ...
 ```
 
 Writes the objects measured by `moving_objects` for the Minor Planet Center: the ADES report (`.psv`) and the lines of 80 characters (`.txt`). `-obscode=` is the code of the observatory, XXX without one; `-name=` gives an object a designation, or a name of your own of up to 7 letters and digits
@@ -1766,7 +1766,7 @@ Needs a loaded image.
 nb_integration -ha=<ha.fit> [-sii=<sii.fit>] [-oiii=<oiii.fit>] [-ha_hue=4] [-ha_amount=1] [-ha_sat=1] [-ha_levels=0,0.5,1]
 ```
 
-Narrowband Integration: screen the colourised Ha, SII and OIII frames into the colour frame
+Narrowband Integration: screen the colorised Ha, SII and OIII frames into the color frame
 
 Also: `narrowband_integration`. Needs a loaded image.
 
@@ -1776,7 +1776,7 @@ Also: `narrowband_integration`. Needs a loaded image.
 nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]
 ```
 
-Narrowband Normalization: normalised channels mapped to an RGB palette
+Narrowband Normalization: normalized channels mapped to an RGB palette
 
 Also: `narrowbandnorm`.
 
@@ -1796,7 +1796,7 @@ Also: `nbtorgb`.
 nbextract [-preset=ha_oiii|sii_oiii|sii_hb|custom] [-line1=name] [-line2=name] [-center1=nm] [-center2=nm] [-bw1=nm] [-bw2=nm] [-maxstars=300] [-sigma=5] [-matrix=r1,r2,g1,g2,b1,b2] [-q1=0..1] [-q2=0..1] [-nomatch] [-fallback] [-calibrate] [-nocheck] [-out=prefix]
 ```
 
-Narrowband extraction: the two emission lines a dual band colour frame is a mixture of, calibrated on its stars
+Narrowband extraction: the two emission lines a dual band color frame is a mixture of, calibrated on its stars
 
 Needs a loaded image.
 
@@ -1878,7 +1878,7 @@ The name a sentence of keywords stands for
 pcc [-catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|simbad|local] [-catfile=file.csv] [-limitmag=20] [-radius=1.0] [-max=3000] [-bgtol=-2.8,2.0] [-noneutralize] [-aperture=10] [-annulus=20,30] [-dist=file.csv] [-nocheck]
 ```
 
-Photometric colour calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit
+Photometric color calibration: Gaia DR3 stars of the field, aperture photometry and repeated median fit
 
 Also: `photometric_color_calibration`. Needs a loaded image.
 
@@ -1918,7 +1918,7 @@ Also: `palette_pick`, `perfect_palette`, `ppp`.
 planet_wavelets [-offset=adu] [-gain=f] [-gamma=f] [-noalign] [-prefilter=px] [-wiener=0..6] [-psf=px] [-hf-size=n] [-hf=n] [-lf-size=n] [-lf=n] [-noise-mode=n1|x1|x2] [-noise=n] [-r=f] [-g=f] [-b=f]
 ```
 
-Planetary Wavelets: levels, colour alignment, Wiener deconvolution, high and low wavelet bands and smoothing of a planetary stack
+Planetary Wavelets: levels, color alignment, Wiener deconvolution, high and low wavelet bands and smoothing of a planetary stack
 
 Needs a loaded image.
 
@@ -2140,7 +2140,7 @@ Also: `resize_canvas`, `canvas_resize`, `pad`. Needs a loaded image.
 rgbalign [-global] [-psf] [-dft] [-kombat] [-radial] [-ref=0|1|2] [-red=corners,right,up] [-green=corners,right,up] [-blue=corners,right,up]
 ```
 
-Align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral colour of the optics; a channel can then be moved by hand, in pixels at the corners, to the right and up
+Align the three channels of the color image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral color of the optics; a channel can then be moved by hand, in pixels at the corners, to the right and up
 
 Also: `align_channels`. Needs a loaded image.
 
@@ -2250,7 +2250,7 @@ Needs a loaded image.
 savepnm filename
 ```
 
-Save as 16-bit NetPBM (PGM mono, PPM colour)
+Save as 16-bit NetPBM (PGM mono, PPM color)
 
 Needs a loaded image.
 
@@ -2346,7 +2346,7 @@ Apply the registration data stored in a sequence (framing modes and image filter
 seqccm sequencename m00 m01 m02 m10 m11 m12 m20 m21 m22 [gamma] [-prefix=]
 ```
 
-Apply a colour conversion matrix to every selected image of an RGB sequence (prefix ccm_)
+Apply a color conversion matrix to every selected image of an RGB sequence (prefix ccm_)
 
 ## seqclean
 
@@ -2708,7 +2708,7 @@ Set the reference image of a sequence (1-based)
 show [-clear] [-list=file.csv | name RA Dec] [-nolog] [-notag]
 ```
 
-The objects of a catalogue tagged over a plate solved image
+The objects of a catalog tagged over a plate solved image
 
 Needs a loaded image.
 
@@ -2766,7 +2766,7 @@ Needs a loaded image.
 solar_objects [-limit=20] [-obscode=500] [-hours=0] [-out=file.csv]
 ```
 
-The asteroids, comets and planets that are in a plate solved image when it was taken, drawn over it with their magnitude; `-obscode=` is the code of the observatory, 500 the centre of the Earth, and `-hours=` is added to the time of the image when its clock was wrong
+The asteroids, comets and planets that are in a plate solved image when it was taken, drawn over it with their magnitude; `-obscode=` is the code of the observatory, 500 the center of the Earth, and `-hours=` is added to the time of the image when its clock was wrong
 
 Also: `asteroids`. Needs a loaded image.
 
@@ -2794,7 +2794,7 @@ Tell the lights, darks, flats, dark flats and bias of a folder apart from their 
 spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]] [-nocheck]
 ```
 
-Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars
+Spectrophotometric color calibration against the Gaia XP spectra of the catalog stars
 
 Also: `spectrophotometric_color_calibration`, `sfcc`, `sssc`, `sssc_calibrate`, `standard_star_calibration`. Needs a loaded image.
 
@@ -2908,7 +2908,7 @@ Needs a loaded image.
 star_stretch [-amount=5] [-boost=1] [-scnr]
 ```
 
-Rational star stretch with a colour boost and optional green suppression.
+Rational star stretch with a color boost and optional green suppression.
 
 Needs a loaded image.
 
@@ -3190,7 +3190,7 @@ Also: `starcomposer`. Needs a loaded image.
 veralux_vectra [-shadow_auth=0] [-no_stars] [-h_red=0] [-s_red=0] [-h_yellow=0] [-s_yellow=0] [-h_green=0] [-s_green=0] [-h_cyan=0] [-s_cyan=0] [-h_blue=0] [-s_blue=0] [-h_magenta=0] [-s_magenta=0]
 ```
 
-VeraLux Vectra: LCH vector colour grading with luminance lock, shadow authority and star protection
+VeraLux Vectra: LCH vector color grading with luminance lock, shadow authority and star protection
 
 Also: `vectra`. Needs a loaded image.
 
@@ -3250,7 +3250,7 @@ Also: `mosaic`, `build_mosaic`, `mosaicmaster`.
 whitebalance [-mode=star|manual|auto] [-r=g] [-g=g] [-b=g] [-threshold=50] [-matrix[=0.7]]
 ```
 
-White Balance: the gains of the median detected star, manual per-channel gains or the grey-world estimate
+White Balance: the gains of the median detected star, manual per-channel gains or the gray-world estimate
 
 Also: `white_balance`. Needs a loaded image.
 

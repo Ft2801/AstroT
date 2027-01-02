@@ -59,7 +59,7 @@ stack r_Ha_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=Ha_stack
 # Finalize
 load Ha_stack
 mirrorx -bottomup
-save ../result_Ha.fit
+save ../result_Ha
 
 cd ..
 close

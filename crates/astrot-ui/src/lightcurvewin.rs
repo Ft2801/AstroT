@@ -444,7 +444,7 @@ impl AstroTApp {
             qt::group(ui, "AAVSO Report", |ui| {
                 for (label, value, hint) in [
                     ("Observer code:", &mut f.observer, "Empty: no report"),
-                    ("Name:", &mut f.name, "Name of the star in the VSX catalogue"),
+                    ("Name:", &mut f.name, "Name of the star in the VSX catalog"),
                     ("Filter:", &mut f.filter, "From the images; or V, CV, TG..."),
                 ] {
                     field(ui, w, label, |ui| {

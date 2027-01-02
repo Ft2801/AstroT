@@ -1278,7 +1278,7 @@ fn run_stage_c(
     let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, ser, i, cfg_stack.unwrap_or(&run_cfg_clone), pat.as_deref()) };
     if let Some(d) = derot {
         messages.push(format!(
-            "Derotating the disc: centre ({:.1}, {:.1}), radius {:.1} px, {:.4} degrees per frame",
+            "Derotating the disc: center ({:.1}, {:.1}), radius {:.1} px, {:.4} degrees per frame",
             d.cx,
             d.cy,
             d.r,

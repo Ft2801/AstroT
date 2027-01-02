@@ -253,9 +253,9 @@ fn exec_focal_plane(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let corners = fp::corners(d, w, h);
         messages.push(format!("Tilt, corner to corner: {:.1} +/- {:.1} um ({:.1} sigma)", d.tilt_um, d.tilt_se, d.tilt_sig));
         messages
-            .push(format!("Corners against the centre: {}", corners.iter().map(|c| format!("{:.1}", c.0)).collect::<Vec<_>>().join(", ")));
+            .push(format!("Corners against the center: {}", corners.iter().map(|c| format!("{:.1}", c.0)).collect::<Vec<_>>().join(", ")));
         messages.push(format!(
-            "Curvature, centre to corner: {:.1} +/- {:.1} um ({:.1} sigma)",
+            "Curvature, center to corner: {:.1} +/- {:.1} um ({:.1} sigma)",
             d.curvature_um, d.curvature_se, d.curvature_sig
         ));
     }

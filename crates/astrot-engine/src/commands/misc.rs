@@ -791,7 +791,7 @@ fn apply_satu(img: &mut Image, p: &SatuParams) -> Result<bool> {
 pub(crate) fn exec_satu(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SatuParams = de(v)?;
     if !apply_satu(e.image_mut()?, &p)? {
-        return Ok(Outcome::msg("Saturation: the frame has a single channel, so there is no colour to saturate"));
+        return Ok(Outcome::msg("Saturation: the frame has a single channel, so there is no color to saturate"));
     }
     Ok(Outcome::msg(format!(
         "Applying saturation enhancement of {}%, from level {} times (median + sigma).",
@@ -830,7 +830,7 @@ pub(super) fn parse_linear_match(args: &[String]) -> Result<Value> {
         let out = options.iter().find_map(|a| a.strip_prefix("-out=").map(str::to_string));
         return ser(&LinearMatchParams { reference: reference.clone(), low: None, high: None, target: Some(words_only[0].clone()), out });
     }
-    let [low, high, ..] = words_only.as_slice() else { return Err(words::usage_err(usage)) };
+    let ([low, high], true) = (words_only.as_slice(), options.is_empty()) else { return Err(words::usage_err(usage)) };
     let low_v = strtod_prefix(low)
         .filter(|v| (0.0..=1.0).contains(v))
         .ok_or_else(|| Error::param("low", "Low value must be in the [0, 1] range."))?;
@@ -865,7 +865,13 @@ fn in_interval(val: f32, low: f32, high: f32) -> bool {
 /// (`j--`) before `gsl_fit_linear`. Returns `(a, b)` per channel with `target * a + b`.
 fn linear_coeffs(target: &Image, reference: &Image, low: f64, high: f64) -> Result<Vec<(f64, f64)>> {
     if target.width() != reference.width() || target.height() != reference.height() || target.channels() != reference.channels() {
-        return Err(Error::param("reference", "Images must have same dimensions."));
+        return Err(Error::param(
+            "reference",
+            super::unlike(
+                (target.width(), target.height(), target.channels()),
+                (reference.width(), reference.height(), reference.channels()),
+            ),
+        ));
     }
     let t_ushort = super::plan_ushort(target);
     let r_ushort = super::plan_ushort(reference);
@@ -940,13 +946,9 @@ pub(super) fn exec_linear_match(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
         img.meta.plan_float = true;
-        let out = p.out.clone().unwrap_or_else(|| target.clone());
-        let out_path = e.resolve(&super::io::expand_home(&out));
-        astrot_io::save(
-            &out_path,
-            &img,
-            &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), sample: SampleFormat::F32, ..Default::default() },
-        )?;
+        // in the format of its name, which for the target itself is the one it has
+        let out_path = p.out.as_ref().map_or(target_path, |out| super::io::with_ext(e, out, &e.fits_ext));
+        astrot_io::save_as_shown(&out_path, &img, &astrot_io::SaveOptions { sample: SampleFormat::F32, ..Default::default() })?;
         return Ok(Outcome {
             messages: vec![format!("Linear match: scale {scale:.6}, offset {offset:.6}")],
             data: Some(json!({ "scale": scale, "offset": offset, "path": out_path.display().to_string() })),
@@ -1320,7 +1322,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "ccm",
             "ccm m00 m01 m02 m10 m11 m12 m20 m21 m22 [gamma]",
-            "Apply a 3x3 colour conversion matrix to an RGB image, then the power 1/gamma",
+            "Apply a 3x3 color conversion matrix to an RGB image, then the power 1/gamma",
             true,
             true,
             parse_ccm,
@@ -1338,7 +1340,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "ffill",
             "ffill value [x y width height]",
-            "Fill a rectangle and its point reflection through the centre with a value (ADU)",
+            "Fill a rectangle and its point reflection through the center with a value (ADU)",
             true,
             true,
             parse_ffill,

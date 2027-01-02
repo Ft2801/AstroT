@@ -597,15 +597,11 @@ pub enum Selection {
 }
 
 impl Selection {
-    /// The line the reference logs before starting the calibration, wording included.
+    /// The line logged before starting the calibration.
     pub fn message(&self) -> String {
         match self {
-            // The reference format string has no closing quote after the last filter; the
-            // wording and the typo are reproduced on purpose.
             Selection::Mono { sensor, filters } => {
-                format!("SPCC will use mono senor \"{sensor}\" and filters \"{}\", \"{}\" and \"{}\"", filters[0], filters[1], filters[2])
-                    .trim_end_matches('"')
-                    .to_string()
+                format!("SPCC will use mono sensor \"{sensor}\" and filters \"{}\", \"{}\" and \"{}\"", filters[0], filters[1], filters[2])
             }
             Selection::Osc { sensor, filter, lpf: Some(lpf) } => {
                 format!("SPCC will use OSC sensor \"{sensor}\", filter \"{filter}\" and DSLR LPF \"{lpf}\"")
@@ -1209,7 +1205,7 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (w, h) = (img.width(), img.height());
     let centre_world = wcs
         .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
-        .ok_or_else(|| Error::param("spcc", "the image centre cannot be projected through its WCS"))?;
+        .ok_or_else(|| Error::param("spcc", "the image center cannot be projected through its WCS"))?;
     // `get_radius_deg`: `resolution * sqrt((width^2 + height^2) / 4)` from the mean pixel scale,
     // the half diagonal of the frame in degrees. The reference prints twice that, the diagonal.
     let scale = wcs.pixel_scale();
@@ -1230,7 +1226,7 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     .min(17.6);
     messages.push(format!(
-        "Getting stars from online catalogue {} for PCC, with a radius of {:.2} degrees and limit magnitude {:.2}",
+        "Getting stars from online catalog {} for PCC, with a radius of {:.2} degrees and limit magnitude {:.2}",
         "Gaia DR3 xp_sampled",
         radius * 2.0,
         limit_mag
@@ -1244,11 +1240,11 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
             Some(limit_mag),
             super::catalogue::BRIGHTEST_STARS * 2,
         )
-        .map_err(|err| Error::param("spcc", format!("the local Gaia catalogue: {err}")))?
+        .map_err(|err| Error::param("spcc", format!("the local Gaia catalog: {err}")))?
     } else {
         let gaia_table = astrot_net::table("gaia")
             .or_else(|| astrot_net::table("gaiadr3"))
-            .ok_or_else(|| Error::param("spcc", "the Gaia catalogue is not available; check the network"))?;
+            .ok_or_else(|| Error::param("spcc", "the Gaia catalog is not available; check the network"))?;
         astrot_core::live::flush(&mut messages);
         super::catalogue::stars_of_cone(
             e.online,
@@ -1314,7 +1310,7 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
         format!("{excluded} stars excluded from the calculation")
     });
     let solution: Solution = astrot_ops::spcc_gaia::solve(&samples, wrg, wbg).map_err(|err| match err {
-        SpccError::NotEnoughStars => Error::param("spcc", format!("{} ({} usable of {} catalogue stars)", err, samples.len(), rows.len())),
+        SpccError::NotEnoughStars => Error::param("spcc", format!("{} ({} usable of {} catalog stars)", err, samples.len(), rows.len())),
         SpccError::Fit => Error::param("spcc", format!("Error: {err}. Check your sensor and filter selections are correct.")),
     })?;
     report_solution(&solution, &mut messages);
@@ -1331,7 +1327,7 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // together first, and the matrix then carries the colour.
     let matrix = if args.matrix { super::spcc_options::fit_matrix(&samples, solution.wrg, solution.wbg) } else { None };
     if args.matrix && matrix.is_none() {
-        messages.push("Too few stars for the colour matrix: the three factors are kept.".to_string());
+        messages.push("Too few stars for the color matrix: the three factors are kept.".to_string());
     }
     let applied = if matrix.is_some() { Solution { k: [1.0; 3], ..solution.clone() } } else { solution.clone() };
     let bg = apply_solution(image, &applied, args.bgtol);
@@ -1344,7 +1340,7 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if let Some(m) = matrix {
             super::spcc_options::apply_matrix(&mut trio, &m, [level; 3]);
             messages.push(format!(
-                "Colour matrix: R {:.4} {:.4} {:.4} | B {:.4} {:.4} {:.4}",
+                "Color matrix: R {:.4} {:.4} {:.4} | B {:.4} {:.4} {:.4}",
                 m[0][0], m[0][1], m[0][2], m[2][0], m[2][1], m[2][2]
             ));
         }
@@ -1391,7 +1387,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } \
                 [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] \
                 [-bgtol=lower,upper] [-atmos [-obsheight=] [-pressure=] [-slp]] [-nocheck]",
-            summary: "Spectrophotometric colour calibration against the Gaia XP spectra of the catalogue stars",
+            summary: "Spectrophotometric color calibration against the Gaia XP spectra of the catalog stars",
             origins: &[Origin::Engine],
             needs_image: true,
             records_history: true,
@@ -1582,7 +1578,7 @@ mod tests {
         );
         assert_eq!(
             selection.message(),
-            "SPCC will use mono senor \"Mono one\" and filters \"Red filter\", \"Red filter\" and \"Blue filter"
+            "SPCC will use mono sensor \"Mono one\" and filters \"Red filter\", \"Red filter\" and \"Blue filter\""
         );
         let wrong_channel = spcc_args(&["-monosensor=Mono one", "-rfilter=Red filter", "-gfilter=Red filter", "-bfilter=Red filter"]);
         assert!(resolve(&db, &wrong_channel).is_err(), "a red filter is not in the blue list");
@@ -1786,12 +1782,12 @@ mod tests {
         assert_eq!(solution.stars, 6);
         assert!((solution.rg.slope - 1.2).abs() < 0.02, "the red cast is recovered: {:?}", solution.rg);
         assert!((solution.bg.slope - 0.8).abs() < 0.02, "the blue cast is recovered: {:?}", solution.bg);
-        assert!(solution.rg.intercept.abs() < 0.02, "no offset between the frame and the catalogue: {:?}", solution.rg);
+        assert!(solution.rg.intercept.abs() < 0.02, "no offset between the frame and the catalog: {:?}", solution.rg);
         assert!(solution.bg.intercept.abs() < 0.02, "{:?}", solution.bg);
         // the factors undo the cast: red is pulled down by 1.2, blue raised by 0.8
         assert!((solution.k[0] * 1.2 - solution.k[1]).abs() < 0.02, "{:?}", solution.k);
         assert!((solution.k[2] * 0.8 - solution.k[1]).abs() < 0.02, "{:?}", solution.k);
-        assert_eq!(solution.k[2], 1.0, "the factors are normalised by the largest");
+        assert_eq!(solution.k[2], 1.0, "the factors are normalized by the largest");
     }
 
     #[test]

@@ -283,15 +283,16 @@ pub fn load_all_plan(path: impl AsRef<Path>) -> Result<Vec<(Option<String>, Imag
                 })
                 .collect()
         }
-        format => {
-            let mut img = load_plan(path)?;
-            let turn = format.map_or(1, |f| exif::orientation_of(path, f));
-            if turn > 1 {
-                img = exif::upright(&img, turn)?;
-            }
-            Ok(vec![(None, img)])
-        }
+        _ => Ok(vec![(None, load_upright(path)?)]),
     }
+}
+
+/// [`load_plan`] of a picture, turned as its EXIF data says when the camera was on its side.
+pub fn load_upright(path: impl AsRef<Path>) -> Result<Image> {
+    let path = path.as_ref();
+    let img = load_plan(path)?;
+    let turn = detect(path).filter(|f| !matches!(f, FileFormat::Fits | FileFormat::Xisf)).map_or(1, |f| exif::orientation_of(path, f));
+    if turn > 1 { exif::upright(&img, turn) } else { Ok(img) }
 }
 
 /// [`load_plan`] with explicit RAW decoder options; every other format ignores them.
@@ -423,7 +424,7 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
     match fmt {
         FileFormat::Fits => {
             if let Some(plan) = &opts.fits_compress {
-                astrot_fits::tilecomp::write_zimage_image(path, img, opts.sample, plan)
+                astrot_fits::tilecomp::write_zimage_image_checksum(path, img, opts.sample, plan, opts.fits_checksum)
             } else {
                 astrot_fits::write_image_checksum(path, img, opts.sample, opts.fits_checksum)
             }
@@ -562,7 +563,7 @@ fn read_tiff(path: &Path) -> Result<Image> {
         ColorType::GrayA(_) => 2,
         ColorType::RGB(_) => 3,
         ColorType::RGBA(_) => 4,
-        other => return Err(Error::unsupported("read TIFF", format!("colour type {other:?}"))),
+        other => return Err(Error::unsupported("read TIFF", format!("color type {other:?}"))),
     };
     // A colour image may store each channel as a plane of its own (PlanarConfiguration 2): all
     // the planes are read, one after the other.
@@ -1161,9 +1162,13 @@ mod tests {
         }
         // a file of an older version starts from the bottom row and still opens upright
         let bytes = astrot_xisf::write_image_bytes(&img, SampleFormat::F32, XisfOptions::default()).unwrap();
-        let at = bytes.windows(15).position(|b| b == b"AstroT:RowOrder").unwrap();
         let mut before = bytes;
-        before[at..at + 15].copy_from_slice(b"AstroT:Rows_old");
+        let mut put = |new: &str, old: &str| {
+            let at = before.windows(new.len()).position(|b| b == new.as_bytes()).unwrap();
+            before[at..at + new.len()].copy_from_slice(format!("{old:<0$}", new.len()).as_bytes());
+        };
+        put("AstroT:RowOrder", "AstroT:Rows_old");
+        put(&format!(">AstroT {}</Property>", env!("CARGO_PKG_VERSION")), " value=\"AstroT 1.3\"/>");
         std::fs::write(dir.join("old.xisf"), &before).unwrap();
         assert!(load(dir.join("old.xisf")).unwrap().data()[0] > 0.9, "the rows stay as stored");
         let _ = std::fs::remove_dir_all(&dir);

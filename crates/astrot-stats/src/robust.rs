@@ -1038,7 +1038,7 @@ pub fn mean_sigma_from(n: usize, sum: f64, sum2: f64) -> (usize, f64, f64) {
         1 => (1, sum, 0.0),
         _ => {
             let m = sum / n as f64;
-            (n, m, (sum2 / n as f64 - m * m).sqrt())
+            (n, m, (sum2 / n as f64 - m * m).max(0.0).sqrt())
         }
     }
 }
@@ -1070,7 +1070,7 @@ pub fn fn_mean_sigma_u16(data: &[u16]) -> (usize, f64, f64) {
         1 => (1, sum, 0.0),
         _ => {
             let m = sum / n as f64;
-            (n, m, (sum2 / n as f64 - m * m).sqrt())
+            (n, m, (sum2 / n as f64 - m * m).max(0.0).sqrt())
         }
     }
 }
@@ -1078,6 +1078,18 @@ pub fn fn_mean_sigma_u16(data: &[u16]) -> (usize, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Equal values have no scatter: the rounding of their sum of squares is not one.
+    #[test]
+    fn equal_values_have_a_sigma_of_zero() {
+        for (v, n) in (1..400u16).flat_map(|k| [(k * 163, 977usize), (k * 163, 11800)]) {
+            let (_, mean, sigma) = fn_mean_sigma_u16(&vec![v; n]);
+            assert!(sigma.is_finite() && sigma < 1e-2 && (mean - f64::from(v)).abs() < 1e-6, "{v} {n}: {sigma}");
+            let f = f32::from(v) / 65535.0;
+            let (_, _, sigma) = fn_mean_sigma_f32(&vec![f; n]);
+            assert!(sigma.is_finite() && sigma < 1e-6, "{f} {n}: {sigma}");
+        }
+    }
 
     /// The same for 16-bit levels.
     #[test]

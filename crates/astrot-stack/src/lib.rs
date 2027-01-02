@@ -681,7 +681,7 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     astrot_core::live::flush(&mut log);
     // `compute_masks`, before the blocks of the stack are announced.
     let masks = if matches!(cfg.method, Method::Mean | Method::Median) && cfg.feather > 0 {
-        Some(compute_masks(seq, cfg, &plan, &mut log)?)
+        Some(compute_masks(seq, cfg.feather, &plan, &mut log)?)
     } else {
         None
     };
@@ -1250,7 +1250,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                             continue;
                                                         }
                                                         if let Some(ms) = masks {
-                                                            mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
+                                                            mw[f] = f64::from(ms.weight(f, h - 1 - (y0 + r), ix as usize));
                                                         }
                                                         if let Some(wpx) = wpix.as_ref() {
                                                             dz[f] = wpx[f][r * w + ix as usize];
@@ -1428,7 +1428,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                             continue;
                                                         }
                                                         if let Some(ms) = masks {
-                                                            mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
+                                                            mw[f] = f64::from(ms.weight(f, h - 1 - (y0 + r), ix as usize));
                                                         }
                                                         if let Some(wpx) = wpix.as_ref() {
                                                             dz[f] = wpx[f][r * w + ix as usize];
@@ -1663,15 +1663,14 @@ fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
 /// The stored mask of a frame, its size and the log of its worker.
 type StoredMask = (Vec<f32>, (usize, usize), Vec<String>);
 
-/// The masks of the frames of a stack, one per distinct block layout of the channels.
+/// The masks of the frames of a stack.
 struct MaskSet {
-    layout_of: Vec<usize>,
-    frames: Vec<Vec<feather::FrameMask>>,
+    frames: Vec<feather::FrameMask>,
 }
 
 impl MaskSet {
-    fn weight(&self, channel: usize, frame: usize, row: usize, col: usize) -> f32 {
-        self.frames[frame][self.layout_of[channel]].get(row, col)
+    fn weight(&self, frame: usize, row: usize, col: usize) -> f32 {
+        self.frames[frame].get(row, col)
     }
 }
 
@@ -1697,9 +1696,8 @@ fn cached_mask(seq: &Sequence, i: usize, file: &std::path::Path, size: (usize, u
 }
 
 /// `compute_masks`: the distance mask of every frame, kept in the cache folder of the sequence and
-/// used again while it is newer than the frame; then the masks over the blocks of the stack.
-fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<String>) -> Result<MaskSet> {
-    let plan = block_plan(cfg, p, seq.is_drizzle).ok_or_else(|| Error::param("stack", "Not enough memory to do this operation"))?;
+/// used again while it is newer than the frame; then the masks over the rows of the stack.
+fn compute_masks(seq: &Sequence, feather: u32, p: &Plan, log: &mut Vec<String>) -> Result<MaskSet> {
     let n = p.indices.len();
     let layers = p.layers;
     let description = "Compute feathering masks";
@@ -1772,17 +1770,8 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
     astrot_core::live::flush(log);
     astrot_core::live::time_msg("Execution time", started);
 
-    let mut layouts: Vec<&Vec<(usize, usize)>> = Vec::new();
-    let mut layout_of = Vec::with_capacity(layers);
-    for l in &plan.layouts {
-        let id = layouts.iter().position(|o| *o == l).unwrap_or_else(|| {
-            layouts.push(l);
-            layouts.len() - 1
-        });
-        layout_of.push(id);
-    }
     let canvas_h = p.canvas.1;
-    let frames: Vec<Vec<feather::FrameMask>> = (0..n)
+    let frames: Vec<feather::FrameMask> = (0..n)
         .into_par_iter()
         .map(|f| {
             crate::parx::simd(|| {
@@ -1791,12 +1780,11 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
                 // shift of the reference is that one less the difference of the heights.
                 let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
                 let (stored, size) = &stored_all[f];
-
-                crate::parx::tasks(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
+                feather::frame_mask(stored, *size, (rx, ry), canvas_h, shifty, feather)
             })
         })
         .collect();
-    Ok(MaskSet { layout_of, frames })
+    Ok(MaskSet { frames })
 }
 
 /// `norm_to_0_1_range`: min/max over non-zero samples starting at index 1 (as in C).

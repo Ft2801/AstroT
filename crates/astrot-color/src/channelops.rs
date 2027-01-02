@@ -216,6 +216,8 @@ fn std_clamp01(v: f32) -> f32 {
 /// `ChannelOps::recombineLuminance`: replaces the lightness (HSL), value (HSV) or L* (CIELAB)
 /// of an RGB image by `L / max(L)`, blended with the original when `blend < 1`. The planes
 /// must hold 3 or more channels of the same size as `lum`; extra channels are untouched.
+/// For CIELAB `L` is the relative luminance, as an L filter or the extraction gives it, and goes
+/// through the L* curve: the luminance of an image put back into it leaves the image as it was.
 pub fn recombine_luminance(planes: &mut [&mut [f32]], lum: &[f32], mode: ColorSpaceMode, blend: f32) -> bool {
     if planes.len() < 3 {
         return false;
@@ -233,7 +235,7 @@ pub fn recombine_luminance(planes: &mut [&mut [f32]], lum: &[f32], mode: ColorSp
         let (nr, ng, nb) = match mode {
             ColorSpaceMode::Hsl => hsl_replace(r, g, b, new_l, blend),
             ColorSpaceMode::Hsv => hsv_replace(r, g, b, new_l, blend),
-            ColorSpaceMode::CieLab => lab_replace(r, g, b, new_l, blend),
+            ColorSpaceMode::CieLab => lab_replace(r, g, b, (116.0 * lab_f(new_l) - 16.0) / 100.0, blend),
         };
         (*rp_at) = std_clamp01(nr);
         (*gp_at) = std_clamp01(ng);
@@ -467,6 +469,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_luminance_of_an_image_put_back_in_lab_changes_nothing() {
+        let (r, g, b) = (vec![0.05f32, 0.3, 0.02, 1.0], vec![0.04f32, 0.25, 0.03, 1.0], vec![0.06f32, 0.1, 0.05, 1.0]);
+        let lum: Vec<f32> = (0..4).map(|i| r[i] * 0.2126729 + g[i] * 0.7151522 + b[i] * 0.0721750).collect();
+        let (mut nr, mut ng, mut nb) = (r.clone(), g.clone(), b.clone());
+        assert!(recombine_luminance(&mut [&mut nr[..], &mut ng[..], &mut nb[..]], &lum, ColorSpaceMode::CieLab, 1.0));
+        for (new, old) in [(nr, r), (ng, g), (nb, b)] {
+            for (n, o) in new.iter().zip(&old) {
+                assert!((n - o).abs() < 2e-4, "{n} {o}");
+            }
+        }
+    }
+
+    #[test]
     fn rec709_luminance_of_grey_is_grey() {
         let a = [0.25f32, 0.5];
         let l = compute_luminance(&[&a, &a, &a], 2, 1, LumaMethod::Rec709, &[], &[]);
@@ -528,7 +543,7 @@ mod tests {
             assert!(l1 > l0 + 0.5, "the lightness rises at {i}: {l0} -> {l1}");
         }
         // The grey pixel of the ramp keeps its three samples together.
-        assert!((r[2] - g[2]).abs() < 2e-3 && (g[2] - b[2]).abs() < 2e-3, "the grey stays grey");
+        assert!((r[2] - g[2]).abs() < 2e-3 && (g[2] - b[2]).abs() < 2e-3, "the gray stays gray");
         // A curve that closes to zero removes the chroma without touching L*.
         let drain = crate::color_math::spline_fit(&[(0.0, 0.0), (1.0, 0.0)]);
         {

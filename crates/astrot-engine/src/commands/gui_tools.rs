@@ -29,7 +29,7 @@ use crate::{Engine, Outcome, words};
 
 fn rgb_data(img: &astrot_core::Image, cmd: &str) -> Result<(usize, usize, usize, Vec<f32>)> {
     if img.channels() != 3 {
-        return Err(Error::param(cmd, "requires a colour (RGB) image"));
+        return Err(Error::param(cmd, "requires a color (RGB) image"));
     }
     Ok((img.width(), img.height(), img.channels(), img.data().to_vec()))
 }
@@ -61,7 +61,7 @@ pub(crate) fn exec_satchroma(e: &mut Engine, p: &Value) -> Result<Outcome> {
     {
         let mut planes = data.chunks_mut(n);
         let (Some(r), Some(g), Some(b)) = (planes.next(), planes.next(), planes.next()) else {
-            return Err(Error::param("satchroma", "requires a colour (RGB) image"));
+            return Err(Error::param("satchroma", "requires a color (RGB) image"));
         };
         let mut planes = [r, g, b];
         if mode == 0 {
@@ -872,7 +872,7 @@ fn parse_whitebalance(args: &[String]) -> Result<Value> {
         return Err(Error::param("threshold", "runs from 1 to 200 sigma"));
     }
     if !(0.0..=1.0).contains(&strength) {
-        return Err(Error::param("matrix", "the colour matrix strength runs from 0 to 1"));
+        return Err(Error::param("matrix", "the color matrix strength runs from 0 to 1"));
     }
     Ok(json!({
         "mode": mode, "r": gains[0], "g": gains[1], "b": gains[2],
@@ -1021,11 +1021,8 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, auto_sigma: bool, matr
         let mut planes: Vec<&mut [f32]> = bn.planes_mut().collect();
         let solved =
             ops::color_matrix_white_balance(&mut planes, w, h, &after, ops::LOCUS_TARGET_SLOPE, strength.clamp(0.0, 1.0)).is_some();
-        matrix_note = if solved {
-            format!(", colour matrix at strength {strength:.2}")
-        } else {
-            ", colour matrix refused (out of bounds)".to_string()
-        };
+        matrix_note =
+            if solved { format!(", color matrix at strength {strength:.2}") } else { ", color matrix refused (out of bounds)".to_string() };
     }
     let out = Outcome::msg(format!(
         "whitebalance: star based, sigma {used_sigma}, {} stars, gains {:.4} {:.4} {:.4}{matrix_note}",
@@ -1102,12 +1099,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "whitebalance",
                 "whitebalance [-mode=star|manual|auto] [-r=g] [-g=g] [-b=g] [-threshold=50] [-matrix[=0.7]]",
-                "White Balance: the gains of the median detected star, manual per-channel gains or the grey-world estimate",
+                "White Balance: the gains of the median detected star, manual per-channel gains or the gray-world estimate",
                 &[Toolkit, Application],
                 true,
                 true,
                 parse_whitebalance,
-                exec_whitebalance,
+                |e, p| super::border::without(e, p, exec_whitebalance),
             )
         },
         CommandSpec {
@@ -1147,7 +1144,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "planet_wavelets",
             "planet_wavelets [-offset=adu] [-gain=f] [-gamma=f] [-noalign] [-prefilter=px] [-wiener=0..6] [-psf=px] [-hf-size=n] [-hf=n] [-lf-size=n] [-lf=n] [-noise-mode=n1|x1|x2] [-noise=n] [-r=f] [-g=f] [-b=f]",
-            "Planetary Wavelets: levels, colour alignment, Wiener deconvolution, high and low wavelet bands and smoothing of a planetary stack",
+            "Planetary Wavelets: levels, color alignment, Wiener deconvolution, high and low wavelet bands and smoothing of a planetary stack",
             &[Toolkit],
             true,
             true,
@@ -1269,7 +1266,7 @@ mod tests {
         let n = img.pixel_count();
         let star_at = (14 + 2 * (96 - 20) / 3) * 96 + 14 + 2 * (96 - 20) / 4;
         let (r, g, b) = (img.data()[star_at], img.data()[n + star_at], img.data()[2 * n + star_at]);
-        assert!((r - g).abs() < 0.03 && (g - b).abs() < 0.03, "the star is grey: {r} {g} {b} / {joined}");
+        assert!((r - g).abs() < 0.03 && (g - b).abs() < 0.03, "the star is gray: {r} {g} {b} / {joined}");
         // The parser refuses a mode mix and out of range values, and defaults to the waterfall.
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(parse_whitebalance(&args(&["-star", "-r=2"])).is_err());
@@ -1286,7 +1283,7 @@ mod tests {
 ",
         );
         assert!(
-            joined.contains("colour matrix at strength 0.70") || joined.contains("colour matrix refused") || joined.contains("instead"),
+            joined.contains("color matrix at strength 0.70") || joined.contains("color matrix refused") || joined.contains("instead"),
             "{joined}"
         );
     }
@@ -1300,7 +1297,7 @@ mod tests {
         let n = img.pixel_count();
         for i in 0..n {
             let (r, g, b) = (img.data()[i], img.data()[n + i], img.data()[2 * n + i]);
-            assert!((r - g).abs() < 1e-5 && (g - b).abs() < 1e-5, "pixel {i} is grey: {r} {g} {b}");
+            assert!((r - g).abs() < 1e-5 && (g - b).abs() < 1e-5, "pixel {i} is gray: {r} {g} {b}");
         }
     }
 

@@ -315,33 +315,33 @@ pub struct DistoParam {
     pub velocity: Option<(f32, f32)>,
 }
 
+/// The first word of `text` and the rest: a file path at the end of a line may have spaces.
+fn word(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    text.split_once(char::is_whitespace).map_or((text, ""), |(first, rest)| (first, rest.trim_start()))
+}
+
 /// Parse a `D` line (`readseqfile` of `io/seqfile.c`). `line` starts at the `D`.
 fn parse_disto_line(line: &str) -> Option<(usize, DistoParam)> {
     let c = line.chars().nth(1)?;
     let layer = if c == '*' { 0usize } else { c.to_digit(10)? as usize };
-    let toks: Vec<&str> = line[3..].split_whitespace().collect();
-    if toks.is_empty() || toks.len() > 4 {
-        return None;
-    }
-    let index: i32 = toks[0].parse().ok()?;
+    let (index, rest) = word(line.get(3..)?);
+    let index: i32 = index.parse().ok()?;
     let source = DistoSource::from_index(index)?;
     let mut p = DistoParam { source, filename: None, velocity: None };
     match source {
         DistoSource::File | DistoSource::Master => {
-            if toks.len() == 1 {
+            if rest.is_empty() {
                 return None;
             }
-            p.filename = Some(toks[1].to_string());
+            p.filename = Some(rest.to_string());
         }
         DistoSource::FileComet => {
-            if toks.len() < 3 {
-                return None;
-            }
-            let vx: f32 = toks[1].parse().ok()?;
-            let vy: f32 = toks[2].parse().ok()?;
-            p.velocity = Some((vx, vy));
-            if toks.len() > 3 {
-                p.filename = Some(toks[3].to_string());
+            let (vx, rest) = word(rest);
+            let (vy, rest) = word(rest);
+            p.velocity = Some((vx.parse().ok()?, vy.parse().ok()?));
+            if !rest.is_empty() {
+                p.filename = Some(rest.to_string());
             }
         }
         _ => {}
@@ -366,7 +366,8 @@ fn format_disto_line(c: char, p: &DistoParam) -> String {
 fn parse_s_line(rest: &str) -> Option<(String, Vec<i32>)> {
     let rest = rest.trim_start();
     let (name, tail) = if let Some(r) = rest.strip_prefix('\'') {
-        let end = r.find('\'')?;
+        // the name may have an apostrophe of its own: what follows it are numbers only
+        let end = r.rfind('\'')?;
         (r[..end].to_string(), &r[end + 1..])
     } else {
         let mut it = rest.splitn(2, char::is_whitespace);

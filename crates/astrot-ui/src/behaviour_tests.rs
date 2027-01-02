@@ -923,6 +923,20 @@ fn the_crop_box_goes_once_the_crop_is_done() {
     }
 }
 
+/// A batch crop leaves an image that the rectangle does not reach as it is, and says so.
+#[test]
+fn a_batch_crop_skips_the_images_it_does_not_reach() {
+    let mut app = app();
+    let mut add = |w, h| app.session.add_image(format!("{w}"), astrot_core::Image::filled(w, h, 1, 0.3).unwrap(), None);
+    let (large, small) = (add(400, 300), add(100, 80));
+    let mut values = serde_json::json!({ "cx": 300.0, "cy": 200.0, "crop_w": 100.0, "crop_h": 80.0, "angle": 0.0 });
+    assert!(app.batch_crop(&mut values));
+    let size = |doc| app.session.doc(doc).map(|d| [d.image.width(), d.image.height()]).unwrap();
+    assert_eq!([size(large), size(small)], [[100, 80], [100, 80]]);
+    assert!(app.session.doc(small).unwrap().undo.is_empty());
+    assert!(app.session.log.iter().any(|l| l.text == "Batch Crop: the rectangle is outside 100, which is left as it is"));
+}
+
 /// Every image has a color profile: its own, or the one of the workspace for its channels.
 #[test]
 fn an_image_without_a_profile_takes_the_one_of_the_workspace() {

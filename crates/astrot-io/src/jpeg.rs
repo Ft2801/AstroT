@@ -52,7 +52,7 @@ pub fn decode_rgb_bytes(origin: &Path, data: &[u8]) -> Result<(Vec<u8>, usize, u
         other => {
             return Err(Error::unsupported(
                 "load JPEG",
-                format!("{}: colourspace {:?} is not supported (CMYK sources have no RGB mapping)", origin.display(), other),
+                format!("{}: colorspace {:?} is not supported (CMYK sources have no RGB mapping)", origin.display(), other),
             ));
         }
     }

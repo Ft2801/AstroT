@@ -82,7 +82,7 @@ impl Method {
             Method::Dft => "image pattern",
             Method::Kombat => "KOMBAT",
             Method::Global => "global star",
-            Method::Radial => "lateral colour",
+            Method::Radial => "lateral color",
         }
     }
 
@@ -320,7 +320,7 @@ impl ChannelFit {
 /// they are and the messages say why.
 pub fn channel_fit(img: &astrot_core::Image, method: &str, reference: usize, finder: &astrot_register::FinderParams) -> Result<ChannelFit> {
     if img.channels() != 3 || reference > 2 {
-        return Err(Error::param("rgbalign", "RGB alignment requires a loaded colour image."));
+        return Err(Error::param("rgbalign", "RGB alignment requires a loaded color image."));
     }
     let (width, height) = (img.width(), img.height());
     let mut e = Engine::new();
@@ -443,7 +443,7 @@ fn align(e: &mut Engine, p: &RgbAlignParams) -> Result<Outcome> {
     };
     // `rgb_align_prerequisites_met`.
     if channels != 3 {
-        return Err(Error::param("rgbalign", "RGB alignment requires a loaded colour image."));
+        return Err(Error::param("rgbalign", "RGB alignment requires a loaded color image."));
     }
     let selection = e.selection.filter(|s| s.fits(width, height));
     if !matches!(method, Method::Global | Method::Radial) && selection.is_none() {
@@ -614,8 +614,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         // reference (see the implied words of `align_channels`).
         aliases: &["align_channels"],
         usage: "rgbalign [-global] [-psf] [-dft] [-kombat] [-radial] [-ref=0|1|2] [-red=corners,right,up] [-green=corners,right,up] [-blue=corners,right,up]",
-        summary: "Align the three channels of the colour image with the star match, \
-                  the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral colour of the optics; \
+        summary: "Align the three channels of the color image with the star match, \
+                  the PSF of one star, the phase correlation or the KOMBAT template match, or remove the lateral color of the optics; \
                   a channel can then be moved by hand, in pixels at the corners, to the right and up",
         origins: &[Origin::Engine],
         needs_image: true,
@@ -766,7 +766,7 @@ mod tests {
         let mut e = Engine::new();
         e.image = Some(Image::filled(32, 32, 1, 0.5).expect("the frame"));
         let err = e.exec_line("rgbalign -global").expect_err("mono").to_string();
-        assert!(err.contains("requires a loaded colour image"), "{err}");
+        assert!(err.contains("requires a loaded color image"), "{err}");
 
         let mut e = Engine::new();
         e.image = Some(Image::filled(32, 32, 3, 0.5).expect("the frame"));

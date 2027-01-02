@@ -21,7 +21,7 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 887;
+pub(crate) const TOOLTIP_COUNT: usize = 889;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -44,6 +44,17 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Cuánto se separan del fondo las partes más oscuras. Más alto da profundidad al cielo y a las nebulosas oscuras, y muestra más ruido.",
             "À quel point les parties les plus sombres se détachent du fond. Plus haut creuse le ciel et les nébuleuses obscures, et montre plus de bruit.",
             "Wie stark sich die dunkelsten Teile vom Hintergrund abheben. Höher vertieft den Himmel und die Dunkelnebel und zeigt mehr Rauschen.",
+        ],
+    ),
+    (
+        "astro_stretch",
+        "midtones",
+        [
+            "Brightness of what lies between the background and the cores. Lower when nebulae and galaxies look washed out, higher to bring up the faint parts.",
+            "Luminosità di ciò che sta fra il fondo e i nuclei. Abbassalo quando nebulose e galassie sembrano slavate, alzalo per far emergere le parti deboli.",
+            "Brillo de lo que hay entre el fondo y los núcleos. Bájalo cuando nebulosas y galaxias se ven lavadas, súbelo para sacar las partes débiles.",
+            "Luminosité de ce qui se trouve entre le fond et les noyaux. Baisse-la quand nébuleuses et galaxies semblent délavées, monte-la pour faire ressortir les parties faibles.",
+            "Helligkeit dessen, was zwischen Hintergrund und Kernen liegt. Niedriger, wenn Nebel und Galaxien ausgewaschen wirken, höher, um die schwachen Teile hervorzuholen.",
         ],
     ),
     (
@@ -83,7 +94,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astro_stretch",
         "color",
         [
-            "Strength of the colors. 0.5 keeps those of the image, 0 makes it grey.",
+            "Strength of the colors. 0.5 keeps those of the image, 0 makes it gray.",
             "Intensità dei colori. 0,5 mantiene quelli dell'immagine, 0 la rende grigia.",
             "Intensidad de los colores. 0,5 conserva los de la imagen, 0 la deja gris.",
             "Intensité des couleurs. 0,5 garde celles de l'image, 0 la rend grise.",
@@ -116,7 +127,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "calibrate",
         "cfa",
         [
-            "The frames are an undebayered colour mosaic: the cosmetic correction compares each pixel with its neighbours of the same colour",
+            "The frames are an undebayered color mosaic: the cosmetic correction compares each pixel with its neighbors of the same color",
             "I fotogrammi sono un mosaico a colori non debayerizzato: la correzione cosmetica confronta ogni pixel con i vicini dello stesso colore",
             "Los fotogramas son un mosaico de color sin debayerizar: la corrección cosmética compara cada píxel con sus vecinos del mismo color",
             "Les images sont une mosaïque couleur non dématricée : la correction cosmétique compare chaque pixel à ses voisins de même couleur",
@@ -127,7 +138,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "calibrate",
         "equalize_cfa",
         [
-            "Equalise the levels of the colour channels of the CFA flat before using it (only with a flat)",
+            "Equalize the levels of the color channels of the CFA flat before using it (only with a flat)",
             "Equalizza i livelli dei canali di colore del flat CFA prima di usarlo (solo con un flat)",
             "Iguala los niveles de los canales de color del flat CFA antes de usarlo (solo con un flat)",
             "Égalise les niveaux des canaux couleur du flat CFA avant de l'utiliser (seulement avec un flat)",
@@ -149,7 +160,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "calibrate",
         "opt",
         [
-            "Scale the master dark to the lights: noise minimises the noise, exp uses the ratio of the exposure times, none leaves it as it is (needs a dark)",
+            "Scale the master dark to the lights: noise minimizes the noise, exp uses the ratio of the exposure times, none leaves it as it is (needs a dark)",
             "Scala il master dark sulle luci: noise minimizza il rumore, exp usa il rapporto dei tempi di posa, none lo lascia com'è (richiede un dark)",
             "Escala el master dark a las tomas: noise minimiza el ruido, exp usa la relación de los tiempos de exposición, none lo deja como está (requiere un dark)",
             "Met le master dark à l'échelle des lights : noise minimise le bruit, exp utilise le rapport des temps de pose, none le laisse tel quel (nécessite un dark)",
@@ -174,7 +185,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Choose the sequence to calibrate. Included frames are processed by default; enable All to include excluded frames as well.",
             "Scegli la sequenza da calibrare. Di norma vengono elaborati i frame inclusi; attiva Tutti per includere anche quelli esclusi.",
             "Elige la secuencia que se va a calibrar. De forma predeterminada se procesan los fotogramas incluidos; activa Todos para incluir también los excluidos.",
-            "Choisissez la séquence à calibrer. Les images incluses sont traitées par défaut ; activez Tous pour inclure aussi les images exclues.",
+            "Choisis la séquence à calibrer. Les images incluses sont traitées par défaut ; active Tous pour inclure aussi les images exclues.",
             "Wählt die zu kalibrierende Sequenz. Standardmäßig werden eingeschlossene Frames verarbeitet; mit Alle werden auch ausgeschlossene Frames einbezogen.",
         ],
     ), // tip008
@@ -204,10 +215,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "convert_raw_fits",
         "debayer",
         [
-            "Reconstructs RGB channels from CFA-mosaic data from colour cameras. Turn this off for frames to calibrate: the mosaic keeps the original values of the sensor.",
+            "Reconstructs RGB channels from CFA-mosaic data from color cameras. Turn this off for frames to calibrate: the mosaic keeps the original values of the sensor.",
             "Ricostruisce i canali RGB dai dati a mosaico CFA delle fotocamere a colori. Disattivalo per i frame da calibrare: il mosaico conserva i valori originali del sensore.",
             "Reconstruye los canales RGB a partir de los datos del mosaico CFA de las cámaras en color. Desactívalo para las tomas que vas a calibrar: el mosaico conserva los valores originales del sensor.",
-            "Reconstruit les canaux RGB à partir des données en mosaïque CFA des caméras couleur. Désactivez cette option pour les images à calibrer : la mosaïque conserve les valeurs d'origine du capteur.",
+            "Reconstruit les canaux RGB à partir des données en mosaïque CFA des caméras couleur. Désactive cette option pour les images à calibrer : la mosaïque conserve les valeurs d'origine du capteur.",
             "Rekonstruiert RGB-Kanäle aus CFA-Mosaikdaten von Farbkameras. Für zu kalibrierende Aufnahmen deaktivieren: Das Mosaik behält die Originalwerte des Sensors.",
         ],
     ), // tip011
@@ -248,7 +259,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "rotate",
         "clamp",
         [
-            "Limits overshoot from resampling to reduce ringing artefacts, especially with Bicubic and Lanczos4; exact rotations do not resample pixels.",
+            "Limits overshoot from resampling to reduce ringing artifacts, especially with Bicubic and Lanczos4; exact rotations do not resample pixels.",
             "Limita gli eccessi prodotti dal ricampionamento per ridurre gli aloni ad anello, soprattutto con Bicubica e Lanczos4; le rotazioni esatte non ricampionano i pixel.",
             "Limita los excesos producidos por el remuestreo para reducir los artefactos de ringing, sobre todo con Bicúbica y Lanczos4; las rotaciones exactas no remuestrean los píxeles.",
             "Limite les dépassements dus au rééchantillonnage pour réduire les artefacts de ringing, surtout avec Bicubique et Lanczos4 ; les rotations exactes ne rééchantillonnent pas les pixels.",
@@ -314,10 +325,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqfind_cosme",
         "cfa",
         [
-            "Enables CFA-aware detection and correction: comparisons use nearby samples of the same colour. Leave it off for already-debayered RGB frames.",
+            "Enables CFA-aware detection and correction: comparisons use nearby samples of the same color. Leave it off for already-debayered RGB frames.",
             "Attiva il rilevamento e la correzione adatti a un mosaico CFA: i confronti usano campioni vicini dello stesso colore. Lascialo disattivato per frame RGB già debayerizzati.",
             "Activa la detección y corrección adaptadas al CFA: las comparaciones usan muestras cercanas del mismo color. Déjalo desactivado para fotogramas RGB ya debayerizados.",
-            "Active la détection et la correction adaptées au CFA : les comparaisons utilisent des échantillons voisins de même couleur. Désactivez-la pour des images RGB déjà dématricées.",
+            "Active la détection et la correction adaptées au CFA : les comparaisons utilisent des échantillons voisins de même couleur. Désactive-la pour des images RGB déjà dématricées.",
             "Aktiviert CFA-gerechte Erkennung und Korrektur: Vergleiche verwenden benachbarte Abtastwerte derselben Farbe. Bei bereits debayerten RGB-Frames deaktiviert lassen.",
         ],
     ), // tip021
@@ -336,7 +347,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqfind_cosme",
         "hot",
         [
-            "Multiplier of the mean absolute deviation used to assess hot pixels above the median; a higher value requires a stronger excess relative to neighbouring pixels.",
+            "Multiplier of the mean absolute deviation used to assess hot pixels above the median; a higher value requires a stronger excess relative to neighboring pixels.",
             "Moltiplicatore della deviazione assoluta media per valutare i pixel caldi sopra la mediana; un valore più alto richiede un eccesso più marcato rispetto ai vicini.",
             "Multiplicador de la desviación absoluta media para evaluar los píxeles calientes por encima de la mediana; un valor mayor exige un exceso más marcado respecto a los vecinos.",
             "Multiplicateur de l’écart absolu moyen utilisé pour détecter les pixels chauds au-dessus de la médiane ; une valeur plus élevée exige un excès plus marqué par rapport aux voisins.",
@@ -347,7 +358,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqfind_cosme_cfa",
         "cfa",
         [
-            "Enables CFA-specific processing: each anomalous pixel is compared with nearby samples from the same colour phase. Use it on undebayered frames.",
+            "Enables CFA-specific processing: each anomalous pixel is compared with nearby samples from the same color phase. Use it on undebayered frames.",
             "Attiva il trattamento specifico per il mosaico CFA: ogni pixel anomalo viene confrontato con campioni vicini della stessa fase colore. Usalo sui frame non debayerizzati.",
             "Activa el tratamiento específico para CFA: cada píxel anómalo se compara con muestras cercanas de la misma fase de color. Úsalo con fotogramas sin debayerizar.",
             "Active le traitement spécifique au CFA : chaque pixel anormal est comparé aux échantillons voisins de la même phase couleur. À utiliser sur des images non dématricées.",
@@ -402,7 +413,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqfixbanding",
         "banding.vertical",
         [
-            "Enables correction of vertical rather than horizontal banding: the image is rotated to analyse columns and then restored to its original orientation.",
+            "Enables correction of vertical rather than horizontal banding: the image is rotated to analyze columns and then restored to its original orientation.",
             "Attiva la correzione delle bande verticali anziché orizzontali: l’immagine viene ruotata per analizzare le colonne e poi riportata all’orientamento iniziale.",
             "Activa la corrección de bandas verticales en lugar de horizontales: la imagen se gira para analizar las columnas y luego se devuelve a su orientación original.",
             "Active la correction des bandes verticales plutôt qu’horizontales : l’image est tournée pour analyser les colonnes, puis remise dans son orientation initiale.",
@@ -479,7 +490,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqght",
         "inner.sp",
         [
-            "Sets the symmetry point, the level around which the curve is centred; it must lie between LP and HP.",
+            "Sets the symmetry point, the level around which the curve is centered; it must lie between LP and HP.",
             "Indica il punto di simmetria, cioè il livello attorno a cui è centrata la curva; deve cadere tra LP e HP.",
             "Indica el punto de simetría, el nivel alrededor del cual se centra la curva; debe estar entre LP y HP.",
             "Indique le point de symétrie, le niveau autour duquel la courbe est centrée ; il doit se situer entre LP et HP.",
@@ -754,7 +765,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqlinstretch",
         "inner.colour",
         [
-            "Selects the colour treatment: independent RGB channels, weighted or equal-weight luminance, or HSL saturation. Luminance modes apply to nonlinear curves; Saturation requires RGB.",
+            "Selects the color treatment: independent RGB channels, weighted or equal-weight luminance, or HSL saturation. Luminance modes apply to nonlinear curves; Saturation requires RGB.",
             "Sceglie il trattamento del colore: canali RGB indipendenti, luminanza ponderata o a pesi uguali, oppure saturazione HSL. Le modalità di luminanza si applicano alle curve non lineari; Saturazione richiede RGB.",
             "Elige el tratamiento del color: canales RGB independientes, luminancia ponderada o con pesos iguales, o saturación HSL. Los modos de luminancia se aplican a las curvas no lineales; Saturación requiere RGB.",
             "Choisit le traitement des couleurs : canaux RGB indépendants, luminance pondérée ou à poids égaux, ou saturation HSL. Les modes de luminance s’appliquent aux courbes non linéaires ; Saturation nécessite le RGB.",
@@ -787,7 +798,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqmerge_cfa",
         "pattern",
         [
-            "Defines the Bayer layout of the reconstructed mosaic (RGGB, BGGR, GBRG or GRBG), that is, the colour assigned to each position in the 2×2 block.",
+            "Defines the Bayer layout of the reconstructed mosaic (RGGB, BGGR, GBRG or GRBG), that is, the color assigned to each position in the 2×2 block.",
             "Definisce la disposizione Bayer del mosaico ricostruito (RGGB, BGGR, GBRG o GRBG), cioè il colore associato a ogni posizione nel blocco 2×2.",
             "Define la disposición Bayer del mosaico reconstruido (RGGB, BGGR, GBRG o GRBG), es decir, el color asignado a cada posición del bloque 2×2.",
             "Définit la disposition Bayer de la mosaïque reconstruite (RGGB, BGGR, GBRG ou GRBG), c’est-à-dire la couleur associée à chaque position du bloc 2×2.",
@@ -1062,7 +1073,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "star_recomposition",
         "color",
         [
-            "How star colours are treated while brightening. The luminance options keep the colours as they are.",
+            "How star colors are treated while brightening. The luminance options keep the colors as they are.",
             "Come vengono trattati i colori delle stelle durante lo schiarimento. Le opzioni di luminanza mantengono i colori come sono.",
             "Cómo se tratan los colores de las estrellas al aclarar. Las opciones de luminancia mantienen los colores.",
             "Traitement des couleurs des étoiles pendant l'éclaircissement. Les options de luminance gardent les couleurs.",
@@ -1073,7 +1084,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "star_recomposition",
         "clip",
         [
-            "What happens to star colours that go past white. Clip cuts them; the other options keep the colour.",
+            "What happens to star colors that go past white. Clip cuts them; the other options keep the color.",
             "Cosa succede ai colori delle stelle che superano il bianco. Taglia li tronca; le altre opzioni mantengono il colore.",
             "Qué pasa con los colores de las estrellas que superan el blanco. Recortar los corta; las otras opciones conservan el color.",
             "Que faire des couleurs d'étoiles qui dépassent le blanc. Couper les tronque ; les autres options gardent la couleur.",
@@ -1117,7 +1128,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "star_stretch",
         "boost",
         [
-            "Star colour strength. 1 leaves it as is, higher makes the colours stronger, lower makes them paler.",
+            "Star color strength. 1 leaves it as is, higher makes the colors stronger, lower makes them paler.",
             "Intensità del colore delle stelle. 1 lo lascia com'è, più alto rende i colori più vivi, più basso più pallidi.",
             "Intensidad del color de las estrellas. 1 lo deja igual, más alto da colores más vivos, más bajo más pálidos.",
             "Intensité de la couleur des étoiles. 1 la laisse telle quelle, plus haut la renforce, plus bas l'atténue.",
@@ -1285,7 +1296,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Makes the background darker before brightening. Raise it slowly: too much turns faint parts black.",
             "Scurisce lo sfondo prima dello schiarimento. Alzalo piano: troppo rende nere le parti deboli.",
             "Oscurece el fondo antes de aclarar. Súbelo poco a poco: demasiado vuelve negras las partes débiles.",
-            "Assombrit le fond avant l'éclaircissement. Augmentez doucement : trop rend noires les parties faibles.",
+            "Assombrit le fond avant l'éclaircissement. Augmente doucement : trop rend noires les parties faibles.",
             "Macht den Hintergrund vor dem Aufhellen dunkler. Langsam erhöhen: zu viel macht schwache Teile schwarz.",
         ],
     ), // tip137
@@ -1293,7 +1304,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "asinh",
         "human_luminance",
         [
-            "Measures brightness the way the eye sees it (green counts most). Usually gives more natural colours.",
+            "Measures brightness the way the eye sees it (green counts most). Usually gives more natural colors.",
             "Misura la luminosità come la vede l'occhio (il verde conta di più). Di solito dà colori più naturali.",
             "Mide el brillo como lo ve el ojo (el verde cuenta más). Suele dar colores más naturales.",
             "Mesure la luminosité comme l'œil la perçoit (le vert compte le plus). Donne en général des couleurs plus naturelles.",
@@ -1326,7 +1337,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "curves",
         "channels",
         [
-            "Which colours the curve changes. L changes only brightness, C only colour strength.",
+            "Which colors the curve changes. L changes only brightness, C only color strength.",
             "Quali colori modifica la curva. L cambia solo la luminosità, C solo l'intensità del colore.",
             "Qué colores cambia la curva. L cambia solo el brillo, C solo la intensidad del color.",
             "Couleurs modifiées par la courbe. L ne change que la luminosité, C que l'intensité des couleurs.",
@@ -1351,7 +1362,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Everything darker than this becomes black. Raise it a little to darken the sky; too much hides faint details.",
             "Tutto ciò che è più scuro di questo diventa nero. Alzalo poco per scurire il cielo; troppo nasconde i dettagli deboli.",
             "Todo lo más oscuro que esto pasa a negro. Súbelo poco para oscurecer el cielo; demasiado oculta detalles débiles.",
-            "Tout ce qui est plus sombre devient noir. Augmentez un peu pour assombrir le ciel ; trop masque les détails faibles.",
+            "Tout ce qui est plus sombre devient noir. Augmente un peu pour assombrir le ciel ; trop masque les détails faibles.",
             "Alles Dunklere wird schwarz. Etwas erhöhen, um den Himmel abzudunkeln; zu viel verdeckt schwache Details.",
         ],
     ), // tip143
@@ -1359,9 +1370,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "mtf",
         "midtones",
         [
-            "Brightens or darkens the middle tones. Lower values brighten the image, higher values darken it.",
-            "Schiarisce o scurisce i toni medi. Valori più bassi schiariscono l'immagine, più alti la scuriscono.",
-            "Aclara u oscurece los tonos medios. Valores más bajos aclaran la imagen, más altos la oscurecen.",
+            "Brightens or darkens the midtones. Lower values brighten the image, higher values darken it.",
+            "Schiarisce o scurisce i mezzitoni. Valori più bassi schiariscono l'immagine, più alti la scuriscono.",
+            "Aclara u oscurece los medios tonos. Valores más bajos aclaran la imagen, más altos la oscurecen.",
             "Éclaircit ou assombrit les tons moyens. Plus bas éclaircit l'image, plus haut l'assombrit.",
             "Hellt die Mitteltöne auf oder ab. Niedrigere Werte hellen das Bild auf, höhere dunkeln es ab.",
         ],
@@ -1373,7 +1384,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Everything brighter than this becomes white. Lower it to brighten the image; too low burns out stars and bright areas.",
             "Tutto ciò che è più luminoso di questo diventa bianco. Abbassalo per schiarire; troppo basso brucia stelle e zone luminose.",
             "Todo lo más brillante que esto pasa a blanco. Bájalo para aclarar; demasiado bajo quema estrellas y zonas brillantes.",
-            "Tout ce qui est plus lumineux devient blanc. Baissez pour éclaircir ; trop bas brûle les étoiles et zones lumineuses.",
+            "Tout ce qui est plus lumineux devient blanc. Baisse pour éclaircir ; trop bas brûle les étoiles et zones lumineuses.",
             "Alles Hellere wird weiß. Senken hellt auf; zu niedrig brennt Sterne und helle Bereiche aus.",
         ],
     ), // tip145
@@ -1392,7 +1403,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "ghs",
         "colour",
         [
-            "How colours are treated. Some options brighten only the light and keep the colours as they are.",
+            "How colors are treated. Some options brighten only the light and keep the colors as they are.",
             "Come vengono trattati i colori. Alcune opzioni schiariscono solo la luminosità e lasciano i colori come sono.",
             "Cómo se tratan los colores. Algunas opciones aclaran solo el brillo y dejan los colores igual.",
             "Traitement des couleurs. Certaines options n'éclaircissent que la luminosité et gardent les couleurs.",
@@ -1406,7 +1417,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How much to brighten. 0 changes nothing; raise it step by step.",
             "Quanto schiarire. 0 non cambia nulla; alzalo un poco alla volta.",
             "Cuánto aclarar. 0 no cambia nada; súbelo poco a poco.",
-            "Force de l'éclaircissement. 0 ne change rien ; augmentez progressivement.",
+            "Force de l'éclaircissement. 0 ne change rien ; augmente progressivement.",
             "Wie stark aufgehellt wird. 0 ändert nichts; schrittweise erhöhen.",
         ],
     ), // tip148
@@ -1428,7 +1439,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "The brightness that gets the most boost. Click the background or a faint area of the image to pick it.",
             "La luminosità che viene schiarita di più. Clicca sullo sfondo o su una zona debole dell'immagine per sceglierla.",
             "El brillo que más se aclara. Haz clic en el fondo o en una zona débil de la imagen para elegirlo.",
-            "Luminosité qui est le plus éclaircie. Cliquez sur le fond ou une zone faible de l'image pour la choisir.",
+            "Luminosité qui est le plus éclaircie. Clique sur le fond ou une zone faible de l'image pour la choisir.",
             "Die Helligkeit, die am stärksten angehoben wird. Auf den Hintergrund oder einen schwachen Bereich klicken, um sie zu wählen.",
         ],
     ), // tip150
@@ -1461,7 +1472,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Everything darker than this becomes black before brightening. Raise it a little to darken the sky.",
             "Tutto ciò che è più scuro di questo diventa nero prima dello schiarimento. Alzalo poco per scurire il cielo.",
             "Todo lo más oscuro que esto pasa a negro antes de aclarar. Súbelo poco para oscurecer el cielo.",
-            "Tout ce qui est plus sombre devient noir avant l'éclaircissement. Augmentez un peu pour assombrir le ciel.",
+            "Tout ce qui est plus sombre devient noir avant l'éclaircissement. Augmente un peu pour assombrir le ciel.",
             "Alles Dunklere wird vor dem Aufhellen schwarz. Etwas erhöhen, um den Himmel abzudunkeln.",
         ],
     ), // tip153
@@ -1612,10 +1623,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "abe",
         "normalize",
         [
-            "Makes the sky of red, green and blue the same level, which removes colour casts. Turn it off if you already did a colour calibration (PCC or SPCC).",
+            "Makes the sky of red, green and blue the same level, which removes color casts. Turn it off if you already did a color calibration (PCC or SPCC).",
             "Porta il cielo di rosso, verde e blu allo stesso livello e toglie le dominanti. Spegnilo se hai già fatto una calibrazione colore (PCC o SPCC).",
             "Iguala el nivel del cielo en rojo, verde y azul y quita las dominantes. Desactívalo si ya hiciste una calibración de color (PCC o SPCC).",
-            "Met le ciel du rouge, du vert et du bleu au même niveau et retire les dominantes. Désactivez-le si vous avez déjà calibré les couleurs (PCC ou SPCC).",
+            "Met le ciel du rouge, du vert et du bleu au même niveau et retire les dominantes. Désactive-le si tu as déjà calibré les couleurs (PCC ou SPCC).",
             "Gleicht den Himmel in Rot, Grün und Blau an und entfernt Farbstiche. Ausschalten, wenn bereits eine Farbkalibrierung (PCC oder SPCC) gemacht wurde.",
         ],
     ), // tip167
@@ -1637,7 +1648,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "A sky survey image of the same area, already aligned. Leave empty and it is downloaded for you.",
             "Un'immagine di survey dello stesso campo, già allineata. Lasciala vuota e verrà scaricata per te.",
             "Una imagen de survey de la misma zona, ya alineada. Déjala vacía y se descargará por ti.",
-            "Une image de relevé du même champ, déjà alignée. Laissez vide pour la télécharger automatiquement.",
+            "Une image de relevé du même champ, déjà alignée. Laisse vide pour la télécharger automatiquement.",
             "Ein bereits ausgerichtetes Survey-Bild desselben Feldes. Leer lassen, dann wird es heruntergeladen.",
         ],
     ), // tip169
@@ -1659,7 +1670,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "The sky survey used as a clean reference of your field. It is downloaded and aligned to your image.",
             "La survey del cielo usata come riferimento pulito del tuo campo. Viene scaricata e allineata alla tua immagine.",
             "El survey del cielo usado como referencia limpia de tu campo. Se descarga y se alinea con tu imagen.",
-            "Le relevé du ciel utilisé comme référence propre de votre champ. Il est téléchargé et aligné sur votre image.",
+            "Le relevé du ciel utilisé comme référence propre de ton champ. Il est téléchargé et aligné sur ton image.",
             "Das Himmels-Survey, das als saubere Referenz des Feldes dient. Es wird heruntergeladen und am Bild ausgerichtet.",
         ],
     ), // tip171
@@ -1689,10 +1700,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc",
         "catalog",
         [
-            "The star catalogue used to know the real colours of the stars in your image.",
+            "The star catalog used to know the real colors of the stars in your image.",
             "Il catalogo di stelle usato per conoscere i colori veri delle stelle della tua immagine.",
             "El catálogo de estrellas usado para conocer los colores reales de las estrellas de tu imagen.",
-            "Le catalogue d'étoiles qui donne les vraies couleurs des étoiles de votre image.",
+            "Le catalogue d'étoiles qui donne les vraies couleurs des étoiles de ton image.",
             "Der Sternkatalog, aus dem die echten Farben der Sterne im Bild stammen.",
         ],
     ), // tip174
@@ -1700,10 +1711,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc",
         "catfile",
         [
-            "Your own star list as a CSV file, if you do not want to download a catalogue.",
+            "Your own star list as a CSV file, if you do not want to download a catalog.",
             "Un tuo elenco di stelle in un file CSV, se non vuoi scaricare un catalogo.",
             "Tu propia lista de estrellas en un archivo CSV, si no quieres descargar un catálogo.",
-            "Votre propre liste d'étoiles en CSV, si vous ne voulez pas télécharger de catalogue.",
+            "Ta propre liste d'étoiles en CSV, si tu ne veux pas télécharger de catalogue.",
             "Eine eigene Sternliste als CSV-Datei, falls kein Katalog heruntergeladen werden soll.",
         ],
     ), // tip175
@@ -1711,7 +1722,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc",
         "neutralize",
         [
-            "Also makes the sky background neutral grey.",
+            "Also makes the sky background neutral gray.",
             "Rende anche lo sfondo del cielo grigio neutro.",
             "También deja el fondo del cielo gris neutro.",
             "Rend aussi le fond du ciel gris neutre.",
@@ -1722,7 +1733,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc",
         "limitmag",
         [
-            "How faint the catalogue stars used can be. Higher values use more, fainter stars.",
+            "How faint the catalog stars used can be. Higher values use more, fainter stars.",
             "Quanto possono essere deboli le stelle del catalogo usate. Valori più alti usano più stelle, anche deboli.",
             "Qué tan débiles pueden ser las estrellas del catálogo usadas. Valores más altos usan más estrellas, también débiles.",
             "Faiblesse maximale des étoiles du catalogue utilisées. Plus haut utilise plus d'étoiles, y compris faibles.",
@@ -1733,7 +1744,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc",
         "radius",
         [
-            "How much sky around the centre is searched in the catalogue. It should cover your whole image.",
+            "How much sky around the center is searched in the catalog. It should cover your whole image.",
             "Quanto cielo attorno al centro viene cercato nel catalogo. Deve coprire tutta l'immagine.",
             "Cuánto cielo alrededor del centro se busca en el catálogo. Debe cubrir toda la imagen.",
             "Étendue de ciel recherchée autour du centre dans le catalogue. Elle doit couvrir toute l'image.",
@@ -1744,7 +1755,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "catalog",
         [
-            "The star catalogue that provides the light spectrum of each star.",
+            "The star catalog that provides the light spectrum of each star.",
             "Il catalogo di stelle che fornisce lo spettro della luce di ogni stella.",
             "El catálogo de estrellas que da el espectro de luz de cada estrella.",
             "Le catalogue d'étoiles qui fournit le spectre lumineux de chaque étoile.",
@@ -1758,7 +1769,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Which kind of star should look white. G2V is a Sun-like star, the usual choice. Leave empty for the default.",
             "Quale tipo di stella deve apparire bianca. G2V è una stella simile al Sole, la scelta abituale. Lascia vuoto per il valore predefinito.",
             "Qué tipo de estrella debe verse blanca. G2V es una estrella como el Sol, la opción habitual. Déjalo vacío para el valor predeterminado.",
-            "Type d'étoile qui doit paraître blanche. G2V est une étoile comme le Soleil, le choix habituel. Laissez vide pour la valeur par défaut.",
+            "Type d'étoile qui doit paraître blanche. G2V est une étoile comme le Soleil, le choix habituel. Laisse vide pour la valeur par défaut.",
             "Welcher Sterntyp weiß aussehen soll. G2V ist ein sonnenähnlicher Stern, die übliche Wahl. Leer lassen für den Standard.",
         ],
     ), // tip180
@@ -1766,10 +1777,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "mono_sensor",
         [
-            "The model of your black-and-white camera sensor, so its colour sensitivity is taken into account.",
+            "The model of your black-and-white camera sensor, so its color sensitivity is taken into account.",
             "Il modello del sensore della tua camera monocromatica, per tenere conto della sua sensibilità ai colori.",
             "El modelo del sensor de tu cámara monocromática, para tener en cuenta su sensibilidad a los colores.",
-            "Le modèle du capteur de votre caméra monochrome, pour tenir compte de sa sensibilité aux couleurs.",
+            "Le modèle du capteur de ta caméra monochrome, pour tenir compte de sa sensibilité aux couleurs.",
             "Das Sensormodell der Monochromkamera, damit seine Farbempfindlichkeit berücksichtigt wird.",
         ],
     ), // tip181
@@ -1777,10 +1788,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "osc_sensor",
         [
-            "The model of your colour camera sensor, so its colour sensitivity is taken into account.",
+            "The model of your color camera sensor, so its color sensitivity is taken into account.",
             "Il modello del sensore della tua camera a colori, per tenere conto della sua sensibilità ai colori.",
             "El modelo del sensor de tu cámara en color, para tener en cuenta su sensibilidad a los colores.",
-            "Le modèle du capteur de votre caméra couleur, pour tenir compte de sa sensibilité aux couleurs.",
+            "Le modèle du capteur de ta caméra couleur, pour tenir compte de sa sensibilité aux couleurs.",
             "Das Sensormodell der Farbkamera, damit seine Farbempfindlichkeit berücksichtigt wird.",
         ],
     ), // tip182
@@ -1821,10 +1832,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "osc_filter",
         [
-            "The filter in front of your colour camera, for example a light-pollution filter. None if you used no filter.",
+            "The filter in front of your color camera, for example a light-pollution filter. None if you used no filter.",
             "Il filtro davanti alla camera a colori, per esempio un filtro anti-inquinamento luminoso. Nessuno se non ne hai usati.",
             "El filtro delante de tu cámara en color, por ejemplo uno contra la contaminación lumínica. Ninguno si no usaste filtro.",
-            "Le filtre devant votre caméra couleur, par exemple anti-pollution lumineuse. Aucun si vous n'en avez pas utilisé.",
+            "Le filtre devant ta caméra couleur, par exemple anti-pollution lumineuse. Aucun si tu n'en as pas utilisé.",
             "Der Filter vor der Farbkamera, zum Beispiel ein Lichtverschmutzungsfilter. Keiner, wenn kein Filter benutzt wurde.",
         ],
     ), // tip186
@@ -1843,10 +1854,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "narrowband",
         [
-            "Turn on if you shot with narrowband filters (for example Ha, OIII, SII) instead of normal colour filters.",
+            "Turn on if you shot with narrowband filters (for example Ha, OIII, SII) instead of normal color filters.",
             "Attivalo se hai fotografato con filtri a banda stretta (per esempio Ha, OIII, SII) invece dei normali filtri colore.",
             "Actívalo si fotografiaste con filtros de banda estrecha (por ejemplo Ha, OIII, SII) en lugar de filtros de color normales.",
-            "Activez-le si vous avez photographié avec des filtres à bande étroite (par exemple Ha, OIII, SII) au lieu de filtres couleur classiques.",
+            "Active-le si tu as photographié avec des filtres à bande étroite (par exemple Ha, OIII, SII) au lieu de filtres couleur classiques.",
             "Einschalten, wenn mit Schmalbandfiltern (zum Beispiel Ha, OIII, SII) statt normalen Farbfiltern fotografiert wurde.",
         ],
     ), // tip188
@@ -1890,7 +1901,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Stars sitting on a background darker than this are skipped. Leave the default unless few stars are found.",
             "Le stelle su uno sfondo più scuro di così vengono scartate. Lascia il valore predefinito, a meno che si trovino poche stelle.",
             "Se descartan las estrellas sobre un fondo más oscuro que esto. Deja el valor predeterminado salvo que se encuentren pocas estrellas.",
-            "Les étoiles sur un fond plus sombre sont ignorées. Gardez la valeur par défaut sauf si peu d'étoiles sont trouvées.",
+            "Les étoiles sur un fond plus sombre sont ignorées. Garde la valeur par défaut sauf si peu d'étoiles sont trouvées.",
             "Sterne auf dunklerem Hintergrund werden übersprungen. Standard lassen, außer es werden zu wenige Sterne gefunden.",
         ],
     ), // tip192
@@ -1920,11 +1931,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "obs_height",
         [
-            "Your altitude above sea level, in metres.",
+            "Your altitude above sea level, in meters.",
             "La tua altitudine sul livello del mare, in metri.",
             "Tu altitud sobre el nivel del mar, en metros.",
-            "Votre altitude, en mètres.",
-            "Ihre Höhe über dem Meer, in Metern.",
+            "Ton altitude, en mètres.",
+            "Deine Höhe über dem Meer, in Metern.",
         ],
     ), // tip195
     (
@@ -1945,7 +1956,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Tick it if the pressure you entered is the sea-level value from a weather report.",
             "Spuntalo se la pressione inserita è quella al livello del mare di un bollettino meteo.",
             "Márcalo si la presión que pusiste es la del nivel del mar de un parte meteorológico.",
-            "Cochez si la pression saisie est la valeur au niveau de la mer d'un bulletin météo.",
+            "Coche si la pression saisie est la valeur au niveau de la mer d'un bulletin météo.",
             "Ankreuzen, wenn der eingegebene Druck der Meeresspiegelwert eines Wetterberichts ist.",
         ],
     ), // tip197
@@ -1964,7 +1975,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "matrix",
         [
-            "A finer colour correction that can also mix the channels. Try it if colours still look off.",
+            "A finer color correction that can also mix the channels. Try it if colors still look off.",
             "Una correzione del colore più fine che può anche mescolare i canali. Provala se i colori sembrano ancora sbagliati.",
             "Una corrección de color más fina que también puede mezclar los canales. Pruébala si los colores siguen viéndose mal.",
             "Une correction des couleurs plus fine qui peut aussi mélanger les canaux. À essayer si les couleurs restent fausses.",
@@ -1975,7 +1986,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "spcc",
         "gradient",
         [
-            "After calibration, also removes colour gradients across the image. Higher values follow more complex gradients.",
+            "After calibration, also removes color gradients across the image. Higher values follow more complex gradients.",
             "Dopo la calibrazione toglie anche i gradienti di colore nell'immagine. Valori più alti seguono gradienti più complessi.",
             "Tras la calibración, también quita gradientes de color en la imagen. Valores más altos siguen gradientes más complejos.",
             "Après la calibration, retire aussi les gradients de couleur. Plus haut suit des gradients plus complexes.",
@@ -1989,7 +2000,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Left edge of an empty sky area used as reference (draw it on the image).",
             "Bordo sinistro di una zona di cielo vuoto usata come riferimento (disegnala sull'immagine).",
             "Borde izquierdo de una zona de cielo vacío usada como referencia (dibújala en la imagen).",
-            "Bord gauche d'une zone de ciel vide servant de référence (tracez-la sur l'image).",
+            "Bord gauche d'une zone de ciel vide servant de référence (trace-la sur l'image).",
             "Linker Rand eines leeren Himmelsbereichs als Referenz (im Bild aufziehen).",
         ],
     ), // tip201
@@ -2052,7 +2063,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "scnr",
         "channel",
         [
-            "The colour to remove. Green is the usual choice for astrophotos.",
+            "The color to remove. Green is the usual choice for astrophotos.",
             "Il colore da togliere. Il verde è la scelta abituale per le foto astronomiche.",
             "El color que se quita. El verde es lo habitual en astrofotografía.",
             "La couleur à retirer. Le vert est le choix habituel en astrophoto.",
@@ -2063,7 +2074,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "scnr",
         "preserve",
         [
-            "Keeps the brightness of each pixel the same, so only the colour changes.",
+            "Keeps the brightness of each pixel the same, so only the color changes.",
             "Mantiene la stessa luminosità di ogni pixel, così cambia solo il colore.",
             "Mantiene el mismo brillo de cada píxel, así solo cambia el color.",
             "Garde la même luminosité pour chaque pixel : seule la couleur change.",
@@ -2107,7 +2118,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pcc_distribution",
         "dist",
         [
-            "The file with the star measurements saved by a colour calibration.",
+            "The file with the star measurements saved by a color calibration.",
             "Il file con le misure delle stelle salvato da una calibrazione colore.",
             "El archivo con las medidas de las estrellas guardado por una calibración de color.",
             "Le fichier des mesures d'étoiles enregistré par une calibration des couleurs.",
@@ -2129,7 +2140,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "mode",
         [
-            "How colours are chosen: a range of hues, or a curve that sets a different strength for each hue.",
+            "How colors are chosen: a range of hues, or a curve that sets a different strength for each hue.",
             "Come vengono scelti i colori: un intervallo di tinte, o una curva che dà un'intensità diversa a ogni tinta.",
             "Cómo se eligen los colores: un rango de tonos, o una curva que da una intensidad distinta a cada tono.",
             "Choix des couleurs : une plage de teintes, ou une courbe qui donne une force différente à chaque teinte.",
@@ -2140,7 +2151,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "amount",
         [
-            "How much stronger the colours become. 1 leaves them as they are; 0 makes the image grey.",
+            "How much stronger the colors become. 1 leaves them as they are; 0 makes the image gray.",
             "Quanto diventano più vivi i colori. 1 li lascia come sono; 0 rende l'immagine grigia.",
             "Cuánto más vivos quedan los colores. 1 los deja igual; 0 deja la imagen gris.",
             "Renforcement des couleurs. 1 les laisse telles quelles ; 0 rend l'image grise.",
@@ -2151,10 +2162,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "bgfactor",
         [
-            "How much the dark background is affected. Keep it low so the sky does not get coloured noise.",
+            "How much the dark background is affected. Keep it low so the sky does not get colored noise.",
             "Quanto viene toccato lo sfondo scuro. Tienilo basso così il cielo non si riempie di rumore colorato.",
             "Cuánto se afecta el fondo oscuro. Mantenlo bajo para que el cielo no tenga ruido de color.",
-            "Effet sur le fond sombre. Gardez-le bas pour éviter du bruit coloré dans le ciel.",
+            "Effet sur le fond sombre. Garde-le bas pour éviter du bruit coloré dans le ciel.",
             "Wie stark der dunkle Hintergrund betroffen ist. Niedrig halten, damit der Himmel kein Farbrauschen bekommt.",
         ],
     ), // tip216
@@ -2162,7 +2173,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "huecenter",
         [
-            "The colour to boost, as a position on the colour wheel (0 red, 120 green, 240 blue).",
+            "The color to boost, as a position on the color wheel (0 red, 120 green, 240 blue).",
             "Il colore da rinforzare, come posizione sulla ruota dei colori (0 rosso, 120 verde, 240 blu).",
             "El color que se refuerza, como posición en la rueda de color (0 rojo, 120 verde, 240 azul).",
             "La couleur à renforcer, en position sur le cercle chromatique (0 rouge, 120 vert, 240 bleu).",
@@ -2173,7 +2184,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "huewidth",
         [
-            "How many neighbouring colours are boosted too. Wider affects more colours.",
+            "How many neighboring colors are boosted too. Wider affects more colors.",
             "Quanti colori vicini vengono rinforzati. Più ampio tocca più colori.",
             "Cuántos colores cercanos se refuerzan también. Más ancho afecta a más colores.",
             "Nombre de couleurs voisines aussi renforcées. Plus large en touche plus.",
@@ -2184,7 +2195,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "huesmooth",
         [
-            "How softly the effect fades at the edges of the chosen colours.",
+            "How softly the effect fades at the edges of the chosen colors.",
             "Quanto dolcemente l'effetto sfuma ai bordi dei colori scelti.",
             "Con qué suavidad se desvanece el efecto en los bordes de los colores elegidos.",
             "Douceur de la transition aux bords des couleurs choisies.",
@@ -2195,7 +2206,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "huerange",
         [
-            "Which colours are changed: 0 to 6 go round the wheel (red, yellow, green, cyan, blue, magenta). The whole range means all colours.",
+            "Which colors are changed: 0 to 6 go round the wheel (red, yellow, green, cyan, blue, magenta). The whole range means all colors.",
             "Quali colori vengono cambiati: da 0 a 6 si fa il giro della ruota (rosso, giallo, verde, ciano, blu, magenta). Tutto l'intervallo significa tutti i colori.",
             "Qué colores se cambian: de 0 a 6 se recorre la rueda (rojo, amarillo, verde, cian, azul, magenta). Todo el rango son todos los colores.",
             "Couleurs modifiées : de 0 à 6 on fait le tour du cercle (rouge, jaune, vert, cyan, bleu, magenta). Toute la plage signifie toutes les couleurs.",
@@ -2206,7 +2217,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "strength",
         [
-            "How strongly the colour curve is applied.",
+            "How strongly the color curve is applied.",
             "Quanto forte viene applicata la curva dei colori.",
             "Con qué fuerza se aplica la curva de color.",
             "Force d'application de la courbe des couleurs.",
@@ -2217,7 +2228,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "chromamode",
         [
-            "Two ways of measuring colour strength. 1 usually keeps the brightness more natural.",
+            "Two ways of measuring color strength. 1 usually keeps the brightness more natural.",
             "Due modi di misurare l'intensità del colore. 1 di solito mantiene la luminosità più naturale.",
             "Dos formas de medir la intensidad del color. 1 suele mantener el brillo más natural.",
             "Deux façons de mesurer l'intensité des couleurs. 1 garde en général une luminosité plus naturelle.",
@@ -2228,7 +2239,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "saturation",
         "curve",
         [
-            "The points of the colour curve: each point says how much to boost one colour.",
+            "The points of the color curve: each point says how much to boost one color.",
             "I punti della curva dei colori: ogni punto dice quanto rinforzare un colore.",
             "Los puntos de la curva de color: cada punto indica cuánto reforzar un color.",
             "Les points de la courbe des couleurs : chacun indique combien renforcer une couleur.",
@@ -2239,7 +2250,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "huestart",
         [
-            "Start of the colours to change, on the colour wheel in degrees.",
+            "Start of the colors to change, on the color wheel in degrees.",
             "Inizio dei colori da modificare, sulla ruota dei colori in gradi.",
             "Inicio de los colores que se cambian, en la rueda de color en grados.",
             "Début des couleurs à modifier, sur le cercle chromatique en degrés.",
@@ -2250,7 +2261,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "hueend",
         [
-            "End of the colours to change, on the colour wheel in degrees.",
+            "End of the colors to change, on the color wheel in degrees.",
             "Fine dei colori da modificare, sulla ruota dei colori in gradi.",
             "Fin de los colores que se cambian, en la rueda de color en grados.",
             "Fin des couleurs à modifier, sur le cercle chromatique en degrés.",
@@ -2261,7 +2272,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "smoothness",
         [
-            "How softly the change fades into the neighbouring colours.",
+            "How softly the change fades into the neighboring colors.",
             "Quanto dolcemente la modifica sfuma nei colori vicini.",
             "Con qué suavidad el cambio se funde con los colores vecinos.",
             "Douceur de la transition vers les couleurs voisines.",
@@ -2272,7 +2283,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "minchroma",
         [
-            "Ignores pixels that are almost grey, so the sky and white stars are left alone.",
+            "Ignores pixels that are almost gray, so the sky and white stars are left alone.",
             "Ignora i pixel quasi grigi, così il cielo e le stelle bianche restano come sono.",
             "Ignora los píxeles casi grises, así el cielo y las estrellas blancas quedan igual.",
             "Ignore les pixels presque gris : le ciel et les étoiles blanches restent intacts.",
@@ -2294,7 +2305,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "invert",
         [
-            "Changes all the other colours instead of the chosen ones.",
+            "Changes all the other colors instead of the chosen ones.",
             "Modifica tutti gli altri colori invece di quelli scelti.",
             "Cambia todos los demás colores en lugar de los elegidos.",
             "Modifie toutes les autres couleurs au lieu de celles choisies.",
@@ -2349,7 +2360,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "red",
         [
-            "Adds or removes red in the chosen colours.",
+            "Adds or removes red in the chosen colors.",
             "Aggiunge o toglie rosso nei colori scelti.",
             "Añade o quita rojo en los colores elegidos.",
             "Ajoute ou retire du rouge dans les couleurs choisies.",
@@ -2360,7 +2371,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "green",
         [
-            "Adds or removes green in the chosen colours.",
+            "Adds or removes green in the chosen colors.",
             "Aggiunge o toglie verde nei colori scelti.",
             "Añade o quita verde en los colores elegidos.",
             "Ajoute ou retire du vert dans les couleurs choisies.",
@@ -2371,7 +2382,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "blue",
         [
-            "Adds or removes blue in the chosen colours.",
+            "Adds or removes blue in the chosen colors.",
             "Aggiunge o toglie blu nei colori scelti.",
             "Añade o quita azul en los colores elegidos.",
             "Ajoute ou retire du bleu dans les couleurs choisies.",
@@ -2382,7 +2393,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "luminance",
         [
-            "Brightens or darkens the chosen colours.",
+            "Brightens or darkens the chosen colors.",
             "Schiarisce o scurisce i colori scelti.",
             "Aclara u oscurece los colores elegidos.",
             "Éclaircit ou assombrit les couleurs choisies.",
@@ -2393,7 +2404,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "saturation",
         [
-            "Makes the chosen colours stronger or paler.",
+            "Makes the chosen colors stronger or paler.",
             "Rende i colori scelti più vivi o più pallidi.",
             "Hace los colores elegidos más vivos o más pálidos.",
             "Rend les couleurs choisies plus vives ou plus pâles.",
@@ -2404,7 +2415,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_color",
         "contrast",
         [
-            "More or less contrast in the chosen colours.",
+            "More or less contrast in the chosen colors.",
             "Più o meno contrasto nei colori scelti.",
             "Más o menos contraste en los colores elegidos.",
             "Plus ou moins de contraste dans les couleurs choisies.",
@@ -2415,7 +2426,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_lum",
         "mode",
         [
-            "How the colour changes are applied to the selected brightness range.",
+            "How the color changes are applied to the selected brightness range.",
             "Come vengono applicate le modifiche di colore all'intervallo di luminosità scelto.",
             "Cómo se aplican los cambios de color al rango de brillo elegido.",
             "Façon d'appliquer les changements de couleur à la plage de luminosité choisie.",
@@ -2550,7 +2561,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_lum",
         "chroma",
         [
-            "Makes colours stronger or weaker without changing brightness.",
+            "Makes colors stronger or weaker without changing brightness.",
             "Rende i colori più forti o più deboli senza cambiare la luminosità.",
             "Hace los colores más fuertes o más débiles sin cambiar el brillo.",
             "Renforce ou atténue les couleurs sans changer la luminosité.",
@@ -2561,7 +2572,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "selective_lum",
         "saturation",
         [
-            "Makes colours more vivid or paler.",
+            "Makes colors more vivid or paler.",
             "Rende i colori più vivi o più pallidi.",
             "Hace los colores más vivos o más pálidos.",
             "Rend les couleurs plus vives ou plus pâles.",
@@ -2594,7 +2605,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "whitebalance",
         "mode",
         [
-            "Star-Based makes the average star white (best for most astrophotos). Manual uses the values below. Auto makes the whole image average grey.",
+            "Star-Based makes the average star white (best for most astrophotos). Manual uses the values below. Auto makes the whole image average gray.",
             "Basato sulle stelle rende bianca la stella media (il migliore per quasi tutte le foto). Manuale usa i valori qui sotto. Auto rende grigia la media di tutta l'immagine.",
             "Basado en estrellas vuelve blanca la estrella media (lo mejor para casi todas las fotos). Manual usa los valores de abajo. Auto deja gris la media de toda la imagen.",
             "Basé sur les étoiles rend blanche l'étoile moyenne (le mieux pour la plupart des photos). Manuel utilise les valeurs ci-dessous. Auto rend gris la moyenne de toute l'image.",
@@ -2660,7 +2671,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "whitebalance",
         "color_matrix",
         [
-            "A finer correction that brings each star's colour closer to its natural colour. Try it if stars still look off.",
+            "A finer correction that brings each star's color closer to its natural color. Try it if stars still look off.",
             "Una correzione più fine che avvicina il colore di ogni stella a quello naturale. Provala se le stelle sembrano ancora sbagliate.",
             "Una corrección más fina que acerca el color de cada estrella a su color natural. Pruébala si las estrellas siguen viéndose mal.",
             "Une correction plus fine qui rapproche la couleur de chaque étoile de sa couleur naturelle. À essayer si les étoiles restent fausses.",
@@ -2715,7 +2726,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "linear_fit",
         "reference",
         [
-            "The open image whose brightness and colours this image will be matched to.",
+            "The open image whose brightness and colors this image will be matched to.",
             "L'immagine aperta a cui verranno adattati luminosità e colori di questa.",
             "La imagen abierta a la que se igualarán el brillo y los colores de esta.",
             "L'image ouverte sur laquelle la luminosité et les couleurs de celle-ci seront alignées.",
@@ -2751,7 +2762,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "The sky survey to download for your field.",
             "La survey del cielo da scaricare per il tuo campo.",
             "El survey del cielo que se descarga para tu campo.",
-            "Le relevé du ciel à télécharger pour votre champ.",
+            "Le relevé du ciel à télécharger pour ton champ.",
             "Das Himmels-Survey, das für das Feld heruntergeladen wird.",
         ],
     ), // tip273
@@ -2770,7 +2781,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "icctool",
         "action",
         [
-            "Assign only labels the image with a colour profile. Convert also changes the pixels so the colours look the same in the new profile.",
+            "Assign only labels the image with a color profile. Convert also changes the pixels so the colors look the same in the new profile.",
             "Assegna etichetta soltanto l'immagine con un profilo colore. Converti cambia anche i pixel perché i colori appaiano uguali nel nuovo profilo.",
             "Asignar solo etiqueta la imagen con un perfil de color. Convertir también cambia los píxeles para que los colores se vean igual en el nuevo perfil.",
             "Attribuer ne fait qu'étiqueter l'image avec un profil couleur. Convertir modifie aussi les pixels pour que les couleurs restent identiques dans le nouveau profil.",
@@ -2781,7 +2792,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "icctool",
         "profile",
         [
-            "The colour profile to use. sRGB is right for screens and the web.",
+            "The color profile to use. sRGB is right for screens and the web.",
             "Il profilo colore da usare. sRGB va bene per schermi e web.",
             "El perfil de color que se usa. sRGB es el adecuado para pantallas y web.",
             "Le profil couleur à utiliser. sRGB convient aux écrans et au web.",
@@ -2792,10 +2803,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "icctool",
         "file",
         [
-            "Your own colour profile file (.icc or .icm).",
+            "Your own color profile file (.icc or .icm).",
             "Un tuo file di profilo colore (.icc o .icm).",
             "Tu propio archivo de perfil de color (.icc o .icm).",
-            "Votre propre fichier de profil couleur (.icc ou .icm).",
+            "Ton propre fichier de profil couleur (.icc ou .icm).",
             "Eine eigene Farbprofildatei (.icc oder .icm).",
         ],
     ), // tip277
@@ -2803,7 +2814,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "icctool",
         "intent",
         [
-            "How colours that do not fit the new profile are handled. Perceptual is the safe choice for photos.",
+            "How colors that do not fit the new profile are handled. Perceptual is the safe choice for photos.",
             "Come vengono gestiti i colori che non rientrano nel nuovo profilo. Percettivo è la scelta sicura per le foto.",
             "Cómo se tratan los colores que no caben en el nuevo perfil. Perceptual es la opción segura para fotos.",
             "Traitement des couleurs qui ne tiennent pas dans le nouveau profil. Perceptif est le choix sûr pour les photos.",
@@ -2814,10 +2825,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "soft_proof",
         "working",
         [
-            "The colour profile your image is in now.",
+            "The color profile your image is in now.",
             "Il profilo colore in cui si trova ora la tua immagine.",
             "El perfil de color en que está ahora tu imagen.",
-            "Le profil couleur actuel de votre image.",
+            "Le profil couleur actuel de ton image.",
             "Das Farbprofil, in dem das Bild jetzt vorliegt.",
         ],
     ), // tip279
@@ -2825,10 +2836,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "soft_proof",
         "display",
         [
-            "The profile of your monitor. sRGB fits most monitors; Display P3 fits many wide-colour screens.",
+            "The profile of your monitor. sRGB fits most monitors; Display P3 fits many wide-color screens.",
             "Il profilo del tuo monitor. sRGB va bene per la maggior parte dei monitor; Display P3 per molti schermi a gamma ampia.",
             "El perfil de tu monitor. sRGB sirve para la mayoría; Display P3 para muchas pantallas de gama amplia.",
-            "Le profil de votre écran. sRGB convient à la plupart ; Display P3 à beaucoup d'écrans à gamut large.",
+            "Le profil de ton écran. sRGB convient à la plupart ; Display P3 à beaucoup d'écrans à gamut large.",
             "Das Profil des Monitors. sRGB passt für die meisten; Display P3 für viele Bildschirme mit großem Farbraum.",
         ],
     ), // tip280
@@ -2847,7 +2858,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "soft_proof",
         "intent",
         [
-            "How colours that the device cannot show are handled. Perceptual squeezes all colours slightly; relative keeps the others exact and clips the rest.",
+            "How colors that the device cannot show are handled. Perceptual squeezes all colors slightly; relative keeps the others exact and clips the rest.",
             "Come vengono gestiti i colori che il dispositivo non sa mostrare. Percettivo comprime un po' tutti i colori; relativo mantiene esatti gli altri e taglia i restanti.",
             "Cómo se tratan los colores que el dispositivo no puede mostrar. Perceptual comprime un poco todos; relativo mantiene exactos los demás y recorta el resto.",
             "Traitement des couleurs que l'appareil ne peut pas montrer. Perceptif comprime légèrement toutes les couleurs ; relatif garde les autres exactes et coupe le reste.",
@@ -2880,10 +2891,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "soft_proof",
         "display_gamut",
         [
-            "Marks in red the colours your monitor cannot show.",
+            "Marks in red the colors your monitor cannot show.",
             "Segna in rosso i colori che il tuo monitor non può mostrare.",
             "Marca en rojo los colores que tu monitor no puede mostrar.",
-            "Marque en rouge les couleurs que votre écran ne peut pas afficher.",
+            "Marque en rouge les couleurs que ton écran ne peut pas afficher.",
             "Markiert rot die Farben, die der Monitor nicht zeigen kann.",
         ],
     ), // tip285
@@ -2891,7 +2902,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "soft_proof",
         "proof_gamut",
         [
-            "Marks in blue the colours the chosen device cannot reproduce.",
+            "Marks in blue the colors the chosen device cannot reproduce.",
             "Segna in blu i colori che il dispositivo scelto non può riprodurre.",
             "Marca en azul los colores que el dispositivo elegido no puede reproducir.",
             "Marque en bleu les couleurs que l'appareil choisi ne peut pas reproduire.",
@@ -2927,7 +2938,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Measures by itself how blurry the image is. Leave it on unless the image has no stars.",
             "Misura da solo quanto è sfocata l'immagine. Lascialo attivo, a meno che l'immagine non abbia stelle.",
             "Mide por sí solo cuánto está desenfocada la imagen. Déjalo activado salvo que la imagen no tenga estrellas.",
-            "Mesure seul le flou de l'image. Laissez-le activé sauf si l'image n'a pas d'étoiles.",
+            "Mesure seul le flou de l'image. Laisse-le activé sauf si l'image n'a pas d'étoiles.",
             "Misst selbst, wie unscharf das Bild ist. Eingeschaltet lassen, außer das Bild hat keine Sterne.",
         ],
     ), // tip289
@@ -2938,7 +2949,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How blurry nebulae and galaxies are, in pixels, when the automatic measure is off. Use roughly the size of a small star.",
             "Quanto sono sfocate nebulose e galassie, in pixel, quando la misura automatica è spenta. Usa più o meno la dimensione di una stellina.",
             "Cuánto están desenfocadas nebulosas y galaxias, en píxeles, cuando la medida automática está desactivada. Usa más o menos el tamaño de una estrella pequeña.",
-            "Flou des nébuleuses et galaxies, en pixels, quand la mesure automatique est désactivée. Utilisez à peu près la taille d'une petite étoile.",
+            "Flou des nébuleuses et galaxies, en pixels, quand la mesure automatique est désactivée. Utilise à peu près la taille d'une petite étoile.",
             "Unschärfe von Nebeln und Galaxien in Pixeln, wenn die automatische Messung aus ist. Etwa die Größe eines kleinen Sterns verwenden.",
         ],
     ), // tip290
@@ -2968,7 +2979,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosmic_clarity",
         "separate_sharpen",
         [
-            "Sharpens red, green and blue one at a time. Can help when the colours are not perfectly aligned.",
+            "Sharpens red, green and blue one at a time. Can help when the colors are not perfectly aligned.",
             "Rende nitidi rosso, verde e blu uno alla volta. Può aiutare quando i colori non sono perfettamente allineati.",
             "Enfoca rojo, verde y azul por separado. Puede ayudar cuando los colores no están bien alineados.",
             "Accentue rouge, vert et bleu séparément. Utile quand les couleurs ne sont pas parfaitement alignées.",
@@ -3001,7 +3012,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosmic_clarity",
         "color",
         [
-            "How much coloured speckle noise is removed. 0 removes none.",
+            "How much colored speckle noise is removed. 0 removes none.",
             "Quanto rumore a puntini colorati viene tolto. 0 non ne toglie.",
             "Cuánto ruido de puntos de color se quita. 0 no quita nada.",
             "Quantité de bruit coloré en points retirée. 0 n'en retire pas.",
@@ -3012,7 +3023,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosmic_clarity",
         "denoisemode",
         [
-            "Full cleans both grain and colour speckles; Luminance only cleans the grain and leaves colours untouched.",
+            "Full cleans both grain and color speckles; Luminance only cleans the grain and leaves colors untouched.",
             "Completo pulisce sia la grana sia i puntini colorati; Solo luminanza pulisce la grana e non tocca i colori.",
             "Completo limpia el grano y los puntos de color; Solo luminancia limpia el grano y no toca los colores.",
             "Complet nettoie le grain et les points colorés ; Luminance seule nettoie le grain sans toucher aux couleurs.",
@@ -3037,7 +3048,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Turn on if your image is still dark (not yet stretched). It is brightened for the AI and then returned to dark.",
             "Attivalo se l'immagine è ancora scura (non ancora stirata). Viene schiarita per l'AI e poi riportata scura.",
             "Actívalo si la imagen aún está oscura (sin estirar). Se aclara para la IA y luego vuelve a quedar oscura.",
-            "Activez-le si l'image est encore sombre (pas encore étirée). Elle est éclaircie pour l'IA puis rendue sombre à nouveau.",
+            "Active-le si l'image est encore sombre (pas encore étirée). Elle est éclaircie pour l'IA puis rendue sombre à nouveau.",
             "Einschalten, wenn das Bild noch dunkel (ungestreckt) ist. Es wird für die KI aufgehellt und danach wieder dunkel.",
         ],
     ), // tip299
@@ -3056,7 +3067,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosmic_clarity",
         "satmode",
         [
-            "Removes satellite trails from the colour image or from its brightness only.",
+            "Removes satellite trails from the color image or from its brightness only.",
             "Toglie le scie dei satelliti dall'immagine a colori o solo dalla sua luminosità.",
             "Quita los rastros de satélites de la imagen en color o solo de su brillo.",
             "Retire les traînées de satellites de l'image couleur ou seulement de sa luminosité.",
@@ -3100,7 +3111,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosmic_clarity",
         "processing",
         [
-            "How a colour image is fed to the AI. The default works well for most images.",
+            "How a color image is fed to the AI. The default works well for most images.",
             "Come un'immagine a colori viene passata all'AI. Il valore predefinito va bene per quasi tutte le immagini.",
             "Cómo se pasa una imagen en color a la IA. El valor predeterminado sirve para casi todas.",
             "Façon de transmettre une image couleur à l'IA. La valeur par défaut convient presque toujours.",
@@ -3114,7 +3125,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Uses the graphics card, which is much faster. Turn it off if you get errors.",
             "Usa la scheda video, molto più veloce. Spegnilo se ricevi errori.",
             "Usa la tarjeta gráfica, que es mucho más rápida. Desactívalo si aparecen errores.",
-            "Utilise la carte graphique, beaucoup plus rapide. Désactivez-le en cas d'erreurs.",
+            "Utilise la carte graphique, beaucoup plus rapide. Désactive-le en cas d'erreurs.",
             "Nutzt die Grafikkarte, viel schneller. Bei Fehlern ausschalten.",
         ],
     ), // tip306
@@ -3180,7 +3191,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Turn on if your image is still dark (not yet stretched). It is brightened for StarNet and then returned to dark.",
             "Attivalo se l'immagine è ancora scura (non ancora stirata). Viene schiarita per StarNet e poi riportata scura.",
             "Actívalo si la imagen aún está oscura (sin estirar). Se aclara para StarNet y luego vuelve a quedar oscura.",
-            "Activez-le si l'image est encore sombre (pas encore étirée). Elle est éclaircie pour StarNet puis rendue sombre à nouveau.",
+            "Active-le si l'image est encore sombre (pas encore étirée). Elle est éclaircie pour StarNet puis rendue sombre à nouveau.",
             "Einschalten, wenn das Bild noch dunkel (ungestreckt) ist. Es wird für StarNet aufgehellt und danach wieder dunkel.",
         ],
     ), // tip312
@@ -3257,7 +3268,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Measures by itself how blurry the image is, using its stars. Turn it off only for images without stars and set the size below.",
             "Misura da solo quanto è sfocata l'immagine usando le sue stelle. Spegnilo solo per immagini senza stelle e imposta la dimensione qui sotto.",
             "Mide por sí solo cuánto está desenfocada la imagen usando sus estrellas. Desactívalo solo en imágenes sin estrellas y ajusta el tamaño de abajo.",
-            "Mesure seul le flou de l'image à partir de ses étoiles. Désactivez-le seulement pour les images sans étoiles et réglez la taille ci-dessous.",
+            "Mesure seul le flou de l'image à partir de ses étoiles. Désactive-le seulement pour les images sans étoiles et règle la taille ci-dessous.",
             "Misst die Unschärfe selbst anhand der Sterne. Nur bei Bildern ohne Sterne ausschalten und die Größe unten einstellen.",
         ],
     ), // tip320
@@ -3268,7 +3279,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How blurry the image is, in pixels, when the automatic measure is off. Use roughly the size of a small star.",
             "Quanto è sfocata l'immagine, in pixel, quando la misura automatica è spenta. Usa più o meno la dimensione di una stellina.",
             "Cuánto está desenfocada la imagen, en píxeles, cuando la medida automática está desactivada. Usa más o menos el tamaño de una estrella pequeña.",
-            "Flou de l'image en pixels quand la mesure automatique est désactivée. Utilisez à peu près la taille d'une petite étoile.",
+            "Flou de l'image en pixels quand la mesure automatique est désactivée. Utilise à peu près la taille d'une petite étoile.",
             "Unschärfe des Bildes in Pixeln, wenn die automatische Messung aus ist. Etwa die Größe eines kleinen Sterns verwenden.",
         ],
     ), // tip321
@@ -3298,7 +3309,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "rcastro",
         "mode",
         [
-            "Simple: one slider for all the noise. The other modes give separate sliders for grain and colour noise, or for fine and blotchy noise.",
+            "Simple: one slider for all the noise. The other modes give separate sliders for grain and color noise, or for fine and blotchy noise.",
             "Semplice: un solo cursore per tutto il rumore. Le altre modalità danno cursori separati per grana e rumore colorato, o per rumore fine e a chiazze.",
             "Simple: un solo control para todo el ruido. Los otros modos dan controles separados para grano y ruido de color, o para ruido fino y en manchas.",
             "Simple : un seul curseur pour tout le bruit. Les autres modes donnent des curseurs séparés pour le grain et le bruit coloré, ou pour le bruit fin et en taches.",
@@ -3353,10 +3364,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "rgbcomp",
         "out",
         [
-            "Name of the colour image to create. Leave empty for composed_rgb.",
+            "Name of the color image to create. Leave empty for composed_rgb.",
             "Nome dell'immagine a colori da creare. Lascia vuoto per composed_rgb.",
             "Nombre de la imagen en color que se crea. Déjalo vacío para composed_rgb.",
-            "Nom de l'image couleur à créer. Laissez vide pour composed_rgb.",
+            "Nom de l'image couleur à créer. Laisse vide pour composed_rgb.",
             "Name des zu erstellenden Farbbildes. Leer lassen für composed_rgb.",
         ],
     ), // tip329
@@ -3378,7 +3389,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Allows turning the image to line it up. Leave it on unless the images are only shifted.",
             "Permette di ruotare l'immagine per allinearla. Lascialo attivo, a meno che le immagini siano solo spostate.",
             "Permite girar la imagen para alinearla. Déjalo activado salvo que las imágenes solo estén desplazadas.",
-            "Autorise la rotation pour aligner l'image. Laissez-le activé sauf si les images sont seulement décalées.",
+            "Autorise la rotation pour aligner l'image. Laisse-le activé sauf si les images sont seulement décalées.",
             "Erlaubt das Drehen zum Ausrichten. Eingeschaltet lassen, außer die Bilder sind nur verschoben.",
         ],
     ), // tip331
@@ -3408,7 +3419,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "linear_fit",
         "channel",
         [
-            "The colour the other two are matched to.",
+            "The color the other two are matched to.",
             "Il colore a cui vengono adattati gli altri due.",
             "El color al que se igualan los otros dos.",
             "La couleur sur laquelle les deux autres sont alignées.",
@@ -3430,7 +3441,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "linear_fit",
         "method",
         [
-            "What is fitted: the colours of this image to one of them, or this image to another open image.",
+            "What is fitted: the colors of this image to one of them, or this image to another open image.",
             "Che cosa viene adattato: i colori di questa immagine a uno di essi, oppure questa immagine a un'altra immagine aperta.",
             "Qué se ajusta: los colores de esta imagen a uno de ellos, o esta imagen a otra imagen abierta.",
             "Ce qui est ajusté : les couleurs de cette image sur l'une d'elles, ou cette image sur une autre image ouverte.",
@@ -3441,7 +3452,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "extract_luminance",
         "method",
         [
-            "How the brightness is computed from the colours. The default suits most images.",
+            "How the brightness is computed from the colors. The default suits most images.",
             "Come si calcola la luminosità dai colori. Il valore predefinito va bene quasi sempre.",
             "Cómo se calcula el brillo a partir de los colores. El valor predeterminado sirve casi siempre.",
             "Façon de calculer la luminosité à partir des couleurs. La valeur par défaut convient presque toujours.",
@@ -3452,7 +3463,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "recombine_luminance",
         "file",
         [
-            "The detailed black-and-white image (luminance) to put into the colour image.",
+            "The detailed black-and-white image (luminance) to put into the color image.",
             "L'immagine in bianco e nero dettagliata (luminanza) da inserire nell'immagine a colori.",
             "La imagen en blanco y negro detallada (luminancia) que se pone en la imagen en color.",
             "L'image noir et blanc détaillée (luminance) à intégrer dans l'image couleur.",
@@ -3463,7 +3474,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "recombine_luminance",
         "colorspace",
         [
-            "How brightness and colour are separated. CIE L*a*b* usually keeps the colours most natural.",
+            "How brightness and color are separated. CIE L*a*b* usually keeps the colors most natural.",
             "Come vengono separate luminosità e colore. CIE L*a*b* di solito mantiene i colori più naturali.",
             "Cómo se separan brillo y color. CIE L*a*b* suele mantener los colores más naturales.",
             "Façon de séparer luminosité et couleur. CIE L*a*b* garde en général les couleurs les plus naturelles.",
@@ -3584,7 +3595,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "blend",
         "channel",
         [
-            "Limits the blend to one colour only.",
+            "Limits the blend to one color only.",
             "Limita la fusione a un solo colore.",
             "Limita la fusión a un solo color.",
             "Limite la fusion à une seule couleur.",
@@ -3628,7 +3639,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "perfectpalette",
         "osc1",
         [
-            "A colour camera image shot with a dual-band filter, where red holds the Ha light.",
+            "A color camera image shot with a dual-band filter, where red holds the Ha light.",
             "Un'immagine della camera a colori ripresa con un filtro dual-band, dove il rosso contiene la luce Ha.",
             "Una imagen de cámara en color tomada con un filtro de doble banda, donde el rojo contiene la luz Ha.",
             "Une image de caméra couleur prise avec un filtre bi-bande, où le rouge contient la lumière Ha.",
@@ -3639,7 +3650,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "perfectpalette",
         "osc2",
         [
-            "A second colour camera image, where red holds the SII light.",
+            "A second color camera image, where red holds the SII light.",
             "Una seconda immagine della camera a colori, dove il rosso contiene la luce SII.",
             "Una segunda imagen de cámara en color, donde el rojo contiene la luz SII.",
             "Une seconde image de caméra couleur, où le rouge contient la lumière SII.",
@@ -3650,10 +3661,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "perfectpalette",
         "palette",
         [
-            "Which colour each filter becomes. Click the previews to compare.",
+            "Which color each filter becomes. Click the previews to compare.",
             "Quale colore diventa ogni filtro. Clicca le anteprime per confrontarle.",
             "Qué color toma cada filtro. Haz clic en las vistas previas para compararlas.",
-            "Couleur attribuée à chaque filtre. Cliquez sur les aperçus pour comparer.",
+            "Couleur attribuée à chaque filtre. Clique sur les aperçus pour comparer.",
             "Welche Farbe jeder Filter erhält. Zum Vergleichen auf die Vorschauen klicken.",
         ],
     ), // tip356
@@ -3694,7 +3705,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "perfectpalette",
         "stretch",
         [
-            "Brightens each filter image to the same level first, so no colour dominates.",
+            "Brightens each filter image to the same level first, so no color dominates.",
             "Prima schiarisce ogni immagine dei filtri allo stesso livello, così nessun colore domina.",
             "Primero aclara cada imagen de filtro al mismo nivel, para que ningún color domine.",
             "Éclaircit d'abord chaque image de filtre au même niveau, pour qu'aucune couleur ne domine.",
@@ -3716,10 +3727,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "debayer",
         "pattern",
         [
-            "The colour layout of your camera sensor. Leave it on the detected one unless colours come out wrong.",
+            "The color layout of your camera sensor. Leave it on the detected one unless colors come out wrong.",
             "La disposizione dei colori del sensore della camera. Lascia quella rilevata, a meno che i colori escano sbagliati.",
             "La disposición de colores del sensor de la cámara. Deja la detectada salvo que los colores salgan mal.",
-            "La disposition des couleurs du capteur. Gardez celle détectée sauf si les couleurs sont fausses.",
+            "La disposition des couleurs du capteur. Garde celle détectée sauf si les couleurs sont fausses.",
             "Die Farbanordnung des Kamerasensors. Die erkannte lassen, außer die Farben stimmen nicht.",
         ],
     ), // tip362
@@ -3727,7 +3738,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "debayer",
         "detected",
         [
-            "The colour layout read from the image file.",
+            "The color layout read from the image file.",
             "La disposizione dei colori letta dal file dell'immagine.",
             "La disposición de colores leída del archivo de la imagen.",
             "La disposition des couleurs lue dans le fichier.",
@@ -3738,7 +3749,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "debayer",
         "method",
         [
-            "How the full-colour image is rebuilt. The first options keep fine detail sharper; bilinear is faster and softer.",
+            "How the full-color image is rebuilt. The first options keep fine detail sharper; bilinear is faster and softer.",
             "Come viene ricostruita l'immagine a colori. Le prime opzioni mantengono i dettagli più nitidi; bilineare è più veloce e morbido.",
             "Cómo se reconstruye la imagen en color. Las primeras opciones mantienen el detalle más nítido; bilineal es más rápido y suave.",
             "Façon de reconstruire l'image couleur. Les premières options gardent les détails plus nets ; bilinéaire est plus rapide et plus doux.",
@@ -3804,7 +3815,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_normalization",
         "scenario",
         [
-            "Which colour each filter becomes. SHO is the classic Hubble palette; HOO uses only Ha and OIII.",
+            "Which color each filter becomes. SHO is the classic Hubble palette; HOO uses only Ha and OIII.",
             "Quale colore diventa ogni filtro. SHO è la classica palette Hubble; HOO usa solo Ha e OIII.",
             "Qué color toma cada filtro. SHO es la paleta Hubble clásica; HOO usa solo Ha y OIII.",
             "Couleur de chaque filtre. SHO est la palette Hubble classique ; HOO n'utilise que Ha et OIII.",
@@ -3826,7 +3837,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_normalization",
         "lightness",
         [
-            "Which image sets the brightness of the result. Off keeps the brightness of the combined colours.",
+            "Which image sets the brightness of the result. Off keeps the brightness of the combined colors.",
             "Quale immagine stabilisce la luminosità del risultato. Spento mantiene la luminosità dei colori combinati.",
             "Qué imagen fija el brillo del resultado. Desactivado conserva el brillo de los colores combinados.",
             "Image qui fixe la luminosité du résultat. Désactivé garde la luminosité des couleurs combinées.",
@@ -3950,8 +3961,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your dual-band filter: the two kinds of light it lets through.",
             "Il tuo filtro dual-band: i due tipi di luce che lascia passare.",
             "Tu filtro de doble banda: los dos tipos de luz que deja pasar.",
-            "Votre filtre bi-bande : les deux types de lumière qu'il laisse passer.",
-            "Ihr Dualbandfilter: die beiden Lichtarten, die er durchlässt.",
+            "Ton filtre bi-bande : les deux types de lumière qu'il laisse passer.",
+            "Dein Dualbandfilter: die beiden Lichtarten, die er durchlässt.",
         ],
     ), // tip383
     (
@@ -3980,7 +3991,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "center1",
         [
-            "The colour (wavelength in nm) of the first light, from the filter data sheet.",
+            "The color (wavelength in nm) of the first light, from the filter data sheet.",
             "Il colore (lunghezza d'onda in nm) della prima luce, dalla scheda del filtro.",
             "El color (longitud de onda en nm) de la primera luz, según la ficha del filtro.",
             "La couleur (longueur d'onde en nm) de la première lumière, d'après la fiche du filtre.",
@@ -4002,7 +4013,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "center2",
         [
-            "The colour (wavelength in nm) of the second light, from the filter data sheet.",
+            "The color (wavelength in nm) of the second light, from the filter data sheet.",
             "Il colore (lunghezza d'onda in nm) della seconda luce, dalla scheda del filtro.",
             "El color (longitud de onda en nm) de la segunda luz, según la ficha del filtro.",
             "La couleur (longueur d'onde en nm) de la seconde lumière, d'après la fiche du filtre.",
@@ -4046,10 +4057,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "matrix",
         [
-            "The numbers that say how much of each light every colour channel holds. Step 2 fills them in for you.",
+            "The numbers that say how much of each light every color channel holds. Step 2 fills them in for you.",
             "I numeri che dicono quanta parte di ogni luce contiene ogni canale di colore. Il passo 2 li compila per te.",
             "Los números que indican cuánto de cada luz contiene cada canal de color. El paso 2 los rellena por ti.",
-            "Les nombres qui indiquent la part de chaque lumière dans chaque canal. L'étape 2 les remplit pour vous.",
+            "Les nombres qui indiquent la part de chaque lumière dans chaque canal. L'étape 2 les remplit pour toi.",
             "Die Zahlen, die angeben, wie viel von jedem Licht jeder Farbkanal enthält. Schritt 2 füllt sie aus.",
         ],
     ), // tip392
@@ -4057,7 +4068,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "q1",
         [
-            "How cleanly the first light is separated. 1 fully separated, 0 just the raw colour channel.",
+            "How cleanly the first light is separated. 1 fully separated, 0 just the raw color channel.",
             "Quanto nettamente viene separata la prima luce. 1 del tutto separata, 0 solo il canale colore grezzo.",
             "Qué tan limpia es la separación de la primera luz. 1 totalmente separada, 0 solo el canal de color en bruto.",
             "Netteté de la séparation de la première lumière. 1 entièrement séparée, 0 simple canal couleur brut.",
@@ -4068,7 +4079,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "q2",
         [
-            "How cleanly the second light is separated. 1 fully separated, 0 just the raw colour channel.",
+            "How cleanly the second light is separated. 1 fully separated, 0 just the raw color channel.",
             "Quanto nettamente viene separata la seconda luce. 1 del tutto separata, 0 solo il canale colore grezzo.",
             "Qué tan limpia es la separación de la segunda luz. 1 totalmente separada, 0 solo el canal de color en bruto.",
             "Netteté de la séparation de la seconde lumière. 1 entièrement séparée, 0 simple canal couleur brut.",
@@ -4079,7 +4090,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nbextract",
         "match",
         [
-            "Keeps each extracted image about as bright as the original colour channel.",
+            "Keeps each extracted image about as bright as the original color channel.",
             "Mantiene ogni immagine estratta luminosa più o meno quanto il canale colore originale.",
             "Mantiene cada imagen extraída con un brillo parecido al del canal de color original.",
             "Garde chaque image extraite à peu près aussi lumineuse que le canal couleur d'origine.",
@@ -4134,7 +4145,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "ha_hue",
         [
-            "The colour given to the Ha light (0 red, 120 green, 240 blue).",
+            "The color given to the Ha light (0 red, 120 green, 240 blue).",
             "Il colore dato alla luce Ha (0 rosso, 120 verde, 240 blu).",
             "El color que se da a la luz Ha (0 rojo, 120 verde, 240 azul).",
             "La couleur donnée à la lumière Ha (0 rouge, 120 vert, 240 bleu).",
@@ -4145,7 +4156,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "sii_hue",
         [
-            "The colour given to the SII light (0 red, 120 green, 240 blue).",
+            "The color given to the SII light (0 red, 120 green, 240 blue).",
             "Il colore dato alla luce SII (0 rosso, 120 verde, 240 blu).",
             "El color que se da a la luz SII (0 rojo, 120 verde, 240 azul).",
             "La couleur donnée à la lumière SII (0 rouge, 120 vert, 240 bleu).",
@@ -4156,7 +4167,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "oiii_hue",
         [
-            "The colour given to the OIII light (0 red, 120 green, 240 blue).",
+            "The color given to the OIII light (0 red, 120 green, 240 blue).",
             "Il colore dato alla luce OIII (0 rosso, 120 verde, 240 blu).",
             "El color que se da a la luz OIII (0 rojo, 120 verde, 240 azul).",
             "La couleur donnée à la lumière OIII (0 rouge, 120 vert, 240 bleu).",
@@ -4200,7 +4211,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "ha_sat",
         [
-            "How colourful the Ha light is. 1 full colour, 0 grey.",
+            "How colorful the Ha light is. 1 full color, 0 gray.",
             "Quanto è colorata la luce Ha. 1 colore pieno, 0 grigio.",
             "Qué tan colorida es la luz Ha. 1 color pleno, 0 gris.",
             "Intensité de couleur de la lumière Ha. 1 couleur pleine, 0 gris.",
@@ -4211,7 +4222,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "sii_sat",
         [
-            "How colourful the SII light is. 1 full colour, 0 grey.",
+            "How colorful the SII light is. 1 full color, 0 gray.",
             "Quanto è colorata la luce SII. 1 colore pieno, 0 grigio.",
             "Qué tan colorida es la luz SII. 1 color pleno, 0 gris.",
             "Intensité de couleur de la lumière SII. 1 couleur pleine, 0 gris.",
@@ -4222,7 +4233,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_integration",
         "oiii_sat",
         [
-            "How colourful the OIII light is. 1 full colour, 0 grey.",
+            "How colorful the OIII light is. 1 full color, 0 gray.",
             "Quanto è colorata la luce OIII. 1 colore pieno, 0 grigio.",
             "Qué tan colorida es la luz OIII. 1 color pleno, 0 gris.",
             "Intensité de couleur de la lumière OIII. 1 couleur pleine, 0 gris.",
@@ -4291,7 +4302,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "The SII (sulphur) star image, if you have one.",
             "L'immagine delle stelle in SII (zolfo), se ce l'hai.",
             "La imagen de estrellas en SII (azufre), si la tienes.",
-            "L'image des étoiles en SII (soufre), si vous l'avez.",
+            "L'image des étoiles en SII (soufre), si tu l'as.",
             "Das Sternbild in SII (Schwefel), falls vorhanden.",
         ],
     ), // tip414
@@ -4299,10 +4310,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_rgb_stars",
         "osc",
         [
-            "A colour camera star image, if you have one: it gives the most natural star colours.",
+            "A color camera star image, if you have one: it gives the most natural star colors.",
             "Un'immagine delle stelle della camera a colori, se ce l'hai: dà i colori più naturali.",
             "Una imagen de estrellas de cámara en color, si la tienes: da los colores más naturales.",
-            "Une image d'étoiles de caméra couleur, si vous l'avez : elle donne les couleurs les plus naturelles.",
+            "Une image d'étoiles de caméra couleur, si tu l'as : elle donne les couleurs les plus naturelles.",
             "Ein Sternbild einer Farbkamera, falls vorhanden: es ergibt die natürlichsten Sternfarben.",
         ],
     ), // tip415
@@ -4310,7 +4321,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_rgb_stars",
         "ratio",
         [
-            "How Ha and OIII are mixed to make natural-looking star colours.",
+            "How Ha and OIII are mixed to make natural-looking star colors.",
             "Come vengono mescolati Ha e OIII per ottenere colori delle stelle naturali.",
             "Cómo se mezclan Ha y OIII para obtener colores de estrellas naturales.",
             "Mélange de Ha et OIII pour obtenir des couleurs d'étoiles naturelles.",
@@ -4343,7 +4354,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "nb_rgb_stars",
         "saturation",
         [
-            "Star colour strength. 1 leaves it as is.",
+            "Star color strength. 1 leaves it as is.",
             "Intensità del colore delle stelle. 1 la lascia com'è.",
             "Intensidad del color de las estrellas. 1 la deja igual.",
             "Intensité de la couleur des étoiles. 1 la laisse telle quelle.",
@@ -4379,7 +4390,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How big a blurred star is, in pixels. Use about half the size of a small star.",
             "Quanto è grande una stella sfocata, in pixel. Usa circa metà della dimensione di una stellina.",
             "Qué tan grande es una estrella desenfocada, en píxeles. Usa más o menos la mitad del tamaño de una estrella pequeña.",
-            "Taille d'une étoile floue en pixels. Utilisez environ la moitié de la taille d'une petite étoile.",
+            "Taille d'une étoile floue en pixels. Utilise environ la moitié de la taille d'une petite étoile.",
             "Wie groß ein unscharfer Stern ist, in Pixeln. Etwa die halbe Größe eines kleinen Sterns verwenden.",
         ],
     ), // tip422
@@ -4467,7 +4478,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "A variant of the method that is usually more stable. Leave the default if unsure.",
             "Una variante del metodo di solito più stabile. Lascia il valore predefinito se non sei sicuro.",
             "Una variante del método que suele ser más estable. Deja el valor predeterminado si dudas.",
-            "Une variante de la méthode, en général plus stable. Gardez la valeur par défaut en cas de doute.",
+            "Une variante de la méthode, en général plus stable. Garde la valeur par défaut en cas de doute.",
             "Eine meist stabilere Variante der Methode. Im Zweifel den Standard lassen.",
         ],
     ), // tip430
@@ -4500,7 +4511,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How noisy the image is. Raise it if the result gets grainy.",
             "Quanto è rumorosa l'immagine. Alzalo se il risultato diventa granuloso.",
             "Cuánto ruido tiene la imagen. Súbelo si el resultado se vuelve granulado.",
-            "Niveau de bruit de l'image. Augmentez-le si le résultat devient granuleux.",
+            "Niveau de bruit de l'image. Augmente-le si le résultat devient granuleux.",
             "Wie verrauscht das Bild ist. Erhöhen, wenn das Ergebnis körnig wird.",
         ],
     ), // tip433
@@ -4530,7 +4541,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "deconv",
         "ls_radial",
         [
-            "Shifts a copy of the image outwards from the centre, to reveal jets and shells around comets. 0 for none.",
+            "Shifts a copy of the image outwards from the center, to reveal jets and shells around comets. 0 for none.",
             "Sposta una copia dell'immagine verso l'esterno dal centro, per mostrare getti e gusci attorno alle comete. 0 per nessuno.",
             "Desplaza una copia de la imagen hacia fuera desde el centro, para mostrar chorros y capas alrededor de cometas. 0 para ninguno.",
             "Décale une copie de l'image vers l'extérieur depuis le centre, pour révéler jets et coquilles autour des comètes. 0 pour aucun.",
@@ -4541,7 +4552,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "deconv",
         "ls_angular",
         [
-            "Turns a copy of the image around the centre, to reveal jets around comets.",
+            "Turns a copy of the image around the center, to reveal jets around comets.",
             "Ruota una copia dell'immagine attorno al centro, per mostrare i getti attorno alle comete.",
             "Gira una copia de la imagen alrededor del centro, para mostrar chorros alrededor de cometas.",
             "Fait tourner une copie de l'image autour du centre, pour révéler les jets autour des comètes.",
@@ -4610,7 +4621,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How strong each extra pass is. Leave the default if unsure.",
             "Quanto è forte ogni passaggio aggiuntivo. Lascia il valore predefinito se non sei sicuro.",
             "Qué tan fuerte es cada pasada extra. Deja el valor predeterminado si dudas.",
-            "Force de chaque passage supplémentaire. Gardez la valeur par défaut en cas de doute.",
+            "Force de chaque passage supplémentaire. Garde la valeur par défaut en cas de doute.",
             "Wie stark jeder Zusatzdurchgang ist. Im Zweifel den Standard lassen.",
         ],
     ), // tip443
@@ -4948,7 +4959,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "banding_reduction",
         "channels",
         [
-            "Which colours to correct: 1 red, 2 green, 3 blue, separated by commas. Empty means all.",
+            "Which colors to correct: 1 red, 2 green, 3 blue, separated by commas. Empty means all.",
             "Quali colori correggere: 1 rosso, 2 verde, 3 blu, separati da virgole. Vuoto significa tutti.",
             "Qué colores corregir: 1 rojo, 2 verde, 3 azul, separados por comas. Vacío significa todos.",
             "Couleurs à corriger : 1 rouge, 2 vert, 3 bleu, séparées par des virgules. Vide signifie toutes.",
@@ -4962,7 +4973,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Where the line to repair starts (click on the image).",
             "Dove inizia la linea da riparare (clicca sull'immagine).",
             "Dónde empieza la línea que se repara (haz clic en la imagen).",
-            "Début de la ligne à réparer (cliquez sur l'image).",
+            "Début de la ligne à réparer (clique sur l'image).",
             "Wo die zu reparierende Linie beginnt (ins Bild klicken).",
         ],
     ), // tip475
@@ -5036,7 +5047,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "linear_defect",
         "channels",
         [
-            "Which colours to repair: 1 red, 2 green, 3 blue, separated by commas. Empty means all.",
+            "Which colors to repair: 1 red, 2 green, 3 blue, separated by commas. Empty means all.",
             "Quali colori riparare: 1 rosso, 2 verde, 3 blu, separati da virgole. Vuoto significa tutti.",
             "Qué colores reparar: 1 rojo, 2 verde, 3 azul, separados por comas. Vacío significa todos.",
             "Couleurs à réparer : 1 rouge, 2 vert, 3 bleu, séparées par des virgules. Vide signifie toutes.",
@@ -5047,10 +5058,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "cosme",
         "cfa",
         [
-            "Tick it if the image is a raw colour camera image not yet converted to colour (it looks like a fine grey checkerboard).",
+            "Tick it if the image is a raw color camera image not yet converted to color (it looks like a fine gray checkerboard).",
             "Spuntalo se l'immagine è un grezzo di camera a colori non ancora convertito a colori (sembra una fine scacchiera grigia).",
             "Márcalo si la imagen es un bruto de cámara en color aún sin convertir a color (parece un fino tablero gris).",
-            "Cochez si l'image est un brut de caméra couleur pas encore converti en couleur (elle ressemble à un fin damier gris).",
+            "Coche si l'image est un brut de caméra couleur pas encore converti en couleur (elle ressemble à un fin damier gris).",
             "Ankreuzen, wenn das Bild ein noch nicht in Farbe umgewandeltes Rohbild einer Farbkamera ist (es sieht wie ein feines graues Schachbrett aus).",
         ],
     ), // tip483
@@ -5061,7 +5072,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "A list of known bad pixels. Leave empty to find bright and dark specks automatically.",
             "Un elenco di pixel difettosi noti. Lascia vuoto per trovare automaticamente i puntini chiari e scuri.",
             "Una lista de píxeles defectuosos conocidos. Déjalo vacío para encontrar automáticamente los puntos claros y oscuros.",
-            "Une liste de pixels défectueux connus. Laissez vide pour trouver automatiquement les points clairs et sombres.",
+            "Une liste de pixels défectueux connus. Laisse vide pour trouver automatiquement les points clairs et sombres.",
             "Eine Liste bekannter Fehlpixel. Leer lassen, um helle und dunkle Punkte automatisch zu finden.",
         ],
     ), // tip484
@@ -5091,7 +5102,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "isophote",
         "cx",
         [
-            "Horizontal position of the galaxy centre. 0 uses the middle of the image.",
+            "Horizontal position of the galaxy center. 0 uses the middle of the image.",
             "Posizione orizzontale del centro della galassia. 0 usa il centro dell'immagine.",
             "Posición horizontal del centro de la galaxia. 0 usa el centro de la imagen.",
             "Position horizontale du centre de la galaxie. 0 utilise le milieu de l'image.",
@@ -5102,7 +5113,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "isophote",
         "cy",
         [
-            "Vertical position of the galaxy centre. 0 uses the middle of the image.",
+            "Vertical position of the galaxy center. 0 uses the middle of the image.",
             "Posizione verticale del centro della galassia. 0 usa il centro dell'immagine.",
             "Posición vertical del centro de la galaxia. 0 usa el centro de la imagen.",
             "Position verticale du centre de la galaxie. 0 utilise le milieu de l'image.",
@@ -5146,7 +5157,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "isophote",
         "minsma",
         [
-            "Size of the smallest ellipse. 0 starts from the centre.",
+            "Size of the smallest ellipse. 0 starts from the center.",
             "Dimensione dell'ellisse più piccola. 0 parte dal centro.",
             "Tamaño de la elipse más pequeña. 0 empieza en el centro.",
             "Taille de la plus petite ellipse. 0 part du centre.",
@@ -5223,7 +5234,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "isophote",
         "fix_center",
         [
-            "Keeps all ellipses on the same centre.",
+            "Keeps all ellipses on the same center.",
             "Mantiene tutte le ellissi sullo stesso centro.",
             "Mantiene todas las elipses en el mismo centro.",
             "Garde toutes les ellipses sur le même centre.",
@@ -5413,7 +5424,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your own black-and-white mask of the same size, to choose where the effect is applied.",
             "Una tua maschera in bianco e nero della stessa dimensione, per scegliere dove applicare l'effetto.",
             "Tu propia máscara en blanco y negro del mismo tamaño, para elegir dónde se aplica el efecto.",
-            "Votre propre masque noir et blanc de même taille, pour choisir où appliquer l'effet.",
+            "Ton propre masque noir et blanc de même taille, pour choisir où appliquer l'effet.",
             "Eine eigene Schwarzweißmaske gleicher Größe, um festzulegen, wo der Effekt wirkt.",
         ],
     ), // tip516
@@ -5468,7 +5479,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Tick it if the image is still dark (not yet stretched).",
             "Spuntalo se l'immagine è ancora scura (non ancora stirata).",
             "Márcalo si la imagen aún está oscura (sin estirar).",
-            "Cochez si l'image est encore sombre (pas encore étirée).",
+            "Coche si l'image est encore sombre (pas encore étirée).",
             "Ankreuzen, wenn das Bild noch dunkel (ungestreckt) ist.",
         ],
     ), // tip521
@@ -5545,7 +5556,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Keeps the large-scale base of the image. Turn it off to see only the details.",
             "Mantiene la base a grande scala dell'immagine. Spegnilo per vedere solo i dettagli.",
             "Mantiene la base a gran escala de la imagen. Desactívalo para ver solo los detalles.",
-            "Garde la base à grande échelle de l'image. Désactivez-le pour ne voir que les détails.",
+            "Garde la base à grande échelle de l'image. Désactive-le pour ne voir que les détails.",
             "Behält die großflächige Grundlage des Bildes. Ausschalten, um nur die Details zu sehen.",
         ],
     ), // tip528
@@ -5553,7 +5564,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "star_analysis",
         "channel",
         [
-            "Which colour the stars are measured in.",
+            "Which color the stars are measured in.",
             "In quale colore vengono misurate le stelle.",
             "En qué color se miden las estrellas.",
             "Couleur dans laquelle les étoiles sont mesurées.",
@@ -5564,7 +5575,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "star_analysis",
         "list",
         [
-            "Also writes one line per star: position, brightness, size and colour.",
+            "Also writes one line per star: position, brightness, size and color.",
             "Scrive anche una riga per stella: posizione, luminosità, dimensione e colore.",
             "Escribe también una línea por estrella: posición, brillo, tamaño y color.",
             "Écrit aussi une ligne par étoile : position, luminosité, taille et couleur.",
@@ -5575,7 +5586,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "aberration_inspector",
         "grid",
         [
-            "How many pieces per side are shown, taken from the corners, the edges and the centre, to compare star shapes.",
+            "How many pieces per side are shown, taken from the corners, the edges and the center, to compare star shapes.",
             "Quanti pezzi per lato vengono mostrati, presi da angoli, bordi e centro, per confrontare la forma delle stelle.",
             "Cuántos trozos por lado se muestran, tomados de esquinas, bordes y centro, para comparar la forma de las estrellas.",
             "Nombre de morceaux par côté affichés, pris aux coins, aux bords et au centre, pour comparer la forme des étoiles.",
@@ -5806,10 +5817,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "platesolve",
         "ra",
         [
-            "Approximate position of the centre of your image in the sky. Leave both at 0 if you do not know it (slower).",
+            "Approximate position of the center of your image in the sky. Leave both at 0 if you do not know it (slower).",
             "Posizione approssimativa del centro della tua immagine nel cielo. Lascia entrambi a 0 se non la conosci (più lento).",
             "Posición aproximada del centro de tu imagen en el cielo. Deja ambos en 0 si no la conoces (más lento).",
-            "Position approximative du centre de l'image dans le ciel. Laissez les deux à 0 si vous ne la connaissez pas (plus lent).",
+            "Position approximative du centre de l'image dans le ciel. Laisse les deux à 0 si tu ne la connais pas (plus lent).",
             "Ungefähre Himmelsposition der Bildmitte. Beide auf 0 lassen, wenn unbekannt (langsamer).",
         ],
     ), // tip554
@@ -5817,10 +5828,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "platesolve",
         "dec",
         [
-            "Approximate position of the centre of your image in the sky. Leave both at 0 if you do not know it (slower).",
+            "Approximate position of the center of your image in the sky. Leave both at 0 if you do not know it (slower).",
             "Posizione approssimativa del centro della tua immagine nel cielo. Lascia entrambi a 0 se non la conosci (più lento).",
             "Posición aproximada del centro de tu imagen en el cielo. Deja ambos en 0 si no la conoces (más lento).",
-            "Position approximative du centre de l'image dans le ciel. Laissez les deux à 0 si vous ne la connaissez pas (plus lent).",
+            "Position approximative du centre de l'image dans le ciel. Laisse les deux à 0 si tu ne la connais pas (plus lent).",
             "Ungefähre Himmelsposition der Bildmitte. Beide auf 0 lassen, wenn unbekannt (langsamer).",
         ],
     ), // tip555
@@ -5875,7 +5886,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Draws a bar showing a known angle on the sky. Auto picks a length; or type one in arcseconds.",
             "Disegna una barra che mostra un angolo noto nel cielo. Auto sceglie una lunghezza; oppure scrivila in secondi d'arco.",
             "Dibuja una barra que muestra un ángulo conocido en el cielo. Auto elige una longitud; o escríbela en segundos de arco.",
-            "Dessine une barre montrant un angle connu dans le ciel. Auto choisit une longueur ; ou saisissez-la en secondes d'arc.",
+            "Dessine une barre montrant un angle connu dans le ciel. Auto choisit une longueur ; ou saisis-la en secondes d'arc.",
             "Zeichnet einen Balken für einen bekannten Himmelswinkel. Auto wählt eine Länge; oder in Bogensekunden eingeben.",
         ],
     ), // tip560
@@ -5883,7 +5894,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "annotate",
         "reticle",
         [
-            "Draws the centre lines and the rule-of-thirds lines.",
+            "Draws the center lines and the rule-of-thirds lines.",
             "Disegna le linee centrali e quelle della regola dei terzi.",
             "Dibuja las líneas centrales y las de la regla de los tercios.",
             "Dessine les lignes centrales et celles de la règle des tiers.",
@@ -5963,8 +5974,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your latitude. North is positive.",
             "La tua latitudine. Nord è positivo.",
             "Tu latitud. Norte es positivo.",
-            "Votre latitude. Nord est positif.",
-            "Ihre Breite. Norden ist positiv.",
+            "Ta latitude. Nord est positif.",
+            "Deine Breite. Norden ist positiv.",
         ],
     ), // tip568
     (
@@ -5974,8 +5985,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your longitude. East is positive.",
             "La tua longitudine. Est è positivo.",
             "Tu longitud. Este es positivo.",
-            "Votre longitude. Est est positif.",
-            "Ihre Länge. Osten ist positiv.",
+            "Ta longitude. Est est positif.",
+            "Deine Länge. Osten ist positiv.",
         ],
     ), // tip569
     (
@@ -6103,7 +6114,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "gaia_library",
         "xp",
         [
-            "Also downloads the light spectrum of the stars, needed for the most accurate colour calibration (SPCC).",
+            "Also downloads the light spectrum of the stars, needed for the most accurate color calibration (SPCC).",
             "Scarica anche lo spettro della luce delle stelle, necessario per la calibrazione colore più precisa (SPCC).",
             "Descarga también el espectro de luz de las estrellas, necesario para la calibración de color más precisa (SPCC).",
             "Télécharge aussi le spectre lumineux des étoiles, nécessaire pour la calibration couleur la plus précise (SPCC).",
@@ -6125,7 +6136,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "magnitude_measure",
         "band",
         [
-            "The filter the image was shot with, so the right catalogue brightness is used.",
+            "The filter the image was shot with, so the right catalog brightness is used.",
             "Il filtro con cui è stata ripresa l'immagine, per usare la luminosità di catalogo giusta.",
             "El filtro con el que se tomó la imagen, para usar el brillo de catálogo correcto.",
             "Le filtre utilisé pour l'image, afin d'utiliser la bonne luminosité de catalogue.",
@@ -6370,8 +6381,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Uses the statistics of the image as it is now in the app, with your changes.",
             "Usa le statistiche dell'immagine com'è ora nell'app, con le tue modifiche.",
             "Usa las estadísticas de la imagen tal como está ahora en la app, con tus cambios.",
-            "Utilise les statistiques de l'image telle qu'elle est dans l'application, avec vos modifications.",
-            "Nutzt die Statistik des Bildes, wie es jetzt in der App ist, mit Ihren Änderungen.",
+            "Utilise les statistiques de l'image telle qu'elle est dans l'application, avec tes modifications.",
+            "Nutzt die Statistik des Bildes, wie es jetzt in der App ist, mit deinen Änderungen.",
         ],
     ), // tip604
     (
@@ -6400,7 +6411,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "slap",
         "palette",
         [
-            "Colours given to the black-and-white image.",
+            "Colors given to the black-and-white image.",
             "Colori dati all'immagine in bianco e nero.",
             "Colores que se dan a la imagen en blanco y negro.",
             "Couleurs données à l'image noir et blanc.",
@@ -6433,7 +6444,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "derotate",
         "cx",
         [
-            "Horizontal position of the planet centre, in pixels.",
+            "Horizontal position of the planet center, in pixels.",
             "Posizione orizzontale del centro del pianeta, in pixel.",
             "Posición horizontal del centro del planeta, en píxeles.",
             "Position horizontale du centre de la planète, en pixels.",
@@ -6444,7 +6455,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "derotate",
         "cy",
         [
-            "Vertical position of the planet centre, in pixels.",
+            "Vertical position of the planet center, in pixels.",
             "Posizione verticale del centro del pianeta, in pixel.",
             "Posición vertical del centro del planeta, en píxeles.",
             "Position verticale du centre de la planète, en pixels.",
@@ -6526,9 +6537,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "planet_wavelets",
         "gamma",
         [
-            "Brightens (above 1) or darkens (below 1) the mid tones.",
-            "Schiarisce (sopra 1) o scurisce (sotto 1) i toni medi.",
-            "Aclara (más de 1) u oscurece (menos de 1) los tonos medios.",
+            "Brightens (above 1) or darkens (below 1) the midtones.",
+            "Schiarisce (sopra 1) o scurisce (sotto 1) i mezzitoni.",
+            "Aclara (más de 1) u oscurece (menos de 1) los medios tonos.",
             "Éclaircit (au-dessus de 1) ou assombrit (en dessous de 1) les tons moyens.",
             "Hellt die Mitteltöne auf (über 1) oder ab (unter 1).",
         ],
@@ -6537,7 +6548,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "planet_wavelets",
         "align_rgb",
         [
-            "Lines up red and blue with green, removing the coloured edges caused by the atmosphere.",
+            "Lines up red and blue with green, removing the colored edges caused by the atmosphere.",
             "Allinea rosso e blu al verde, togliendo i bordi colorati dovuti all'atmosfera.",
             "Alinea rojo y azul con el verde, quitando los bordes de color causados por la atmósfera.",
             "Aligne rouge et bleu sur le vert, retirant les bords colorés dus à l'atmosphère.",
@@ -6749,7 +6760,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Extra sharpening passes, one per group separated by ;. Use the editor to set them.",
             "Passaggi di nitidezza aggiuntivi, uno per gruppo separato da ;. Usa l'editor per impostarli.",
             "Pasadas de enfoque extra, una por grupo separado por ;. Usa el editor para ajustarlas.",
-            "Passages d'accentuation supplémentaires, un par groupe séparé par ;. Utilisez l'éditeur pour les régler.",
+            "Passages d'accentuation supplémentaires, un par groupe séparé par ;. Utilise l'éditeur pour les régler.",
             "Zusätzliche Schärfungsdurchgänge, je Gruppe durch ; getrennt. Mit dem Editor einstellen.",
         ],
     ), // tip639
@@ -6790,9 +6801,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "solar_process",
         "gamma",
         [
-            "Brightens (above 1) or darkens (below 1) the mid tones.",
-            "Schiarisce (sopra 1) o scurisce (sotto 1) i toni medi.",
-            "Aclara (más de 1) u oscurece (menos de 1) los tonos medios.",
+            "Brightens (above 1) or darkens (below 1) the midtones.",
+            "Schiarisce (sopra 1) o scurisce (sotto 1) i mezzitoni.",
+            "Aclara (más de 1) u oscurece (menos de 1) los medios tonos.",
             "Éclaircit (au-dessus de 1) ou assombrit (en dessous de 1) les tons moyens.",
             "Hellt die Mitteltöne auf (über 1) oder ab (unter 1).",
         ],
@@ -6801,7 +6812,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "solar_process",
         "palette",
         [
-            "Colours given to the final image. None keeps it black and white.",
+            "Colors given to the final image. None keeps it black and white.",
             "Colori dati all'immagine finale. Nessuno la lascia in bianco e nero.",
             "Colores que se dan a la imagen final. Ninguno la deja en blanco y negro.",
             "Couleurs données à l'image finale. Aucune la garde en noir et blanc.",
@@ -7002,7 +7013,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Change it to get a different pattern of stars.",
             "Cambialo per ottenere una disposizione diversa delle stelle.",
             "Cámbialo para obtener otra disposición de estrellas.",
-            "Modifiez-le pour obtenir une autre disposition d'étoiles.",
+            "Modifie-le pour obtenir une autre disposition d'étoiles.",
             "Ändern für eine andere Sternanordnung.",
         ],
     ), // tip662
@@ -7017,6 +7028,17 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Wie weit hinter dem Planeten der Hintergrund in 3D erscheint.",
         ],
     ), // tip663
+    (
+        "convert",
+        "places",
+        [
+            "Each frame has the number its file has in the folder. A file that cannot be read keeps its number, and the commands leave it out.",
+            "Ogni frame ha il numero che il suo file ha nella cartella. Un file che non si può leggere mantiene il suo numero e i comandi lo lasciano fuori.",
+            "Cada toma tiene el número que su archivo tiene en la carpeta. Un archivo que no se puede leer conserva su número y los comandos lo dejan fuera.",
+            "Chaque image porte le numéro de son fichier dans le dossier. Un fichier illisible garde son numéro et les commandes le laissent de côté.",
+            "Jedes Bild hat die Nummer, die seine Datei im Ordner hat. Eine nicht lesbare Datei behält ihre Nummer, und die Befehle lassen sie aus.",
+        ],
+    ),
     (
         "convert",
         "raw_only",
@@ -7043,7 +7065,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "convert",
         "debayer",
         [
-            "Converts raw colour camera images to full colour.",
+            "Converts raw color camera images to full color.",
             "Converte le immagini grezze della camera a colori in immagini a colori.",
             "Convierte las imágenes en bruto de cámara en color a color completo.",
             "Convertit les images brutes de caméra couleur en couleur.",
@@ -7076,7 +7098,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "convert",
         "wb",
         [
-            "Applies the camera's white balance (needs the colour conversion).",
+            "Applies the camera's white balance (needs the color conversion).",
             "Applica il bilanciamento del bianco della fotocamera (serve la conversione a colori).",
             "Aplica el balance de blancos de la cámara (necesita la conversión a color).",
             "Applique la balance des blancs de l'appareil (nécessite la conversion en couleur).",
@@ -7318,7 +7340,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "correction_brush",
         "channels",
         [
-            "Which colours the brush corrects.",
+            "Which colors the brush corrects.",
             "Quali colori corregge il pennello.",
             "Qué colores corrige el pincel.",
             "Couleurs corrigées par le pinceau.",
@@ -7519,8 +7541,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How dark your sky is, from 1 (very dark) to 9 (city).",
             "Quanto è buio il tuo cielo, da 1 (molto buio) a 9 (città).",
             "Qué tan oscuro es tu cielo, de 1 (muy oscuro) a 9 (ciudad).",
-            "Noirceur de votre ciel, de 1 (très sombre) à 9 (ville).",
-            "Wie dunkel Ihr Himmel ist, von 1 (sehr dunkel) bis 9 (Stadt).",
+            "Noirceur de ton ciel, de 1 (très sombre) à 9 (ville).",
+            "Wie dunkel dein Himmel ist, von 1 (sehr dunkel) bis 9 (Stadt).",
         ],
     ), // tip711
     (
@@ -7541,8 +7563,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Average star size of your images (from star analysis).",
             "Dimensione media delle stelle delle tue immagini (dall'analisi stelle).",
             "Tamaño medio de las estrellas de tus imágenes (del análisis de estrellas).",
-            "Taille moyenne des étoiles de vos images (de l'analyse d'étoiles).",
-            "Durchschnittliche Sterngröße Ihrer Bilder (aus der Sternanalyse).",
+            "Taille moyenne des étoiles de tes images (de l'analyse d'étoiles).",
+            "Durchschnittliche Sterngröße deiner Bilder (aus der Sternanalyse).",
         ],
     ), // tip713
     (
@@ -7563,15 +7585,15 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your camera sensor, so the separation of Ha and OIII light matches it.",
             "Il sensore della tua camera, perché la separazione della luce Ha e OIII sia adatta.",
             "El sensor de tu cámara, para que la separación de la luz Ha y OIII se ajuste a él.",
-            "Le capteur de votre caméra, pour adapter la séparation des lumières Ha et OIII.",
-            "Ihr Kamerasensor, damit die Trennung von Ha- und OIII-Licht dazu passt.",
+            "Le capteur de ta caméra, pour adapter la séparation des lumières Ha et OIII.",
+            "Dein Kamerasensor, damit die Trennung von Ha- und OIII-Licht dazu passt.",
         ],
     ), // tip715
     (
         "veralux_alchemy",
         "quantum_unmix",
         [
-            "Separates the Ha and OIII light that a dual-band filter mixes in the colour channels.",
+            "Separates the Ha and OIII light that a dual-band filter mixes in the color channels.",
             "Separa la luce Ha e OIII che un filtro dual-band mescola nei canali colore.",
             "Separa la luz Ha y OIII que un filtro de doble banda mezcla en los canales de color.",
             "Sépare les lumières Ha et OIII qu'un filtre bi-bande mélange dans les canaux couleur.",
@@ -7615,10 +7637,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_curves",
         "rgbk",
         [
-            "Brightness curve for all colours. Draw it in the window.",
+            "Brightness curve for all colors. Draw it in the window.",
             "Curva di luminosità per tutti i colori. Disegnala nella finestra.",
             "Curva de brillo para todos los colores. Dibújala en la ventana.",
-            "Courbe de luminosité pour toutes les couleurs. Tracez-la dans la fenêtre.",
+            "Courbe de luminosité pour toutes les couleurs. Trace-la dans la fenêtre.",
             "Helligkeitskurve für alle Farben. Im Fenster zeichnen.",
         ],
     ), // tip720
@@ -7636,7 +7658,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
         "veralux_curves",
         "r",
-        ["Curve for the red colour.", "Curva del colore rosso.", "Curva del color rojo.", "Courbe du rouge.", "Kurve für Rot."],
+        ["Curve for the red color.", "Curva del colore rosso.", "Curva del color rojo.", "Courbe du rouge.", "Kurve für Rot."],
     ), // tip722
     (
         "veralux_curves",
@@ -7652,7 +7674,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
         "veralux_curves",
         "g",
-        ["Curve for the green colour.", "Curva del colore verde.", "Curva del color verde.", "Courbe du vert.", "Kurve für Grün."],
+        ["Curve for the green color.", "Curva del colore verde.", "Curva del color verde.", "Courbe du vert.", "Kurve für Grün."],
     ), // tip724
     (
         "veralux_curves",
@@ -7668,7 +7690,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
         "veralux_curves",
         "b",
-        ["Curve for the blue colour.", "Curva del colore blu.", "Curva del color azul.", "Courbe du bleu.", "Kurve für Blau."],
+        ["Curve for the blue color.", "Curva del colore blu.", "Curva del color azul.", "Courbe du bleu.", "Kurve für Blau."],
     ), // tip726
     (
         "veralux_curves",
@@ -7685,7 +7707,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_curves",
         "l",
         [
-            "Brightness curve that leaves the colours unchanged.",
+            "Brightness curve that leaves the colors unchanged.",
             "Curva di luminosità che lascia invariati i colori.",
             "Curva de brillo que deja los colores sin cambios.",
             "Courbe de luminosité qui laisse les couleurs inchangées.",
@@ -7707,7 +7729,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_curves",
         "s",
         [
-            "Curve for colour vividness (saturation).",
+            "Curve for color vividness (saturation).",
             "Curva della vivacità del colore (saturazione).",
             "Curva de la viveza del color (saturación).",
             "Courbe de la vivacité des couleurs (saturation).",
@@ -7729,7 +7751,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_curves",
         "c",
         [
-            "Curve for colour strength, keeping brightness unchanged.",
+            "Curve for color strength, keeping brightness unchanged.",
             "Curva dell'intensità del colore, con luminosità invariata.",
             "Curva de la intensidad del color, sin cambiar el brillo.",
             "Courbe de l'intensité des couleurs, sans changer la luminosité.",
@@ -7751,11 +7773,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_hms",
         "working_space",
         [
-            "Your camera sensor, so brightness is computed from the colours the right way.",
+            "Your camera sensor, so brightness is computed from the colors the right way.",
             "Il sensore della tua camera, perché la luminosità venga calcolata dai colori nel modo giusto.",
             "El sensor de tu cámara, para calcular bien el brillo a partir de los colores.",
-            "Le capteur de votre caméra, pour calculer correctement la luminosité à partir des couleurs.",
-            "Ihr Kamerasensor, damit die Helligkeit richtig aus den Farben berechnet wird.",
+            "Le capteur de ta caméra, pour calculer correctement la luminosité à partir des couleurs.",
+            "Dein Kamerasensor, damit die Helligkeit richtig aus den Farben berechnet wird.",
         ],
     ), // tip734
     (
@@ -7817,7 +7839,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_hms",
         "convergence_power",
         [
-            "How quickly the centres of bright stars turn white.",
+            "How quickly the centers of bright stars turn white.",
             "Quanto velocemente i centri delle stelle luminose diventano bianchi.",
             "Qué tan rápido se vuelven blancos los centros de las estrellas brillantes.",
             "Vitesse à laquelle le centre des étoiles brillantes devient blanc.",
@@ -7828,7 +7850,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_hms",
         "unified",
         [
-            "Left cleans noise in dark areas, right softens bright areas, centre leaves colours as they are.",
+            "Left cleans noise in dark areas, right softens bright areas, center leaves colors as they are.",
             "A sinistra pulisce il rumore nelle zone scure, a destra ammorbidisce quelle luminose, al centro lascia i colori come sono.",
             "A la izquierda limpia el ruido en zonas oscuras, a la derecha suaviza las brillantes, al centro deja los colores igual.",
             "À gauche nettoie le bruit des zones sombres, à droite adoucit les zones claires, au centre laisse les couleurs.",
@@ -7839,7 +7861,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_hms",
         "color_grip",
         [
-            "How faithfully the original colours are kept. 1 keeps them exactly.",
+            "How faithfully the original colors are kept. 1 keeps them exactly.",
             "Quanto fedelmente vengono mantenuti i colori originali. 1 li mantiene esatti.",
             "Qué tan fielmente se mantienen los colores originales. 1 los mantiene exactos.",
             "Fidélité aux couleurs d'origine. 1 les garde exactement.",
@@ -7850,7 +7872,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_hms",
         "shadow_convergence",
         [
-            "Reduces coloured noise in dark areas.",
+            "Reduces colored noise in dark areas.",
             "Riduce il rumore colorato nelle zone scure.",
             "Reduce el ruido de color en zonas oscuras.",
             "Réduit le bruit coloré dans les zones sombres.",
@@ -7993,7 +8015,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_silentium",
         "chroma_strength",
         [
-            "How much coloured speckle noise is removed.",
+            "How much colored speckle noise is removed.",
             "Quanto rumore a puntini colorati viene tolto.",
             "Cuánto ruido de puntos de color se quita.",
             "Quantité de bruit coloré en points retirée.",
@@ -8026,7 +8048,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_silentium",
         "enable_chroma",
         [
-            "Also cleans coloured noise; off cleans only the grain.",
+            "Also cleans colored noise; off cleans only the grain.",
             "Pulisce anche il rumore colorato; spento pulisce solo la grana.",
             "También limpia el ruido de color; desactivado limpia solo el grano.",
             "Nettoie aussi le bruit coloré ; désactivé ne nettoie que le grain.",
@@ -8070,11 +8092,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_starcomposer",
         "sensor_profile",
         [
-            "Your camera sensor, so brightness is computed from the colours the right way.",
+            "Your camera sensor, so brightness is computed from the colors the right way.",
             "Il sensore della tua camera, perché la luminosità venga calcolata dai colori nel modo giusto.",
             "El sensor de tu cámara, para calcular bien el brillo a partir de los colores.",
-            "Le capteur de votre caméra, pour calculer correctement la luminosité à partir des couleurs.",
-            "Ihr Kamerasensor, damit die Helligkeit richtig aus den Farben berechnet wird.",
+            "Le capteur de ta caméra, pour calculer correctement la luminosité à partir des couleurs.",
+            "Dein Kamerasensor, damit die Helligkeit richtig aus den Farben berechnet wird.",
         ],
     ), // tip763
     (
@@ -8084,7 +8106,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "How bright the stars become. Raise it to show fainter stars.",
             "Quanto diventano luminose le stelle. Alzalo per mostrare stelle più deboli.",
             "Qué tan brillantes quedan las estrellas. Súbelo para mostrar estrellas más débiles.",
-            "Luminosité des étoiles. Augmentez-la pour montrer des étoiles plus faibles.",
+            "Luminosité des étoiles. Augmente-la pour montrer des étoiles plus faibles.",
             "Wie hell die Sterne werden. Erhöhen, um schwächere Sterne zu zeigen.",
         ],
     ), // tip764
@@ -8103,7 +8125,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_starcomposer",
         "color_grip",
         [
-            "How faithfully the star colours are kept.",
+            "How faithfully the star colors are kept.",
             "Quanto fedelmente vengono mantenuti i colori delle stelle.",
             "Qué tan fielmente se mantienen los colores de las estrellas.",
             "Fidélité aux couleurs des étoiles.",
@@ -8114,7 +8136,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_starcomposer",
         "shadow_convergence",
         [
-            "Hides the coloured noise left behind by star removal in dark areas.",
+            "Hides the colored noise left behind by star removal in dark areas.",
             "Nasconde il rumore colorato lasciato dalla rimozione delle stelle nelle zone scure.",
             "Oculta el ruido de color que deja la eliminación de estrellas en zonas oscuras.",
             "Masque le bruit coloré laissé par le retrait des étoiles dans les zones sombres.",
@@ -8147,7 +8169,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_starcomposer",
         "healing",
         [
-            "Fixes coloured fringes around stars caused by the optics.",
+            "Fixes colored fringes around stars caused by the optics.",
             "Corregge le frange colorate attorno alle stelle dovute all'ottica.",
             "Corrige los bordes de color alrededor de las estrellas causados por la óptica.",
             "Corrige les franges colorées autour des étoiles dues à l'optique.",
@@ -8180,7 +8202,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_red",
         [
-            "Shifts reds towards other colours (degrees).",
+            "Shifts reds towards other colors (degrees).",
             "Sposta i rossi verso altri colori (gradi).",
             "Desplaza los rojos hacia otros colores (grados).",
             "Décale les rouges vers d'autres couleurs (degrés).",
@@ -8202,7 +8224,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_green",
         [
-            "Shifts greens towards other colours (degrees).",
+            "Shifts greens towards other colors (degrees).",
             "Sposta i verdi verso altri colori (gradi).",
             "Desplaza los verdes hacia otros colores (grados).",
             "Décale les verts vers d'autres couleurs (degrés).",
@@ -8224,7 +8246,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_blue",
         [
-            "Shifts blues towards other colours (degrees).",
+            "Shifts blues towards other colors (degrees).",
             "Sposta i blu verso altri colori (gradi).",
             "Desplaza los azules hacia otros colores (grados).",
             "Décale les bleus vers d'autres couleurs (degrés).",
@@ -8246,7 +8268,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_yellow",
         [
-            "Shifts yellows towards other colours (degrees).",
+            "Shifts yellows towards other colors (degrees).",
             "Sposta i gialli verso altri colori (gradi).",
             "Desplaza los amarillos hacia otros colores (grados).",
             "Décale les jaunes vers d'autres couleurs (degrés).",
@@ -8268,7 +8290,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_cyan",
         [
-            "Shifts cyans towards other colours (degrees).",
+            "Shifts cyans towards other colors (degrees).",
             "Sposta i ciano verso altri colori (gradi).",
             "Desplaza los cianes hacia otros colores (grados).",
             "Décale les cyans vers d'autres couleurs (degrés).",
@@ -8290,7 +8312,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "hue_magenta",
         [
-            "Shifts magentas towards other colours (degrees).",
+            "Shifts magentas towards other colors (degrees).",
             "Sposta i magenta verso altri colori (gradi).",
             "Desplaza los magentas hacia otros colores (grados).",
             "Décale les magentas vers d'autres couleurs (degrés).",
@@ -8312,7 +8334,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "shadow_auth",
         [
-            "Leaves the grey sky background untouched by the colour changes.",
+            "Leaves the gray sky background untouched by the color changes.",
             "Lascia lo sfondo grigio del cielo intatto dalle modifiche di colore.",
             "Deja el fondo gris del cielo sin tocar por los cambios de color.",
             "Laisse le fond gris du ciel à l'abri des changements de couleur.",
@@ -8323,7 +8345,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "veralux_vectra",
         "protect_stars",
         [
-            "Keeps star centres white.",
+            "Keeps star centers white.",
             "Mantiene bianchi i centri delle stelle.",
             "Mantiene blancos los centros de las estrellas.",
             "Garde le centre des étoiles blanc.",
@@ -8345,9 +8367,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "brightness",
         [
-            "Brightens or darkens the mid tones, leaving black and white in place.",
-            "Schiarisce o scurisce i toni medi, lasciando fermi nero e bianco.",
-            "Aclara u oscurece los tonos medios, dejando fijos el negro y el blanco.",
+            "Brightens or darkens the midtones, leaving black and white in place.",
+            "Schiarisce o scurisce i mezzitoni, lasciando fermi nero e bianco.",
+            "Aclara u oscurece los medios tonos, dejando fijos el negro y el blanco.",
             "Éclaircit ou assombrit les tons moyens, en gardant le noir et le blanc.",
             "Hellt die Mitteltöne auf oder ab, Schwarz und Weiß bleiben.",
         ],
@@ -8411,7 +8433,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "temperature",
         [
-            "Warmer (orange) or cooler (blue) colours.",
+            "Warmer (orange) or cooler (blue) colors.",
             "Colori più caldi (arancione) o più freddi (blu).",
             "Colores más cálidos (naranja) o más fríos (azul).",
             "Couleurs plus chaudes (orange) ou plus froides (bleu).",
@@ -8433,7 +8455,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "saturation",
         [
-            "Makes all colours more vivid or paler.",
+            "Makes all colors more vivid or paler.",
             "Rende tutti i colori più vivi o più pallidi.",
             "Hace todos los colores más vivos o más pálidos.",
             "Rend toutes les couleurs plus vives ou plus pâles.",
@@ -8444,7 +8466,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "vibrance",
         [
-            "Makes dull colours more vivid while leaving already vivid colours almost unchanged.",
+            "Makes dull colors more vivid while leaving already vivid colors almost unchanged.",
             "Rende più vivi i colori spenti lasciando quasi invariati quelli già vivi.",
             "Aviva los colores apagados dejando casi igual los que ya son vivos.",
             "Avive les couleurs ternes en laissant presque intactes celles déjà vives.",
@@ -8532,7 +8554,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "vignette_midpoint",
         [
-            "How far from the centre the effect begins.",
+            "How far from the center the effect begins.",
             "A che distanza dal centro inizia l'effetto.",
             "A qué distancia del centro empieza el efecto.",
             "Distance du centre où commence l'effet.",
@@ -8592,7 +8614,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "grading_blending",
         [
-            "How softly the dark, middle and bright colour zones blend into each other.",
+            "How softly the dark, middle and bright color zones blend into each other.",
             "Quanto dolcemente si fondono le zone di colore scure, medie e chiare.",
             "Con qué suavidad se funden las zonas de color oscuras, medias y claras.",
             "Douceur du fondu entre les zones de couleur sombres, moyennes et claires.",
@@ -8603,7 +8625,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "grading_balance",
         [
-            "Moves the border between the dark and the bright colour zones.",
+            "Moves the border between the dark and the bright color zones.",
             "Sposta il confine tra le zone di colore scure e chiare.",
             "Mueve el límite entre las zonas de color oscuras y claras.",
             "Déplace la limite entre les zones de couleur sombres et claires.",
@@ -8628,7 +8650,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Brightness curve. Draw it in the window.",
             "Curva di luminosità. Disegnala nella finestra.",
             "Curva de brillo. Dibújala en la ventana.",
-            "Courbe de luminosité. Tracez-la dans la fenêtre.",
+            "Courbe de luminosité. Trace-la dans la fenêtre.",
             "Helligkeitskurve. Im Fenster zeichnen.",
         ],
     ), // tip814
@@ -8636,10 +8658,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "red_curve",
         [
-            "Curve for the red colour. Draw it in the window.",
+            "Curve for the red color. Draw it in the window.",
             "Curva del rosso. Disegnala nella finestra.",
             "Curva del rojo. Dibújala en la ventana.",
-            "Courbe du rouge. Tracez-la dans la fenêtre.",
+            "Courbe du rouge. Trace-la dans la fenêtre.",
             "Kurve für Rot. Im Fenster zeichnen.",
         ],
     ), // tip815
@@ -8647,10 +8669,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "green_curve",
         [
-            "Curve for the green colour. Draw it in the window.",
+            "Curve for the green color. Draw it in the window.",
             "Curva del verde. Disegnala nella finestra.",
             "Curva del verde. Dibújala en la ventana.",
-            "Courbe du vert. Tracez-la dans la fenêtre.",
+            "Courbe du vert. Trace-la dans la fenêtre.",
             "Kurve für Grün. Im Fenster zeichnen.",
         ],
     ), // tip816
@@ -8658,10 +8680,10 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "blue_curve",
         [
-            "Curve for the blue colour. Draw it in the window.",
+            "Curve for the blue color. Draw it in the window.",
             "Curva del blu. Disegnala nella finestra.",
             "Curva del azul. Dibújala en la ventana.",
-            "Courbe du bleu. Tracez-la dans la fenêtre.",
+            "Courbe du bleu. Trace-la dans la fenêtre.",
             "Kurve für Blau. Im Fenster zeichnen.",
         ],
     ), // tip817
@@ -8724,7 +8746,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "fx",
         "radius",
         [
-            "Where the darkening begins, from the centre. 1 is the edge.",
+            "Where the darkening begins, from the center. 1 is the edge.",
             "Dove inizia lo scurimento, dal centro. 1 è il bordo.",
             "Dónde empieza el oscurecimiento, desde el centro. 1 es el borde.",
             "Où commence l'assombrissement, depuis le centre. 1 est le bord.",
@@ -8735,7 +8757,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "fx",
         "mono",
         [
-            "On: the same grain in all colours. Off: coloured grain.",
+            "On: the same grain in all colors. Off: colored grain.",
             "Attivo: la stessa grana in tutti i colori. Spento: grana colorata.",
             "Activado: el mismo grano en todos los colores. Desactivado: grano de color.",
             "Activé : le même grain pour toutes les couleurs. Désactivé : grain coloré.",
@@ -8749,8 +8771,8 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Your signature or logo as a PNG with a transparent background.",
             "La tua firma o il tuo logo come PNG con sfondo trasparente.",
             "Tu firma o logotipo como PNG con fondo transparente.",
-            "Votre signature ou logo en PNG à fond transparent.",
-            "Ihre Signatur oder Ihr Logo als PNG mit transparentem Hintergrund.",
+            "Ta signature ou logo en PNG à fond transparent.",
+            "Deine Signatur oder dein Logo als PNG mit transparentem Hintergrund.",
         ],
     ), // tip825
     (
@@ -8779,7 +8801,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_red_hue",
         [
-            "Shifts the reds towards nearby colours.",
+            "Shifts the reds towards nearby colors.",
             "Sposta i rossi verso i colori vicini.",
             "Desplaza los rojos hacia colores cercanos.",
             "Décale les rouges vers les couleurs voisines.",
@@ -8812,7 +8834,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_orange_hue",
         [
-            "Shifts the oranges towards nearby colours.",
+            "Shifts the oranges towards nearby colors.",
             "Sposta i arancioni verso i colori vicini.",
             "Desplaza los naranjas hacia colores cercanos.",
             "Décale les oranges vers les couleurs voisines.",
@@ -8845,7 +8867,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_yellow_hue",
         [
-            "Shifts the yellows towards nearby colours.",
+            "Shifts the yellows towards nearby colors.",
             "Sposta i gialli verso i colori vicini.",
             "Desplaza los amarillos hacia colores cercanos.",
             "Décale les jaunes vers les couleurs voisines.",
@@ -8878,7 +8900,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_green_hue",
         [
-            "Shifts the greens towards nearby colours.",
+            "Shifts the greens towards nearby colors.",
             "Sposta i verdi verso i colori vicini.",
             "Desplaza los verdes hacia colores cercanos.",
             "Décale les verts vers les couleurs voisines.",
@@ -8911,7 +8933,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_aqua_hue",
         [
-            "Shifts the aquas towards nearby colours.",
+            "Shifts the aquas towards nearby colors.",
             "Sposta i acquamarina verso i colori vicini.",
             "Desplaza los aguamarinas hacia colores cercanos.",
             "Décale les turquoises vers les couleurs voisines.",
@@ -8944,7 +8966,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_blue_hue",
         [
-            "Shifts the blues towards nearby colours.",
+            "Shifts the blues towards nearby colors.",
             "Sposta i blu verso i colori vicini.",
             "Desplaza los azules hacia colores cercanos.",
             "Décale les bleus vers les couleurs voisines.",
@@ -8977,7 +8999,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_purple_hue",
         [
-            "Shifts the purples towards nearby colours.",
+            "Shifts the purples towards nearby colors.",
             "Sposta i viola verso i colori vicini.",
             "Desplaza los violetas hacia colores cercanos.",
             "Décale les violets vers les couleurs voisines.",
@@ -9010,7 +9032,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "hsl_magenta_hue",
         [
-            "Shifts the magentas towards nearby colours.",
+            "Shifts the magentas towards nearby colors.",
             "Sposta i magenta verso i colori vicini.",
             "Desplaza los magentas hacia colores cercanos.",
             "Décale les magentas vers les couleurs voisines.",
@@ -9043,7 +9065,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "red_hue",
         [
-            "Shifts the reds towards nearby colours.",
+            "Shifts the reds towards nearby colors.",
             "Sposta i rossi verso i colori vicini.",
             "Desplaza los rojos hacia colores cercanos.",
             "Décale les rouges vers les couleurs voisines.",
@@ -9065,7 +9087,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "green_hue",
         [
-            "Shifts the greens towards nearby colours.",
+            "Shifts the greens towards nearby colors.",
             "Sposta i verdi verso i colori vicini.",
             "Desplaza los verdes hacia colores cercanos.",
             "Décale les verts vers les couleurs voisines.",
@@ -9087,7 +9109,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "blue_hue",
         [
-            "Shifts the blues towards nearby colours.",
+            "Shifts the blues towards nearby colors.",
             "Sposta i blu verso i colori vicini.",
             "Desplaza los azules hacia colores cercanos.",
             "Décale les bleus vers les couleurs voisines.",
@@ -9109,7 +9131,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "shadows_hue",
         [
-            "The colour given to the dark areas.",
+            "The color given to the dark areas.",
             "Il colore dato alle zone scure.",
             "El color que se da a las zonas oscuras.",
             "La couleur donnée aux zones sombres.",
@@ -9120,7 +9142,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "shadows_sat",
         [
-            "How strong that colour is in the dark areas.",
+            "How strong that color is in the dark areas.",
             "Quanto è forte quel colore nelle zone scure.",
             "Qué tan fuerte es ese color en las zonas oscuras.",
             "Force de cette couleur dans les zones sombres.",
@@ -9142,9 +9164,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "midtones_hue",
         [
-            "The colour given to the mid tones.",
-            "Il colore dato ai toni medi.",
-            "El color que se da a los tonos medios.",
+            "The color given to the midtones.",
+            "Il colore dato ai mezzitoni.",
+            "El color que se da a los medios tonos.",
             "La couleur donnée aux tons moyens.",
             "Die Farbe für die Mitteltöne.",
         ],
@@ -9153,9 +9175,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "midtones_sat",
         [
-            "How strong that colour is in the mid tones.",
-            "Quanto è forte quel colore nei toni medi.",
-            "Qué tan fuerte es ese color en los tonos medios.",
+            "How strong that color is in the midtones.",
+            "Quanto è forte quel colore nei mezzitoni.",
+            "Qué tan fuerte es ese color en los medios tonos.",
             "Force de cette couleur dans les tons moyens.",
             "Wie stark diese Farbe in den Mitteltönen ist.",
         ],
@@ -9164,9 +9186,9 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "midtones_lum",
         [
-            "Makes the mid tones brighter or darker.",
-            "Rende i toni medi più chiari o più scuri.",
-            "Hace los tonos medios más claros u oscuros.",
+            "Makes the midtones brighter or darker.",
+            "Rende i mezzitoni più chiari o più scuri.",
+            "Hace los medios tonos más claros u oscuros.",
             "Rend les tons moyens plus clairs ou plus sombres.",
             "Macht die Mitteltöne heller oder dunkler.",
         ],
@@ -9175,7 +9197,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "highlights_hue",
         [
-            "The colour given to the bright areas.",
+            "The color given to the bright areas.",
             "Il colore dato alle zone chiare.",
             "El color que se da a las zonas claras.",
             "La couleur donnée aux zones claires.",
@@ -9186,7 +9208,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "raw_editor",
         "highlights_sat",
         [
-            "How strong that colour is in the bright areas.",
+            "How strong that color is in the bright areas.",
             "Quanto è forte quel colore nelle zone chiare.",
             "Qué tan fuerte es ese color en las zonas claras.",
             "Force de cette couleur dans les zones claires.",
@@ -9208,11 +9230,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "platesolve",
         "solver",
         [
-            "How the position of the image in the sky is found. Native compares your stars with an online catalogue; ASTAP works offline but needs its star database installed.",
+            "How the position of the image in the sky is found. Native compares your stars with an online catalog; ASTAP works offline but needs its star database installed.",
             "Come viene trovata la posizione dell'immagine nel cielo. Nativo confronta le tue stelle con un catalogo online; ASTAP funziona offline ma richiede il suo database di stelle installato.",
             "Cómo se encuentra la posición de la imagen en el cielo. Nativo compara tus estrellas con un catálogo en línea; ASTAP funciona sin conexión pero necesita su base de estrellas instalada.",
-            "Façon de trouver la position de l'image dans le ciel. Natif compare vos étoiles avec un catalogue en ligne ; ASTAP fonctionne hors ligne mais nécessite sa base d'étoiles installée.",
-            "Wie die Himmelsposition des Bildes gefunden wird. Nativ vergleicht Ihre Sterne mit einem Online-Katalog; ASTAP arbeitet offline, braucht aber seine installierte Sterndatenbank.",
+            "Façon de trouver la position de l'image dans le ciel. Natif compare tes étoiles avec un catalogue en ligne ; ASTAP fonctionne hors ligne mais nécessite sa base d'étoiles installée.",
+            "Wie die Himmelsposition des Bildes gefunden wird. Nativ vergleicht deine Sterne mit einem Online-Katalog; ASTAP arbeitet offline, braucht aber seine installierte Sterndatenbank.",
         ],
     ), // tip867
     (
@@ -9285,7 +9307,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "gaia_library",
         "radius",
         [
-            "How much sky around the centre is downloaded, in degrees. Empty covers the whole image.",
+            "How much sky around the center is downloaded, in degrees. Empty covers the whole image.",
             "Quanto cielo attorno al centro viene scaricato, in gradi. Vuoto copre tutta l'immagine.",
             "Cuánto cielo alrededor del centro se descarga, en grados. Vacío cubre toda la imagen.",
             "Étendue de ciel téléchargée autour du centre, en degrés. Vide couvre toute l'image.",
@@ -9362,7 +9384,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "fx",
         "shadow_hue",
         [
-            "The colour given to the dark areas.",
+            "The color given to the dark areas.",
             "Il colore dato alle zone scure.",
             "El color que se da a las zonas oscuras.",
             "La couleur donnée aux zones sombres.",
@@ -9373,7 +9395,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "fx",
         "highlight_hue",
         [
-            "The colour given to the bright areas.",
+            "The color given to the bright areas.",
             "Il colore dato alle zone chiare.",
             "El color que se da a las zonas claras.",
             "La couleur donnée aux zones claires.",
@@ -9505,7 +9527,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "intensity",
         [
-            "How bright the spikes and the star centre are.",
+            "How bright the spikes and the star center are.",
             "Quanto sono luminose le punte e il centro della stella.",
             "Qué tan brillantes son las puntas y el centro de la estrella.",
             "Luminosité des aigrettes et du centre de l'étoile.",
@@ -9527,7 +9549,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "color_saturation",
         [
-            "How strong the colour of each star is in its spikes: 0 makes them white.",
+            "How strong the color of each star is in its spikes: 0 makes them white.",
             "Quanto è forte il colore di ogni stella nelle sue punte: 0 le rende bianche.",
             "Qué tan fuerte es el color de cada estrella en sus puntas: 0 las vuelve blancas.",
             "Force de la couleur de chaque étoile dans ses aigrettes : 0 les rend blanches.",
@@ -9538,7 +9560,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "hue_shift",
         [
-            "Changes the colour of all spikes by turning it around the colour wheel.",
+            "Changes the color of all spikes by turning it around the color wheel.",
             "Cambia il colore di tutte le punte facendolo girare sulla ruota dei colori.",
             "Cambia el color de todas las puntas girándolo en la rueda de colores.",
             "Change la couleur de toutes les aigrettes en la faisant tourner sur la roue des couleurs.",
@@ -9604,7 +9626,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "enable_halo",
         [
-            "Adds a coloured ring around the largest and brightest stars.",
+            "Adds a colored ring around the largest and brightest stars.",
             "Aggiunge un anello colorato attorno alle stelle più grandi e luminose.",
             "Añade un anillo de color alrededor de las estrellas más grandes y brillantes.",
             "Ajoute un anneau coloré autour des étoiles les plus grandes et les plus brillantes.",
@@ -9659,7 +9681,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "halo_saturation",
         [
-            "How strong the colour of the ring is.",
+            "How strong the color of the ring is.",
             "Quanto è forte il colore dell'anello.",
             "Qué tan fuerte es el color del anillo.",
             "Force de la couleur de l'anneau.",
@@ -9670,7 +9692,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "enable_rainbow",
         [
-            "Adds rainbow colours along the spikes.",
+            "Adds rainbow colors along the spikes.",
             "Aggiunge i colori dell'arcobaleno lungo le punte.",
             "Añade los colores del arcoíris a lo largo de las puntas.",
             "Ajoute les couleurs de l'arc-en-ciel le long des aigrettes.",
@@ -9692,7 +9714,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "rainbow_intensity",
         [
-            "How strong the rainbow colours are.",
+            "How strong the rainbow colors are.",
             "Quanto sono forti i colori dell'arcobaleno.",
             "Qué tan fuertes son los colores del arcoíris.",
             "Force des couleurs de l'arc-en-ciel.",
@@ -9703,7 +9725,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "astrospike",
         "rainbow_frequency",
         [
-            "How many times the colours repeat along the spike.",
+            "How many times the colors repeat along the spike.",
             "Quante volte i colori si ripetono lungo la punta.",
             "Cuántas veces se repiten los colores a lo largo de la punta.",
             "Combien de fois les couleurs se répètent le long de l'aigrette.",

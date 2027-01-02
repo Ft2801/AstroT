@@ -49,6 +49,9 @@ pub(crate) const TOP_DOWN_VIEW: &[&str] = &[
     "whitebalance",
 ];
 
+/// Those that only look at the frame.
+pub(crate) const ONLY_MEASURE: &[&str] = &["focal_plane", "isophote", "psf_viewer"];
+
 /// The parameters of those commands that hold a place on the frame. The application counts the
 /// rows as the frame is held (the status bar, the canvases of the windows): the place is turned
 /// over with the frame.

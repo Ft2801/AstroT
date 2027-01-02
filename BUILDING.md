@@ -37,8 +37,8 @@ the build scripts of the crates.
 
 | Profile   | Command                                       | Use                                                                                             |
 | --------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `dev`     | `cargo +stable build --locked`                | Development: fast incremental builds, optimised dependencies, no debugger symbols               |
-| `release` | `cargo +stable build --locked --release`      | Local testing of an optimised build, compiled in parallel                                       |
+| `dev`     | `cargo +stable build --locked`                | Development: fast incremental builds, optimized dependencies, no debugger symbols               |
+| `release` | `cargo +stable build --locked --release`      | Local testing of an optimized build, compiled in parallel                                       |
 | `dist`    | `cargo +stable build --locked --profile dist` | Every distributed package: fat LTO, one code generation unit, `opt-level = 3`, symbols stripped |
 
 The installers and archives are built only from the `dist` profile: every packaging script looks for
@@ -128,7 +128,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.4.1 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.4.2 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -173,7 +173,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.4.1 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.4.2 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The

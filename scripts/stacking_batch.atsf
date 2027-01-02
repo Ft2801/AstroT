@@ -13,18 +13,18 @@
 # Assumes logical structure lights001, lights002 etc.
 
 cd lights001
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result001
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../stacked/result001
 
 cd ../lights002
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result002
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../stacked/result002
 
 cd ../lights003
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result003
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../stacked/result003
 
 cd ../lights004
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result004
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../stacked/result004
 
 cd ../lights005
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result005
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../stacked/result005
 
 # Add more as needed...

@@ -125,9 +125,9 @@ const SLOTS: &[Slot] = &[
     slot("SITEELEV", Ty::Double, "[m] Observation site elevation", &[]),
     slot("DFTTYPE", Ty::Str, "Module/Phase of a Discrete Fourier Transform", &[]),
     slot("DFTORD", Ty::Str, "Low/High spatial freq. are located at image center", &[]),
-    slot("DFTNORM1", Ty::Double, "Normalisation value for channel #1", &[]),
-    slot("DFTNORM2", Ty::Double, "Normalisation value for channel #2", &[]),
-    slot("DFTNORM3", Ty::Double, "Normalisation value for channel #3", &[]),
+    slot("DFTNORM1", Ty::Double, "Normalization value for channel #1", &[]),
+    slot("DFTNORM2", Ty::Double, "Normalization value for channel #2", &[]),
+    slot("DFTNORM3", Ty::Double, "Normalization value for channel #3", &[]),
     slot("OBJCTRA", Ty::Str, "Image center Right Ascension (hms)", &[]),
     slot("OBJCTDEC", Ty::Str, "Image center Declination (dms)", &[]),
     // RA/DEC as strings are shadowed by the double entries of the same name.

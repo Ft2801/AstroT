@@ -135,7 +135,7 @@ mod tests {
         e.image = Some(img.clone());
         exec_deconvolution(&mut e, &json!({ "iters": 5, "sigma": 2.0 })).unwrap();
         let out = e.image.as_ref().unwrap();
-        assert!((out.data()[16 * 32 + 16] - 1.0).abs() < 0.05, "centre survives, got {}", out.data()[16 * 32 + 16]);
+        assert!((out.data()[16 * 32 + 16] - 1.0).abs() < 0.05, "center survives, got {}", out.data()[16 * 32 + 16]);
     }
 
     /// A mono frame becomes the three channels through the one composition tool: either the

@@ -106,7 +106,7 @@ pub use colour::{
 pub use extract_stars::{DetectedStar, extract_stars};
 pub use geometry::{
     CanvasAnchor, Interpolation, anchor_offsets, bin, bin_block, bin_mosaic, bin_u16, crop, crop_clamped, crop_rotated, mirror_x, mirror_y,
-    resample, resample_u16, resize_canvas, resize_canvas_at, rotate_bilinear, rotate90_ccw, rotate90_cw, rotate180,
+    resample, resample_u16, resize_canvas, resize_canvas_at, rotate_bilinear, rotate90_ccw, rotate90_cw, rotate180, whole_crop,
 };
 pub use spikes::{SpikeConfig, SpikeStar};
 pub use stars::{HqStar, detect_stars_hq, star_mask_hq};

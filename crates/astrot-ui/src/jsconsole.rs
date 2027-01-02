@@ -88,7 +88,6 @@ pub enum HostCall {
     /// the script console).
     Log { ty: i32, msg: String },
     /// `sleep(ms)`: block the worker for `ms`.
-    Sleep { ms: u64 },
     /// Execute an AstroT engine command line against document `id`
     /// (0 = active). Reply is the console-style text outcome or an error.
     Exec { id: i64, cmd: String },
@@ -176,20 +175,26 @@ struct JsHost {
     tx: mpsc::Sender<HostRequest>,
     views: ViewCache,
     active: ActiveId,
+    cancel: Arc<AtomicBool>,
 }
 
 impl JsHost {
-    /// Send one host call and block up to 30s for the reply (the reference used
-    /// `QWaitCondition::wait` with no timeout; 30s avoids hangs if the UI
-    /// thread closed).
+    /// Send one host call and wait for the reply, as long as the tool takes, or until the script
+    /// is stopped.
     fn call(&self, call: HostCall) -> HostReply {
         let (rtx, rrx) = mpsc::channel::<HostReply>();
         if self.tx.send((call, rtx)).is_err() {
             return HostReply::Error("script host closed".to_string());
         }
-        match rrx.recv_timeout(Duration::from_secs(30)) {
-            Ok(r) => r,
-            Err(_) => HostReply::Error("script host did not answer".to_string()),
+        loop {
+            match rrx.recv_timeout(Duration::from_millis(100)) {
+                Ok(r) => return r,
+                Err(mpsc::RecvTimeoutError::Timeout) if self.cancel.load(Ordering::SeqCst) => {
+                    return HostReply::Error("script canceled".to_string());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return HostReply::Error("script host did not answer".to_string()),
+            }
         }
     }
 
@@ -206,12 +211,9 @@ impl JsHost {
 
 type LogFn = Arc<dyn Fn(LineKind, String) + Send>;
 
-/// `hh:mm:ss` local-clock timestamp for console status rows, exactly the
-/// `QDateTime::currentDateTime().toString("hh:mm:ss")` the C++ widget prints.
-/// Time-zone-free (UTC clock when the host offset is unknown to the engine).
+/// The time of the clock of the computer, for the rows of the console.
 pub fn hms_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 86400).unwrap_or(0);
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 /// Everything native functions need, parked in a worker thread-local while a
@@ -314,7 +316,8 @@ impl ScriptRuntime {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         let out = Arc::clone(&self.output);
-        let host = JsHost { tx: self.tx.clone(), views: Arc::clone(&self.ui.views), active: Arc::clone(&self.ui.active) };
+        let host =
+            JsHost { tx: self.tx.clone(), views: Arc::clone(&self.ui.views), active: Arc::clone(&self.ui.active), cancel: cancel.clone() };
         self.state = ScriptState::Running;
         let spawned = std::thread::Builder::new().name("astro-script-console".into()).spawn(move || {
             let push: LogFn = Arc::new(move |k: LineKind, t: String| {
@@ -345,13 +348,17 @@ impl ScriptRuntime {
     /// ports; the worker then unwinds with a JS exception.
     pub fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(j) = self.worker.take() {
+        // a script that never calls the engine cannot be interrupted: the window does not wait for it
+        let asked = std::time::Instant::now();
+        while self.is_running() && asked.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(j) = self.worker.take().filter(JoinHandle::is_finished) {
             let _ = j.join();
         }
         if matches!(self.state, ScriptState::Running) {
             self.state = ScriptState::Cancelled;
         }
-        self.cancel.store(false, Ordering::SeqCst);
     }
 }
 
@@ -442,7 +449,7 @@ fn eval_script(code: &str, host: JsHost, cancel: Arc<AtomicBool>, push: LogFn) -
         Ok(_v) => {
             let _ = ctx.run_jobs();
             if cancel.load(Ordering::SeqCst) {
-                push(LineKind::Status, "Cancelled by user.".to_string());
+                push(LineKind::Status, "Canceled by user.".to_string());
                 ScriptState::Cancelled
             } else {
                 push(LineKind::Status, "Completed.".to_string());
@@ -856,7 +863,7 @@ fn img_get_pixel(this: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<Js
 
 fn img_set_pixel(this: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
-        return Err(native_err("script cancelled"));
+        return Err(native_err("script canceled"));
     }
     let t = img_target(this, cx)?;
     let n = |i: usize| a.get(i).and_then(js_number).unwrap_or(0.0);
@@ -1313,8 +1320,12 @@ fn app_app_name(_t: &JsValue, _a: &[JsValue], _c: &mut Context) -> JsResult<JsVa
 
 fn app_sleep(_t: &JsValue, a: &[JsValue], _c: &mut Context) -> JsResult<JsValue> {
     let ms = a.first().and_then(js_number).map(|x| x.max(0.0) as u64).unwrap_or(0);
-    if ms > 0 {
-        let _ = with_host(|h| h.host.call(HostCall::Sleep { ms }))?;
+    let until = std::time::Instant::now() + Duration::from_millis(ms.min(60_000));
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
+        if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
+            return Err(native_err("script canceled"));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
     }
     js_undefined()
 }
@@ -1343,7 +1354,7 @@ fn app_redo(_t: &JsValue, _a: &[JsValue], _c: &mut Context) -> JsResult<JsValue>
 /// to the history of the image like the same line typed in the console.
 fn app_run(_t: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
-        return Err(native_err("script cancelled"));
+        return Err(native_err("script canceled"));
     }
     let line = a.first().map(js_to_string).unwrap_or_default();
     if line.trim().is_empty() || line == "undefined" {
@@ -1480,7 +1491,7 @@ fn tools_meta(_t: &JsValue, a: &[JsValue], _c: &mut Context) -> JsResult<JsValue
 /// `__tools_exec(name, json, viewId)`: run the tool with those values on the view (0: active).
 fn tools_exec(_t: &JsValue, a: &[JsValue], _c: &mut Context) -> JsResult<JsValue> {
     if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
-        return Err(native_err("script cancelled"));
+        return Err(native_err("script canceled"));
     }
     let cmd = a.first().map(js_to_string).unwrap_or_default();
     let json = a.get(1).map(js_to_string).unwrap_or_else(|| "{}".into());
@@ -2212,7 +2223,7 @@ fn dialog_execute(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<
     loop {
         if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
             let _ = with_host(|h| h.host.call(HostCall::DialogClose { result: 0 }));
-            return Err(native_err("script cancelled"));
+            return Err(native_err("script canceled"));
         }
         std::thread::sleep(std::time::Duration::from_millis(12));
         let reply = with_host(|h| h.host.call(HostCall::DialogPoll {}))?;
@@ -2874,7 +2885,7 @@ fn proc_parameters(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult
 /// `ImageBuffer` directly).
 fn proc_execute_on(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
-        return Err(native_err("script cancelled"));
+        return Err(native_err("script canceled"));
     }
     let obj = this.as_object().ok_or_else(|| native_err("executeOn called on non-object"))?;
     let view_id = resolve_view_id(args.first(), cx)?;
@@ -3223,6 +3234,7 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         "astro_stretch" => match lp.as_str() {
             "targetmedian" => flag!("median"),
             "shadows" => flag!("shadows"),
+            "midtones" => flag!("midtones"),
             "highlights" => flag!("highlights"),
             "contrast" => flag!("contrast"),
             "stars" => flag!("stars"),
@@ -3805,7 +3817,12 @@ mod tests {
 
     fn run_code_views(code: &str, views: Vec<JsViewInfo>, active: i64) -> (ScriptState, Vec<(LineKind, String)>) {
         let (tx, _rx) = mpsc::channel::<HostRequest>();
-        let host = JsHost { tx, views: Arc::new(std::sync::Mutex::new(views)), active: Arc::new(std::sync::Mutex::new(active)) };
+        let host = JsHost {
+            tx,
+            views: Arc::new(std::sync::Mutex::new(views)),
+            active: Arc::new(std::sync::Mutex::new(active)),
+            cancel: Arc::default(),
+        };
         let out = Arc::new(std::sync::Mutex::new(Vec::<(LineKind, String)>::new()));
         let o2 = Arc::clone(&out);
         let push: LogFn = Arc::new(move |k, t| {
@@ -4566,6 +4583,9 @@ mod property_reach_tests {
         "GHS.LP",
         "PixelMath.expression",
         "ArcsinhStretch.stretchFactor",
+        // One without the other is an error: the probe changes a property at a time.
+        "CropRotate.width",
+        "CropRotate.height",
         "Binning.factor",
         // Whole kelvin and tint steps: the probe moves less than one.
         "TemperatureTint.temperature",

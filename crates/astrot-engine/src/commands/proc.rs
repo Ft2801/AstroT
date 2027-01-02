@@ -24,6 +24,8 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use astrot_core::{Error, Result};
@@ -43,15 +45,16 @@ pub(crate) fn no_window(cmd: &mut Command) -> &mut Command {
 /// Run `cmd` without a window, its standard output and error merged in one stream: each line is
 /// printed on the console as soon as the program writes it (a line ended by a carriage return,
 /// the form of the progress counters, too) and all of them are returned. The process is killed
-/// once `deadline` passes, with `timed_out` as the error.
+/// once it has written nothing for the time `silence`, with `timed_out` as the error: a long run
+/// that goes on telling its progress is never cut short.
 pub(crate) fn run_live(
     cmd: Command,
     program: &str,
     label: &str,
-    deadline: Option<Instant>,
+    silence: Option<Duration>,
     timed_out: impl FnOnce() -> Error,
 ) -> Result<(ExitStatus, Vec<String>)> {
-    run_live_watch(cmd, program, label, deadline, timed_out, |_| {})
+    run_live_watch(cmd, program, label, silence, timed_out, |_| {})
 }
 
 /// [`run_live`] with `on_line` called on every line as it arrives, for a caller that turns the
@@ -60,17 +63,26 @@ pub(crate) fn run_live_watch(
     mut cmd: Command,
     program: &str,
     label: &str,
-    deadline: Option<Instant>,
+    silence: Option<Duration>,
     timed_out: impl FnOnce() -> Error,
     mut on_line: impl FnMut(&str) + Send + 'static,
 ) -> Result<(ExitStatus, Vec<String>)> {
     let (reader, writer) = std::io::pipe().map_err(|e| Error::io(Path::new(program), e))?;
     let err_writer = writer.try_clone().map_err(|e| Error::io(Path::new(program), e))?;
-    no_window(&mut cmd).env("PYTHONUNBUFFERED", "1").stdin(Stdio::null()).stdout(writer).stderr(err_writer);
+    no_window(&mut cmd)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(err_writer);
     let mut child = astrot_core::children::spawn(&mut cmd).map_err(|e| Error::param(label, format!("could not start '{program}': {e}")))?;
     let pid = child.id();
     // the copies of the write end held by `cmd` close here, so the reader ends with the process
     drop(cmd);
+    let begun = Instant::now();
+    // when the program last wrote something, in milliseconds from its start
+    let heard = Arc::new(AtomicU64::new(0));
+    let hearing = heard.clone();
     let pump = std::thread::spawn(move || {
         let mut lines = Vec::new();
         let mut buf = Vec::new();
@@ -102,6 +114,7 @@ pub(crate) fn run_live_watch(
                 Ok(c) => c.to_vec(),
             };
             r.consume(chunk.len());
+            hearing.store(begun.elapsed().as_millis() as u64, Ordering::Relaxed);
             for &b in &chunk {
                 if std::mem::take(&mut cr) && b != b'\n' {
                     push(&buf, &mut lines, true);
@@ -125,7 +138,8 @@ pub(crate) fn run_live_watch(
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {
-                if deadline.is_some_and(|d| Instant::now() > d) {
+                let last = Duration::from_millis(heard.load(Ordering::Relaxed));
+                if silence.is_some_and(|limit| begun.elapsed().saturating_sub(last) > limit) {
                     astrot_core::children::stop(pid);
                     let _ = child.kill();
                     let _ = child.wait();

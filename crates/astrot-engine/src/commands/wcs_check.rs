@@ -186,7 +186,7 @@ pub(crate) fn refuse(command: &str, check: &Check) -> Result<()> {
     Err(Error::param(
         command,
         format!(
-            "{WCS_MISMATCH}: {} of {} detected stars fall on a catalogue star, {:.0} would by chance. Plate solve the image again, or use -nocheck",
+            "{WCS_MISMATCH}: {} of {} detected stars fall on a catalog star, {:.0} would by chance. Plate solve the image again, or use -nocheck",
             check.matched, check.detections, check.chance
         ),
     ))

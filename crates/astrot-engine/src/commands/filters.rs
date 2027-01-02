@@ -897,7 +897,8 @@ fn exec_unsharp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: UnsharpParams = de(v)?;
     let img = e.image_mut()?;
     unsharp_image(img, p.sigma, p.amount);
-    Ok(Outcome::msg("Unsharp: processing..."))
+    // `gauss` is the blur alone
+    Ok(Outcome::msg(if p.amount == 0.0 { "Gaussian filter: processing..." } else { "Unsharp: processing..." }))
 }
 
 // ------------------------------------------------------------------------------- ddp
@@ -2633,7 +2634,7 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
             *v /= lmax;
         });
         let (Some((hs, _)), Some((ss, _))) = (hue.as_ref(), sat.as_ref()) else {
-            return Err(Error::unsupported("synthstar", "the image is not a colour one"));
+            return Err(Error::unsupported("synthstar", "the image is not a color one"));
         };
         let (hs, ss) = (hs.clone(), ss.clone());
         let img = e.image_mut()?;
@@ -2737,7 +2738,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "clahe",
             "clahe [-js] [-opacity=0..100] clip_limit tileSize",
-            "Adaptive histogram equalisation: on the lightness of the Lab planes of a colour image",
+            "Adaptive histogram equalization: on the lightness of the Lab planes of a color image",
             true,
             true,
             parse_clahe,
@@ -2752,7 +2753,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_epf,
             exec_epf,
         ),
-        s("cdg", "cdg", "Print the centre of gravity of the bright pixels of the image", true, false, super::no_args, exec_cdg),
+        s("cdg", "cdg", "Print the center of gravity of the bright pixels of the image", true, false, super::no_args, exec_cdg),
         s(
             "extract",
             "extract NbPlans",
@@ -2783,7 +2784,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "find_cosme_cfa",
             "find_cosme_cfa cold_sigma hot_sigma",
-            "find_cosme on an undebayered CFA image (same-colour neighbours)",
+            "find_cosme on an undebayered CFA image (same-color neighbors)",
             true,
             true,
             parse_find_cosme_cfa,
@@ -2803,7 +2804,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "cosme_cfa",
             "cosme_cfa [filename.lst]",
-            "Cosmetic correction of an undebayered CFA image from a defect list (same-colour neighbours)",
+            "Cosmetic correction of an undebayered CFA image from a defect list (same-color neighbors)",
             true,
             true,
             parse_cosme_cfa,
@@ -2975,7 +2976,7 @@ mod makepsf_tests {
         e.exec_line("makepsf manual -gaussian -fwhm=4 -ks=15").expect("the gaussian kernel");
         let (size, k) = kernel_of(&e);
         assert_eq!(size, 15);
-        assert!((k[7 * 15 + 7] - 1.0).abs() < 1e-6, "the centre is one");
+        assert!((k[7 * 15 + 7] - 1.0).abs() < 1e-6, "the center is one");
         let sigma = 4.0f64 / 2.354_820_045_03;
         let expected = (-(2.0 * 2.0) / (2.0 * sigma * sigma)).exp() as f32;
         assert!((k[7 * 15 + 9] - expected).abs() < 1e-6, "two pixels out is {}", expected);
@@ -3011,7 +3012,7 @@ mod makepsf_tests {
         e.exec_line("makepsf manual -airy -wl=525 -dia=40 -fl=1000 -pixelsize=3 -ks=31").expect("the kernel");
         let (size, k6) = kernel_of(&e);
         assert_eq!(size, 31);
-        assert!((k6[15 * 31 + 15] - 1.0).abs() < 1e-6, "the centre is one");
+        assert!((k6[15 * 31 + 15] - 1.0).abs() < 1e-6, "the center is one");
         let first_zero = 1.219_67 * 525e-9 * 1.0 / 0.04 / 3e-6;
         assert!(first_zero > 4.0 && first_zero < 7.0, "the first zero is at {first_zero} pixels");
         assert!(k6[15 * 31 + 19] > 0.0, "inside the first zero the disc is bright");
@@ -3080,7 +3081,7 @@ mod makepsf_tests {
         assert_eq!(size, 15, "the default kernel size of the reference");
         assert_eq!(data.len(), 15 * 15);
         let sum: f32 = data.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-4, "the kernel is normalised, sum {sum}");
+        assert!((sum - 1.0).abs() < 1e-4, "the kernel is normalized, sum {sum}");
         assert!(data.iter().all(|&v| v >= 0.0), "the kernel is positive");
         let peak = data.iter().cloned().fold(0.0f32, f32::max);
         assert!(peak > 0.01, "the kernel holds a profile, peak {peak}");
@@ -3131,7 +3132,7 @@ mod makepsf_tests {
         assert_eq!(size, 9);
         assert_eq!(data.len(), 81);
         let sum: f32 = data.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalised, sum {sum}");
+        assert!((sum - 1.0).abs() < 1e-3, "the kernel is normalized, sum {sum}");
         assert!(data.iter().all(|&v| v >= 0.0), "the kernel is positive");
         let peak = data.iter().cloned().fold(0.0f32, f32::max);
         assert!(peak > 0.01, "the kernel holds a profile, peak {peak}");

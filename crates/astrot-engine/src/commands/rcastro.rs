@@ -24,7 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use astrot_core::{Error, Image, Result};
 use serde_json::{Value, json};
@@ -88,9 +88,9 @@ fn spawn_capture(program: &str, args: &[String], cwd: &Path, timeout_ms: u64) ->
     cmd.args(args).current_dir(cwd);
     // the probes keep their short limit; a run has none when the limits are removed
     let limit = Duration::from_millis(timeout_ms);
-    let deadline = if timeout_ms > PROBE_TIMEOUT { crate::limits::process_limit(limit) } else { Some(limit) }.map(|d| Instant::now() + d);
-    let (status, lines) = super::proc::run_live(cmd, program, "rcastro", deadline, || {
-        Error::param("rcastro", format!("RCAstro timed out after {} seconds.", timeout_ms / 1000))
+    let silence = if timeout_ms > PROBE_TIMEOUT { crate::limits::process_limit(limit) } else { Some(limit) };
+    let (status, lines) = super::proc::run_live(cmd, program, "rcastro", silence, || {
+        Error::param("rcastro", format!("RCAstro timed out after {} seconds.", silence.unwrap_or_default().as_secs()))
     })?;
     let code = status.code().unwrap_or(-1);
     Ok((code, lines))
@@ -105,7 +105,7 @@ impl TempDir {
         let path = astrot_core::scratch::folder().join(format!("astrot-rcastro-{tag}-{}-{nanos}", std::process::id()));
         let path =
             if path.exists() { path } else { std::fs::create_dir_all(&path).map(|_| path.clone()).map_err(|e| Error::io(&path, e))? };
-        Ok(Self(path.canonicalize().unwrap_or(path)))
+        Ok(Self(astrot_core::paths::native(&path.canonicalize().unwrap_or(path))))
     }
 }
 

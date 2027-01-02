@@ -36,6 +36,8 @@ pub(crate) struct Recent {
     /// The menu entries of the tools opened last, and of the favourite ones in the order chosen.
     pub tools: Vec<String>,
     pub favorites: Vec<String>,
+    /// The working folder chosen last with the button of the toolbar.
+    pub folder: String,
 }
 
 impl Recent {
@@ -49,7 +51,7 @@ impl Recent {
             return Self::default();
         }
         let mut kept: Self = std::fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        for path in kept.images.iter_mut().chain(&mut kept.projects) {
+        for path in kept.images.iter_mut().chain(&mut kept.projects).chain(std::iter::once(&mut kept.folder)) {
             *path = astrot_core::paths::native_text(path);
         }
         kept
@@ -76,6 +78,11 @@ impl Recent {
         list.retain(|p| !same(p));
         list.insert(0, text);
         list.truncate(MAX);
+    }
+
+    pub(crate) fn set_folder(&mut self, path: &Path) {
+        self.folder = path.display().to_string();
+        self.save();
     }
 
     pub(crate) fn add_image(&mut self, path: &Path) {

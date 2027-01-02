@@ -27,7 +27,7 @@ convert light -out=../process
 cd ../process
 
 # Pre-process Light Frames
-calibrate light -dark=dark_stacked
+calibrate light -dark=dark_stacked -cc=dark
 
 # Align Lights
 register pp_light

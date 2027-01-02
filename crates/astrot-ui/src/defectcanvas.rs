@@ -72,7 +72,7 @@ pub struct DefectCanvas {
     drag: Option<usize>,
     /// The points in the parameters as this canvas last left them.
     seen: Option<Vec<Option<[i64; 2]>>>,
-    bg: Option<(egui::TextureHandle, u64, usize)>,
+    bg: Option<(egui::TextureHandle, u64, u64)>,
 }
 
 impl std::fmt::Debug for DefectCanvas {
@@ -131,7 +131,7 @@ impl crate::app::AstroTApp {
             ui.label(RichText::new(crate::l10n::t("No image selected.")).small());
             return false;
         };
-        let Some((w, h, undo_len)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.undo.len())) else {
+        let Some((w, h, revision)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.revision)) else {
             return false;
         };
         if w == 0 || h == 0 {
@@ -140,7 +140,7 @@ impl crate::app::AstroTApp {
         let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
         let shrink = (PROXY_MAX / w.max(h) as f32).min(1.0);
         let (pw, ph) = ((w as f32 * shrink).floor().max(1.0), (h as f32 * shrink).floor().max(1.0));
-        let tex = self.defect_canvas_bg(ui, id, doc_id, undo_len, pw, ph);
+        let tex = self.defect_canvas_bg(ui, id, doc_id, revision, pw, ph);
         let entry = self.defect_canvases.inner.entry(id).or_default();
         // The points follow the numbers under the canvas when they change there.
         let written = points_of(slots, values);
@@ -302,15 +302,15 @@ impl crate::app::AstroTApp {
         ui: &egui::Ui,
         window_id: u64,
         doc_id: u64,
-        undo_len: usize,
+        revision: u64,
         pw: f32,
         ph: f32,
     ) -> Option<egui::TextureId> {
         let (iw, ih) = (pw as usize, ph as usize);
         let entry = self.defect_canvases.inner.entry(window_id).or_default();
-        if let Some((tex, cached_doc, cached_undo)) = &entry.bg
+        if let Some((tex, cached_doc, cached_revision)) = &entry.bg
             && *cached_doc == doc_id
-            && *cached_undo == undo_len
+            && *cached_revision == revision
         {
             return Some(tex.id());
         }
@@ -338,7 +338,7 @@ impl crate::app::AstroTApp {
         let tex = ui.ctx().load_texture(format!("defectcanvas.{window_id}"), img, TextureOptions::NEAREST);
         let tex_id = tex.id();
         let entry = self.defect_canvases.inner.entry(window_id).or_default();
-        entry.bg = Some((tex, doc_id, undo_len));
+        entry.bg = Some((tex, doc_id, revision));
         Some(tex_id)
     }
 }

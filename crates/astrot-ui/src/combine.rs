@@ -263,7 +263,7 @@ impl AstroTApp {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(
-                        self.tr("Empty: the rows above are composed. A layer takes the colour of its position unless it has its own."),
+                        self.tr("Empty: the rows above are composed. A layer takes the color of its position unless it has its own."),
                     )
                     .size(crate::theme::TEXT)
                     .color(t.status_text),
@@ -283,7 +283,7 @@ impl AstroTApp {
                         let swatch = Color32::from_rgb((cur[0] * 255.0) as u8, (cur[1] * 255.0) as u8, (cur[2] * 255.0) as u8);
                         let (resp, painter) = ui.allocate_painter(Vec2::new(14.0, 14.0), egui::Sense::hover());
                         painter.rect_filled(resp.rect, 2.0, swatch);
-                        let mut options: Vec<(String, String)> = vec![("auto".into(), "Colour of the position".into())];
+                        let mut options: Vec<(String, String)> = vec![("auto".into(), "Color of the position".into())];
                         options.extend(TINTS.iter().map(|(l, _)| ((*l).to_string(), (*l).to_string())));
                         let mut name = layer
                             .tint

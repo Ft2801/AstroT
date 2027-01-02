@@ -265,6 +265,7 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
         messages: Vec::new(),
     };
     let mut failed = 0usize;
+    let mut reason = None;
     // The images that go to the files, `None` when the frame failed and the others go on.
     let mut work = |i: usize, img: Image| match hook(i, img) {
         Ok(outs) if outs.len() != job.prefixes.len() => Err(Error::param("sequence", "internal: one output image per prefix expected")),
@@ -273,6 +274,7 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
         Err(err) => {
             messages.push(format!("image {}: {err}", i + 1));
             failed += 1;
+            reason.get_or_insert(err);
             Ok(None)
         }
     };
@@ -295,7 +297,8 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
         writer.finish(&mut done)?;
     }
     if failed == indices.len() {
-        return Err(Error::param("sequence", format!("{}: sequence processing failed", job.description)));
+        // no frame was written: the reason of the first one is the reason of all
+        return Err(reason.unwrap_or_else(|| Error::param("sequence", format!("{}: sequence processing failed", job.description))));
     }
     if failed > 0 {
         messages.push(format!("Sequence processing partially succeeded, with {failed} images that failed."));
@@ -326,7 +329,7 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
             } else {
                 messages.push(format!("Cannot create the sequence {root}.seq: at least two frames are needed."));
             }
-        } else if astrot_seq::create_one_regular_seq(&e.cwd, &root, &ext)?.is_some() {
+        } else if astrot_seq::regular_seq_of_written(&e.cwd, &root, &ext, &written[k])?.is_some() {
             created = json!(format!("{root}.seq"));
         } else {
             messages.push(format!("Cannot create the sequence {root}.seq: at least two frames are needed."));

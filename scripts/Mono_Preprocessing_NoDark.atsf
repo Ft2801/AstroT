@@ -31,6 +31,6 @@ convert light -out=../process
 cd ../process
 calibrate light -bias=bias_stacked -flat=pp_flat_stacked
 register pp_light
-stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../result
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -32b -out=../result
 cd ..
 close

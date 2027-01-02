@@ -29,7 +29,7 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome};
 
 /// `HeaderEditorDialog`: `m_keyInput->setMaxLength(8)`, upper-cased on apply.
-fn check_key(key: &str) -> Result<String> {
+pub(super) fn check_key(key: &str) -> Result<String> {
     let upper = key.trim().to_ascii_uppercase();
     if upper.is_empty() {
         return Err(Error::param("key", "no header keyword given, aborting."));
@@ -39,6 +39,12 @@ fn check_key(key: &str) -> Result<String> {
     }
     if !upper.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
         return Err(Error::param("key", format!("the header keyword {upper} has characters FITS does not allow, aborting.")));
+    }
+    if astrot_fits::describes_the_data(&upper) {
+        return Err(Error::param(
+            "key",
+            format!("the header keyword {upper} describes the data of the file and cannot be edited, aborting."),
+        ));
     }
     Ok(upper)
 }
